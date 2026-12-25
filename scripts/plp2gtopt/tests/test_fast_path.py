@@ -25,7 +25,7 @@ def test_defaults_on_empty_dicts() -> None:
     assert sddp_opts["aperture_solve_mode"] == "warm"
     assert sddp_opts["aperture_chunk_mode"] == "per_scene"
     assert "aperture_chunk_size" not in sddp_opts
-    #: no per-pass algorithm / advanced_basis is emitted, so
+    # no per-pass algorithm / advanced_basis is emitted, so
     # gtopt's pass defaults (barrier, crossover resolved from
     # basis_cross_mode) apply now that per-pass fields take effect.
     assert "forward_solver_options" not in sddp_opts

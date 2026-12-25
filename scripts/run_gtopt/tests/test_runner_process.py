@@ -22,7 +22,8 @@ from run_gtopt import _runner, _tui
 from run_gtopt._runner import (
     _build_gtopt_cmd,
     _build_ld_library_path,
-    _extract_runpath,
+    _plugin_resolutions,
+    _readelf_dynamic,
     _find_case_json,
     _resolve_log_dir,
     _resolve_log_dir_candidates,
@@ -115,51 +116,269 @@ def test_build_gtopt_cmd(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_extract_runpath_parses_readelf(
+def test_readelf_dynamic_parses_needed_and_runpath(
     fake_sp: _FakeSubprocess, tmp_path: Path
 ) -> None:
     fake_sp.stdout = (
         " 0x1 (NEEDED) Shared library: [libc.so]\n"
+        " 0x1 (NEEDED) Shared library: [libhighs.so.1]\n"
+        " 0xe (SONAME) Library soname: [libx.so]\n"
         " 0x1d (RUNPATH) Library runpath: [/opt/a:$ORIGIN::/opt/b]\n"
+        " 0xf (RPATH) Library rpath: [/ignored/second]\n"
     )
-    assert _extract_runpath(tmp_path / "x.so") == ["/opt/a", "/opt/b"]
+    assert _readelf_dynamic(tmp_path / "x.so") == (
+        ["libc.so", "libhighs.so.1"],
+        ["/opt/a", "$ORIGIN", "/opt/b"],
+    )
 
 
-def test_extract_runpath_malformed_and_missing(
+def test_readelf_dynamic_malformed_and_missing(
     fake_sp: _FakeSubprocess, tmp_path: Path
 ) -> None:
-    fake_sp.stdout = "RPATH without brackets\n"
-    assert not _extract_runpath(tmp_path / "x.so")
+    fake_sp.stdout = "RPATH without brackets\n (NEEDED) no brackets either\n"
+    assert _readelf_dynamic(tmp_path / "x.so") == ([], [])
 
     def _raise(_cmd: list[str]) -> None:
         raise FileNotFoundError("readelf")
 
     fake_sp.on_run = _raise
-    assert not _extract_runpath(tmp_path / "x.so")
+    assert _readelf_dynamic(tmp_path / "x.so") == ([], [])
 
 
-def test_build_ld_library_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def _fake_elf(
+    monkeypatch: pytest.MonkeyPatch, table: dict[str, tuple[list[str], list[str]]]
+) -> None:
+    """readelf stand-in: plugin file name -> (NEEDED, RUNPATH)."""
+    monkeypatch.setattr(
+        _runner, "_readelf_dynamic", lambda so: table.get(Path(so).name, ([], []))
+    )
+
+
+def _lib(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("", encoding="utf-8")
+    return path
+
+
+def test_plugin_resolutions_origin_and_first_match(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    plugin = _lib(tmp_path / "plugins" / "libgtopt_solver_x.so")
+    _lib(tmp_path / "plugins" / "libown.so.1")
+    _lib(tmp_path / "first" / "libdup.so.1")
+    _lib(tmp_path / "second" / "libdup.so.1")
+    _fake_elf(
+        monkeypatch,
+        {
+            plugin.name: (
+                ["libown.so.1", "libdup.so.1", "libc.so.6"],
+                ["$ORIGIN", str(tmp_path / "first"), str(tmp_path / "second")],
+            )
+        },
+    )
+    assert _plugin_resolutions(plugin) == {
+        "libown.so.1": (tmp_path / "plugins").resolve(),
+        "libdup.so.1": (tmp_path / "first").resolve(),
+    }
+
+
+def test_build_ld_library_path_own_tree_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     bin_dir = tmp_path / "bin"
     plugins = bin_dir / "plugins"
-    plugins.mkdir(parents=True)
-    (plugins / "libgtopt_solver_a.so").write_text("", encoding="utf-8")
-    (plugins / "libgtopt_solver_b.so").write_text("", encoding="utf-8")
+    _lib(plugins / "libgtopt_solver_a.so")
+    _lib(plugins / "libgtopt_solver_b.so")
     solver_lib = tmp_path / "solver_lib"
-    solver_lib.mkdir()
-    monkeypatch.setattr(
-        _runner,
-        "_extract_runpath",
-        lambda _so: [str(solver_lib), str(plugins)],
+    _lib(solver_lib / "libsolver.so.1")
+    _fake_elf(
+        monkeypatch,
+        {
+            "libgtopt_solver_a.so": (["libsolver.so.1"], [str(solver_lib)]),
+            "libgtopt_solver_b.so": ([], [str(solver_lib), str(plugins)]),
+        },
     )
     monkeypatch.setenv("LD_LIBRARY_PATH", "/existing")
     parts = _build_ld_library_path(str(bin_dir / "gtopt")).split(":")
     assert str(plugins.resolve()) in parts
     assert str(bin_dir.resolve()) in parts
-    assert parts.count(str(solver_lib.resolve())) == 1
+    # A plugin's RUNPATH is never exported: it applies on dlopen anyway.
+    assert str(solver_lib.resolve()) not in parts
     assert parts[-1] == "/existing"
 
     monkeypatch.delenv("LD_LIBRARY_PATH")
     assert "/existing" not in _build_ld_library_path(str(bin_dir / "gtopt"))
+
+
+def test_build_ld_library_path_two_plugins_same_soname(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """#1114: one plugin's RUNPATH dir must not shadow another's libhighs.
+
+    The CPLEX plugin's RUNPATH holds ``local_lib`` (a stale
+    ``libhighs.so.1``), the HiGHS plugin's RUNPATH the right HiGHS.  The
+    old code merged both RUNPATHs into ``LD_LIBRARY_PATH``, CPLEX's first,
+    so the HiGHS plugin loaded the stale libhighs.
+    """
+    prefix = tmp_path / "prefix"
+    bin_dir = prefix / "bin"
+    plugins = prefix / "lib" / "gtopt" / "plugins"
+    _lib(bin_dir / "gtopt")
+    _lib(plugins / "libgtopt_solver_cplex.so")
+    _lib(plugins / "libgtopt_solver_highs.so")
+    local_lib = tmp_path / "local_lib"
+    _lib(local_lib / "libhighs.so.1")
+    _lib(local_lib / "libcplex.so")
+    highs = tmp_path / "highs-hipo" / "lib"
+    _lib(highs / "libhighs.so.1")
+    _fake_elf(
+        monkeypatch,
+        {
+            "libgtopt_solver_cplex.so": (["libcplex.so"], [str(local_lib)]),
+            "libgtopt_solver_highs.so": (["libhighs.so.1"], [str(highs)]),
+        },
+    )
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
+    parts = _build_ld_library_path(str(bin_dir / "gtopt")).split(":")
+    assert str(local_lib.resolve()) not in parts
+    assert str(highs.resolve()) not in parts
+    assert str(plugins.resolve()) in parts
+    assert str(bin_dir.resolve()) in parts
+
+
+def test_build_ld_library_path_drops_own_dir_that_shadows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A gtopt-tree dir holding a soname a plugin resolves elsewhere is left out.
+
+    Old-layout installs put gtopt in ``~/.local/bin``, so ``bin/../lib`` is
+    ``~/.local/lib``, where a stale ``libhighs.so.1`` link may live.
+    """
+    prefix = tmp_path / "dotlocal"
+    bin_dir = prefix / "bin"
+    lib = prefix / "lib"
+    plugins = lib / "gtopt" / "plugins"
+    _lib(bin_dir / "gtopt")
+    _lib(plugins / "libgtopt_solver_highs.so")
+    _lib(lib / "libhighs.so.1")  # stale
+    highs = tmp_path / "highs-hipo" / "lib"
+    _lib(highs / "libhighs.so.1")
+    _fake_elf(
+        monkeypatch,
+        {"libgtopt_solver_highs.so": (["libhighs.so.1"], [str(highs)])},
+    )
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
+    parts = _build_ld_library_path(str(bin_dir / "gtopt")).split(":")
+    assert str(lib.resolve()) not in parts
+    assert str(plugins.resolve()) in parts
+
+    # The plugin resolving libhighs from that very dir keeps it in.
+    _fake_elf(
+        monkeypatch,
+        {"libgtopt_solver_highs.so": (["libhighs.so.1"], [str(lib), str(highs)])},
+    )
+    parts = _build_ld_library_path(str(bin_dir / "gtopt")).split(":")
+    assert str(lib.resolve()) in parts
+
+
+def _cbc_layout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, with_clp: bool = True
+) -> tuple[Path, Path]:
+    """CBC plugin whose RUNPATH holds libCbc; libCbc (no RUNPATH) needs libClp."""
+    bin_dir = tmp_path / "bin"
+    plugins = bin_dir / "plugins"
+    _lib(plugins / "libgtopt_solver_cbc.so")
+    coin = tmp_path / "coin" / "lib"
+    _lib(coin / "libCbc.so.3")
+    if with_clp:
+        _lib(coin / "libClp.so.1")
+    _fake_elf(
+        monkeypatch,
+        {
+            "libgtopt_solver_cbc.so": (["libCbc.so.3", "libc.so.6"], [str(coin)]),
+            "libCbc.so.3": (["libClp.so.1", "libc.so.6"], []),
+            "libClp.so.1": (["libCoinUtils.so.3"], []),
+        },
+    )
+    monkeypatch.setattr(_runner, "_system_sonames", lambda: {"libc.so.6"})
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
+    return bin_dir, coin
+
+
+def test_build_ld_library_path_exports_transitive_dependency_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """libgtopt_solver_cbc -> libCbc (RUNPATH) -> libClp (no RUNPATH).
+
+    The plugin's RUNPATH does not serve libCbc's own NEEDED: since the
+    RUNPATHs are no longer exported (#1114), libClp's directory must be.
+    """
+    bin_dir, coin = _cbc_layout(monkeypatch, tmp_path)
+    _lib(coin / "libCoinUtils.so.3")
+    parts = _build_ld_library_path(str(bin_dir / "gtopt")).split(":")
+    assert parts.count(str(coin.resolve())) == 1
+
+
+def test_build_ld_library_path_skips_loader_cache_dependency(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    bin_dir, coin = _cbc_layout(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        _runner,
+        "_system_sonames",
+        lambda: {"libc.so.6", "libClp.so.1", "libCoinUtils.so.3"},
+    )
+    parts = _build_ld_library_path(str(bin_dir / "gtopt")).split(":")
+    assert str(coin.resolve()) not in parts
+
+
+def test_build_ld_library_path_reports_missing_transitive_dependency(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    bin_dir, coin = _cbc_layout(monkeypatch, tmp_path, with_clp=False)
+    with caplog.at_level("WARNING", logger=_runner.log.name):
+        parts = _build_ld_library_path(str(bin_dir / "gtopt")).split(":")
+    assert str(coin.resolve()) not in parts
+    assert "libClp.so.1 (needed by libCbc.so.3) not found" in caplog.text
+
+
+def test_build_ld_library_path_transitive_dir_never_shadows(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A dependency dir holding another plugin's soname stays out (#1114)."""
+    bin_dir, coin = _cbc_layout(monkeypatch, tmp_path)
+    _lib(coin / "libCoinUtils.so.3")
+    _lib(coin / "libhighs.so.1")  # stale copy next to libClp
+    highs = tmp_path / "highs" / "lib"
+    _lib(highs / "libhighs.so.1")
+    _lib(bin_dir / "plugins" / "libgtopt_solver_highs.so")
+    table = {
+        "libgtopt_solver_cbc.so": (["libCbc.so.3"], [str(coin)]),
+        "libCbc.so.3": (["libClp.so.1"], []),
+        "libgtopt_solver_highs.so": (["libhighs.so.1"], [str(highs)]),
+    }
+    _fake_elf(monkeypatch, table)
+    with caplog.at_level("WARNING", logger=_runner.log.name):
+        parts = _build_ld_library_path(str(bin_dir / "gtopt")).split(":")
+    assert str(coin.resolve()) not in parts
+    assert "would shadow another plugin's RUNPATH" in caplog.text
+
+
+def test_readelf_dynamic_timeout(fake_sp: _FakeSubprocess, tmp_path: Path) -> None:
+    import subprocess  # pylint: disable=import-outside-toplevel
+
+    fake_sp.TimeoutExpired = subprocess.TimeoutExpired  # type: ignore[attr-defined]
+
+    def _hang(cmd: list[str]) -> None:
+        raise subprocess.TimeoutExpired(cmd, _runner.READELF_TIMEOUT_S)
+
+    fake_sp.on_run = _hang
+    assert _readelf_dynamic(tmp_path / "x.so") == ([], [])
+    assert fake_sp.calls[-1][1]["timeout"] == _runner.READELF_TIMEOUT_S
 
 
 # ---------------------------------------------------------------------------

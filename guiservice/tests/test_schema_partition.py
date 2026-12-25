@@ -53,7 +53,9 @@ def test_element_schemas_every_entry_has_fields() -> None:
 # Element schemas keyed by ``name`` only (no ``uid``) — these are the
 # documented exceptions to the uid+name foundational-fields contract.
 # The C++ JSON parser uses the name as the primary key for these.
-NAME_ONLY_ELEMENTS: frozenset[str] = frozenset({"user_param"})
+# ``user_set`` / ``user_table`` are AMPL sets and tables referenced by
+# name (``"set:..."`` / ``"param:..."``, include/gtopt/user_set.hpp).
+NAME_ONLY_ELEMENTS: frozenset[str] = frozenset({"user_param", "user_set", "user_table"})
 
 # Elements whose C++ contract reads ``uid`` as optional
 # (``json_number_null<"uid", Uid>`` in json_emission_source.hpp): the

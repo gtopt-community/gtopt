@@ -5,7 +5,7 @@ SelectTestPython
 Pick the Python interpreter that drives the integration tests' Python
 validators (``e2e_*_sddp_validate``, ``e2e_*_validate_solution``,
 ``numstab_*``, conditioning / expected-values checks).  They import
-``pandas`` / ``pyarrow`` / ``numpy`` (the ``scripts[dev]`` deps), so a
+``pandas`` / ``pyarrow`` / ``numpy`` / ``pynacl`` (the ``scripts[dev]`` deps), so a
 bare system ``python3`` without them makes every such test fail with
 ``ModuleNotFoundError`` -- the interpreter must be chosen on what it can
 import, not on which ``python3`` comes first on ``PATH``.
@@ -32,12 +32,12 @@ include_guard(GLOBAL)
 
 set(GTOPT_TEST_PYTHON "$ENV{GTOPT_TEST_PYTHON}"
     CACHE FILEPATH
-    "Python for the integration tests' validators (needs pandas, pyarrow, numpy); empty = auto")
+    "Python for the integration tests' validators (needs pandas, pyarrow, numpy, pynacl); empty = auto")
 
 # CACHE INTERNAL, not a normal variable: include_guard(GLOBAL) skips the
 # body on a second include() from another directory (scripts/), where a
 # directory-scoped value would be empty and every candidate would fail.
-set(_GTOPT_TEST_PYTHON_IMPORTS "pandas, pyarrow, numpy"
+set(_GTOPT_TEST_PYTHON_IMPORTS "pandas, pyarrow, numpy, nacl"
     CACHE INTERNAL "Modules the test Python must import")
 
 # _gtopt_python_has_test_deps(<python> <out_var>)

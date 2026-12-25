@@ -99,6 +99,15 @@ struct MainOptions
   std::optional<double> matrix_eps {};
   /** @brief Build all scene/phase LP matrices but skip solving entirely */
   std::optional<bool> lp_only {};
+  /** @brief Resolve + validate the options, print the merged `options`
+   * block as JSON on stdout and exit before any LP is built
+   * (`--check-options`). */
+  std::optional<bool> check_options {};
+  /** @brief Load the case, print every declared PAMPL run-time option
+   * (`ampl.<module>.<param>`: default, effective value, domain, source,
+   * doc) on stdout and exit before any LP is built
+   * (`--list-ampl-options`). */
+  std::optional<bool> list_ampl_options {};
   /** @brief Also write `<lp-file stem>.scales.json`, a JSON sidecar with the
    * objective scale, block weights and scaled columns/rows of every written
    * LP file (see docs/lp-scales.md) */
@@ -293,6 +302,9 @@ struct MainOptions
   /** @brief Retry of abandoned / non-optimal apertures (`--aperture-rescue`):
    *  "none" or "numerics" (default). */
   std::optional<std::string> sddp_aperture_rescue {};
+  /** @brief Handling of timed-out apertures (`--aperture-timeout-retry`):
+   *  "none" or "elastic" (default). */
+  std::optional<std::string> sddp_aperture_timeout_retry {};
   /** @brief Infeasibility-loop dump threshold
    *  (`--infeasibility-dump-after`; -1 = auto, 0 = off). */
   std::optional<int> sddp_infeasibility_dump_after {};
@@ -729,7 +741,11 @@ void apply_log_async_policy(LogAsyncPolicy policy);
 {
   if (error.contains("not found") || error.contains("not exist")
       || error.contains("Cannot open") || error.contains("parse")
-      || error.contains("Invalid") || error.contains("JSON")
+      || error.contains("Invalid")
+      || error.contains("JSON")
+      // A bad option value (enum_option.hpp, cli_options.cpp,
+      // gtopt_json_io_set.cpp): "invalid value 'x' for option 'y' ...".
+      || (error.contains("value '") && error.contains("for option '"))
       || error.contains("path sandbox")
       || error.contains("plugin trust 'strict' refused")
       || error.contains("no planning files given")

@@ -15,6 +15,7 @@ import json
 import logging
 import sys
 from pathlib import Path
+from gtopt_shared.check_options import parse_args_checked
 
 from .uplift import UpliftReport, compute_uplift
 
@@ -136,7 +137,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    args = parse_args_checked(build_parser(), argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s: %(message)s")
     try:
         reports = [

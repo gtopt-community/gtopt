@@ -43,6 +43,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from gtopt_shared.case_files import load_case_planning
 from gtopt_shared.json_input import load_json, logical_json_path, resolve_json_path
 from gtopt_shared.lp_files import glob_model_files, read_model_text
 
@@ -639,7 +640,9 @@ def run_gtopt(args: argparse.Namespace, work_dir: Path) -> int:
 
     planning_file = case_json
     if args.phases > 0:
-        planning = load_json(case_json)
+        # merged: the truncated copy lives in work_dir, away from the
+        # case's system_files fragments
+        planning = load_case_planning(case_json)
         truncate_phases(planning, args.phases)
         stem = logical_json_path(case_json).stem
         planning_file = work_dir / f"{stem}_phases{args.phases}.json"

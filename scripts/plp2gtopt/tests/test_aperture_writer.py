@@ -13,6 +13,7 @@ from plp2gtopt.aperture_writer import (
     build_phase_apertures,
     compute_global_wetness,
     compute_phase_wetness,
+    stage_wetness,
 )
 
 
@@ -745,3 +746,45 @@ def test_aperture_scenario_uid_offset() -> None:
     assert aperture_scenario_uid_offset(100) == 1000
     assert aperture_scenario_uid_offset(366) == 1000
     assert aperture_scenario_uid_offset(1000) == 10000
+
+
+def test_stage_wetness_handles_gaps_and_unknown_blocks() -> None:
+    """Unknown blocks and NaN give no water; stages need not be contiguous."""
+    blocks = SimpleNamespace(
+        items=[
+            {"number": 1, "stage": 1, "duration": 2.0},
+            {"number": 2, "stage": 2, "duration": 3.0},
+            {"number": 3, "stage": 1, "duration": 1.0},
+        ]
+    )
+    aflce = SimpleNamespace(
+        items=[
+            {
+                "name": "A",
+                "block": np.array([1, 2, 3, 9]),
+                "flow": np.array([[1.0, np.nan], [2.0, 5.0], [4.0, 1.0], [7.0, 7.0]]),
+            },
+            {"name": "B", "block": np.array([9]), "flow": np.array([[8.0]])},
+            {"name": "C", "block": None, "flow": None},
+        ]
+    )
+    table = stage_wetness(aflce, blocks)
+    assert table.tolist() == [[0.0, 0.0], [6.0, 1.0], [6.0, 15.0]]
+    assert stage_wetness(None, blocks).size == 0
+
+
+def test_one_different_aperture_per_phase_is_written():
+    """A subset in global order is not the global list: it must be written."""
+
+    class _Idap2:
+        items = [{"stage": s, "indices": [s]} for s in (1, 2, 3)]
+
+        def get_apertures(self, stage):
+            return [stage]
+
+    apertures = [
+        {"uid": u, "source_scenario": u, "probability_factor": 1 / 3} for u in (1, 2, 3)
+    ]
+    phases = [{"uid": i + 1, "first_stage": i, "count_stage": 1} for i in range(3)]
+    build_phase_apertures(_Idap2(), apertures, phases, 3)
+    assert [p["apertures"] for p in phases] == [[1], [2], [3]]

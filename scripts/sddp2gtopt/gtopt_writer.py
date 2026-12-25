@@ -388,6 +388,7 @@ _MIN_REACTANCE = 1.0e-5
 # A circuit with no declared rating gets NO tmax (absent = unlimited in
 # gtopt), never a finite placeholder.
 
+
 def _net_bus_ref(number: int) -> str:
     """gtopt bus reference name for a PSR network bus number."""
     return f"b{number}"
@@ -556,7 +557,9 @@ def _qmin_floors(
     the plant and of every plant whose turbined or spilled water reaches
     it, plus the storage of those reservoirs above their minimum spread
     over the horizon, less the floor already assigned to upstream plants
-    (processed first) out of the same water.  A soft floor (``screen``
+    (processed first) whose turbined water leaves towards another river
+    (``TAA`` outside the closure); an upstream floor turbined on into the
+    closure reaches the plant, so it is not netted out.  A soft floor (``screen``
     False) is priced, so it needs no deliverability screen.  A unit
     committed off does not turbine (floor 0).  Each reduction is logged.
     """
@@ -603,7 +606,11 @@ def _qmin_floors(
             for c in up
             if by_code[c].vmax > 0.0
         ) / (hours * _FLOW_CONVERSION_RATE)
-        water -= sum(assigned.get(c, 0.0) for c in up if c != h.code)
+        water -= sum(
+            assigned.get(c, 0.0)
+            for c in up
+            if c != h.code and by_code[c].downstream_code not in up
+        )
         if screen:
             cap = min(cap, max(water, 0.0))
         if cap < h.qmin - 1e-9:

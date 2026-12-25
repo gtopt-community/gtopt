@@ -24,6 +24,7 @@
 #include <string>
 #include <string_view>
 
+#include <gtopt/arrow_types.hpp>
 #include <gtopt/basic_types.hpp>
 #include <gtopt/error.hpp>
 #include <gtopt/file_io.hpp>
@@ -33,12 +34,6 @@
 #include <gtopt/sddp_enums.hpp>
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/simulation_lp.hpp>
-
-namespace arrow
-{
-class Schema;
-class Table;
-}  // namespace arrow
 
 namespace gtopt
 {
@@ -161,18 +156,18 @@ struct BoundaryCutCoeffStats
 /// feasibility rows of an internal SDDP Parquet file (default: skipped).
 [[nodiscard]] auto read_boundary_cuts_table(const std::string& filepath,
                                             bool keep_feasibility = false)
-    -> std::expected<std::shared_ptr<arrow::Table>, std::string>;
+    -> std::expected<ArrowTable, std::string>;
 
 /// Number of leading metadata columns of a boundary-cut table: the leading
 /// headers among `phase`, `iteration`, `scene`, `type` and `rhs` (2 for the
 /// legacy `scene,rhs,...`, 3 for `iteration,scene,rhs,...`).  Every later
 /// column is a state variable.
-[[nodiscard]] auto boundary_cut_state_start(const arrow::Schema& schema) -> int;
+[[nodiscard]] auto boundary_cut_state_start(const SchemaRef& schema) -> int;
 
 /// Per-row "feasibility" flags of a boundary-cut table's `type` column
 /// (all false when the table has none).  Fails on a cell that is neither
 /// `optimality` / `0` nor `feasibility` / `1`.
-[[nodiscard]] auto boundary_cut_feasibility_flags(const arrow::Table& table)
+[[nodiscard]] auto boundary_cut_feasibility_flags(const TableRef& table)
     -> std::expected<std::vector<bool>, std::string>;
 
 /// Input-bomb caps of the boundary-cut materialisation (audit 2026-12,

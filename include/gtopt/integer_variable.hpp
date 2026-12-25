@@ -37,7 +37,9 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -47,6 +49,7 @@
 #include <gtopt/basic_types.hpp>
 #include <gtopt/linear_problem.hpp>
 #include <gtopt/lp_class_name.hpp>
+#include <gtopt/lp_context.hpp>
 #include <gtopt/scenario.hpp>
 #include <gtopt/stage.hpp>
 #include <gtopt/state_variable.hpp>
@@ -143,6 +146,27 @@ public:
 
     [[nodiscard]] constexpr auto operator<=>(const Key&) const noexcept =
         default;
+  };
+
+  /// Hash of a `Key`, for the unsorted build-time registry buffer of
+  /// `SimulationLP` (`add_integer_variable` dedups in O(1) there and the
+  /// sorted `flat_map` is bulk-loaded once per `(scene, phase)`).  Hashes
+  /// a subset of the fields compared by `operator==`, so equal keys hash
+  /// equally.  In-memory only: no hash value is persisted.
+  struct KeyHash
+  {
+    [[nodiscard]] constexpr auto operator()(const Key& key) const noexcept
+        -> std::size_t
+    {
+      auto seed = std::hash<std::string_view> {}(key.class_name.full_name());
+      seed = detail::hash_combine(seed, std::hash<Uid> {}(key.element_uid));
+      seed = detail::hash_combine(seed,
+                                  std::hash<std::string_view> {}(key.col_name));
+      seed = detail::hash_combine(seed,
+                                  std::hash<ScenarioUid> {}(key.scenario_uid));
+      seed = detail::hash_combine(seed, std::hash<StageUid> {}(key.stage_uid));
+      return detail::hash_combine(seed, std::hash<GroupUid> {}(key.group_uid));
+    }
   };
 
   /// Build a `Key` from concrete (scenario, stage) LP objects.

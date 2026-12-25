@@ -897,7 +897,7 @@ TEST_CASE("atomic_file: a write count beyond the request is an error")
 
 TEST_CASE("atomic_file: concurrent writers of one path")  // NOLINT
 {
-  //: with a shared `<path>.tmp`, one writer truncated the
+  // with a shared `<path>.tmp`, one writer truncated the
   // other's temporary before its rename and an empty or partial status
   // file was published.  Every observed state must be one complete
   // document of some writer.

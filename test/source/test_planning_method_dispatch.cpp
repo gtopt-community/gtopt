@@ -37,6 +37,8 @@
 #include <cmath>
 #include <filesystem>
 #include <optional>
+#include <string>
+#include <string_view>
 
 #include <doctest/doctest.h>
 #include <gtopt/cascade_method.hpp>
@@ -72,7 +74,9 @@ auto build_expected_sddp_opts(const PlanningOptionsLP& options) -> SDDPOptions
   sddp_opts.stationary_tol = options.sddp_stationary_tol();
   sddp_opts.stationary_window = options.sddp_stationary_window();
   sddp_opts.convergence_confidence = options.sddp_convergence_confidence();
-  sddp_opts.stationary_gap_ceiling = options.sddp_stationary_gap_ceiling();
+  sddp_opts.stationary_lb_tol = options.sddp_stationary_lb_tol();
+  sddp_opts.stationary_stop_with_fcuts =
+      options.sddp_stationary_stop_with_fcuts();
   sddp_opts.stationary_gap_floor = options.sddp_stationary_gap_floor();
   sddp_opts.stationary_bound = options.sddp_stationary_bound();
   sddp_opts.stationary_ub_best_filter =
@@ -212,7 +216,8 @@ TEST_CASE("make_planning_method SDDP wiring snapshot")  // NOLINT
     CHECK(so.stationary_tol == doctest::Approx(0.005));
     CHECK(so.stationary_window == 4);  // PlanningOptionsLP default
     CHECK(so.convergence_confidence == doctest::Approx(0.0));
-    CHECK(so.stationary_gap_ceiling == doctest::Approx(0.02));
+    CHECK(so.stationary_lb_tol == doctest::Approx(0.02));
+    CHECK(so.stationary_stop_with_fcuts);
     CHECK(so.terminal_failure_threshold == 2);
 
     // ── Advanced tuning ──
@@ -324,7 +329,8 @@ TEST_CASE("make_planning_method SDDP wiring snapshot")  // NOLINT
     popts.sddp_options.stationary_tol = 2.5e-3;
     popts.sddp_options.stationary_window = 19;
     popts.sddp_options.convergence_confidence = 0.77;
-    popts.sddp_options.stationary_gap_ceiling = 0.123;
+    popts.sddp_options.stationary_lb_tol = 0.123;
+    popts.sddp_options.stationary_stop_with_fcuts = false;
     popts.sddp_options.terminal_failure_threshold = 7;
 
     // Advanced tuning
@@ -385,7 +391,8 @@ TEST_CASE("make_planning_method SDDP wiring snapshot")  // NOLINT
     CHECK(so.stationary_tol == doctest::Approx(2.5e-3));
     CHECK(so.stationary_window == 19);
     CHECK(so.convergence_confidence == doctest::Approx(0.77));
-    CHECK(so.stationary_gap_ceiling == doctest::Approx(0.123));
+    CHECK(so.stationary_lb_tol == doctest::Approx(0.123));
+    CHECK_FALSE(so.stationary_stop_with_fcuts);
     CHECK(so.terminal_failure_threshold == 7);
 
     // ── Advanced tuning ──
@@ -577,5 +584,53 @@ TEST_CASE("make_planning_method SDDP single-phase falls back to monolithic")
     REQUIRE(solver != nullptr);
     CHECK(dynamic_cast<SDDPPlanningMethod*>(solver.get()) != nullptr);
     CHECK(dynamic_cast<MonolithicMethod*>(solver.get()) == nullptr);
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "make_planning_method basis_cross_mode default follows the backend")
+{
+  // An UNSET basis_cross_mode resolves to full_cross on the two backends
+  // with basis save/restore (HiGHS, CPLEX) and stays off elsewhere; an
+  // explicit value always wins.  The backend is pinned, so no solver
+  // plugin needs to be loaded.
+  const auto resolved =
+      [](std::string_view solver, std::optional<BasisCrossMode> mode)
+  {
+    PlanningOptions popts;
+    popts.method = MethodType::sddp;
+    popts.lp_matrix_options.solver_name = std::string {solver};
+    popts.sddp_options.basis_cross_mode = mode;
+    const PlanningOptionsLP options_lp(std::move(popts));
+    auto method = make_planning_method(options_lp, /*num_phases=*/3);
+    REQUIRE(method != nullptr);
+    const auto* sddp = dynamic_cast<SDDPPlanningMethod*>(method.get());
+    REQUIRE(sddp != nullptr);
+    return sddp->sddp_options().basis_cross_mode;
+  };
+
+  SUBCASE("unset: full_cross on CPLEX and HiGHS")
+  {
+    CHECK(resolved("cplex", std::nullopt) == BasisCrossMode::full_cross);
+    CHECK(resolved("highs", std::nullopt) == BasisCrossMode::full_cross);
+  }
+
+  SUBCASE("unset: off on the other backends")
+  {
+    for (const auto* solver : {"clp", "cbc", "gurobi", "mindopt", "scip"}) {
+      CAPTURE(solver);
+      CHECK(resolved(solver, std::nullopt) == BasisCrossMode::off);
+    }
+  }
+
+  SUBCASE("explicit value wins on every backend, even off")
+  {
+    for (const auto* solver : {"cplex", "highs", "clp"}) {
+      CAPTURE(solver);
+      CHECK(resolved(solver, BasisCrossMode::off) == BasisCrossMode::off);
+      CHECK(resolved(solver, BasisCrossMode::warm) == BasisCrossMode::warm);
+      CHECK(resolved(solver, BasisCrossMode::full_cross)
+            == BasisCrossMode::full_cross);
+    }
   }
 }

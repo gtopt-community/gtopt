@@ -29,6 +29,7 @@ import sys
 from pathlib import Path
 
 from gtopt_shared import sealed_file as sf
+from gtopt_shared.check_options import parse_args_checked
 
 
 def _cmd_keygen(args: argparse.Namespace) -> int:
@@ -227,7 +228,7 @@ def make_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     """Entry point of ``gtopt-seal``."""
-    args = make_parser().parse_args(argv)
+    args = parse_args_checked(make_parser(), argv)
     try:
         return int(args.func(args))
     except (sf.SealError, OSError, ValueError) as exc:

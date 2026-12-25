@@ -28,8 +28,10 @@
 #include <system_error>
 #include <utility>
 
-#include <arrow/buffer.h>
-#include <arrow/io/interfaces.h>
+#if GTOPT_USE_ARROW
+#  include <arrow/buffer.h>
+#  include <arrow/io/interfaces.h>
+#endif
 #include <daw/json/daw_json_link.h>
 #include <gtopt/attestation.hpp>
 #include <gtopt/build_info.hpp>

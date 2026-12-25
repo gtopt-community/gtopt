@@ -238,3 +238,28 @@ TEST_CASE("thread_cap_from_env parses GTOPT_TEST_THREADS")  // NOLINT
   CHECK(parsed(std::string {"2x"}) == 0);
   CHECK(parsed(std::string {"many"}) == 0);
 }
+
+TEST_CASE(
+    "machine_max_threads ignores the budget, explicit requests")  // NOLINT
+{
+  const int machine = machine_max_threads();
+  CHECK(machine >= 1);
+  CHECK(machine >= static_cast<int>(std::thread::hardware_concurrency()));
+  CHECK(machine >= static_cast<int>(detected_physical_concurrency()));
+
+  // The $GTOPT_TEST_THREADS cap bounds physical_concurrency(), never the
+  // machine bound of an explicit solver `threads` (issue #1079).
+  const auto saved = thread_cap();
+  set_thread_cap(1);
+  CHECK(machine_max_threads() == machine);
+  set_thread_cap(saved);
+
+  CHECK(clamp_explicit_threads(1) == 1);
+  if (machine >= 2) {
+    CHECK(clamp_explicit_threads(2) == 2);
+  }
+  CHECK(clamp_explicit_threads(machine) == machine);
+  CHECK(clamp_explicit_threads(1'000'000'000) == machine);
+  CHECK(clamp_explicit_threads(0) == 0);  // auto: resolved by the backend
+  CHECK(clamp_explicit_threads(-1) == -1);
+}

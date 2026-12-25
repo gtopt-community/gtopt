@@ -304,7 +304,7 @@ def test_encrypt_outputs_shows_aggregates_only(
     # Binding reserve zone may be named, never its dual.
     assert "reserve-driven must-run generator g2 (zone z7)" in out.out
     # The steps that would print a dual value are redacted.
-    assert "loss_eps: values redacted" in out.out
+    assert "loss_thermal_cost: values redacted" in out.out
     if not unknown_recipient:
         sealed = summary.with_name(summary.name + ".gtseal")
         data = json.loads(

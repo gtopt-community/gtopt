@@ -149,6 +149,12 @@ Options:
   --no-webservice          Don't auto-start the webservice
   --webservice-url URL     Use external webservice at this URL
   --debug                  Run Flask in debug mode (local development only)
+  --python PYTHON          Python executable for the guiservice app
+                           (default: current interpreter or GTOPT_GUI_PYTHON)
+  --ui-plus                Launch the GUI Plus (Next.js) front-end next to the
+                           Flask guiservice and open it instead of the legacy UI
+  --ui-plus-port PORT      Port of the GUI Plus front-end (default: 5002)
+  --ui-plus-dev            Run GUI Plus in `next dev` mode (default: `next start`)
   -h, --help               Show help message
 ```
 

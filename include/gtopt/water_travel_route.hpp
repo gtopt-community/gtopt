@@ -115,11 +115,25 @@ inline constexpr WaterTravelNames water_travel_spill_names {
         },
 };
 
-/// Effective routing of a link: `none` when the global switch
-/// `model_options.use_water_travel_time` is off, the link has no
-/// downstream junction, or `travel_time <= 0`; else the resolved mode.
+/// True when the links of @p stage route with the periodic wrap
+/// (`WaterTravelRoute::add_lag_periodic` / `add_buffer_periodic`):
+/// `model_options.periodic_water_travel` on (default off) and the stage is a
+/// block-sampled periodic stage (`Stage.periodic`, default: `period_hours`
+/// set).  Point-sampled stages (`sampling = "point"`) never wrap.
+[[nodiscard]] bool periodic_water_travel_stage(const SystemContext& sc,
+                                               const StageLP& stage);
+
+/// Effective routing of a link on @p stage: `none` when the global
+/// switch `model_options.use_water_travel_time` is off, the link has no
+/// downstream junction, or `travel_time <= 0`; `none` too on the
+/// non-periodic (load-duration) stages of SDDP / cascade (an INFO line);
+/// else the resolved mode (periodic wrap on periodic stages, the
+/// chronological chain on the other stages of a monolithic solve).
 [[nodiscard]] WaterTravelMode resolve_water_travel_mode(
-    const SystemContext& sc, const WaterTravelFields& f, bool has_downstream);
+    const SystemContext& sc,
+    const StageLP& stage,
+    const WaterTravelFields& f,
+    bool has_downstream);
 
 /**
  * @brief LP routing of one water link (lag or linear-reservoir buffer).
@@ -211,6 +225,25 @@ private:
                   const BIndexHolder<RowIndex>& balance_rows_b,
                   double credit,
                   const ActiveFn& active);
+  /// Lag wrapped around the period of a periodic stage (no state).
+  void add_lag_periodic(SystemContext& sc,
+                        const ScenarioLP& scenario,
+                        const StageLP& stage,
+                        LinearProblem& lp,
+                        const Link& link,
+                        const SourceCols& sources,
+                        const BIndexHolder<RowIndex>& balance_rows_b,
+                        double credit);
+  /// Buffers in their periodic steady state on a periodic stage
+  /// (stage-local levels, no StorageLP, no state).
+  void add_buffer_periodic(SystemContext& sc,
+                           const ScenarioLP& scenario,
+                           const StageLP& stage,
+                           LinearProblem& lp,
+                           const Link& link,
+                           const SourceCols& sources,
+                           const BIndexHolder<RowIndex>& balance_rows_b,
+                           double credit);
 
   /// Release columns of every routed (scenario, stage) of this LP; the
   /// presence of a key marks the stage as built (lag look-back).
@@ -220,6 +253,10 @@ private:
   STIndexHolder<ColIndex> m_transit_cols_;
   STIndexHolder<RowIndex> m_transit_rows_;
   STIndexHolder<TransitIn> m_transit_in_;
+  /// Steady transit X of the periodic stages (lag mode): not a state;
+  /// marks the stage as periodic for the look-back of a following
+  /// chronological stage, which takes X as its incoming transit.
+  STIndexHolder<ColIndex> m_periodic_transit_cols_;
   /// Level columns / balance rows of each buffer, copied from its
   /// StorageLP for the `<buffer_i>` outputs.
   std::array<STBIndexHolder<ColIndex>, max_water_travel_buffers> m_buffer_cols_;

@@ -65,6 +65,7 @@ import pyarrow as pa
 import pyarrow.csv as pacsv
 import pyarrow.parquet as pq
 
+from gtopt_shared.case_files import load_case_planning
 from gtopt_shared.case_reader import TimeGrid
 from gtopt_shared.json_input import find_json_file, json_files_in, load_json
 
@@ -748,8 +749,9 @@ def find_planning_json(case_dir: Path) -> Path:
 
 
 def load_planning(path: Path) -> dict[str, Any]:
-    """Read a planning JSON (``.json``, ``.json.gz`` or ``.json.zst``)."""
-    data = load_json(path)
+    """Read a planning JSON (``.json``, ``.json.gz`` or ``.json.zst``),
+    with its ``system_files`` fragments merged."""
+    data = load_case_planning(path)
     if not isinstance(data, dict):
         raise ValueError(f"{path}: not a planning JSON object")
     return data

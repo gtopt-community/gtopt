@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
 /**
  * @file      test_cascade_inherit_lb_failed.cpp
- * @brief     `transition.inherit_cuts_lb_failed` = warn | purge | error
- *
+ * @brief     `transition.inherit_cuts_lb_failed` = warn | purge
+ *            (internal #1100)
  *
  * Fixture: a 3-phase hydro-thermal system short of energy (unserved
  * demand in every phase), so the water value is the unserved-energy
@@ -206,9 +206,12 @@ TEST_CASE(  // NOLINT
     CHECK(l1.inherited.first_lower_bound > l1.inherited.first_upper_bound);
     // The over-tight cuts stay: the level's bound is still above UB.
     CHECK(l1.lower_bound > l1.upper_bound);
-    CHECK(logs.contains("INHERITED CUTS OVER-TIGHTEN THE BOUND"));
-    CHECK(logs.contains("NOT a valid convergence certificate"));
-    CHECK(logs.contains("[gap NOT certified"));
+    CHECK(logs.contains("INHERITED CUTS PUT LB ABOVE UB"));
+    CHECK(logs.contains("the level iterated on"));
+    CHECK(logs.contains("[LB above UB from the inherited cuts]"));
+    // LB above UB is a warning only: never an invalid result.
+    CHECK_FALSE(logs.contains("NOT a valid"));
+    CHECK_FALSE(logs.contains("NOT certified"));
   }
 }
 
@@ -234,14 +237,19 @@ TEST_CASE(  // NOLINT
   CHECK(l1.converged);
 }
 
-TEST_CASE("inherit_cuts_lb_failed - error stops the cascade")  // NOLINT
+TEST_CASE(  // NOLINT
+    "inherit_cuts_lb_failed - LB above UB never stops the cascade")
 {
-  const auto run = run_lb_cascade("error");
-  CHECK_FALSE(run.ok);
-  CHECK(run.error.contains("inherit_cuts_lb_failed = error"));
-  CHECK(run.error.contains("L1"));
-  // L0 finished; L1 stopped before its stats were recorded.
-  CHECK(run.stats.size() == 1);
+  // There is no abort mode: every mode runs every level to its end.
+  for (const auto mode : {std::string_view {},
+                          std::string_view {"warn"},
+                          std::string_view {"purge"}})
+  {
+    CAPTURE(mode);
+    const auto run = run_lb_cascade(mode);
+    CHECK(run.ok);
+    CHECK(run.stats.size() == 2);
+  }
 }
 
 TEST_CASE(  // NOLINT
@@ -278,6 +286,10 @@ TEST_CASE(  // NOLINT
   auto& level1 = planning.options.cascade_options.level_array[1];
   auto transition = level1.transition.value_or(CascadeTransition {});
   transition.inherit_cuts_lb_failed = OptName {"drop"};
+  level1.transition = transition;
+  CHECK(has_error(validate_planning(planning)));
+  // The removed abort mode is not a value any more.
+  transition.inherit_cuts_lb_failed = OptName {"error"};
   level1.transition = transition;
   CHECK(has_error(validate_planning(planning)));
 }

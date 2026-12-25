@@ -66,6 +66,7 @@ from cen2gtopt._bus_catalogue import (
     save_catalogue,
 )
 from cen2gtopt._cen_client import CenApiClient, CenApiConfig, user_keys_from_env
+from gtopt_shared.check_options import parse_args_checked
 
 
 def _make_client() -> CenApiClient:
@@ -387,8 +388,11 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument(
         "--region",
         choices=("north", "north-centre", "centre", "south-centre", "south", "unknown"),
+        help="Only buses of this inferred region",
     )
-    pl.add_argument("--min-voltage", type=int)
+    pl.add_argument(
+        "--min-voltage", type=int, help="Drop buses below this voltage [kV]"
+    )
     pl.set_defaults(func=_cmd_list)
 
     ps = sub.add_parser("show", help="Show one bus")
@@ -441,7 +445,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    args = parse_args_checked(build_parser(), argv)
     if getattr(args, "quiet", False):
         log_level = logging.WARNING
     elif getattr(args, "verbose", False):

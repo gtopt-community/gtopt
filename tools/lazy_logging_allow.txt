@@ -12,7 +12,7 @@ include/gtopt/sddp_pool.hpp | 1 | optional suffix (cond ? std::format : empty) o
 include/gtopt/work_pool.hpp | 1 | optional suffix (cond ? std::format : empty) of INFO summary/warning line(s), emitted at the default level; lazy macro
 source/ac_check.cpp | 3 | optional suffix (cond ? std::format : empty) of INFO/WARN summary/warning line(s), emitted at the default level; lazy macro
 source/ac_opf_system.cpp | 1 | optional suffix (cond ? std::format : empty) of INFO summary/warning line(s), emitted at the default level; lazy macro
-source/cascade_method.cpp | 3 | optional suffix (cond ? std::format : empty) of INFO summary/warning line(s), emitted at the default level; lazy macro
+source/cascade_method.cpp | 4 | optional suffix (cond ? std::format : empty) of INFO summary/warning line(s), emitted at the default level; lazy macro
 source/case_credential.cpp | 1 | optional suffix (cond ? std::format : empty) of INFO summary/warning line(s), emitted at the default level; lazy macro
 source/commitment_lp.cpp | 1 | optional suffix (cond ? std::format : empty) of WARN summary/warning line(s), emitted at the default level; lazy macro
 source/cut_audit_lp.cpp | 1 | optional suffix (cond ? std::format : empty) of INFO summary/warning line(s), emitted at the default level; lazy macro
@@ -30,3 +30,5 @@ source/sddp_iteration.cpp | 4 | optional suffix (cond ? std::format : empty) of 
 source/sddp_method.cpp | 4 | optional suffix (cond ? std::format : empty) of INFO/WARN summary/warning line(s), emitted at the default level; lazy macro
 source/sddp_method_cut_store.cpp | 1 | optional suffix (cond ? std::format : empty) of WARN summary/warning line(s), emitted at the default level; lazy macro
 source/signal_manager.cpp | 1 | optional suffix (cond ? std::format : empty) of WARN summary/warning line(s), emitted at the default level; lazy macro
+source/mip_start_dive.cpp | 1 | optional suffix (cond ? std::format : empty) of an INFO line emitted at the default level; lazy macro
+source/sddp_boundary_cuts.cpp | 1 | optional suffix (cond ? std::format : empty) of an INFO line emitted at the default level; lazy macro

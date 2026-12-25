@@ -56,6 +56,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <csignal>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -68,7 +69,6 @@
 #include <vector>
 
 #include <gtopt/exit_code.hpp>
-#include <gtopt/planning_enums.hpp>
 #include <gtopt/platform/signals.hpp>
 #include <gtopt/signal_handling.hpp>
 #if GTOPT_PLATFORM_POSIX
@@ -410,9 +410,74 @@ private:
 /// (backends whose interrupt check has a cost install it only then).
 /// Accessed through `std::atomic_ref<int>`.
 [[nodiscard]] int* solver_interrupt_word() noexcept;
+/// Raise (@p on) or clear the interrupt word.  Raising it also calls every
+/// registered interrupt notifier (`add_solver_interrupt_notifier`), in the
+/// calling thread.
 void set_solver_interrupt(bool on) noexcept;
 [[nodiscard]] bool solver_interrupt_requested() noexcept;
 [[nodiscard]] bool solver_interrupt_armed() noexcept;
+
+/// Notifier called each time the interrupt word is raised (internal #1115):
+/// a solver plugin's `gtopt_solver_interrupt_notify` export, which stops
+/// its in-flight solves from outside (backends with no polling hook inside
+/// the solve).  It runs in the thread that raised the word (the signal
+/// dispatcher, or a solver thread opening an `InterruptibleSolve` under a
+/// stop), possibly with gtopt's in-flight lock held: it must return
+/// promptly, never throw and never call back into gtopt.
+using SolverInterruptNotifier = void (*)();
+
+/// Maximum number of registered notifiers (one per solver plugin).
+inline constexpr std::size_t max_solver_interrupt_notifiers = 16;
+
+/// Register @p fn (lock-free; registering it again is a no-op).  Returns
+/// false when @p fn is null or the table is full.
+bool add_solver_interrupt_notifier(SolverInterruptNotifier fn) noexcept;
+/// Unregister @p fn (tests; plugins stay loaded for the process).
+void remove_solver_interrupt_notifier(SolverInterruptNotifier fn) noexcept;
+
+namespace detail
+{
+
+/// Watch of a stop the running solve does not honour (internal #1115):
+/// the signal dispatcher feeds it on every wake-up whether a stop has
+/// raised the interrupt word while an interruptible solve is still in
+/// flight.  Pure state machine over injected time points.
+class InterruptStallWatch
+{
+public:
+  using Clock = std::chrono::steady_clock;
+
+  /// After this long without the solve returning, warn once.
+  static constexpr std::chrono::seconds threshold {60};
+
+  /// Returns how long the solve has ignored the interrupt, once per stall
+  /// (the first wake-up at or past `threshold`); nullopt otherwise.  A
+  /// wake-up with @p stalled false ends the stall.
+  [[nodiscard]] std::optional<Clock::duration> on_tick(Clock::time_point now,
+                                                       bool stalled) noexcept
+  {
+    if (!stalled) {
+      m_since_.reset();
+      m_warned_ = false;
+      return std::nullopt;
+    }
+    if (!m_since_) {
+      m_since_ = now;
+    }
+    const auto elapsed = now - *m_since_;
+    if (m_warned_ || elapsed < threshold) {
+      return std::nullopt;
+    }
+    m_warned_ = true;
+    return elapsed;
+  }
+
+private:
+  std::optional<Clock::time_point> m_since_ {};
+  bool m_warned_ {false};
+};
+
+}  // namespace detail
 
 /// Test hook: when `ProcessControl::set_stop_hold_for_testing` or
 /// `GTOPT_TEST_STOP_HOLD_MS` is set (tests only), sleep that many

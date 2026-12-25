@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
 """``line_impedance_units = "pu"``: a line without voltage is per-unit on
 the system base, so its equivalent keeps gtopt's x_tau."""
+
 from __future__ import annotations
 
 import math

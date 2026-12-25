@@ -1,0 +1,192 @@
+{
+  "version": 2,
+  "level": 2,
+  "scene_uid": 0,
+  "phase_uid": 0,
+  "structural": {
+    "columns": {
+      "template": [
+        {"class": "Battery", "variable": "eini", "context_type": "StageContext"},
+        {"class": "Battery", "variable": "energy", "context_type": "BlockContext"},
+        {"class": "Battery", "variable": "finp", "context_type": "BlockContext"},
+        {"class": "Battery", "variable": "fout", "context_type": "BlockContext"},
+        {"class": "Bus", "variable": "theta", "context_type": "BlockContext"},
+        {"class": "Commitment", "variable": "shutdown", "context_type": "BlockContext"},
+        {"class": "Commitment", "variable": "startup", "context_type": "BlockContext"},
+        {"class": "Commitment", "variable": "status", "context_type": "BlockContext"},
+        {"class": "Demand", "variable": "load", "context_type": "BlockContext"},
+        {"class": "Generator", "variable": "generation", "context_type": "BlockContext"},
+        {"class": "InertiaProvision", "variable": "provision", "context_type": "BlockContext"},
+        {"class": "InertiaZone", "variable": "credit", "context_type": "BlockExContext"},
+        {"class": "InertiaZone", "variable": "requirement", "context_type": "BlockContext"},
+        {"class": "Line", "variable": "flowp", "context_type": "BlockContext"},
+        {"class": "ReserveProvision", "variable": "dprovision", "context_type": "BlockContext"},
+        {"class": "ReserveProvision", "variable": "reserve_up_charge", "context_type": "BlockContext"},
+        {"class": "ReserveProvision", "variable": "reserve_up_discharge", "context_type": "BlockContext"},
+        {"class": "ReserveProvision", "variable": "uprovision", "context_type": "BlockContext"},
+        {"class": "ReserveZone", "variable": "drequirement", "context_type": "BlockContext"},
+        {"class": "ReserveZone", "variable": "drsurplus", "context_type": "BlockContext"},
+        {"class": "ReserveZone", "variable": "inertia", "context_type": "BlockContext"},
+        {"class": "ReserveZone", "variable": "urcontingency", "context_type": "BlockContext"},
+        {"class": "ReserveZone", "variable": "urequirement", "context_type": "BlockContext"},
+        {"class": "ReserveZone", "variable": "urshortage", "context_type": "BlockContext"},
+        {"class": "ReserveZone", "variable": "ursurplus", "context_type": "BlockContext"}
+      ],
+      "untracked_count": 0,
+      "hash": "30bc882ebd200734d8fe01be9d7511c89676c2709549ab30142552e78d7db3cf"
+    },
+    "rows": {
+      "template": [
+        {"class": "Battery", "constraint": "efin", "context_type": "StageContext"},
+        {"class": "Battery", "constraint": "energy_balance", "context_type": "BlockContext"},
+        {"class": "Bus", "constraint": "balance", "context_type": "BlockContext"},
+        {"class": "Commitment", "constraint": "exclusion", "context_type": "BlockContext"},
+        {"class": "Commitment", "constraint": "gen_lower", "context_type": "BlockContext"},
+        {"class": "Commitment", "constraint": "gen_upper", "context_type": "BlockContext"},
+        {"class": "Commitment", "constraint": "logic", "context_type": "BlockContext"},
+        {"class": "Commitment", "constraint": "min_down_time", "context_type": "BlockContext"},
+        {"class": "Commitment", "constraint": "min_down_time_cross", "context_type": "BlockContext"},
+        {"class": "Commitment", "constraint": "min_up_time", "context_type": "BlockContext"},
+        {"class": "Commitment", "constraint": "min_up_time_cross", "context_type": "BlockContext"},
+        {"class": "Converter", "constraint": "demand", "context_type": "BlockContext"},
+        {"class": "Converter", "constraint": "generation", "context_type": "BlockContext"},
+        {"class": "Converter", "constraint": "power_envelope", "context_type": "BlockContext"},
+        {"class": "Converter", "constraint": "reserve_dn_energy", "context_type": "BlockContext"},
+        {"class": "Converter", "constraint": "reserve_dn_headroom", "context_type": "BlockContext"},
+        {"class": "Converter", "constraint": "reserve_up_charge", "context_type": "BlockContext"},
+        {"class": "Converter", "constraint": "reserve_up_discharge", "context_type": "BlockContext"},
+        {"class": "Converter", "constraint": "reserve_up_energy", "context_type": "BlockContext"},
+        {"class": "InertiaProvision", "constraint": "coupling", "context_type": "BlockContext"},
+        {"class": "InertiaZone", "constraint": "credit", "context_type": "BlockExContext"},
+        {"class": "InertiaZone", "constraint": "requirement", "context_type": "BlockContext"},
+        {"class": "Line", "constraint": "theta", "context_type": "BlockContext"},
+        {"class": "ReserveProvision", "constraint": "dprovision", "context_type": "BlockContext"},
+        {"class": "ReserveProvision", "constraint": "offline_up_provision", "context_type": "BlockContext"},
+        {"class": "ReserveProvision", "constraint": "reserve_up_split", "context_type": "BlockContext"},
+        {"class": "ReserveProvision", "constraint": "uprovision", "context_type": "BlockContext"},
+        {"class": "ReserveZone", "constraint": "drequirement", "context_type": "BlockContext"},
+        {"class": "ReserveZone", "constraint": "inertia", "context_type": "BlockContext"},
+        {"class": "ReserveZone", "constraint": "urcontingency", "context_type": "BlockExContext"},
+        {"class": "ReserveZone", "constraint": "urequirement", "context_type": "BlockContext"},
+        {"class": "ReserveZone", "constraint": "urplane", "context_type": "BlockExContext"}
+      ],
+      "untracked_count": 0,
+      "hash": "a4b8c34eac0cb406a90f129734a295270414000cdfcba199e298736a20b22404"
+    },
+    "hash": "130d04fcba66ec26004d7eb6be2fb3fc445dac1988b9d0a092193b68f5714301"
+  },
+  "stats": {
+    "total_cols": 2593,
+    "total_rows": 2509,
+    "cols_by_class": {
+      "Battery": 145,
+      "Bus": 144,
+      "Commitment": 432,
+      "Demand": 144,
+      "Generator": 288,
+      "InertiaProvision": 144,
+      "InertiaZone": 96,
+      "Line": 96,
+      "ReserveProvision": 624,
+      "ReserveZone": 480
+    },
+    "rows_by_class": {
+      "Battery": 49,
+      "Bus": 144,
+      "Commitment": 780,
+      "Converter": 384,
+      "InertiaProvision": 144,
+      "InertiaZone": 96,
+      "Line": 96,
+      "ReserveProvision": 336,
+      "ReserveZone": 480
+    }
+  },
+  "incidence": [
+    {"row_class": "Battery", "col_class": "Battery", "nnz": 193},
+    {"row_class": "Battery", "col_class": "ReserveProvision", "nnz": 192},
+    {"row_class": "Bus", "col_class": "Demand", "nnz": 144},
+    {"row_class": "Bus", "col_class": "Generator", "nnz": 288},
+    {"row_class": "Bus", "col_class": "Line", "nnz": 192},
+    {"row_class": "Bus", "col_class": "ReserveProvision", "nnz": 192},
+    {"row_class": "Commitment", "col_class": "Commitment", "nnz": 2497},
+    {"row_class": "Commitment", "col_class": "Generator", "nnz": 288},
+    {"row_class": "Converter", "col_class": "Battery", "nnz": 192},
+    {"row_class": "Converter", "col_class": "Demand", "nnz": 192},
+    {"row_class": "Converter", "col_class": "Generator", "nnz": 144},
+    {"row_class": "Converter", "col_class": "ReserveProvision", "nnz": 480},
+    {"row_class": "InertiaProvision", "col_class": "Generator", "nnz": 144},
+    {"row_class": "InertiaProvision", "col_class": "InertiaProvision", "nnz": 144},
+    {"row_class": "InertiaZone", "col_class": "Commitment", "nnz": 96},
+    {"row_class": "InertiaZone", "col_class": "InertiaProvision", "nnz": 144},
+    {"row_class": "InertiaZone", "col_class": "InertiaZone", "nnz": 144},
+    {"row_class": "Line", "col_class": "Bus", "nnz": 192},
+    {"row_class": "Line", "col_class": "Line", "nnz": 96},
+    {"row_class": "ReserveProvision", "col_class": "Commitment", "nnz": 240},
+    {"row_class": "ReserveProvision", "col_class": "Generator", "nnz": 192},
+    {"row_class": "ReserveProvision", "col_class": "ReserveProvision", "nnz": 528},
+    {"row_class": "ReserveZone", "col_class": "Generator", "nnz": 96},
+    {"row_class": "ReserveZone", "col_class": "InertiaProvision", "nnz": 144},
+    {"row_class": "ReserveZone", "col_class": "ReserveProvision", "nnz": 672},
+    {"row_class": "ReserveZone", "col_class": "ReserveZone", "nnz": 720}
+  ],
+  "values": {
+    "exact": "75db19ed6725f5e9890d6f29dbe3bc62f5449c64f2d574b0a0acd9925629e630",
+    "rounded": "737c596c7a0ff108de3db5c1c13c627c521f4e8f129db6fd3e003b8e02ef797f",
+    "classes": [
+      {"class": "Battery", "exact": "bd564337abad54b17ad48387692efc81538c025a4e337d893518569d4330cd0a", "rounded": "01360413f4b4d740444cc8f174de2a84c27d6bcbeb30eeffa8140e0a03d2669a", "elements": [
+        {"uid": 1, "cols": 145, "rows": 49, "exact": "9b0e9e14402b457b0194856d18c9762a91220085dfa5d6fd974c49392721d50e", "rounded": "103e73775aba7fe220280fd2507794dcb07d3c49114d9dba0a44b3f0e7e20d70"}
+      ]},
+      {"class": "Bus", "exact": "3d1fe5154c77ecaa5ff31330506215def5c9bf2ede3e842e156234b031548e19", "rounded": "8cb0fb28bf7744c537269f6a87b25558b7bd8ab48f0faa6ebf77b4cade3e60d9", "elements": [
+        {"uid": 1, "cols": 48, "rows": 48, "exact": "f831e3c0a0ae157c19977a3bcd37cfd13c5e99fcb8b1f81c03f5eb0907db1259", "rounded": "00f19d1b21c7d04fe32779a8d65305f66d0788cf1a59210f0fc5a477fa456ddd"},
+        {"uid": 2, "cols": 48, "rows": 48, "exact": "5d95e583007da0f5cca2c189d660fe1df3f4eea8aa51d4a2bf8470f14898e96c", "rounded": "d3391c4f13cd5f6baae826812f3e0c4658967915e3a17b4d0b4362ae6a08646f"},
+        {"uid": 3, "cols": 48, "rows": 48, "exact": "68a45a7ec08b3a4f753bdf32cf39ffd16c2136f323b38c9911b6649f067503f5", "rounded": "48f89b77bfd5cf81c1e2fbedd394c5107d7deecd7eccba420aaadd55b382a73e"}
+      ]},
+      {"class": "Commitment", "exact": "1e9dbaea468a2d6c7d666cd5a8f0863f560e3933efb07f05b37aade39f58df1f", "rounded": "e0ca2e594afaeb0382cd05206a50bc573c23af1fa3a2233455668fb001621279", "elements": [
+        {"uid": 1, "cols": 144, "rows": 298, "exact": "95b7389802132a89a9d300e8ae99ca04aa1166f920d7d54455e134c4b25b2f83", "rounded": "a21f9cd95cc8725f1a31634a5230e45b9d37fe9edc138d06b01821267fb681f4"},
+        {"uid": 2, "cols": 144, "rows": 290, "exact": "dbda71d440f13b59f68f993a52aed5ed6f90966fcd7b683fb2a31ff5b47fc0cc", "rounded": "d4ae2b938a1c8c12f6ceca8c397ed224a60d2f36436f3551ce10e9297c9d4aff"},
+        {"uid": 3, "cols": 144, "rows": 192, "exact": "d15bee0c76d493702c95d5bdf7f1b030e35d49ec4f45e8f844eaf282e572166b", "rounded": "ffd5bdd1642b6ad874121bec3c7292e47f5c34465cb833f129376db37f78152c"}
+      ]},
+      {"class": "Converter", "exact": "f0514df97d82c8fbbdb564a85b7faf5b91c1847d43f4351e0660302189f95d78", "rounded": "f9985821a8742bdbb8e67d4ca69db600e9e35297bde8849183b83090cb249f6e", "elements": [
+        {"uid": 1, "cols": 0, "rows": 384, "exact": "e5db5a405373d380b7e7b18dc891232840a94e584f4bcf430a025b5ad02a046c", "rounded": "4766faa6a48f507b37049c1338fd300ecd23adab5e93820f67fbecf1868fce44"}
+      ]},
+      {"class": "Demand", "exact": "62009e5b095b75b25f69f3209c5c8807e5e94a46e19b79fb7a058557753ecfcb", "rounded": "e338a83e58bbd015590312ee3e4abeb66bde5df29e9d70a86dea00601a1ed41f", "elements": [
+        {"uid": 1, "cols": 48, "rows": 0, "exact": "a6b0561b0cfa11e18a44c8bab2e0f328e0fe192a2f04b36ece6ba9e468333dab", "rounded": "5e9ff7f4ca6dc0bae4f9a9e21262e457679c0d8cc62ba63a0866ae852df24714"},
+        {"uid": 2, "cols": 48, "rows": 0, "exact": "74509ca741899ec066848292bdb1612114529299c2e7c22bdfc6d190881d3eb6", "rounded": "e5966e24658928c5b745e19de91c5bf6d94a7763e38a3f020ced64f7961b2133"},
+        {"uid": 3, "cols": 48, "rows": 0, "exact": "57b35a3d2ff3b08aada62879d4ca4aed7a6b40ec5ead8d37f8febcc7b1a180eb", "rounded": "9163cba927e42d9a4dc555311df1e8aa49ff71aaa075fdc11348e3115bf861d3"}
+      ]},
+      {"class": "Generator", "exact": "d2bb05e84ec19cf5584057fd5f93a130e7e5b1666c1c2b50dbf4111ff4e2de22", "rounded": "e53c3917abe36fd3f30e3d1dbd914e1c53de3e44a347825f493e47bd1b7dcdd5", "elements": [
+        {"uid": 1, "cols": 48, "rows": 0, "exact": "605d4d6597b7fd704d58aab4e427c413b74211c3c54e0ce7eae6e2bf3fba680e", "rounded": "8df9888e5c9a8d48f38192651387101d55a0dc70ff97abde082a22b62339d8e6"},
+        {"uid": 2, "cols": 48, "rows": 0, "exact": "93ca7580d2444ff1b720c068d8e2290befc21846d183d7cbadcc48afc7e16c0c", "rounded": "3a0c01fde390ba430711b77ffe73f37af4e7225be656776851593b2909594d5f"},
+        {"uid": 3, "cols": 48, "rows": 0, "exact": "10d6da4d437879522e44ca8cd7b28d466c08304a4b91ae5acc1ba0954cbe1d81", "rounded": "090b12e34f7446d29c1683990bc453a7b0c1b9d42f8c5b158b39733783a07ffc"},
+        {"uid": 4, "cols": 48, "rows": 0, "exact": "8caa311b49b8bf0385f1db71ca46c3d2434ffa554cf84743cd48b02237fe46ad", "rounded": "d5e8a90db2d87d1a2cde870066ba03b4df8171666669acb663b50a41d5a01330"},
+        {"uid": 5, "cols": 48, "rows": 0, "exact": "bff824ff423583c105e0335d1aa8e6120f40b76141d0c8751acb4e1c248948e6", "rounded": "7cd4264f08486c413490892a5554c684b3b70447fba9916cb8d62db65bd06b9b"},
+        {"uid": 6, "cols": 48, "rows": 0, "exact": "c472ce872ced54bc4868ac9b2f8f9f5a85e994bacecdd17239ed10b6507e5713", "rounded": "9f4ab8f7cd25df1c6a4317fcf39d61f7d0aa3e6a9a6c4834cd22230dd089c214"}
+      ]},
+      {"class": "InertiaProvision", "exact": "67ac7bf9c6b5df9e135ae8c2663b66a8e5c65f62ba71a7ed18d24e63e525a7fe", "rounded": "2e3d65a07fae0896a7b7102dddd3191fde8f5d3e60b6e1e31531c396b14e88ed", "elements": [
+        {"uid": 1, "cols": 48, "rows": 48, "exact": "c86608ef701815f7d8e1ee8aad9e74c64df5c76bdeec83f069a84ff885fecbe4", "rounded": "6b36f00fe546453737118db9330930330b4077961e1078b780f4f65b946496aa"},
+        {"uid": 2, "cols": 48, "rows": 48, "exact": "1c19ddfa8d740af6b293b60014ad8d05c19ced2392a4724321f0c52d131aed9a", "rounded": "c49a0601abf6ff7a0e632dec4dcb3b39a85b2a5e35dbeb40c2efaaf51f554b54"},
+        {"uid": 3, "cols": 48, "rows": 48, "exact": "58f0d90f25a27d9de615c76a01a90285f30b68cf2ecfdb962113b3c2dbb7f28c", "rounded": "a156f991010fdb6f3808715c200a44121a427dd2f1d104fdeb7ef83eed0823bc"}
+      ]},
+      {"class": "InertiaZone", "exact": "fa34fc59b7dc54f73b7c9c3d675ac9b2123254a3481d531a10462f8d166b5b25", "rounded": "37d3bd980c183d2d38816bc8c9b892db271941b495c5e7473ebe5bed1194c407", "elements": [
+        {"uid": 1, "cols": 96, "rows": 96, "exact": "0e3689f0ad6d7fac3c459cc3ad6ea595ecad75ad0138c363745f92889c25d19a", "rounded": "132410513c1c41274be7c7620da04e3bf1c61f6a41fad437111747fd1e6f06ab"}
+      ]},
+      {"class": "Line", "exact": "3f28c172729e5ae6921aad1642e0ad91d0a450a507b9a216dc180dda1ce4d041", "rounded": "9942244de8c885e56d6a168f27a0294929f543059abc6d13cd38d2a6cae23f02", "elements": [
+        {"uid": 1, "cols": 48, "rows": 48, "exact": "bdad26244370b5b75f3834e7a6a2fe48c176010c421e2bd5866ad9abc540648c", "rounded": "a41f7b479d9b49d855bc06bd8a3d2b10d1f8df7e91cea04722cd2b74effd936a"},
+        {"uid": 2, "cols": 48, "rows": 48, "exact": "51c1ff4e9d6565ad9055eeced79d9b5a51246fdb837dad3d775dda6e9ee00791", "rounded": "7f84155beb2d0a36c8cbc865a68e457a59e820e0f2b469a2b0109f3ff7f5a6bf"}
+      ]},
+      {"class": "ReserveProvision", "exact": "06129276085dcc1e115abf0af2c2d9acbf8406ad497d963b57f4de8d2b6a9953", "rounded": "452d0d60276aa3fe73d43eba75f437c0098e67d8235b80d18fed5be130963013", "elements": [
+        {"uid": 1, "cols": 96, "rows": 96, "exact": "a3fc19b9f0bc7f10a3ebfe52c832ea3bb0c46aae2e3ec0cb0e6bba4aaa4236f8", "rounded": "18d32330eaa9b291ab5fd8e092c54b0248cf72a037c01f471d3514960077e572"},
+        {"uid": 2, "cols": 96, "rows": 96, "exact": "56c653eeac34eafe68649b730c1bf5bf20da511d723cc1a3b3a027d70592e7bd", "rounded": "5a0ef2928ba5a3d52992be03fcc60d4340179fb1f8bb97d7143a841d9f6b4766"},
+        {"uid": 3, "cols": 48, "rows": 48, "exact": "436698229fec9bd80d198530913f80d8ec24aada02363a5033b28c02d3bd1046", "rounded": "46a7e4e403e222545fd8d05653fa88b0a7dd8e82dff5f0040afd6ee6bb4be88b"},
+        {"uid": 4, "cols": 192, "rows": 48, "exact": "fe825614fdc108ed21c4acf1eacec667f6157fc1ffaab05d379ab6c22fa63119", "rounded": "191ffd3bcfddc75af2d57f657b5c508c4fbb1b809ca77c86fc9caf7c9460a4c8"},
+        {"uid": 5, "cols": 192, "rows": 48, "exact": "c2627f65ff712786d618d7cc295b5d2ae78725b0bb622ac2754460b7881b8cb6", "rounded": "c8c3008f5df605d2e0ab0834cd2b3a247c7ca3877cfc332db840cf0a5130f0a9"}
+      ]},
+      {"class": "ReserveZone", "exact": "7e75c7288b8776ff71a9ee5bc0919c7bb827441d68284977643688a551d176fc", "rounded": "40635deeead67a5e827e0af91eb567c45b5aa6d64c404c9932f2aa795e9095b1", "elements": [
+        {"uid": 1, "cols": 240, "rows": 336, "exact": "29c147ea3386804868f1253f74dadea02f1afeb26cdb33fadca8735a6326e8c2", "rounded": "d9089e1191e52b0da8d5e8c9f3c9bc12d6bee15c23f0fce657f2a3c5e16eaeb2"},
+        {"uid": 2, "cols": 192, "rows": 96, "exact": "e3d263bd32c3aac45df1cb5b6fee12948273247e47213a7c47f843d487922aaa", "rounded": "76dff15097d03099c844b12d030babf54eb174c5ed69999133828e4e69cee02d"},
+        {"uid": 3, "cols": 48, "rows": 48, "exact": "6827c7d770f5645dbfc9905bde1b5e4ce868d9258f38c890274767a77474bdba", "rounded": "5a720219b9fc79e79336b1820d38745352d4d4fa938672bf6e672079bdadedb0"}
+      ]}
+    ]
+  }
+}

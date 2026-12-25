@@ -138,6 +138,7 @@ class AflceWriter(BaseWriter):
         per_stage: Optional[Dict[int, int]],
         master_index: np.ndarray,
         stage_map: Optional[Dict[int, int]],
+        columns: Optional[Dict[int, np.ndarray]] = None,
     ) -> np.ndarray:
         """Select one scenario's flow values from the 2-D aflce matrix.
 
@@ -148,6 +149,9 @@ class AflceWriter(BaseWriter):
         Falls back to the static column when the block→stage map is
         unavailable, the row count does not line up, or a stage has no
         idsim entry / an out-of-range column.
+
+        ``columns`` keeps the block -> column vector by matrix width, so
+        the centrals of one scenario share it.
         """
         if flow_2d.ndim != 2:
             return flow_2d
@@ -165,16 +169,17 @@ class AflceWriter(BaseWriter):
 
         num_cols = flow_2d.shape[1]
 
-        def _block_column(block: int) -> int:
-            stage = stage_map.get(block, -1)
-            col = per_stage.get(stage, hydro_idx)
-            return col if 0 <= col < num_cols else hydro_idx
-
-        col_idx = np.fromiter(
-            (_block_column(int(b)) for b in master_index),
-            dtype=np.intp,
-            count=len(master_index),
-        )
+        col_idx = None if columns is None else columns.get(num_cols)
+        if col_idx is None:
+            picked = [
+                per_stage.get(stage_map.get(int(b), -1), hydro_idx)
+                for b in master_index
+            ]
+            col_idx = np.array(
+                [c if 0 <= c < num_cols else hydro_idx for c in picked], dtype=np.intp
+            )
+            if columns is not None:
+                columns[num_cols] = col_idx
         selected: np.ndarray = flow_2d[np.arange(flow_2d.shape[0]), col_idx]
         return selected
 
@@ -264,9 +269,10 @@ class AflceWriter(BaseWriter):
         dfs: list[pd.DataFrame] = []
         for uid, hydro_idx, per_stage in valid_scenarios:
             col_data: dict[str, np.ndarray] = {}
+            columns: Dict[int, np.ndarray] = {}
             for col_name, flow_2d in filtered_items:
                 col_data[col_name] = self._scenario_values(
-                    flow_2d, hydro_idx, per_stage, master_index, stage_map
+                    flow_2d, hydro_idx, per_stage, master_index, stage_map, columns
                 )
 
             if not col_data:
@@ -274,8 +280,10 @@ class AflceWriter(BaseWriter):
 
             df = pd.DataFrame(col_data, index=master_index)
 
-            # Prepend block index column
+            # Prepend block index column (the inflow file may cover a longer
+            # horizon than plpblo.dat; PLP ignores what lies beyond it)
             if block_col is not None:
+                df = df.loc[df.index.isin(block_col)]
                 idx_s = pd.Series(data=block_col, index=block_col, name="block")
                 df = pd.concat([idx_s, df], axis=1)
 

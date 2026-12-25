@@ -22,6 +22,7 @@
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/linear_problem.hpp>
 #include <gtopt/output_context.hpp>
+#include <gtopt/reservoir_lp.hpp>
 #include <gtopt/spill_om_cost.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
@@ -50,10 +51,11 @@ WaterwayLP::WaterwayLP(const Waterway& pwaterway, const InputContext& ic)
   }
 }
 
-WaterTravelMode WaterwayLP::travel_mode(const SystemContext& sc) const
+WaterTravelMode WaterwayLP::travel_mode(const SystemContext& sc,
+                                        const StageLP& stage) const
 {
   return resolve_water_travel_mode(
-      sc, waterway().water_travel(), has_junction_b());
+      sc, stage, waterway().water_travel(), has_junction_b());
 }
 
 bool WaterwayLP::is_built(const SystemContext& sc, const StageLP& stage) const
@@ -114,7 +116,12 @@ bool WaterwayLP::add_to_lp(SystemContext& sc,
 
   const auto stage_capacity =
       capacity.at(stage.uid()).value_or(LinearProblem::DblMax);
-  const auto stage_lossfactor = sc.stage_lossfactor(stage, lossfactor);
+  // Water lost on the way is hydrology: no price makes it an energy sink,
+  // so the lossless mode keeps it (PumpLP clears it on the two arcs of a
+  // pump + turbine pair, where it would close a loop).
+  const auto stage_lossfactor = sc.options().lossless()
+      ? std::max(lossfactor.at(stage.uid()).value_or(0.0), 0.0)
+      : sc.stage_lossfactor(stage, lossfactor);
   // A spill arc (`_ver` / `Vert_` / type "spill") leaving a reservoir's
   // junction carries that reservoir's spill: add the spill O&M cost
   // (spill_om_cost.hpp) on top of `fcost`.  0 = option off (unchanged).
@@ -133,8 +140,8 @@ bool WaterwayLP::add_to_lp(SystemContext& sc,
   // Water travel time: when active, the downstream credit goes through
   // per-block `arrival` columns built after the block loop (lag or
   // buffer routing) instead of crediting the release directly.
-  const auto routing =
-      balance_rows_b != nullptr ? travel_mode(sc) : WaterTravelMode::none;
+  const auto routing = balance_rows_b != nullptr ? travel_mode(sc, stage)
+                                                 : WaterTravelMode::none;
   const bool direct_credit = routing == WaterTravelMode::none;
   // With travel time, `fmin_rule` (and the plain fmin) bound the RELEASE
   // column `flow` at junction_a (the outflow at the source); only the
@@ -273,6 +280,14 @@ bool WaterwayLP::add_to_lp(SystemContext& sc,
     }
   }
 
+  if (spill_om.has_value() && is_spill_waterway(waterway())
+      && sc.element<ReservoirLP>(ReservoirLPSId {spill_om->reservoir_uid})
+             .spill_is_uniform_at(sc, stage))
+  {
+    add_uniform_spill(
+        lp, Element::class_name.full_name(), uid(), scenario, stage, fcols);
+  }
+
   if (!direct_credit && balance_rows_b != nullptr) {
     WaterTravelRoute::SourceCols sources;
     map_reserve(sources, fcols.size());
@@ -311,6 +326,21 @@ bool WaterwayLP::add_to_lp(SystemContext& sc,
     // Register PAMPL-visible columns.
     sc.add_ampl_variable(
         ampl_name, uid(), FlowName, scenario, stage, flow_cols.at(st_key));
+  }
+  // Hydropeaking ramp / daily band of the release (`flow_ramp`).
+  if (const auto& ramp = waterway().flow_ramp) {
+    if (const auto it = flow_cols.find(st_key); it != flow_cols.end()) {
+      const auto* prev = FlowRampRows::linked_prev_stage(sc, stage);
+      std::ignore = m_flow_ramp_.add_to_lp(
+          sc,
+          scenario,
+          stage,
+          lp,
+          *ramp,
+          {.class_name = Element::class_name, .uid = uid()},
+          it->second,
+          prev != nullptr ? &flow_cols_at(scenario, *prev) : nullptr);
+    }
   }
   if (!ucols.empty()) {
     fmin_unserved_cols[st_key] = std::move(ucols);
@@ -408,6 +438,8 @@ bool WaterwayLP::add_to_output(OutputContext& out) const
   out.add_row_dual(cname, FminSoftName, pid, fmin_soft_rows);
   // Water travel time (empty unless a travel time is active).
   m_route_.add_to_output(out, cname, pid, water_travel_names);
+  // Flow ramp / daily band (empty unless `flow_ramp` is set).
+  m_flow_ramp_.add_to_output(out, cname, pid);
 
   return true;
 }

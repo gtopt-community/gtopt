@@ -12,20 +12,28 @@
 #include <barrier>
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <csignal>
 #include <exception>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <tuple>
 #include <vector>
 
 #include <doctest/doctest.h>
+#include <fcntl.h>
 #include <gtopt/gtopt_main.hpp>
+#include <gtopt/log_async.hpp>
 #include <gtopt/solver_backend.hpp>
 #include <gtopt/solver_registry.hpp>
+#include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -121,6 +129,269 @@ TEST_CASE(
   errno = 0;
   CHECK(::kill(pid, 0) == -1);
   CHECK(errno == ESRCH);
+}
+
+// ─── Fork child vs. a console mutex held at fork() ────────
+//
+// `gtopt --solvers` hung for 5 days: the validation child blocked forever
+// in `ansicolor_sink<console_mutex>::log`.  spdlog's console mutex is
+// process-wide; a parent thread (an async-log worker writing to the
+// console) held it when the main thread forked, so the child's copy stays
+// locked with no thread to release it.  These tests recreate that state
+// for real: a thread is parked INSIDE a `stderr_color_sink_mt` log call —
+// `ansicolor_sink::log` runs the formatter under the console mutex — and
+// the test forks while it is parked.
+
+namespace
+{
+
+/// Formatter that parks the thread formatting the message "hold" until
+/// released.  On a `stderr_color_sink_mt` that thread holds spdlog's
+/// console mutex while parked (the formatter runs under it).
+class ParkingFormatter final : public spdlog::formatter
+{
+public:
+  struct Gate
+  {
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool entered {false};
+    bool released {false};
+  };
+
+  explicit ParkingFormatter(std::shared_ptr<Gate> gate)
+      : m_gate_(std::move(gate))
+  {
+  }
+
+  void format(const spdlog::details::log_msg& msg,
+              spdlog::memory_buf_t& dest) override
+  {
+    const std::string_view text {msg.payload.data(), msg.payload.size()};
+    if (text == "hold") {
+      std::unique_lock lock(m_gate_->mutex);
+      m_gate_->entered = true;
+      m_gate_->cv.notify_all();
+      m_gate_->cv.wait(lock, [this] { return m_gate_->released; });
+      return;  // prints nothing
+    }
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+    dest.append(text.data(), text.data() + text.size());
+    dest.push_back('\n');
+  }
+
+  [[nodiscard]] std::unique_ptr<spdlog::formatter> clone() const override
+  {
+    return std::make_unique<ParkingFormatter>(m_gate_);
+  }
+
+private:
+  std::shared_ptr<Gate> m_gate_;
+};
+
+/// While alive, another thread holds spdlog's console mutex (parked in a
+/// `stderr_color_sink_mt` log call): the parent's state at the fork of
+/// that hang.  The mutex is reached through a real sink, so it is
+/// the one every console sink of this process locks.
+class ConsoleMutexHeld
+{
+public:
+  ConsoleMutexHeld()
+  {
+    auto sink = std::make_shared<spdlog::sinks::stderr_color_sink_mt>();
+    sink->set_formatter(std::make_unique<ParkingFormatter>(m_gate_));
+    m_logger_ =
+        std::make_shared<spdlog::logger>("issue1219_holder", std::move(sink));
+    m_thread_ = std::thread {[logger = m_logger_] { logger->error("hold"); }};
+    std::unique_lock lock(m_gate_->mutex);
+    m_gate_->cv.wait(lock, [this] { return m_gate_->entered; });
+  }
+
+  ~ConsoleMutexHeld()
+  {
+    {
+      const std::scoped_lock lock(m_gate_->mutex);
+      m_gate_->released = true;
+    }
+    m_gate_->cv.notify_all();
+    m_thread_.join();
+  }
+
+  ConsoleMutexHeld(const ConsoleMutexHeld&) = delete;
+  ConsoleMutexHeld(ConsoleMutexHeld&&) = delete;
+  ConsoleMutexHeld& operator=(const ConsoleMutexHeld&) = delete;
+  ConsoleMutexHeld& operator=(ConsoleMutexHeld&&) = delete;
+
+private:
+  std::shared_ptr<ParkingFormatter::Gate> m_gate_ {
+      std::make_shared<ParkingFormatter::Gate>(),
+  };
+  std::shared_ptr<spdlog::logger> m_logger_;
+  std::thread m_thread_;
+};
+
+/// A synchronous logger on a fresh `stderr_color_sink_mt`, like the
+/// `--solvers` / `--version` logger of `gtopt_cli.cpp`.
+[[nodiscard]] std::shared_ptr<spdlog::logger> make_console_logger(
+    const std::string& name)
+{
+  return std::make_shared<spdlog::logger>(
+      name, std::make_shared<spdlog::sinks::stderr_color_sink_mt>());
+}
+
+/// In a fork child: send fd 2 to /dev/null (the child logs to it).
+void silence_child_stderr() noexcept
+{
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
+  const int fd = ::open("/dev/null", O_WRONLY | O_CLOEXEC);
+  if (fd >= 0) {
+    (void)::dup2(fd, 2);
+    (void)::close(fd);
+  }
+}
+
+/// Generous bound on a child that must finish (it needs milliseconds).
+constexpr std::chrono::milliseconds child_must_finish {10'000};
+
+/// Bound on a child expected to hang: the watchdog must kill it.
+constexpr std::chrono::milliseconds child_expected_hung {300};
+
+}  // namespace
+
+TEST_CASE(
+    "a fork child logging through the parent's console "
+    "sink deadlocks, and the probe watchdog kills it")  // NOLINT
+{
+  // The hazard itself, unmitigated: no isolate_logging_after_fork().
+  const auto logger = make_console_logger("issue1219_unmitigated");
+  std::optional<int> status;
+  {
+    const ConsoleMutexHeld held;
+    const pid_t pid = ::fork();
+    REQUIRE(pid != -1);
+    if (pid == 0) {
+      silence_child_stderr();
+      logger->error("blocks on the inherited console mutex");
+      ::_exit(0);
+    }
+    status = SolverRegistry::wait_child_with_timeout(pid, child_expected_hung);
+  }
+  // Timed out (killed and reaped) — never a hang of the parent.
+  CHECK_FALSE(status.has_value());
+}
+
+TEST_CASE(
+    "isolate_logging_after_fork makes every reachable "
+    "logger of the child safe while the console mutex is held")  // NOLINT
+{
+  const auto saved = spdlog::default_logger();
+
+  // Every way the child can reach a logger the parent left on a console
+  // sink: a retired default (`install_default_logger` keeps it alive),
+  // the current default, and a registered named logger — each used
+  // through a pointer taken BEFORE the fork.
+  const auto retired = make_console_logger("issue1219_retired");
+  install_default_logger(retired);
+  const auto current = make_console_logger("issue1219_default");
+  install_default_logger(current);
+  const auto named = make_console_logger("issue1219_named");
+  spdlog::register_logger(named);
+
+  std::optional<int> status;
+  {
+    const ConsoleMutexHeld held;
+    const pid_t pid = ::fork();
+    REQUIRE(pid != -1);
+    if (pid == 0) {
+      silence_child_stderr();
+      SolverRegistry::isolate_logging_after_fork();
+      spdlog::error("through the new default");
+      current->error("through the default at fork time");
+      retired->error("through a retired default");
+      named->error("through a registered logger");
+      ::_exit(spdlog::default_logger_raw() != nullptr ? 0 : 1);
+    }
+    status = SolverRegistry::wait_child_with_timeout(pid, child_must_finish);
+  }
+
+  spdlog::drop("issue1219_named");
+  install_default_logger(saved);
+
+  REQUIRE(status.has_value());  // finished: did not block on the mutex
+  const int st = status.value_or(-1);  // lvalue for Darwin's W* macros
+  CHECK(WIFEXITED(st));
+  CHECK(WEXITSTATUS(st) == 0);
+}
+
+TEST_CASE(
+    "redirect_loggers_after_fork points every reachable logger at one "
+    "sink")  // NOLINT
+{
+  // Runs in a fork child: in this process it would redirect the test
+  // binary's own loggers for good.
+  const auto saved = spdlog::default_logger();
+  const auto retired = make_console_logger("issue1219_r_retired");
+  install_default_logger(retired);
+  const auto current = make_console_logger("issue1219_r_default");
+  install_default_logger(current);
+  const auto named = make_console_logger("issue1219_r_named");
+  spdlog::register_logger(named);
+
+  const pid_t pid = ::fork();
+  REQUIRE(pid != -1);
+  if (pid == 0) {
+    silence_child_stderr();
+    const auto sink = std::make_shared<spdlog::sinks::stderr_color_sink_st>();
+    redirect_loggers_after_fork(sink);
+    redirect_loggers_after_fork(sink);  // idempotent
+    redirect_loggers_after_fork(nullptr);  // no-op
+    const auto only = [&sink](const std::shared_ptr<spdlog::logger>& l)
+    { return l->sinks().size() == 1 && l->sinks().front() == sink; };
+    const bool ok = only(retired) && only(current) && only(named);
+    ::_exit(ok ? 0 : 1);
+  }
+  const auto status =
+      SolverRegistry::wait_child_with_timeout(pid, child_must_finish);
+
+  spdlog::drop("issue1219_r_named");
+  install_default_logger(saved);
+
+  REQUIRE(status.has_value());
+  const int st = status.value_or(-1);  // lvalue for Darwin's W* macros
+  CHECK(WIFEXITED(st));
+  CHECK(WEXITSTATUS(st) == 0);
+}
+
+TEST_CASE("parse_solver_probe_timeout accepts positive seconds")  // NOLINT
+{
+  using std::chrono::milliseconds;
+  CHECK(parse_solver_probe_timeout("30") == milliseconds {30'000});
+  CHECK(parse_solver_probe_timeout("0.5") == milliseconds {500});
+  CHECK(parse_solver_probe_timeout(" 2 ") == milliseconds {2'000});
+  CHECK(parse_solver_probe_timeout("1e9")
+        == SolverRegistry::max_validation_timeout);  // clamped
+  for (const std::string_view bad :
+       {"", " ", "0", "-1", "abc", "5s", "nan", "inf"})
+  {
+    CAPTURE(bad);
+    CHECK_FALSE(parse_solver_probe_timeout(bad).has_value());
+  }
+}
+
+TEST_CASE(
+    "solver_probe_timeout_from_env reads GTOPT_SOLVER_PROBE_TIMEOUT")  // NOLINT
+{
+  const test::config::ScopedEnv env {
+      std::string {k_solver_probe_timeout_env}.c_str(),
+      std::nullopt,
+  };
+  CHECK(solver_probe_timeout_from_env()
+        == SolverRegistry::default_validation_timeout);
+  env.set("7");
+  CHECK(solver_probe_timeout_from_env() == std::chrono::seconds {7});
+  env.set("never");  // invalid: warns once, keeps the default
+  CHECK(solver_probe_timeout_from_env()
+        == SolverRegistry::default_validation_timeout);
 }
 
 TEST_CASE(
@@ -662,7 +933,7 @@ TEST_CASE(  // NOLINT
 
 // ─── probe after the solver already ran in this process ─────────────────────
 //
-// Regression (core dumps of a gtoptTests SIGSEGV in the probe child):
+// Regression (a many-core workstation, gtoptTests SIGSEGV in the probe child):
 // HiGHS 1.16 keeps one task scheduler per OS thread.  A solve on this
 // thread built one (with worker threads); a later validation probe forked
 // from this thread inherited it without its workers, and the probe's own
@@ -788,4 +1059,32 @@ TEST_CASE("SolverRegistry validate_solver of an unloaded solver")  // NOLINT
   const auto verdict = reg.validate_solver("nonexistent_solver_xyz");
   REQUIRE_FALSE(verdict.has_value());
   CHECK(verdict.error().find("not loaded") != std::string::npos);
+}
+
+TEST_CASE(  // NOLINT
+    "SolverRegistry load_plugins_unprobed defers the probe to first use")
+{
+  // `gtopt --version` opens the OSI plugin without the
+  // validation probe; the first `create` of one of its solvers probes it
+  // (once), so a backend is never handed out unvalidated.  Meaningful
+  // only while the OSI plugin is still pending (this case run alone).
+  auto& reg = SolverRegistry::instance();
+  if (reg.has_solver("clp")) {
+    MESSAGE("OSI plugin already loaded in this process, skipping");
+    return;
+  }
+  constexpr std::array<std::string_view, 1> osi {"osi"};
+  reg.load_plugins_unprobed(osi);
+  if (!reg.has_solver("clp")) {
+    MESSAGE("OSI plugin not available, skipping");
+    return;
+  }
+  CHECK(reg.validation_probe_count("clp") == 0);
+  const auto backend = reg.create("clp");
+  CHECK(backend != nullptr);
+  CHECK(reg.validation_probe_count("clp") == 1);
+  // Probed once: a later use or `load_all_plugins` never probes again.
+  CHECK(reg.create("clp") != nullptr);
+  reg.load_all_plugins();
+  CHECK(reg.validation_probe_count("clp") == 1);
 }

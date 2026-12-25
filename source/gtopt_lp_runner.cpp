@@ -52,6 +52,7 @@
 #include <gtopt/main_options.hpp>
 #include <gtopt/memory_compress.hpp>
 #include <gtopt/memory_monitor.hpp>
+#include <gtopt/monolithic_method.hpp>
 #include <gtopt/output_cert.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/output_write_status.hpp>
@@ -60,6 +61,7 @@
 #include <gtopt/planning_method.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/platform/process.hpp>
+#include <gtopt/reserve_negative_cost.hpp>
 #include <gtopt/reservoir.hpp>
 #include <gtopt/run_manifest.hpp>
 #include <gtopt/run_policy.hpp>
@@ -253,21 +255,16 @@ void log_pre_solve_stats(
          mo.scale_loss_link.has_value()
              ? std::format("{:.6g}", *mo.scale_loss_link)
              : "auto (median R/V²)");
-  log_kv("loss_cost_eps",
-         mo.loss_cost_eps.has_value()
-             ? std::format("{:.6g}", *mo.loss_cost_eps)
+  log_kv("loss_thermal_cost",
+         mo.loss_thermal_cost.has_value()
+             ? std::format("{:.6g}", *mo.loss_thermal_cost)
              : std::format("{:.6g} (default)",
-                           PlanningOptionsLP::default_loss_cost_eps));
+                           PlanningOptionsLP::default_loss_thermal_cost));
   log_kv("spill_om_cost",
          mo.spill_om_cost.has_value()
              ? std::format("{:.6g} $/hm3", *mo.spill_om_cost)
              : std::format("{:.6g} $/hm3 (default)",
                            PlanningOptionsLP::default_spill_om_cost));
-  log_kv("loss_flow_abs_cost",
-         mo.loss_flow_abs_cost.has_value()
-             ? std::format("{:.6g}", *mo.loss_flow_abs_cost)
-             : std::format("{:.6g} (default)",
-                           PlanningOptionsLP::default_loss_flow_abs_cost));
   log_kv("loss_overflow_cost",
          mo.loss_overflow_cost.has_value()
              ? std::format("{:.6g}", *mo.loss_overflow_cost)
@@ -292,6 +289,10 @@ void log_pre_solve_stats(
          mo.line_losses_tangent_points.has_value()
              ? std::string(enum_name(eff_opts.line_losses_tangent_points()))
              : "midpoint (default)");
+  log_kv("line_losses_secant_nodes",
+         mo.line_losses_secant_nodes.has_value()
+             ? std::string(enum_name(eff_opts.line_losses_secant_nodes()))
+             : "uniform (default)");
   log_kv("use_line_dlr",
          mo.use_line_dlr.has_value()
              ? std::string(eff_opts.use_line_dlr() ? "true" : "false")
@@ -755,10 +756,12 @@ void resolve_solver_setup(Planning& planning, const MainOptions& opts)
 
   // Apply per-solver config from .gtopt.conf [solver.<name>] sections,
   // UNDER the planning solver_options (the planning values win).
+  const SolverOptions* config_options = nullptr;
   if (!solver_key.empty()) {
     if (const auto it = opts.solver_configs.find(solver_key);
         it != opts.solver_configs.end())
     {
+      config_options = &it->second;
       auto& so = planning.options.solver_options;
       auto conf = it->second;
       conf.overlay(so);
@@ -799,7 +802,15 @@ void resolve_solver_setup(Planning& planning, const MainOptions& opts)
   // (`cplex_warmstart.prm`, `cuopt.cfg`, …) from its directory, so an
   // unresolved relative path silently ran the case with solver defaults
   // whenever gtopt was started outside the case directory.
-  resolve_solver_param_files(planning.options);
+  //
+  // Only the files named by `--set` or `.gtopt.conf` are the operator's;
+  // whatever the planning JSON names is case data (it matters under a
+  // path sandbox, see resolve_solver_param_file).
+  const auto operator_files = operator_solver_param_files(
+      opts.set_options,
+      config_options,
+      planning.options.input_directory.value_or(std::string {"input"}));
+  resolve_solver_param_files(planning.options, operator_files);
 }
 
 namespace
@@ -1313,6 +1324,8 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
 
     SPDLOG_INFO("=== Building LP model ===");
     const spdlog::stopwatch build_sw;
+    // The negative reserve-cost tally is per run.
+    reset_negative_reserve_cost_tally();
     PlanningLP planning_lp = [&]
     {
       if (defer_reason) {
@@ -1333,6 +1346,12 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
     // One summary WARN per LP_QUALITY / LP_VALIDATION kind found while
     // building the cells (`validation.aggregate_warnings`, default on).
     LpDiagTally::instance().flush("build");
+    // Negative reserve costs the LP builder put in the objective
+    // (allow_negative_cost; file-backed schedules included).
+    if (const auto neg = negative_reserve_cost_tally(); neg.blocks > 0) {
+      warn_negative_reserve_costs(
+          neg.provisions, neg.blocks, neg.min_cost, neg.min_location, "build");
+    }
     const auto cert_info = collect_cert_info(planning_lp, want_cert);
 
     // Log the active solver backend (with version) once.  The
@@ -1342,11 +1361,11 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
     //
     // Capture the resolved low-memory mode from the first cell's
     // LinearInterface so the memory-summary line below describes the
-    // snapshots accurately: under `compress` they are lz4-compressed,
-    // under `off` (reference oracle) the flat-LP arrays are retained
-    // uncompressed — saying "lz4-compressed" there is wrong and
-    // misleads exactly the compress-vs-nocompress comparison this case
-    // is used for.
+    // snapshots accurately: under `compress` they are packed with the
+    // resolved `memory_codec` (zstd by default), under `off` (reference
+    // oracle) the flat-LP arrays are retained uncompressed — naming a
+    // codec there is wrong and misleads exactly the
+    // compress-vs-nocompress comparison this case is used for.
     LowMemoryMode build_low_memory = LowMemoryMode::off;
     if (!planning_lp.systems().empty()
         && !planning_lp.systems().front().empty())
@@ -1362,9 +1381,17 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
     const auto rss_post_build = MemoryMonitor::get_system_memory_snapshot();
     const auto build_delta_mib =
         rss_post_build.process_rss_mb - rss_pre_build.process_rss_mb;
-    const char* snapshot_desc = build_low_memory == LowMemoryMode::compress
-        ? "flat-LP arrays + lz4-compressed snapshots"
-        : "flat-LP arrays + uncompressed snapshots (low_memory=off)";
+    std::string snapshot_desc =
+        "flat-LP arrays + uncompressed snapshots (low_memory=off)";
+    if (build_low_memory == LowMemoryMode::compress) {
+      const auto codec =
+          select_codec(planning_lp.options().sddp_memory_codec());
+      snapshot_desc = codec == CompressionCodec::uncompressed
+          ? std::string {"flat-LP arrays + uncompressed snapshots "
+                         "(memory_codec=uncompressed)"}
+          : std::format("flat-LP arrays + {}-compressed snapshots",
+                        codec_name(codec));
+    }
     SPDLOG_INFO(
         "  Memory after LP build:  rss={:.2f} GiB ({:+.0f} MiB build delta — "
         "{}; original parquet input "
@@ -1379,16 +1406,22 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
       constexpr double mib = 1024.0 * 1024.0;
       SPDLOG_INFO(
           "  Resident after LP build: output plans {} cells ({:.1f} MiB RAM, "
-          "{:.1f} MiB disk); aperture-resident types on {} cells ({:.1f} MiB "
+          "{:.1f} MiB disk, keeping {:.1f} MiB of unplanned types live on {} "
+          "cells); aperture-resident types on {} cells ({:.1f} MiB "
           "live, packed {:.1f} MiB RAM / {:.1f} MiB disk)",
           plan.captured,
           static_cast<double>(plan.bytes) / mib,
           static_cast<double>(plan.spilled_bytes) / mib,
+          static_cast<double>(plan.kept_bytes) / mib,
+          plan.kept_cells,
           colls.aperture_resident_cells,
           static_cast<double>(colls.aperture_resident_bytes) / mib,
           static_cast<double>(colls.aperture_state_ram_bytes) / mib,
           static_cast<double>(colls.aperture_state_disk_bytes) / mib);
     }
+    // `GTOPT_LOG_LP_MEMORY=1`: what the build delta is made of, per item
+    // and per element class (no-op otherwise).
+    planning_lp.log_lp_memory_breakdown("post-lp-build");
     // Phase boundary: the build summary reaches disk before
     // a possibly hours-long solve.
     flush_log_phase_boundary();
@@ -1476,6 +1509,36 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
         && planning_lp.options().lp_debug()
         && planning_lp.options().method_type_enum() == MethodType::monolithic
         && !opts.lp_file.has_value();
+
+    // The dumped model must be the LP as solved.  The monolithic method
+    // adds the boundary-cut future-cost function (α columns, cut rows,
+    // α-rebase constant, α box) at the start of its solve, i.e. after this
+    // point; a dump written here without it lacked the end-of-horizon
+    // water value (a different model).  Install it now (idempotent: the
+    // solve then skips it).  SDDP / cascade add α and cuts per phase and
+    // per iteration inside the method: their dump is the base model only.
+    const bool dump_requested =
+        opts.lp_file.has_value() || monolithic_lp_only_debug;
+    if (dump_requested && !planning_lp.cells_deferred()) {
+      if (planning_lp.options().method_type_enum() == MethodType::monolithic) {
+        if (auto bc = install_monolithic_boundary_cuts(planning_lp); !bc) {
+          SPDLOG_ERROR("{}", bc.error().message);
+          write_run_manifest(planning_lp, "failed");
+          return bc.error().code == ErrorCode::InvalidInput
+                  || bc.error().code == ErrorCode::FileIOError
+              ? exit_code::input_error
+              : exit_code::non_optimal;
+        }
+      } else {
+        SPDLOG_WARN(
+            "--lp-file with method {}: the written LP is the base model; "
+            "the future-cost α columns and the boundary / hot-start / "
+            "Benders cuts are added per phase inside the method (use "
+            "--lp-debug with sddp_options.lp_debug_passes for the LPs as "
+            "solved)",
+            enum_name(planning_lp.options().method_type_enum()));
+      }
+    }
 
     if (opts.lp_file) {
       auto lp_format = LpFileFormat::lp;
@@ -1643,6 +1706,8 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
         manifest_status = "optimal";
       }
       write_run_manifest(planning_lp, manifest_status);
+      // End-of-run repeat, visible after long runs.
+      warn_negative_reserve_costs_summary();
       if (want_cert) {
         write_output_cert(planning_lp, cert_info, manifest_status);
       }

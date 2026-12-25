@@ -18,9 +18,11 @@ exactly, for injections at kept buses.  An injection at a merged bus
 ``P = -B_KM B_MM^-1``, column ``m``.  Each column sums to 1.
 
 * **Branches.**  Every off-diagonal ``B_red[i, j]`` is a branch with
-  reactance ``1 / |B_red[i, j]|`` p.u.  A branch weaker than
-  ``threshold * min(B_red[i, i], B_red[j, j])`` is dropped, unless its
-  pair is *forced*, e.g. the pair of a PLP line.  ``threshold = 0`` keeps
+  reactance ``1 / |B_red[i, j]|`` p.u.  A *fill-in* (no line joins its two
+  groups) weaker than ``threshold * min(B_red[i, i], B_red[j, j])`` is
+  dropped, unless its pair is *forced*, e.g. the pair of a PLP line, or it
+  is the only path between two parts of an island.  A corridor of the
+  network is never dropped by the threshold.  ``threshold = 0`` keeps
   every branch, and the reduction is then exact.
 * **Corridors.**  A branch between two groups that have lines between
   them keeps the corridor equivalent's limits, losses and schedules,
@@ -64,7 +66,7 @@ from __future__ import annotations
 
 import copy
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -95,7 +97,7 @@ __all__ = [
     "reduce_with_kron",
 ]
 
-#: default relative threshold below which a Kron branch is dropped
+#: default relative threshold below which a Kron fill-in is dropped
 DEFAULT_THRESHOLD = 0.01
 #: a demand share under this stays with the larger shares
 DEFAULT_MIN_SHARE = 0.05
@@ -138,6 +140,10 @@ class KronReport:
     corridor_branches: int = 0
     fill_in_branches: int = 0
     forced_branches: int = 0
+    #: weak branches kept: a corridor of the network, or a fill-in without
+    #: which an island would split
+    weak_corridors: int = 0
+    weak_bridges: int = 0
     dropped_branches: int = 0
     dropped_corridors: int = 0
     #: dropped |B_red| over all off-diagonal |B_red| (0: exact)
@@ -714,6 +720,54 @@ def _set_resistance(
             line.pop("resistance", None)
 
 
+def _strong_pairs(
+    km: KronMatrices,
+    corridors: Collection[frozenset[str]],
+    forced: Collection[frozenset[str]],
+    report: KronReport,
+) -> set[tuple[int, int]]:
+    """The Kron pairs ``(i, j)``, ``i < j``, that become branches.
+
+    The threshold is only for fill-ins.  It compares a branch with the
+    self-susceptance of its buses, and a station coupler (X about 1e-4 pu)
+    makes that so large that every line of the station looks negligible, so
+    a corridor of the network is never dropped by it.  A weak fill-in stays
+    too when it is the only path between two parts of an island.
+    """
+    diag = np.diag(km.b_red)
+    n = len(km.kept)
+    root = list(range(n))
+
+    def find(a: int) -> int:
+        while root[a] != a:
+            root[a] = root[root[a]]
+            a = root[a]
+        return a
+
+    out: set[tuple[int, int]] = set()
+    weak: list[tuple[float, int, int]] = []
+    rows, cols = np.nonzero(np.triu(-km.b_red, 1) > _ZERO_B)
+    for i, j in zip(rows.tolist(), cols.tolist(), strict=True):
+        y = -float(km.b_red[i, j])
+        pair = frozenset((km.kept[i], km.kept[j]))
+        if y <= report.threshold * min(diag[i], diag[j]):
+            if pair in forced:
+                report.forced_branches += 1
+            elif pair in corridors:
+                report.weak_corridors += 1
+            else:
+                weak.append((y, i, j))
+                continue
+        out.add((i, j))
+        root[find(i)] = find(j)
+    for _y, i, j in sorted(weak, key=lambda w: (-w[0], w[1], w[2])):
+        if find(i) != find(j):
+            root[find(i)] = find(j)
+            out.add((i, j))
+            report.weak_bridges += 1
+    return out
+
+
 def _kron_branches(
     build: CaseBuild,
     net: GroupedNetwork,
@@ -723,7 +777,6 @@ def _kron_branches(
     r_red: np.ndarray | None = None,
 ) -> None:
     """Kron reactances (and resistances) on the corridors; fill-ins."""
-    diag = np.diag(km.b_red)
     total = 0.0
     dropped = 0.0
     corridor = {
@@ -737,6 +790,7 @@ def _kron_branches(
     drop_uids: set[int] = set()
     next_uid = 1 + max((int(ln["uid"]) for ln in net.lines), default=0)
     lossy = _fill_in_losses(build, net.lines) if r_red is not None else {}
+    strong = _strong_pairs(km, corridor.keys(), forced, report)
     n = len(km.kept)
     for i in range(n):
         for j in range(i + 1, n):
@@ -751,17 +805,10 @@ def _kron_branches(
                     drop_uids.add(int(have["uid"]))
                 continue
             total += y
-            strong = y > report.threshold * min(diag[i], diag[j])
-            is_forced = pair in forced
-            if not strong and not is_forced:
+            if (i, j) not in strong:
                 dropped += y
                 report.dropped_branches += 1
-                if have is not None:
-                    report.dropped_corridors += 1
-                    drop_uids.add(int(have["uid"]))
                 continue
-            if not strong:
-                report.forced_branches += 1
             if have is not None:
                 _set_resistance(have, y, report.resistance, r_red, i, j, report)
                 have["reactance"] = 1.0 / y

@@ -7,6 +7,7 @@
  *            see LICENSING.md
  */
 
+#include <algorithm>
 #include <cstdlib>
 #include <format>
 #include <string>
@@ -40,6 +41,25 @@ std::expected<OraclePlugin, OracleLoadError> load_oracle_plugin(
     std::string_view name, std::span<const std::filesystem::path> dirs)
 {
   OracleLoadError err;
+  // The name becomes part of a file name: one plain component only, so a
+  // `../x` or `/abs/x` cannot load a library outside the plugin
+  // directories (#1214).
+  const bool plain_name = !name.empty()
+      && std::ranges::all_of(name,
+                             [](char c)
+                             {
+                               return (c >= 'a' && c <= 'z')
+                                   || (c >= 'A' && c <= 'Z')
+                                   || (c >= '0' && c <= '9') || c == '_'
+                                   || c == '-';
+                             });
+  if (!plain_name) {
+    err.message = std::format(
+        "invalid stability oracle name '{}': only letters, digits, '_' and "
+        "'-' are allowed",
+        name);
+    return std::unexpected(std::move(err));
+  }
   const auto file = std::format(
       "{}{}{}", StabilityOracleKind::prefix, name, platform::plugin_suffix);
   for (const auto& dir : dirs) {

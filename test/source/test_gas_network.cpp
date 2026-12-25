@@ -250,6 +250,13 @@ GasSolution gas_solve(const System& sys, int nblocks, const GasOptions& go = {})
   if (!result.has_value() || result.value() != 0) {
     return out;
   }
+  // A saldarriaga station has binaries: prices come from the fixed LP.
+  if (li.has_integer_cols()) {
+    const auto fixed = li.fix_integers_and_resolve();
+    if (!fixed.has_value() || fixed->bailed || fixed->status.value_or(0) != 0) {
+      return out;
+    }
+  }
   out.optimal = true;
   out.obj = li.get_obj_value();
 
@@ -1024,6 +1031,79 @@ TEST_CASE("GasCompressor - regulator, ratio bound, fuel by drive")  // NOLINT
                  .epsilon(1e-7));
     CHECK(e.power.at("BOOSTER")[0]
           == doctest::Approx(gas::electric_kappa() * e.fuel.at("BOOSTER")[0]));
+  }
+}
+
+TEST_CASE("GasCompressor - fuel is exact at a negative price")  // NOLINT
+{
+  // Electric station on a bus at -50 $/MWh, 50 km³/h to the city: with
+  // `LC ≥ plane` the motor would run at its 20 MW rating for nothing.
+  auto sys = gas_parse_system(kGasTinyCompressor);
+  gas_set_station(sys, "saldarriaga");
+  sys.generator_array.back().gcost = -50.0;
+  auto& cs = sys.gas_compressor_array.front();
+  cs.drive = Name {"electric"};
+  cs.bus = Uid {1};
+  cs.power_max = 20.0;
+
+  const auto check_on_planes = [&]
+  {
+    const auto s = gas_solve(sys, 1);
+    REQUIRE(s.optimal);
+    const double pin = std::pow(s.pressure.at("A")[0], 2.0);
+    const double pout = std::pow(s.pressure.at("B")[0], 2.0);
+    double expected = 0.0;
+    for (const double beta : cs.op_ratio) {
+      const auto pl = gas::saldarriaga_plane(
+          gas::adiabatic_gamma(), gas::kAlpha, 170.0, beta, 58.0);
+      expected = std::max(
+          expected, (pl.c_psi * 50.0) + (pl.c_pi * (pout - (pl.r0 * pin))));
+    }
+    CHECK(s.pipe_flow.at("B_T")[0] == doctest::Approx(50.0));
+    CHECK(s.fuel.at("CS")[0] == doctest::Approx(expected).epsilon(1e-4));
+    CHECK(s.power.at("CS")[0] < 5.0);
+  };
+
+  SUBCASE("one plane")
+  {
+    check_on_planes();
+  }
+
+  SUBCASE("bypass allowed: the plane can be negative")
+  {
+    cs.allow_bypass = true;
+    check_on_planes();
+  }
+
+  SUBCASE("maximum of two planes")
+  {
+    cs.op_ratio = {1.1, 1.3};
+    check_on_planes();
+  }
+}
+
+TEST_CASE("GasCompressor - vom_cost per MWh of shaft work")  // NOLINT
+{
+  for (const std::string_view model : {"fixed_fraction", "saldarriaga"}) {
+    CAPTURE(model);
+    auto sys = gas_parse_system(kGasTinyCompressor);
+    gas_set_station(sys, model);
+    const auto base = gas_solve(sys, 1);
+    REQUIRE(base.optimal);
+
+    sys.gas_compressor_array.front().vom_cost = 10.0;
+    const auto s = gas_solve(sys, 1);
+    REQUIRE(s.optimal);
+
+    // Same dispatch; city 50 + turbine 0.2 · 600 = 170 km³/h.
+    gas_check_vec(s.generation.at("G_T"), {600.0}, 0.01);
+    const double fuel = model == "saldarriaga"
+        ? s.fuel.at("CS")[0]
+        : gas::adiabatic_gamma() * (std::pow(1.4, gas::kAlpha) - 1.0) * 170.0;
+    CHECK(fuel > 0.0);
+    CHECK(s.obj - base.obj
+          == doctest::Approx(10.0 * fuel * gas::gas_lhv_mw_per_km3h() * 0.33)
+                 .epsilon(1e-2));
   }
 }
 

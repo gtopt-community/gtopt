@@ -24,6 +24,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from gtopt_shared.check_options import parse_args_checked
 
 from .acflow import radial_power_flow
 from .build import BuildOptions, build_planning
@@ -62,32 +63,79 @@ def _parser() -> argparse.ArgumentParser:
         description="MATPOWER distribution reconfiguration benchmarks -> "
         "gtopt LinDistFlow MIP, solved and scored with an exact AC flow",
     )
-    ap.add_argument("--cache", type=Path, default=DEFAULT_CACHE)
+    ap.add_argument(
+        "--cache",
+        type=Path,
+        default=DEFAULT_CACHE,
+        help="download cache of the MATPOWER cases (default: %(default)s)",
+    )
     sub = ap.add_subparsers(dest="cmd", required=True)
     names = sorted(BENCHMARKS)
 
     def model_args(p: argparse.ArgumentParser) -> None:
         p.add_argument("benchmark", choices=names)
-        p.add_argument("--loss-segments", type=int, default=32)
-        p.add_argument("--q-loss-segments", type=int, default=32)
-        p.add_argument("--switchable", choices=("all", "ties"), default="all")
-        p.add_argument("--rating-mva", type=float, default=None)
+        p.add_argument(
+            "--loss-segments",
+            type=int,
+            default=32,
+            help="segments of the piecewise P-loss model (default: %(default)s)",
+        )
+        p.add_argument(
+            "--q-loss-segments",
+            type=int,
+            default=32,
+            help="segments of the Q-loss model, ldf_q_loss_segments (default: %(default)s)",
+        )
+        p.add_argument(
+            "--switchable",
+            choices=("all", "ties"),
+            default="all",
+            help="every branch switchable, or only the ties (default: %(default)s)",
+        )
+        p.add_argument(
+            "--rating-mva",
+            type=float,
+            default=None,
+            help="branch rating (default: 1.1 x total apparent load)",
+        )
         p.add_argument("--vmin", type=float, default=None, help="override vmin_pu")
         p.add_argument(
-            "--radiality-form", choices=("scf", "st_scf", "mcf_st"), default="scf"
+            "--radiality-form",
+            choices=("scf", "st_scf", "mcf_st"),
+            default="scf",
+            help="model_options.ldf_radiality_form (default: %(default)s)",
         )
-        p.add_argument("--big-m", choices=("bounds", "circuit"), default="bounds")
-        p.add_argument("--ac-check", choices=("off", "report"), default="report")
+        p.add_argument(
+            "--big-m",
+            choices=("bounds", "circuit"),
+            default="bounds",
+            help="model_options.ldf_big_m (default: %(default)s)",
+        )
+        p.add_argument(
+            "--ac-check",
+            choices=("off", "report"),
+            default="report",
+            help="model_options.ldf_ac_check (default: %(default)s)",
+        )
         p.add_argument("--threads", type=int, default=6, help="solver threads")
 
     bp = sub.add_parser("build", help="write the gtopt planning JSON")
     model_args(bp)
-    bp.add_argument("-o", "--output", type=Path, required=True)
+    bp.add_argument("-o", "--output", type=Path, required=True, help="planning JSON")
 
     rp = sub.add_parser("run", help="build, solve with gtopt, score")
     model_args(rp)
-    rp.add_argument("--solver", default="highs")
-    rp.add_argument("--work", type=Path, required=True)
+    rp.add_argument(
+        "--solver",
+        default="highs",
+        help="LP / MIP solver plugin (default: %(default)s)",
+    )
+    rp.add_argument(
+        "--work",
+        type=Path,
+        required=True,
+        help="work directory (case.json, out/)",
+    )
     rp.add_argument("--json", type=Path, help="write the score here")
     rp.add_argument(
         "--no-solve",
@@ -107,7 +155,7 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     """Entry point."""
-    ns = _parser().parse_args(argv)
+    ns = parse_args_checked(_parser(), argv)
     bench, case = load_benchmark(ns.benchmark, ns.cache)
     if ns.cmd == "ac":
         opened = (

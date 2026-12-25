@@ -9,13 +9,21 @@
  */
 
 #include <algorithm>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
+#include <system_error>
+#include <tuple>
 #include <vector>
 
 #include <doctest/doctest.h>
+#include <gtopt/aperture_data_cache.hpp>
+#include <gtopt/file_io.hpp>
+#include <gtopt/gtopt_json_io.hpp>
 #include <gtopt/json/json_options.hpp>
+#include <gtopt/pampl_parser.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/resource_limits.hpp>
 #include <gtopt/validate_planning.hpp>
@@ -208,4 +216,53 @@ TEST_CASE("ResourceLimits: validate_planning and LP build enforce")  // NOLINT
     planning.options.resource_limits.max_lp_cols = 1;
     CHECK_THROWS_AS(PlanningLP {planning}, ResourceLimitError);
   }
+}
+
+TEST_CASE("ResourceLimits: a compressed PAMPL table is capped")  // NOLINT
+{
+  // 20,000 identical rows: 80 kB of text in a .zst of a few hundred bytes.
+  const auto dir = gtopt::test::unique_test_dir("pampl_table_cap");
+  {
+    std::ofstream csv(dir / "plain.csv");
+    csv << "k,v\n";
+    for (int i = 0; i < 20'000; ++i) {
+      csv << "1,2\n";
+    }
+  }
+  REQUIRE(fio::compress_file_atomic(
+              dir / "plain.csv", dir / "t.csv.zst", fio::FileCodec::zstd)
+              .has_value());
+  const auto parse = [&](std::optional<std::uint64_t> cap)
+  {
+    return PamplParser::parse(R"(table t IN ")"
+                                  + (dir / "t.csv.zst").generic_string()
+                                  + R"(": [k], v;)",
+                              Uid {1},
+                              {},
+                              "<pampl>",
+                              nullptr,
+                              cap);
+  };
+  // Over the cap: an error that names the file, never a partial table.
+  std::string what;
+  try {
+    std::ignore = parse(std::uint64_t {10'000});
+  } catch (const PamplParseError& e) {
+    what = e.what();
+  }
+  CHECK(what.contains("t.csv.zst"));
+  CHECK(what.contains("max_input_file_size"));
+
+  // The option reaches the reader through the planning options too.
+  std::ofstream(dir / "uc.pampl") << R"(table t IN "t.csv.zst": [k], v;)";
+  Planning planning;
+  planning.options.input_directory = dir.string();
+  planning.options.resource_limits.max_input_file_size = 10'000.0;
+  planning.system.user_constraint_file = "uc.pampl";
+  const auto loaded = load_user_constraints(planning);
+  REQUIRE_FALSE(loaded.has_value());
+  CHECK(loaded.error().contains("max_input_file_size"));
+
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
 }

@@ -193,3 +193,80 @@ TEST_CASE(  // NOLINT
                                   [](const std::string& w)
                                   { return w.contains("cycle = 'stage'"); }));
 }
+
+TEST_CASE(  // NOLINT
+    "Typical period - chronological line min up time counts real hours "
+    "(#1214)")
+{
+  using namespace typical_period_line_uc_test;
+  using typical_period_test::solve_obj;
+  // Typical 2 h period (period_hours = 2) of two blocks weighted 10 each
+  // (n = 10 repetitions): each block is 1 REAL hour.  Load only in block
+  // 1, block 2 forced open; min_up_time 1.5 h.  A close at block 1 must
+  // hold 1.5 real hours, i.e. through block 2, which is pinned open: the
+  // line cannot close (relaxed: u₁ + u₂ ≥ 2·v₁ with u₂ = 0 and v₁ = u₁),
+  // block 1 is unserved: 100·10·10000.  Counting the block WEIGHT
+  // (10 h ≥ 1.5 h) closed the window inside block 1 and the line served
+  // the load: 100·10·10 + 0.5·1.
+  constexpr std::string_view up =
+      R"(, "min_up_time": 1.5, "startup_cost": 1, "fixed_status": [[2, 0]])";
+  CHECK(solve_obj(line_case({
+            .stage_extra = kPeriodic,
+            .lc_extra = up,
+            .dur = 10.0,
+            .lmax = "[[100, 0]]",
+        }))
+        == doctest::Approx(10'000'000.0));
+  // Without period_hours the block IS 10 real hours: the window closes
+  // inside block 1 and the line serves the load.
+  CHECK(solve_obj(line_case({
+            .lc_extra = up,
+            .dur = 10.0,
+            .lmax = "[[100, 0]]",
+        }))
+        == doctest::Approx(10'000.5));
+}
+
+TEST_CASE(  // NOLINT
+    "LineCommitment across chronological stages warns (#1214)")
+{
+  // The breaker state is not carried across stages (each stage restarts
+  // from initial_status): validation says so for a non-cyclic row with
+  // time-coupled data on several chronological stages.
+  const auto make = [](std::string_view lc_extra)
+  {
+    return std::format(
+        R"({{
+    "simulation": {{
+      "block_array": [{{"uid": 1, "duration": 1}}, {{"uid": 2, "duration": 1}}],
+      "stage_array": [
+        {{"uid": 1, "first_block": 0, "count_block": 1, "chronological": true}},
+        {{"uid": 2, "first_block": 1, "count_block": 1, "chronological": true}}],
+      "scenario_array": [{{"uid": 1, "probability_factor": 1}}]}},
+    "system": {{
+      "name": "lc_two_stages",
+      "bus_array": [{{"uid": 1, "name": "b1"}}, {{"uid": 2, "name": "b2"}}],
+      "generator_array": [{{"uid": 1, "name": "g1", "bus": "b1",
+                            "gcost": 10, "capacity": 500}}],
+      "demand_array": [{{"uid": 1, "name": "d2", "bus": "b2", "lmax": 100}}],
+      "line_array": [{{"uid": 1, "name": "l1_2", "bus_a": "b1",
+                       "bus_b": "b2", "tmax_ab": 200, "tmax_ba": 200}}],
+      "line_commitment_array": [{{"uid": 1, "name": "l1_2_ots",
+                                  "line": "l1_2" {}}}]}}
+  }})",
+        lc_extra);
+  };
+  const auto warns = [&](std::string_view lc_extra)
+  {
+    Planning p;
+    p.merge(parse_planning_json(make(lc_extra)));
+    const auto r = validate_planning(p);
+    return std::ranges::any_of(r.warnings,
+                               [](const std::string& w)
+                               { return w.contains("not carried across"); });
+  };
+  CHECK(warns(R"(, "startup_cost": 5)"));
+  CHECK(warns(R"(, "min_up_time": 2)"));
+  CHECK_FALSE(warns(""));  // no time-coupled data: nothing is cut
+  CHECK_FALSE(warns(R"(, "startup_cost": 5, "cycle": "stage")"));
+}

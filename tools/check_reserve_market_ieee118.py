@@ -38,6 +38,14 @@ day).
 a ``ReserveMarket`` (any case directory with an offer book); the
 synthetic layer is then not added.
 
+``--base`` builds the synthetic day on another network of the same
+layout (e.g. ``cases/ieee_57b/ieee_57b.json``, the reduced tier of the
+fast gate) and ``--any-solver`` runs it on the solver gtopt picks
+(``$GTOPT_SOLVER`` or the priority default) instead of requiring CPLEX.
+A small network is not a small MIP for every solver: on the IEEE 57 day
+HiGHS finds the optimum early but proves the bound slowly, so the ctest
+reduced tier pins ``GTOPT_SOLVER=cplex`` instead.
+
 Exit 0 = pass, 1 = check failed, 2 = run / input error, 77 = skipped
 (no CPLEX plugin: the case is a MIP and these checks run on CPLEX only).
 """
@@ -76,13 +84,13 @@ def technology(gcost: float) -> str:
     return "ocgt"
 
 
-def build_case(rule: str, days: int = 1) -> dict:
-    """IEEE 118 + 24 h x ``days`` + the synthetic market layer.
+def build_case(rule: str, days: int = 1, base: Path = IEEE118) -> dict:
+    """``base`` (IEEE 118) + 24 h x ``days`` + the synthetic market layer.
 
     With ``days`` > 1 the book is per day: each offer has ``day``, and
     the bidders and prices differ between days.
     """
-    planning = json.loads(IEEE118.read_text())
+    planning = json.loads(base.read_text())
     opts = planning["options"]
     opts["method"] = "monolithic"
     opts.pop("cascade_options", None)
@@ -412,7 +420,9 @@ def check_outputs(out: Path, planning: dict, label: str) -> list[str]:
     return fails
 
 
-def run_gtopt(gtopt: str, planning: dict, work: Path, label: str) -> Path:
+def run_gtopt(
+    gtopt: str, planning: dict, work: Path, label: str, any_solver: bool = False
+) -> Path:
     work.mkdir(parents=True, exist_ok=True)
     case = work / f"{label}.json"
     case.write_text(json.dumps(planning))
@@ -428,7 +438,8 @@ def run_gtopt(gtopt: str, planning: dict, work: Path, label: str) -> Path:
         "solver_options.deterministic_parallel=true",
     ]
     env = dict(os.environ)
-    env.setdefault("GTOPT_SOLVER", "cplex")
+    if not any_solver:
+        env.setdefault("GTOPT_SOLVER", "cplex")
     proc = subprocess.run(
         cmd, cwd=work, env=env, capture_output=True, text=True, check=False
     )
@@ -453,22 +464,35 @@ def main(argv: list[str] | None = None) -> int:
         default=1,
         help="synthetic horizon in days; > 1 = a per-day (scoped) book",
     )
+    ap.add_argument(
+        "--base",
+        type=Path,
+        default=IEEE118,
+        help="network the synthetic day is built on (default: IEEE 118)",
+    )
+    ap.add_argument(
+        "--any-solver",
+        action="store_true",
+        help="run on the solver gtopt picks instead of requiring CPLEX "
+        "(for a small --base)",
+    )
     args = ap.parse_args(argv)
 
-    solver = os.environ.get("GTOPT_SOLVER", "cplex")
-    listed = subprocess.run(
-        [args.gtopt, "--solvers"], capture_output=True, text=True, check=False
-    )
-    if solver not in (listed.stdout + listed.stderr):
-        print(f"SKIP: solver '{solver}' not available")
-        return 77
-    if solver != "cplex" and os.environ.get("GTOPT_LARGE_MIP_ANY_SOLVER") != "1":
-        print(
-            "SKIP: the IEEE 118 market day is a large MIP and runs with "
-            "CPLEX only (GTOPT_LARGE_MIP_ANY_SOLVER=1 forces "
-            f"'{solver}')"
+    if not args.any_solver:
+        solver = os.environ.get("GTOPT_SOLVER", "cplex")
+        listed = subprocess.run(
+            [args.gtopt, "--solvers"], capture_output=True, text=True, check=False
         )
-        return 77
+        if solver not in (listed.stdout + listed.stderr):
+            print(f"SKIP: solver '{solver}' not available")
+            return 77
+        if solver != "cplex" and os.environ.get("GTOPT_LARGE_MIP_ANY_SOLVER") != "1":
+            print(
+                "SKIP: the IEEE 118 market day is a large MIP and runs with "
+                "CPLEX only (GTOPT_LARGE_MIP_ANY_SOLVER=1 forces "
+                f"'{solver}')"
+            )
+            return 77
 
     try:
         fails: list[str] = []
@@ -495,9 +519,11 @@ def main(argv: list[str] | None = None) -> int:
             fails += check_outputs(out, planning, "case")
         else:
             for rule in ("hard_priority", "cap_penalty"):
-                planning = build_case(rule, args.days)
+                planning = build_case(rule, args.days, args.base)
                 label = rule if args.days == 1 else f"{rule}_{args.days}d"
-                out = run_gtopt(args.gtopt, planning, args.work_dir, label)
+                out = run_gtopt(
+                    args.gtopt, planning, args.work_dir, label, args.any_solver
+                )
                 fails += check_outputs(out, planning, label)
     except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
         print(f"run error: {exc}", file=sys.stderr)

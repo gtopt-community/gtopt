@@ -49,7 +49,7 @@ Outcome solve_two_bus(std::string_view mode, std::string_view line_extra)
     "model_options": {{
       "use_single_bus": false, "use_kirchhoff": false,
       "use_line_losses": true, "line_losses_mode": "{}",
-      "loss_segments": 8, "loss_cost_eps": 0.0,
+      "loss_segments": 8, "loss_thermal_cost": 0.0,
       "unlimited_line_losses": "keep",
       "scale_objective": 1, "demand_fail_cost": 1000
     }}

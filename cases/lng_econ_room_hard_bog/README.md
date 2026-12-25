@@ -27,31 +27,67 @@ to 15 000 m³ when week 1 ends, i.e. 15 000 m³ out in week 1.  Load
 Boil-off 0.1 %/day and week 1 split in two half-weeks.  Holding the
 tank high in the first half-week boils off more gas, which the room
 bound then does not have to burn: the LP burns 287.93 MW, then
-300 MW (the load).  The BOG is a free outlet here (it is not priced),
-so it saves VOM: objective 5 498 157.63 USD (1 842 USD below hard
-without BOG).  In the second half-week the CCGT serves the whole load
-and its tank value is −10.035 USD/m³: LMP 3 − 0.3 · 10.035 =
-−0.0105 USD/MWh — slightly negative, bounded by the boil-off of one
-block (VOM · loss fraction).
+300 MW (the load).  The BOG is charged its handling cost
+(``boil_off_handling_cost``, default the flare O&M 1.1 USD/m³), still
+cheaper than burning against solar (VOM / HR = 10 USD/m³), so the
+trajectory is the same and the objective rises by exactly the BOG
+volume × 1.1 (568.5 m³ → 625.35 USD): 5 498 782.98 USD.  In the second
+half-week the CCGT serves the whole load and its tank value is
+−10.0313 USD/m³: LMP 3 − 0.3 · 10.0313 = −0.0094 USD/MWh — slightly
+negative, bounded by the boil-off of one block (VOM · loss fraction,
+less the handling cost the burn saves).
 
 ## Reference LP (scipy HiGHS, `gtopt_lng_econ.lp_ref`)
 
-Objective 5 498 157.63 USD.
+Objective 5 498 782.98 USD.
 
 | block | h | LMP b1 [USD/MWh] | ccgt [MW] | coal [MW] | solar [MW] | gnl vol [m³] | gnl value [USD/m³] |
 |---|---|---|---|---|---|---|---|
 | 1 | 84 | 0.0000 | 287.927 | 0.000 | 12.073 | 22 639.2 | -10.0000 |
-| 2 | 84 | -0.0105 | 300.000 | 0.000 | 0.000 | 15 000.0 | -10.0351 |
-| 3 | 168 | 0.0000 | 0.000 | 0.000 | 300.000 | 39 895.0 | 0.0000 |
+| 2 | 84 | -0.0094 | 300.000 | 0.000 | 0.000 | 15 000.0 | -10.0313 |
+| 3 | 168 | 0.0000 | 0.000 | 0.000 | 300.000 | 39 895.0 | -0.0077 |
 | 4 | 168 | 0.0000 | 0.000 | 0.000 | 300.000 | 39 615.7 | 0.0000 |
 
-- `gnl` room dual per stage: —, -10.0351, — USD/m³
-- `gnl` chain: power revenue -265.53 USD + gas sales 0.00 USD + resale net-back
+- `gnl` room dual per stage: —, -10.0159, — USD/m³
+- `gnl` chain: power revenue -236.32 USD + gas sales 0.00 USD + resale net-back
   0.00 USD − VOM 148 157.63 USD − flare 0.00 USD − cargo 5 350 000.00 USD = rent
-  -5 498 423.16 USD
+  -5 498 393.95 USD
 
 Plausibility (`gtopt_lng_econ.checks`): all rules hold; LMP floor -0.0639
 USD/MWh.
+
+## Marginal price and marginal emissions
+
+LMEF = accounted emissions of one more MWh at the bus (finite difference of the
+scipy cost dispatch, emissions not priced, the optimum nearest the base one);
+the dual rule is what `gtopt_marginal_units` computes from the LMPs, the
+dispatch and the tank value (`python -m gtopt_lng_econ marginal --cell <name>
+--outdir output` on a gtopt run; — = no marginal unit or a tank value that
+matches no outlet).  λ = emissions of one more m³ of LNG in the tank at the
+stage's first block.  Factors: combustion 1.268 tCO2/m³, flare 1.47134 tCO2e/m³
+(98 %; 91 %: 2.26423), regas 0.00222 tCO2e/m³ (fugitive methane), coal 0.95 and
+diesel 0.75 tCO2/MWh, GWP100 29.8.
+
+| block | bus | LMP [USD/MWh] | marginal unit | LMEF [tCO2e/MWh] | LMEF dual rule [tCO2e/MWh] | λ gnl [tCO2e/m³] |
+|---|---|---|---|---|---|---|
+| 1 | b1 | 0.0000 | solar | +0.0000 | +0.0000 | +1.2702 |
+| 2 | b1 | -0.0094 | ccgt | -0.0013 | — | +1.2702 |
+| 3 | b1 | 0.0000 | ccgt (up) | +0.3811 | — | +0.0000 |
+| 4 | b1 | 0.0000 | ccgt (up) | +0.3811 | +0.3811 | +0.0000 |
+
+- b1: one more MWh comes from `solar` and emits +0.0000 tCO2e/MWh: zero, free
+  energy (curtailed renewables, a forced burn) or VOLL (block 1 and alike).
+- b1: one more MWh comes from `ccgt` and emits -0.0013 tCO2e/MWh: negative, the
+  tank-fed plant burns gas the terminal would otherwise flare (the flare emits
+  more CO2e per m³ than the plant) (block 2 and alike).
+- b1: one more MWh comes from `ccgt (up)` and emits +0.3811 tCO2e/MWh: the
+  tank-fed CCGT's own combustion + regas, its gas replaces a purchase, stays in
+  stock or leaves the system (block 3 and alike).
+- stage 1, `gnl`: one more m³ is burnt against free energy (forced burn).
+- stage 2, `gnl`: one more m³ is replaces a purchase, leaves the system or stays
+  in the tank.
+- stage 3, `gnl`: one more m³ is replaces a purchase, leaves the system or stays
+  in the tank.
 
 ## Files and run
 

@@ -19,6 +19,28 @@
  *  - `continuous`: always continuous in [0, 1] (smaller MIP, not exact
  *    with start / stop ramps).
  *  - `binary`: always binary.
+ *  - `selective`: binary only for the units that need it, continuous
+ *    elsewhere (see below).
+ *
+ * `selective` (2026-12-17, CEN PCP 12 h UC: 3,984 binaries instead of
+ * 10,344, HiGHS 1,200 s instead of 3,038 s at the same 0.5 % gap):
+ * v / w are built continuous and, once the whole (scene, phase) LP is
+ * assembled, `promote_selective_transitions` declares binary every v / w
+ * of a unit whose start / stop columns enter any row other than its own
+ * logic, exclusion, min up / down (incl. cross-stage) and max-starts
+ * rows, or carry a negative cost: ramp rows with SU·v / SD·w, startup
+ * tier rows, power-based rows, min-starts rows, user / PAMPL rows.  The
+ * decision reads the finished LP, so it does not depend on the order in
+ * which elements and user constraints are assembled.  For the other
+ * units, with u binary, C1 and C3 give v − w ∈ {−1, 0, 1}: v − w = ±1
+ * forces the pair integral, and v − w = 0 leaves v = w = x ∈ [0, ½].
+ * Lowering both to 0 keeps C1 (difference unchanged), C3 and every
+ * min up / down / max-starts row feasible (lowering v or w only relaxes
+ * them: Σu − n·v ≥ 0, Σu + n·w ≤ n, Σv ≤ N) and changes the objective by
+ * −(c_v + c_w)·x ≤ 0, so such a tie is a solution of the exact model with
+ * the same or a lower cost.  The output (`add_transition_sol_integer`)
+ * removes the common part min(v, w) of every pair before snapping, so the
+ * written startup / shutdown are the exact model's 0 / 1.
  *
  * History: on 2026-11-25 the rows `v ≤ u`, `w ≤ 1 − u`
  * (`transition_status_rows`) were added and `auto` kept v / w continuous
@@ -60,6 +82,8 @@ enum class TransitionIntegrality : std::uint8_t
   automatic = 0,  ///< Binary (default; exact)
   continuous = 1,  ///< Always continuous in [0, 1]
   binary = 2,  ///< Always binary
+  /// Binary only where a non-structural row or a negative cost needs it
+  selective = 3,
 };
 
 inline constexpr auto transition_integrality_entries =
@@ -67,6 +91,7 @@ inline constexpr auto transition_integrality_entries =
         {.name = "auto", .value = TransitionIntegrality::automatic},
         {.name = "continuous", .value = TransitionIntegrality::continuous},
         {.name = "binary", .value = TransitionIntegrality::binary},
+        {.name = "selective", .value = TransitionIntegrality::selective},
     });
 
 [[nodiscard]] constexpr auto enum_entries(
@@ -75,12 +100,23 @@ inline constexpr auto transition_integrality_entries =
   return std::span {transition_integrality_entries};
 }
 
-/// Whether v / w are declared integer (before any relax) for the mode:
-/// `auto` and `binary` → binary, `continuous` → continuous.
+/// Whether v / w are declared integer when built (before any relax) for
+/// the mode: `auto` and `binary` → binary, `continuous` → continuous,
+/// `selective` → continuous at build, binary later for the units that
+/// need it (`transition_cols_selective`).
 [[nodiscard]] constexpr bool transition_cols_binary(
     TransitionIntegrality mode) noexcept
 {
-  return mode != TransitionIntegrality::continuous;
+  return mode != TransitionIntegrality::continuous
+      && mode != TransitionIntegrality::selective;
+}
+
+/// Whether v / w are built continuous and promoted to binary per unit
+/// after the LP assembly (`selective`).
+[[nodiscard]] constexpr bool transition_cols_selective(
+    TransitionIntegrality mode) noexcept
+{
+  return mode == TransitionIntegrality::selective;
 }
 
 /// JSON value of the removed `transition_status_rows` key (a bool or a

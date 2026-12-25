@@ -79,13 +79,20 @@ struct LoopStateValue
 /// Sidecar of an aperture-failure dump.
 struct ApertureFailureRecord
 {
-  /// `timed_out`, `abandoned`, `non_optimal`, `abandoned_after_rescue`,
-  /// `non_optimal_after_rescue`, `infeasible_no_fcut`, `infeasible`.
+  /// `timed_out` (an aperture whose first solve hit `aperture_timeout`;
+  /// one the elastic retry gave a cut is dumped under `all` only, see
+  /// `elastic_retry`), `timed_out_after_rescue`, `abandoned`,
+  /// `non_optimal`, `abandoned_after_rescue`, `non_optimal_after_rescue`,
+  /// `infeasible_no_fcut`, `infeasible`.
   std::string kind {};
   std::string solver {};
   int status {0};
   double solve_s {0.0};
   double limit_s {0.0};
+  /// Time limit the aperture's first solve ran with: `limit_s`, or the
+  /// adaptive warm limit of `aperture_timeout_barrier_factor` (k x the
+  /// cell's cold barrier + crossover time, capped by `limit_s`).
+  double effective_limit_s {0.0};
   int iteration {0};
   int scene {0};
   int phase {0};
@@ -94,6 +101,19 @@ struct ApertureFailureRecord
   std::string rescue {};
   /// Why no feasibility cut was built (`infeasible_no_fcut`), else empty.
   std::string fcut_failure {};
+  /// A timed-out aperture (`kind = timed_out`) under
+  /// `aperture_timeout_retry = elastic`: what the elastic retry gave —
+  /// `value_cut` (zero slack, valued like a solved aperture),
+  /// `feasibility_cut` (positive slack, feasibility cut built),
+  /// `infeasible_no_fcut` (positive slack, no feasibility cut) or
+  /// `failed` (the elastic solve failed / timed out; dropped).  Empty when
+  /// no elastic retry ran.
+  std::string elastic_retry {};
+  /// Wall seconds of the elastic retry (0 when none ran).
+  double elastic_retry_s {0.0};
+  /// LP solves of the elastic retry: 1 (one cold barrier + crossover);
+  /// 0 when it failed or none ran.
+  int elastic_retry_solves {0};
   std::string lp_file {};
   SolverOptions solver_options {};
   /// The trial state fixed in the aperture LP (the state links coupling
@@ -163,14 +183,84 @@ struct LoopSourceCuts
 struct ApertureFailureStats
 {
   std::atomic<int> rescued {0};  ///< rescue solve reached an optimum
-  std::atomic<int> timed_out {0};
+  std::atomic<int> timed_out {0};  ///< incl. timed out after elastic
+  /// Time-outs resolved by the elastic retry (`aperture_timeout_retry`):
+  /// valued by its cut or sent to the feasibility-cut path.
+  std::atomic<int> timeout_rescued {0};
+  /// Time-outs whose elastic retry failed too (subset of `timed_out`).
+  std::atomic<int> timed_out_after_elastic {0};
   std::atomic<int> abandoned {0};  ///< incl. abandoned after the rescue
   std::atomic<int> non_optimal {0};  ///< incl. non-optimal after the rescue
   std::atomic<int> infeasible {0};  ///< proven infeasible, dropped
+  /// `aperture_timeout_barrier_factor`: warm aperture solves stopped by
+  /// the adaptive limit (k x the cell's barrier reference, below
+  /// `aperture_timeout`) ...
+  std::atomic<int> adaptive_stops {0};
+  /// ... of which the time-out rescue left a valid cut (optimal re-solve
+  /// or elastic value cut).
+  std::atomic<int> adaptive_rescued {0};
+  /// Cold barrier + crossover aperture solves that set or refreshed a
+  /// cell's barrier reference.
+  std::atomic<int> adaptive_ref_solves {0};
+  /// Cells whose apertures ran with the adaptive time-out on but no
+  /// barrier reference yet (their warm solves kept `aperture_timeout`).
+  std::atomic<int> adaptive_no_ref {0};
+  /// `aperture_barrier_after_timeouts`: aperture solves sent straight to
+  /// barrier + crossover because their cell reached the count ...
+  std::atomic<int> direct_barrier_solves {0};
+  /// ... and the cells that had reached it at the end of their apertures.
+  std::atomic<int> direct_barrier_cells {0};
+
+  /// Record the adaptive limit of one cell (after its apertures).
+  /// Thread-safe.
+  void note_adaptive_limit(double limit_s)
+  {
+    const std::scoped_lock lock(m_limits_mutex_);
+    m_adaptive_limits_.push_back(limit_s);
+  }
+
+  /// min / median / max of the recorded adaptive limits (seconds).
+  struct AdaptiveLimitSummary
+  {
+    int cells {0};
+    double min_s {0.0};
+    double median_s {0.0};
+    double max_s {0.0};
+  };
+  [[nodiscard]] AdaptiveLimitSummary adaptive_limit_summary() const
+  {
+    const std::scoped_lock lock(m_limits_mutex_);
+    AdaptiveLimitSummary out;
+    if (m_adaptive_limits_.empty()) {
+      return out;
+    }
+    auto v = m_adaptive_limits_;
+    std::ranges::sort(v);
+    const auto n = v.size();
+    out.cells = static_cast<int>(n);
+    out.min_s = v.front();
+    out.max_s = v.back();
+    out.median_s =
+        (n % 2U == 1U) ? v[n / 2U] : 0.5 * (v[(n / 2U) - 1U] + v[n / 2U]);
+    return out;
+  }
+
   void reset() noexcept
   {
+    adaptive_stops.store(0);
+    adaptive_rescued.store(0);
+    adaptive_ref_solves.store(0);
+    adaptive_no_ref.store(0);
+    direct_barrier_solves.store(0);
+    direct_barrier_cells.store(0);
+    {
+      const std::scoped_lock lock(m_limits_mutex_);
+      m_adaptive_limits_.clear();
+    }
     rescued.store(0);
     timed_out.store(0);
+    timeout_rescued.store(0);
+    timed_out_after_elastic.store(0);
     abandoned.store(0);
     non_optimal.store(0);
     infeasible.store(0);
@@ -180,6 +270,10 @@ struct ApertureFailureStats
     return timed_out.load() + abandoned.load() + non_optimal.load()
         + infeasible.load();
   }
+
+private:
+  mutable std::mutex m_limits_mutex_;
+  std::vector<double> m_adaptive_limits_;
 };
 
 // ─── Writer ────────────────────────────────────────────────────────────────
@@ -229,14 +323,18 @@ public:
   /// Whether a failed aperture gets dumped under the mode: @p no_valid_cut
   /// (timed out, abandoned / non-optimal, infeasible without a
   /// feasibility cut) under `no_cut` and `all`, the rest only under
-  /// `all`.
-  [[nodiscard]] bool wants_aperture_dump(bool no_valid_cut) const noexcept;
+  /// `all`; under `timed_out` exactly the apertures whose solve hit
+  /// `aperture_timeout` (@p timed_out), whatever cut they got.
+  [[nodiscard]] bool wants_aperture_dump(bool no_valid_cut,
+                                         bool timed_out = false) const noexcept;
 
   /// Whether a repeat dump (`aperture_fcut_dump_after`) can be written:
-  /// a log directory is set (any `aperture_failure_dump` mode).
+  /// a log directory is set (any `aperture_failure_dump` mode but
+  /// `timed_out`, which saves time-outs only).
   [[nodiscard]] bool wants_repeat_dump() const noexcept
   {
-    return !m_config_.log_directory.empty();
+    return !m_config_.log_directory.empty()
+        && m_config_.aperture_mode != ApertureFailureDump::timed_out;
   }
 
   /// Dump the aperture clone @p li (the LP exactly as solved).  Returns

@@ -34,6 +34,7 @@ from gtopt_shared.cli_flags import (
 )
 from gtopt_shared.gtopt_binary import require_gtopt_binary
 from gtopt_shared.loss_overflow import LOSS_OVERFLOW_EPS, parse_loss_overflow_cost
+from gtopt_shared.check_options import parse_args_checked
 from ose2gtopt import __version__
 from ose2gtopt.builder import N1_LIMITS, BuildOptions, build_case
 from ose2gtopt.cascade import (
@@ -466,7 +467,7 @@ def make_parser() -> argparse.ArgumentParser:
         "corridors, Kron fill-ins, --equivalent-loss-envelope proxy): the "
         "price of their loss above the envelope, which is physical loss, "
         "not a limit violation (default: %(default)s, the size of "
-        "loss_cost_eps).  'gtopt' leaves it to gtopt's default, the "
+        "loss_thermal_cost).  'gtopt' leaves it to gtopt's default, the "
         "demand_fail_cost (the behaviour before 1.4.0)",
     )
     conv.add_argument(
@@ -474,9 +475,9 @@ def make_parser() -> argparse.ArgumentParser:
         type=float,
         default=0.01,
         metavar="R",
-        help="--reduce-equivalent kron drops a branch weaker than R times "
-        "the smaller self-susceptance of its two buses, except the pairs of "
-        "PLP lines (0 keeps every branch: exact; default 0.01)",
+        help="--reduce-equivalent kron drops a fill-in weaker than R "
+        "times the smaller self-susceptance of its two buses, except the pairs "
+        "of PLP lines and the only path of an island (0 keeps every branch: exact; default 0.01)",
     )
     conv.add_argument(
         "--equivalent-limits",
@@ -843,7 +844,7 @@ def _reference(args: argparse.Namespace) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point; returns the process exit code."""
-    args = make_parser().parse_args(argv)
+    args = parse_args_checked(make_parser(), argv)
     configure_logging(args, fmt="%(levelname)s %(name)s: %(message)s")
     try:
         if args.command == "info":

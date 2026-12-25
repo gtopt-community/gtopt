@@ -6,6 +6,9 @@ Examples::
     # usage per unit and year (+ maintenance cost with parameters)
     gtopt_usage usage case/output --per year --params maint.json --csv usage/
 
+    # running operating-hour / start counters per unit and stage
+    gtopt_usage counter case/output --initial hours.csv --csv usage/
+
     # SSCC wear cost θ per technology, service and direction from two runs
     gtopt_usage theta no_sscc/output sscc/output --params maint.json \\
         --csv theta/ --json theta.json
@@ -32,7 +35,9 @@ from rich.table import Table
 from gtopt_compare_runs.reader import Run
 from gtopt_usage.accounting import (
     HOURS_PER_YEAR,
+    counter_table,
     per_year,
+    read_counter_csv,
     reserve_table,
     usage_table,
 )
@@ -52,6 +57,7 @@ from gtopt_usage.incremental import (
     unit_periods,
 )
 from gtopt_usage.theta import derive_theta, horizon_reserve, horizon_usage
+from gtopt_shared.check_options import parse_args_checked
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -100,6 +106,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     u.add_argument("--params", type=Path, metavar="JSON", help="maintenance params")
     u.add_argument("--csv", type=Path, metavar="DIR", help="write CSV tables")
+
+    c = sub.add_parser(
+        "counter",
+        help="running operating hours, starts, energy and cycles per unit",
+    )
+    c.add_argument("run", type=Path, help="gtopt output directory")
+    c.add_argument("--planning", type=Path, metavar="JSON", help="planning JSON")
+    c.add_argument(
+        "--initial",
+        type=Path,
+        metavar="CSV",
+        help="counters at hour 0: unit[,hours,starts,energy_mwh,efc] (default 0)",
+    )
+    c.add_argument("--csv", type=Path, metavar="DIR", help="write counters.csv")
 
     t = sub.add_parser("theta", help="θ per technology / service from two runs")
     t.add_argument("base", type=Path, help="output directory WITHOUT SSCC (A)")
@@ -206,6 +226,22 @@ def _usage(args: argparse.Namespace, console: Console) -> int:
     return 0
 
 
+def _counter(args: argparse.Namespace, console: Console) -> int:
+    run = Run.load(args.run, args.planning)
+    table = counter_table(
+        run,
+        initial=read_counter_csv(args.initial) if args.initial is not None else None,
+        hours_per_year=args.hours_per_year,
+    )
+    last = table.groupby("name", sort=False).tail(1)
+    cols = ["name", "technology", *(c for c in table.columns if c.endswith("_total"))]
+    console.print(_table(last[cols], "counters at the end of the horizon"))
+    if args.csv is not None:
+        args.csv.mkdir(parents=True, exist_ok=True)
+        table.to_csv(args.csv / "counters.csv", index=False)
+    return 0
+
+
 def _theta(args: argparse.Namespace, console: Console) -> int:
     base = Run.load(args.base, args.planning_a, "A")
     sscc = Run.load(args.sscc, args.planning_b, "B")
@@ -260,7 +296,7 @@ def _maintenance(args: argparse.Namespace, console: Console) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     """Entry point."""
-    args = build_parser().parse_args(argv)
+    args = parse_args_checked(build_parser(), argv)
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.WARNING,
         format="%(levelname)s: %(message)s",
@@ -269,6 +305,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "usage":
             return _usage(args, console)
+        if args.command == "counter":
+            return _counter(args, console)
         if args.command == "maintenance":
             return _maintenance(args, console)
         return _theta(args, console)

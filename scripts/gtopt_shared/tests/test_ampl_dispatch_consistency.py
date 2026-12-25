@@ -113,3 +113,19 @@ def test_findings_have_expected_shape(dispatch_report: dict) -> None:
         assert finding["severity"] in {"INFO", "WARNING", "ERROR"}, finding
         for key in ("code", "klass", "field", "message"):
             assert key in finding, f"missing '{key}' in finding: {finding}"
+
+
+def test_no_cpp_only_classes(dispatch_report: dict) -> None:
+    """Every class the C++ registry iterates is known to the PAMPL
+    checker, so a new element family cannot ship without its
+    ``ELEMENT_TYPES`` entry (the fuel-oil carrier once did: its PAMPL
+    references were never checked)."""
+    missing = sorted(
+        f["klass"]
+        for f in dispatch_report["findings"]
+        if f["severity"] == "WARNING" and f["code"] == "cpp-only-class"
+    )
+    assert not missing, (
+        "classes registered in source/ampl_dispatch_registry.cpp but "
+        f"missing from gtopt_check_pampl/_checks.py ELEMENT_TYPES: {missing}"
+    )

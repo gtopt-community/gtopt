@@ -1,0 +1,378 @@
+{
+ "cen2gtopt": [
+  "--quiet",
+  "--verbose"
+ ],
+ "cen2gtopt heat-rate": [
+  "--verbose"
+ ],
+ "cen2gtopt-heat-rate": [
+  "--verbose"
+ ],
+ "cen2gtopt-pcp-archive": [
+  "--quiet",
+  "--verbose"
+ ],
+ "cen2gtopt-pcp-inputs": [
+  "--limit",
+  "--quiet",
+  "--verbose"
+ ],
+ "cen2gtopt-pcp-solution": [
+  "--quiet",
+  "--source",
+  "--verbose"
+ ],
+ "cen_controles": [
+  "--api",
+  "--group",
+  "--offline",
+  "--verbose"
+ ],
+ "dlr2gtopt": [
+  "--analogues",
+  "--archive",
+  "--bbox",
+  "--block-hours",
+  "--correction",
+  "--era5-model",
+  "--first-block",
+  "--first-month",
+  "--first-stage",
+  "--forecast-days",
+  "--format",
+  "--interp",
+  "--line-uid",
+  "--low-wind-angle",
+  "--map-hour-base",
+  "--max-step",
+  "--mean-method",
+  "--mode",
+  "--model",
+  "--output",
+  "--past-days",
+  "--phase",
+  "--power-factor",
+  "--prefix",
+  "--rating-agg",
+  "--safety-factor",
+  "--selection",
+  "--source",
+  "--spans",
+  "--stages",
+  "--step",
+  "--tmy-candidates",
+  "--tolerance",
+  "--uid-base",
+  "--v-pu",
+  "--verbose",
+  "--weather",
+  "--weather-agg",
+  "--wind-profile",
+  "ampacity",
+  "towers"
+ ],
+ "gridrecon2gtopt": [
+  "--case-dir",
+  "--company-id",
+  "--config",
+  "--data-root",
+  "--empalmes",
+  "--extremes",
+  "--out",
+  "--results",
+  "--seed",
+  "--transformers",
+  "--verbose",
+  "parquet"
+ ],
+ "gtopt-case": [
+  "target"
+ ],
+ "gtopt-cuts": [
+  "--allow-missing",
+  "--missing-state",
+  "--output",
+  "--phase-map",
+  "--public",
+  "--pv-offset-hours",
+  "--samples",
+  "--scale",
+  "--secret",
+  "--source-discount-rate",
+  "--state-map",
+  "--strict",
+  "--target-currency",
+  "--target-discount-rate",
+  "--trust-dir",
+  "--verbose",
+  "cuts",
+  "output"
+ ],
+ "gtopt-fetch": [
+  "dataset",
+  "directory"
+ ],
+ "gtopt-marginal-units bess-screen fetch-cen": [
+  "--output"
+ ],
+ "gtopt-net": [
+  "--aggregator",
+  "--busmap",
+  "--distance",
+  "--gtopt-bin",
+  "--line-share-mode",
+  "--linemap",
+  "--original-case",
+  "--output",
+  "--output-dir",
+  "--share-csv",
+  "--share-mode",
+  "--target-buses"
+ ],
+ "gtopt-rm-mapping": [
+  "--input-directory",
+  "--market",
+  "case"
+ ],
+ "gtopt-seal": [
+  "--force",
+  "--json",
+  "--key",
+  "--output",
+  "--stdout",
+  "files"
+ ],
+ "gtopt-wildfire": [
+  "--danger",
+  "--format",
+  "--line-agg",
+  "--missing",
+  "--out-dir",
+  "--prefix",
+  "--structural",
+  "--verbose"
+ ],
+ "gtopt_check_cases": [
+  "--jobs",
+  "--rtol"
+ ],
+ "gtopt_check_fingerprint": [
+  "target"
+ ],
+ "gtopt_lng_econ": [
+  "--cell",
+  "--only",
+  "--planning",
+  "--solver",
+  "--workdir",
+  "cases_dir",
+  "cell",
+  "outdir"
+ ],
+ "gtopt_private_eval capex-trajectory": [
+  "--base",
+  "--years"
+ ],
+ "gtopt_private_eval fuel-trajectory": [
+  "--years"
+ ],
+ "gtopt_unit_study": [
+  "--capex",
+  "--energy-capex",
+  "--fixed-om",
+  "--life",
+  "--tol",
+  "--wacc",
+  "--workdir",
+  "base_json"
+ ],
+ "gtopt_weather": [
+  "--cdh-base",
+  "--first-month",
+  "--format",
+  "--hdh-base",
+  "--hydrology-policy",
+  "--locations",
+  "--output",
+  "--pv-model",
+  "--quantiles",
+  "--stages",
+  "--verbose",
+  "manifests"
+ ],
+ "infotec2gtopt": [
+  "--api",
+  "--backoff",
+  "--blocks",
+  "--bus-merge-tol",
+  "--cache-dir",
+  "--implausible",
+  "--line-reactors",
+  "--load-pf",
+  "--missing",
+  "--network",
+  "--no-join-islands",
+  "--no-level-transformers",
+  "--oltc-band",
+  "--oppoint",
+  "--output",
+  "--phase-shift",
+  "--qmin-ratio",
+  "--rejected",
+  "--retries",
+  "--season",
+  "--shunt-mode",
+  "--slack",
+  "--slack-weights",
+  "--tap-mode",
+  "--unreviewed",
+  "--verbose"
+ ],
+ "leap2gtopt": [
+  "--sheets",
+  "case_dir",
+  "inputs"
+ ],
+ "mpdist2gtopt": [
+  "benchmark"
+ ],
+ "opendss2gtopt-atd": [
+  "--atd",
+  "--calibration",
+  "--mip-gap",
+  "--solver",
+  "--threads"
+ ],
+ "opendss2gtopt-bench-itdep": [
+  "--name",
+  "--no-budget",
+  "--no-radiality",
+  "--output"
+ ],
+ "opendss2gtopt-bench-tsodso": [
+  "--feeder-model",
+  "--jobs",
+  "--max-iter",
+  "--methods",
+  "--output",
+  "--solver",
+  "--threads",
+  "--variant"
+ ],
+ "opendss2gtopt-vad-cascade": [
+  "--blocks-per-day",
+  "--cascade",
+  "--growth-rate",
+  "--max-iterations",
+  "--years"
+ ],
+ "opendss2gtopt-vad-days": [
+  "--no-force-peak",
+  "--output"
+ ],
+ "opendss2gtopt-vad-decomp": [
+  "--band",
+  "--energy-price",
+  "--growth",
+  "--lp-algorithm",
+  "--max-iter",
+  "--methods",
+  "--mip-gap",
+  "--solver",
+  "--sub-modules",
+  "--threads",
+  "--workdir"
+ ],
+ "opendss2gtopt-vad-stochastic": [
+  "--cvar-alpha",
+  "--cvar-weight",
+  "--mode",
+  "--output",
+  "--risk",
+  "--solver",
+  "--threads",
+  "--transmission-planning",
+  "--write-only",
+  "--year-offset"
+ ],
+ "plexos2gtopt-line-lifts": [
+  "--suggest",
+  "--top"
+ ],
+ "re2gtopt": [
+  "--ac-loss",
+  "--albedo",
+  "--alpha",
+  "--api",
+  "--availability",
+  "--block-hours",
+  "--cache-dir",
+  "--calibration",
+  "--capacity-basis",
+  "--ceiling-quantile",
+  "--censoring",
+  "--cf",
+  "--cut-in",
+  "--cut-out",
+  "--cutout-mode",
+  "--dc-loss",
+  "--decomposition",
+  "--density",
+  "--electrical-loss",
+  "--energy-scope",
+  "--energy-target",
+  "--envelope-q",
+  "--equipment-source",
+  "--era5-model",
+  "--era5-snap",
+  "--explorador-model",
+  "--fallback",
+  "--first-block",
+  "--first-month",
+  "--first-stage",
+  "--format",
+  "--gamma-pdc",
+  "--gcr",
+  "--iam",
+  "--interp",
+  "--inverter-efficiency",
+  "--map-hour-base",
+  "--max-angle",
+  "--min-hours",
+  "--min-mw",
+  "--obs-utc-offset",
+  "--observed",
+  "--output",
+  "--p-method",
+  "--plants",
+  "--prefix",
+  "--price-eps",
+  "--pv-availability",
+  "--pv-cap",
+  "--ratio-ref",
+  "--restart",
+  "--smoothing",
+  "--smoothing-a",
+  "--smoothing-b",
+  "--soft-width",
+  "--soiling",
+  "--stages",
+  "--temperature-model",
+  "--time-label",
+  "--tracking",
+  "--transposition",
+  "--types",
+  "--uncertainty",
+  "--unconstrained-frac",
+  "--verbose",
+  "--wake-loss",
+  "--wake-mode",
+  "--weather",
+  "--wind-source",
+  "--z0"
+ ],
+ "tcheby2gtopt": [
+  "system_db"
+ ]
+}

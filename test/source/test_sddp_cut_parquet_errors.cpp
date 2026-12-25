@@ -190,7 +190,11 @@ TEST_CASE("load_cuts_parquet - missing and unreadable files")  // NOLINT
   SUBCASE("no main file and no append siblings")
   {
     const auto msg = cpq_load_error(dir / "nothing_here.parquet");
-    CHECK(msg.find("no Parquet cut files found") != std::string::npos);
+    // The message names the missing file and both patterns it looked for.
+    CHECK(msg.find("no cut files found") != std::string::npos);
+    CHECK(msg.find("<stem>.parquet") != std::string::npos);
+    CHECK(msg.find("<stem>.append-*.parquet") != std::string::npos);
+    CHECK(msg.find("nothing_here.parquet") != std::string::npos);
   }
 
   SUBCASE("garbage bytes are rejected, naming the file")

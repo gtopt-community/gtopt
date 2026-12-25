@@ -1,6 +1,6 @@
 {
   "name": "gtopt-webservice",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Web service for running gtopt optimization cases",
   "private": true,
   "scripts": {
@@ -41,9 +41,11 @@
     "glob": "^14.0.6",
     "test-exclude": {
       ".": "^8.0.0",
-      "minimatch": "^11.0.9"
+      "minimatch": "^11.0.10"
     },
     "eslint-plugin-react-hooks": "7.0.1",
-    "cross-spawn": "^7.1.0"
+    "cross-spawn": "^7.1.0",
+    "semver@^6": "^6.3.2",
+    "semver@^7": "^7.8.6"
   }
 }

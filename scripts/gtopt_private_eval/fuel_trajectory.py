@@ -43,6 +43,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from gtopt_shared.check_options import parse_args_checked
 from gtopt_shared.json_input import load_json
 
 from .capex_trajectory import IndexTable, index_at
@@ -325,7 +326,7 @@ def _load_table(path: Path | None) -> IndexTable:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    args = parse_args_checked(build_parser(), argv)
     table = _load_table(args.index_json)
     base_year = args.base_year or int(IEA_WEO.get("base_year", 2024))
     scens = args.scenario or [str(IEA_WEO.get("default_scenario", "steps"))]

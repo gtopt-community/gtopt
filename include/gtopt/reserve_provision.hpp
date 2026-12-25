@@ -63,6 +63,12 @@ struct ReserveProvision
   /// discharge generator `<battery>_gen` (grid-forming inverter); set by
   /// `System::expand_batteries` as the `generator` of the provision.
   OptSingleId battery {};
+  /// Demand providing active-power spinning reserves (Arroyo & Galiana
+  /// 2005; Ribeiro et al. 2025): up reserve `r_up <= served_load`
+  /// (interruptible consumption) and down reserve
+  /// `r_dn <= lmax - served_load` (demand increase headroom), priced by
+  /// `urcost` / `drcost` [$/MW·h].
+  OptSingleId demand {};
   Array<SingleId> reserve_zones {};  ///< Typed array of ReserveZone IDs / names
 
   OptTBRealFieldSched urmax {};  ///< Maximum up-reserve offer [MW]
@@ -125,6 +131,13 @@ struct ReserveProvision
   OptBool offline {};
   /// Symmetric provision (minuta (A.13)): `r_up = r_dn` every block.
   OptBool symmetric {};
+  /// Accept a signed `urcost` / `drcost` (default false: both must be
+  /// >= 0).  Opt-in for operator formulations whose provision cost holds
+  /// an expected-activation credit, e.g. the CEN PCP down reserve
+  /// `(PCO - CV + CC + Offer)·γ`, negative for a thermal unit.  A
+  /// provision with a negative cost must carry a finite `urmax` /
+  /// `drmax` on that side so the credited column stays bounded.
+  OptBool allow_negative_cost {};
   /// @}
 
   /// @name Native BESS per-side response caps

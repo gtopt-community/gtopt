@@ -60,6 +60,7 @@ from gtopt_operators.tls import (
     add_ca_bundle_argument,
     apply_ca_bundle,
 )
+from gtopt_shared.check_options import parse_args_checked
 
 _LOG = logging.getLogger("gtopt_operators.fetch")
 
@@ -284,7 +285,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point of the ``gtopt-fetch`` console script."""
-    args = build_parser().parse_args(argv)
+    args = parse_args_checked(build_parser(), argv)
     level = logging.WARNING if args.quiet else logging.INFO
     if args.verbose:
         level = logging.DEBUG

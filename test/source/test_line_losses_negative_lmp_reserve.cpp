@@ -91,7 +91,7 @@ struct ReserveRingFixture
   SystemLP sys_lp;
 
   explicit ReserveRingFixture(std::string_view mode_name,
-                              double loss_cost_eps = 0.0,
+                              double loss_thermal_cost = 0.0,
                               int loss_segments = 4)
       : system {
             .name = "NegLmpReserveRing",
@@ -165,7 +165,7 @@ struct ReserveRingFixture
             .scenario_array = {{.uid = Uid {0},},},
         }
       , opts {}
-      , options(make_options(loss_cost_eps))
+      , options(make_options(loss_thermal_cost))
       , sim_lp(simulation, options)
       , sys_lp(system, sim_lp, build_matrix_opts())
   {
@@ -198,7 +198,7 @@ private:
     };
   }
 
-  PlanningOptionsLP make_options(double loss_cost_eps)
+  PlanningOptionsLP make_options(double loss_thermal_cost)
   {
     opts.model_options.use_single_bus = false;
     opts.model_options.use_kirchhoff = true;
@@ -208,7 +208,7 @@ private:
     // Deliberately NOT setting model_options.reserve_shortage_cost:
     // the zone requirement must stay a hard row (see file header).
     // Always explicit: 0 must disable ε (the unset default is 0.1).
-    opts.model_options.loss_cost_eps = loss_cost_eps;
+    opts.model_options.loss_thermal_cost = loss_thermal_cost;
     opts.lp_matrix_options.col_with_names = true;
     opts.lp_matrix_options.row_with_names = true;
     opts.lp_matrix_options.col_with_name_map = true;
@@ -226,6 +226,18 @@ private:
     return bo;
   }
 };
+
+[[nodiscard]] auto count_cols(const LinearInterface& li,
+                              std::string_view substr) -> int
+{
+  int count = 0;
+  for (const auto& [name, idx] : li.col_name_map()) {
+    if (name.contains(substr)) {
+      ++count;
+    }
+  }
+  return count;
+}
 
 [[nodiscard]] auto find_col(const LinearInterface& li, std::string_view substr)
     -> ColIndex
@@ -379,7 +391,7 @@ TEST_CASE(
   // chord row to ≈ c·env² = 50 MW on a ~20 MW line.  This pins that
   // M3-generated negative prices are just as exploitable as M2 ones —
   // the channel only sees the dual sign, not its cause.
-  ReserveRingFixture fix("tangent_signed_flow", /*loss_cost_eps=*/0.1);
+  ReserveRingFixture fix("tangent_signed_flow", /*loss_thermal_cost=*/0.1);
   auto& li = fix.lp();
   auto result = li.resolve();
   REQUIRE(result.has_value());
@@ -388,15 +400,14 @@ TEST_CASE(
   const auto sol = li.get_col_sol_raw();
   const double f14 =
       sol[static_cast<std::size_t>(value_of(find_col(li, "line_flows_4_")))];
-  const double v14 =
-      sol[static_cast<std::size_t>(value_of(find_col(li, "line_flow_abs_4_")))];
+  // Two-sided single piece: no |f| proxy v any more (drop_abs_proxy
+  // in line_losses.cpp); the sink is ℓ itself, up to its column bound.
+  CHECK(count_cols(li, "line_flow_abs_4_") == 0);
   const double loss14 =
       sol[static_cast<std::size_t>(value_of(find_col(li, "line_lossp_4_")))];
   CAPTURE(f14);
-  CAPTURE(v14);
   CAPTURE(loss14);
 
-  CHECK(v14 > std::abs(f14) + 100.0);
   const double physical = kCLoss * f14 * f14;
   CAPTURE(physical);
   CHECK(loss14 > 5.0);

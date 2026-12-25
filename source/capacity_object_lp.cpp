@@ -12,6 +12,7 @@
  */
 
 #include <algorithm>
+#include <cmath>
 #include <format>
 #include <limits>
 #include <stdexcept>
@@ -26,6 +27,19 @@
 
 namespace gtopt
 {
+
+namespace
+{
+
+/// Share of a build left after @p hours at the yearly derating @p rate.
+[[nodiscard]] double capacity_retention(double rate, double hours)
+{
+  return rate == 0.0
+      ? 1.0
+      : std::pow(std::max(0.0, 1.0 - rate), hours / hours_per_year);
+}
+
+}  // namespace
 
 double CapacityObjectBase::annual_capcost_at(StageUid stage_uid,
                                              double social_rate) const
@@ -97,8 +111,30 @@ bool CapacityObjectBase::add_to_lp(SystemContext& sc,
                           });
   const auto stage_capacity = capacity_at(
       stage, m_expansion_marked_ ? 0.0 : std::numeric_limits<double>::max());
+  // Default ceiling of the installed capacity (no `capmax`): the existing
+  // capacity plus the LARGEST expansion `expcap·expmod` offered in this
+  // stage or any earlier one (global stage order, across phases).  It is
+  // the documented `C + M·m̄` of a scalar `expmod` (identical LP there and
+  // for any non-decreasing schedule), but a stage that offers less
+  // (`expmod: [100, 0]`) no longer caps the capacity carried from the
+  // earlier build: with this stage's `expcap·expmod` alone the column
+  // was bounded to 0 and the carry-forward row forced the earlier build
+  // to 0 too (#1152).
+  const auto max_offered_expcap = [&]
+  {
+    double offered = stage_maxexpcap;
+    for (const auto& s : sc.simulation().stages()) {
+      if (s.stage_index() > stage.stage_index()) {
+        break;
+      }
+      offered = std::max(offered,
+                         m_expcap_.at(s.uid()).value_or(0.0)
+                             * m_expmod_.at(s.uid()).value_or(0.0));
+    }
+    return offered;
+  }();
   const auto stage_capmax =
-      m_capmax_.at(stage_uid).value_or(stage_maxexpcap + stage_capacity);
+      m_capmax_.at(stage_uid).value_or(max_offered_expcap + stage_capacity);
 
   // Social rate: the one the stage discount factors use (simulation
   // first, then options) — the `wacc` fallback of an overnight cost.
@@ -112,9 +148,6 @@ bool CapacityObjectBase::add_to_lp(SystemContext& sc,
     stage_annual_cost += *fixed_om;
   }
   const auto stage_hour_capcost = stage_annual_cost / hours_per_year;
-  const auto stage_derating = m_annual_derating_.at(stage_uid).value_or(0.0)
-      * stage.timeinit() / hours_per_year;
-
   auto prev_stage_capacity = stage_capacity;
   auto prev_capainst_col = std::optional<ColIndex> {};
   auto prev_capacost_col = std::optional<ColIndex> {};
@@ -209,19 +242,44 @@ bool CapacityObjectBase::add_to_lp(SystemContext& sc,
     return true;
   }
 
+  // Share of the capacity built before this stage that is still there:
+  // (1 − annual_derating)^(years since the PREVIOUS stage start), this
+  // stage's rate.  The carried `capainst` already holds the derating of
+  // the earlier intervals, so only the last one is applied here.
+  const double retention = prev_stage == nullptr
+      ? 1.0
+      : capacity_retention(m_annual_derating_.at(stage_uid).value_or(0.0),
+                           stage.timeinit() - prev_stage->timeinit());
+
   const auto stg_ctx = make_stage_context(scenario.uid(), stage.uid());
-  const auto capainst_col =
-      sc.add_state_col(lp,
-                       sv_key_p(scenario, stage, CapainstName),
-                       SparseCol {
-                           .lowb = stage_capacity,
-                           .uppb = stage_capmax,
-                           .cost = 0.0,
-                           .class_name = m_class_name_,
-                           .variable_name = CapainstName,
-                           .variable_uid = uid(),
-                           .context = stg_ctx,
-                       });
+  // SDDP elastic price of the installed capacity (owner decision
+  // 2026-12-19: "la capacidad ya tiene su costo de inversión"): the
+  // expansion cost of one MW exactly as this stage's LP books it — the
+  // `capacost` row coefficient of one built MW (`stage_hour_capcost`)
+  // times the `capacost` objective coefficient (probability × discount
+  // × stage duration).  A direct money price, never VOLL × factor.
+  // Without an investment cost the capacity is not a decision: the
+  // elastic clones keep it fixed at the trial (no slack).
+  const double capainst_unit_cost =
+      stage_hour_capcost * CostHelper::stage_ecost(stage, 1.0, scene_prob);
+  const bool capainst_relax =
+      capainst_unit_cost > 0.0 && std::isfinite(capainst_unit_cost);
+  const auto capainst_col = sc.add_state_col(
+      lp,
+      sv_key_p(scenario, stage, CapainstName),
+      SparseCol {
+          .lowb = stage_capacity,
+          .uppb = stage_capmax,
+          .cost = 0.0,
+          .class_name = m_class_name_,
+          .variable_name = CapainstName,
+          .variable_uid = uid(),
+          .context = stg_ctx,
+      },
+      /*var_scale=*/1.0,
+      /*energy_equivalent_factor=*/0.0,
+      /*elastic_relax=*/capainst_relax,
+      /*elastic_unit_cost=*/capainst_relax ? capainst_unit_cost : 0.0);
 
   SparseRow capainst_row;
   capainst_row.class_name = m_class_name_;
@@ -239,7 +297,11 @@ bool CapacityObjectBase::add_to_lp(SystemContext& sc,
           .variable_name = CapacostName,
           .variable_uid = uid(),
           .context = stg_ctx,
-      });
+      },
+      /*var_scale=*/1.0,
+      // Money, not energy: never relaxed by the SDDP elastic clones.
+      /*energy_equivalent_factor=*/0.0,
+      /*elastic_relax=*/false);
 
   SparseRow capacost_row;
   capacost_row.class_name = m_class_name_;
@@ -328,7 +390,7 @@ bool CapacityObjectBase::add_to_lp(SystemContext& sc,
   }
 
   if (prev_capainst_col) {
-    capainst_row[*prev_capainst_col] = +(1 - stage_derating);
+    capainst_row[*prev_capainst_col] = retention;
   }
 
   if (prev_capacost_col) {
@@ -339,14 +401,20 @@ bool CapacityObjectBase::add_to_lp(SystemContext& sc,
   capainst_cols[stage_uid] = capainst_col;
   capacost_cols[stage_uid] = capacost_col;
 
-  // capainst = (1 − ξ)·capainst_prev + expcap·expmod + (C_t − C_{t−1}).
+  // capainst − C_t = ρ·(capainst_prev − C_{t−1}) + expcap·expmod, ρ the
+  // retention above: the derating acts on what the expansion built.  The
+  // `capacity` schedule C is the installed capacity of the inputs and
+  // enters as given, exactly as for an element that cannot expand;
+  // derating it here would leave `capainst` below its own bound C_t and
+  // force a build to make up the difference.
   // Without a previous capainst column (first expandable stage) the
   // existing capacity enters whole: capainst = C_t + expcap·expmod —
   // existing capacity is never paid for as a build.
   const auto finite_capacity = [](double c)
   { return c < LinearProblem::DblMax / 2 ? c : 0.0; };
   const auto dcap = prev_capainst_col
-      ? finite_capacity(prev_stage_capacity) - finite_capacity(stage_capacity)
+      ? (retention * finite_capacity(prev_stage_capacity))
+          - finite_capacity(stage_capacity)
       : -finite_capacity(stage_capacity);
   capainst_rows[stage_uid] = lp.add_row(std::move(capainst_row.equal(dcap)));
   capacost_rows[stage_uid] = lp.add_row(std::move(capacost_row.equal(0.0)));

@@ -36,9 +36,14 @@ from __future__ import annotations
 
 import configparser
 import logging
+import math
+from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import TypeVar
 
 log = logging.getLogger(__name__)
+
+_N = TypeVar("_N", int, float)
 
 DEFAULT_CONFIG_PATH = Path.home() / ".gtopt.conf"
 
@@ -62,7 +67,9 @@ def load_config(config_path: Path | None = None) -> configparser.ConfigParser:
     ignored (defaults are returned).
     """
     path = config_path or DEFAULT_CONFIG_PATH
-    parser = configparser.ConfigParser()
+    # No interpolation: a literal `%` in a value (a path, a format) is
+    # data, never a `%(name)s` reference (InterpolationSyntaxError).
+    parser = configparser.ConfigParser(interpolation=None)
 
     # Seed the [global] section with defaults
     parser["global"] = dict(_GLOBAL_DEFAULTS)
@@ -122,3 +129,60 @@ def save_section(
             parser.write(fh)
     except OSError as exc:
         log.warning("cannot write config %s: %s", config_path, exc)
+
+
+_TRUE = frozenset({"true", "1", "yes", "on"})
+_FALSE = frozenset({"false", "0", "no", "off"})
+
+
+def _conf_warn(section: str, key: str, value: str, what: str) -> None:
+    log.warning(
+        "%s: [%s] %s = %r is not a valid %s (ignored)",
+        DEFAULT_CONFIG_PATH,
+        section,
+        key,
+        value,
+        what,
+    )
+
+
+def conf_bool(
+    values: Mapping[str, str], key: str, default: bool, section: str = ""
+) -> bool:
+    """Boolean config value: true/false, yes/no, on/off, 1/0 (any case).
+
+    Anything else is reported (one warning naming the section and key)
+    and *default* is used, as gtopt does for its own ``[gtopt]`` keys."""
+    raw = values.get(key)
+    if raw is None or not str(raw).strip():
+        return default
+    low = str(raw).strip().lower()
+    if low in _TRUE:
+        return True
+    if low in _FALSE:
+        return False
+    _conf_warn(section, key, str(raw), "boolean (true/false/yes/no/on/off/1/0)")
+    return default
+
+
+def conf_number(
+    values: Mapping[str, str],
+    key: str,
+    default: _N,
+    cast: Callable[[str], _N],
+    section: str = "",
+) -> _N:
+    """Numeric config value through *cast* (``int`` / ``float``); a value
+    that does not parse or is not finite is reported and *default* used."""
+    raw = values.get(key)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        value = cast(str(raw).strip())
+    except (TypeError, ValueError):
+        _conf_warn(section, key, str(raw), getattr(cast, "__name__", "number"))
+        return default
+    if isinstance(value, float) and not math.isfinite(value):
+        _conf_warn(section, key, str(raw), "finite number")
+        return default
+    return value

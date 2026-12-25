@@ -16,6 +16,7 @@
 #include <format>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -24,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include <gtopt/ampl_options.hpp>
 #include <gtopt/as_label.hpp>
 #include <gtopt/basic_types.hpp>
 #include <gtopt/constraint_parser.hpp>
@@ -31,9 +33,12 @@
 #include <gtopt/field_sched.hpp>
 #include <gtopt/logging.hpp>
 #include <gtopt/pampl_parser.hpp>
+#include <gtopt/pampl_table_reader.hpp>
 #include <gtopt/path_sandbox.hpp>
 #include <gtopt/run_manifest.hpp>
+#include <gtopt/slack_mode.hpp>
 #include <gtopt/user_constraint_enums.hpp>
+#include <gtopt/utils.hpp>
 
 namespace gtopt
 {
@@ -356,6 +361,22 @@ struct Declarations
   std::vector<PamplSet> sets {};
   std::unordered_map<std::string, std::size_t> param_index {};
   std::unordered_map<std::string, std::size_t> set_index {};
+  /// Numeric sets (`set S := 1.5 2.5;`) and multi-dimensional params
+  /// (`param p{S1, S2} := ...;`, AMPL `table`): OperatingMap data.
+  std::vector<UserSet> num_sets {};
+  std::vector<UserTable> tables {};
+  std::unordered_map<std::string, std::size_t> num_set_index {};
+  std::unordered_map<std::string, std::size_t> table_index {};
+  /// Names of the `table` statements read so far.
+  std::unordered_set<std::string> table_stmts {};
+  /// The file's `module` (empty: none; names stay global).
+  std::string module {};
+  /// The value being parsed (`penalty of constraint 'c'`, ...): a
+  /// reference to an option param inside it is a parse-time fold.
+  mutable std::string use_context {};
+  /// Option param (bare name) -> the uses that folded it into a number.
+  mutable std::unordered_map<std::string, std::vector<std::string>>
+      folded_uses {};
 
   [[nodiscard]] const UserParam* find_param(std::string_view name) const
   {
@@ -377,6 +398,33 @@ struct Declarations
     set_index.emplace(set.name, sets.size());
     sets.push_back(std::move(set));
   }
+  [[nodiscard]] UserSet* find_num_set(std::string_view name)
+  {
+    const auto it = num_set_index.find(std::string {name});
+    return it == num_set_index.end() ? nullptr : &num_sets[it->second];
+  }
+  [[nodiscard]] UserTable* find_table(std::string_view name)
+  {
+    const auto it = table_index.find(std::string {name});
+    return it == table_index.end() ? nullptr : &tables[it->second];
+  }
+  void add(UserSet set)
+  {
+    num_set_index.emplace(set.name, num_sets.size());
+    num_sets.push_back(std::move(set));
+  }
+  void add(UserTable table)
+  {
+    table_index.emplace(table.name, tables.size());
+    tables.push_back(std::move(table));
+  }
+  /// True when @p name already names a param, set or table.
+  [[nodiscard]] bool name_taken(std::string_view name) const
+  {
+    const std::string key {name};
+    return param_index.contains(key) || set_index.contains(key)
+        || num_set_index.contains(key) || table_index.contains(key);
+  }
 };
 
 // ── Scalar arithmetic evaluator for param values ────────────────────────────
@@ -397,6 +445,14 @@ double resolve_scalar_param(const Declarations& decl, std::string_view ref)
   const auto* param = decl.find_param(ref);
   if (param != nullptr && !param->stage_uids.has_value()) {
     if (const auto& value = param->value) {
+      // An option folded into a number here cannot be reached by a
+      // per-level override later (ampl_options.hpp): remember the use.
+      if (param->option.value_or(false) && !decl.use_context.empty()) {
+        auto& uses = decl.folded_uses[param->name];
+        if (!std::ranges::contains(uses, decl.use_context)) {
+          uses.push_back(decl.use_context);
+        }
+      }
       return *value;
     }
   }
@@ -502,7 +558,9 @@ double parse_checked_value(Scanner& sc,
 {
   sc.skip_ws_comments();
   const auto start = sc.pos();
+  params.use_context = what;
   const double value = parse_value_expr(sc, params);
+  params.use_context.clear();
   sc.set_mark(start);
   sc.check_value(value, what);
   return value;
@@ -616,7 +674,9 @@ std::vector<std::vector<double>> parse_value_matrix(Scanner& sc,
 /// or a var.
 [[nodiscard]] bool is_pampl_keyword(std::string_view name) noexcept
 {
-  static constexpr std::array<std::string_view, 10> kKeywords {
+  // Size deduced: two branches each added keywords (#1104 hard/soft,
+  // OperatingMap table/read) to a hand-counted array.
+  static constexpr auto kKeywords = std::to_array<std::string_view>({
       "param",
       "set",
       "var",
@@ -625,9 +685,16 @@ std::vector<std::vector<double>> parse_value_matrix(Scanner& sc,
       "within",
       "default",
       "penalty",
+      "hard",  // `penalty hard` (#1104)
+      "soft",  // `penalty soft <value>`
       "rhs",
       "scope",
-  };
+      "table",
+      "read",
+  });
+  // `module` is deliberately not reserved: `module NAME;` is recognised
+  // as a statement only in that exact form, so a file that used
+  // `module` as a name before keeps parsing.
   return std::ranges::contains(kKeywords, name);
 }
 
@@ -637,6 +704,14 @@ struct ParseContext
   PamplLimits limits;
   std::size_t max_expansion {limits.effective_max_expansion_size()};
   bool reject_reserved {limits.effective_reject_reserved_names()};
+  /// Directory relative `table` file names resolve against (the
+  /// `.pampl` file's directory; empty: the working directory).
+  std::filesystem::path base_dir {};
+  /// Global run-time option values (`options.ampl` + `--set`), applied
+  /// to the `default` params of the file's module; null: none.
+  const AmplOptionMap* ampl {nullptr};
+  /// Cap on the decompressed size of a `table` file; null: unlimited.
+  std::optional<std::uint64_t> max_table_bytes {};
 };
 
 /// Reject a reserved @p name for a declaration of @p kind (the scanner
@@ -688,9 +763,12 @@ void check_declared_name(const ParseContext& ctx,
 /// Parse `set NAME within stage := uid uid ... ;` (after the `set`
 /// keyword).  Only stage sets exist: an axis is mandatory so the meaning
 /// of the elements is explicit.
-PamplSet parse_set(Scanner& sc,
-                   const ParseContext& ctx,
-                   const Declarations& decl)
+void parse_numeric_set(Scanner& sc,
+                       const ParseContext& ctx,
+                       Declarations& decl,
+                       std::string name);
+
+void parse_set(Scanner& sc, const ParseContext& ctx, Declarations& decl)
 {
   PamplSet set;
   set.name = sc.read_ident();
@@ -707,12 +785,26 @@ PamplSet parse_set(Scanner& sc,
     throw std::invalid_argument(
         std::format("PAMPL: set '{}' has the same name as a param", set.name));
   }
+  if (decl.name_taken(set.name)) {
+    throw std::invalid_argument(
+        std::format("PAMPL: duplicate set '{}'", set.name));
+  }
 
+  const auto kw_pos = sc.pos();
   const std::string kw = sc.read_ident();
+  if (kw.empty()) {
+    // Numeric set (`set S := 1.5 2.5;` or `set S;` filled by a table).
+    sc.rewind(kw_pos);
+    parse_numeric_set(sc, ctx, decl, std::move(set.name));
+    return;
+  }
   if (kw != "within") {
     throw std::invalid_argument(std::format(
-        "PAMPL: set '{}' needs an index axis: write `set {} within stage "
-        ":= <uid> ...;` (PAMPL sets are sets of stage uids)",
+        "PAMPL: set '{}': expected ':=', ';' or 'within stage', got '{}' "
+        "(`set {} := 1.5 2.5;` is a numeric set, `set {} within stage := "
+        "<uid> ...;` a set of stage uids)",
+        set.name,
+        kw,
         set.name,
         set.name));
   }
@@ -755,7 +847,7 @@ PamplSet parse_set(Scanner& sc,
     throw std::invalid_argument(std::format(
         "PAMPL: expected ';' after set '{}' declaration", set.name));
   }
-  return set;
+  decl.add(std::move(set));
 }
 
 /// Parse the rest of `param NAME{SET} [default VALUE_EXPR] := uid value
@@ -845,6 +937,133 @@ UserParam parse_indexed_param(Scanner& sc,
   return param;
 }
 
+/// The AMPL attributes of a run-time option param, after its name:
+/// `[>= a] [<= b] [binary | integer] default v ["doc"]` in any order,
+/// optionally comma-separated, up to the `;` (not consumed).  The value
+/// is the global override `ampl.<module>.<name>` when @p ctx has one,
+/// else the default (ampl_options.hpp).
+void parse_option_param(Scanner& sc,
+                        const ParseContext& ctx,
+                        const Declarations& decl,
+                        UserParam& param)
+{
+  const std::string name = param.name;
+  std::optional<double> def;
+  while (true) {
+    const char c = sc.peek_char();
+    if (c == ';' || sc.at_end()) {
+      break;
+    }
+    if (c == ',') {
+      (void)sc.consume(',');
+      continue;
+    }
+    if (c == '>' || c == '<') {
+      (void)sc.consume(c);
+      if (!sc.consume('=')) {
+        throw std::invalid_argument(std::format(
+            "PAMPL: param '{}': expected '{}=' (an option bound)", name, c));
+      }
+      auto& bound = c == '>' ? param.lower : param.upper;
+      if (bound.has_value()) {
+        throw std::invalid_argument(
+            std::format("PAMPL: param '{}': duplicate '{}=' bound", name, c));
+      }
+      bound = parse_checked_value(
+          sc,
+          decl,
+          std::format(
+              "{} bound of param '{}'", c == '>' ? "lower" : "upper", name));
+      continue;
+    }
+    if (c == '"' || c == '\'') {
+      if (param.doc.has_value()) {
+        throw std::invalid_argument(
+            std::format("PAMPL: param '{}': duplicate doc string", name));
+      }
+      param.doc = sc.read_string();
+      continue;
+    }
+    const auto kw = sc.read_ident();
+    if (kw == "default") {
+      if (def.has_value()) {
+        throw std::invalid_argument(
+            std::format("PAMPL: param '{}': duplicate 'default'", name));
+      }
+      def = parse_checked_value(
+          sc, decl, std::format("default of param '{}'", name));
+    } else if (kw == "binary" || kw == "integer") {
+      if (param.domain.has_value()) {
+        throw std::invalid_argument(std::format(
+            "PAMPL: param '{}': duplicate domain ('binary' / 'integer')",
+            name));
+      }
+      param.domain = kw;
+    } else {
+      throw std::invalid_argument(std::format(
+          "PAMPL: param '{}': expected '=', '[month]', '{{SET}}' or the "
+          "attributes of an option (`>= a`, `<= b`, `binary`, `integer`, "
+          "`default v`, \"doc\"), got '{}'",
+          name,
+          kw.empty() ? std::string {"a non-identifier"} : kw));
+    }
+  }
+  if (!def.has_value() && !param.lower && !param.upper && !param.domain
+      && !param.doc)
+  {
+    throw std::invalid_argument(
+        std::format("PAMPL: expected '=' after param name '{}'", name));
+  }
+  if (!def.has_value()) {
+    throw std::invalid_argument(std::format(
+        "PAMPL: param '{}' has option attributes but no 'default' (an "
+        "option is `param {} >= 0, default 50;`; fixed data is `param {} = "
+        "<value>;`)",
+        name,
+        name,
+        name));
+  }
+  if (decl.module.empty()) {
+    throw std::invalid_argument(std::format(
+        "PAMPL: param '{}' declares a 'default' but the file has no "
+        "`module <name>;` line (run-time options are named "
+        "ampl.<module>.<param>)",
+        name));
+  }
+  if (param.lower.has_value() && param.upper.has_value()
+      && *param.lower > *param.upper)
+  {
+    throw std::invalid_argument(
+        std::format("PAMPL: param '{}': lower bound {} > upper bound {}",
+                    name,
+                    *param.lower,
+                    *param.upper));
+  }
+  param.option = true;
+  param.option_default = def;
+  if (auto err = ampl_option_domain_error(param, *def)) {
+    throw std::invalid_argument(
+        std::format("PAMPL: default {} of param '{}': {}", *def, name, *err));
+  }
+  param.value = def;
+  if (ctx.ampl == nullptr) {
+    return;
+  }
+  const auto mod = ctx.ampl->find(decl.module);
+  if (mod == ctx.ampl->end()) {
+    return;
+  }
+  const auto it = mod->second.find(name);
+  if (it == mod->second.end()) {
+    return;
+  }
+  if (auto err = ampl_option_domain_error(param, it->second)) {
+    throw std::invalid_argument(std::format(
+        "PAMPL: ampl.{}.{} = {}: {}", decl.module, name, it->second, *err));
+  }
+  param.value = it->second;
+}
+
 /// Parse `param name = value;`, `param name[month] = [v1, ..., v12];` or
 /// the stage-indexed `param name{SET} [default v] := uid v ...;`.
 /// ``params`` holds the params declared earlier in the file so a value
@@ -902,13 +1121,19 @@ std::optional<UserParam> parse_param(Scanner& sc,
       is_monthly = true;
     }
 
-    // Expect '='
-    if (!sc.consume('=')) {
+    // `param p [>= a] [<= b] [binary] default v ["doc"];` — a run-time
+    // option (only with a `module` line); else expect '='.
+    const bool is_option = !is_monthly && sc.peek_char() != '=';
+    if (is_option) {
+      parse_option_param(sc, ctx, params, param);
+    } else if (!sc.consume('=')) {
       throw std::invalid_argument(
           std::format("PAMPL: expected '=' after param name '{}'", param.name));
     }
 
-    if (is_monthly) {
+    if (is_option) {
+      // value, bounds and doc already read
+    } else if (is_monthly) {
       sc.skip_ws_comments();
       const auto list_pos = sc.pos();
       // 13 entries is enough to report a wrong count.
@@ -940,6 +1165,26 @@ std::optional<UserParam> parse_param(Scanner& sc,
     }
   }
 
+  // Fixed data of a module cannot be set at run time: a global override
+  // of it would silently do nothing.
+  if (!param.option.value_or(false) && ctx.ampl != nullptr
+      && !params.module.empty())
+  {
+    if (const auto mod = ctx.ampl->find(params.module);
+        mod != ctx.ampl->end() && mod->second.contains(param.name))
+    {
+      sc.set_mark(name_mark);
+      throw std::invalid_argument(std::format(
+          "PAMPL: ampl.{}.{} is not an option: param '{}' is fixed data "
+          "(defined with '='); declare it `param {} default <value>;` to "
+          "make it settable",
+          params.module,
+          param.name,
+          param.name,
+          param.name));
+    }
+  }
+
   if (existing != nullptr) {
     if (*existing == param) {
       SPDLOG_WARN(
@@ -954,6 +1199,450 @@ std::optional<UserParam> parse_param(Scanner& sc,
   }
 
   return param;
+}
+
+// ── Numeric sets, multi-dimensional params and tables ───────────────────────
+//
+// OperatingMap data in standard AMPL (an internal design note
+// §15.2): `set S := 22 24.21;`, `param p{S1, S2} := k1 k2 v ...;` (list
+// form), `param p{S1, S2}: c1 c2 := r v v ...;` (table form; `.` is a
+// missing entry, never a zero) and `table T IN "file.csv": [S1, S2], p;`.
+
+/// Consume an AMPL missing-value token `.` (not the start of `.5`).
+[[nodiscard]] bool consume_missing(Scanner& sc)
+{
+  if (sc.peek_char() != '.') {
+    return false;
+  }
+  const auto src = sc.source();
+  const auto pos = sc.pos();
+  if (pos + 1 < src.size()
+      && std::isdigit(static_cast<unsigned char>(src[pos + 1])) != 0)
+  {
+    return false;
+  }
+  sc.rewind(pos + 1);
+  return true;
+}
+
+/// The rest of `set NAME [:= v v ...] ;` (the scanner sits after NAME).
+void parse_numeric_set(Scanner& sc,
+                       const ParseContext& ctx,
+                       Declarations& decl,
+                       std::string name)
+{
+  UserSet set {
+      .name = std::move(name),
+  };
+  if (sc.consume(';')) {
+    decl.add(std::move(set));  // filled by a later `table` statement
+    return;
+  }
+  if (!sc.consume(':') || !sc.consume('=')) {
+    throw std::invalid_argument(
+        std::format("PAMPL: expected ':=' or ';' after `set {}`", set.name));
+  }
+  std::unordered_set<double> seen;
+  while (!at_data_end(sc)) {
+    if (sc.at_end()) {
+      break;
+    }
+    if (set.elements.size() >= ctx.max_expansion) {
+      throw std::invalid_argument(
+          std::format("PAMPL: set '{}' has more than {} elements "
+                      "(pampl_limits.max_expansion_size)",
+                      set.name,
+                      ctx.max_expansion));
+    }
+    const double v = sc.read_number();
+    if (!seen.insert(v).second) {
+      throw std::invalid_argument(
+          std::format("PAMPL: set '{}' lists {} twice", set.name, v));
+    }
+    set.elements.push_back(v);
+  }
+  if (!sc.consume(';')) {
+    throw std::invalid_argument(std::format(
+        "PAMPL: expected ';' after set '{}' declaration", set.name));
+  }
+  decl.add(std::move(set));
+}
+
+/// Check that @p key[j] is a member of numeric set j of @p table.
+void check_table_key(const Declarations& decl,
+                     const UserTable& table,
+                     const std::vector<double>& key)
+{
+  for (const auto& [j, set_name] : enumerate(table.index_sets)) {
+    const auto it = decl.num_set_index.find(set_name);
+    const auto& elements = decl.num_sets[it->second].elements;
+    if (!std::ranges::contains(elements, key[j])) {
+      throw std::invalid_argument(
+          std::format("PAMPL: param '{}': {} is not a member of set '{}'",
+                      table.name,
+                      key[j],
+                      set_name));
+    }
+  }
+}
+
+/// Add (@p key, @p value) to @p table; a key given twice is an error.
+void add_table_entry(UserTable& table,
+                     std::map<std::vector<double>, bool>& given,
+                     std::vector<double> key,
+                     double value,
+                     const ParseContext& ctx)
+{
+  if (!given.emplace(key, true).second) {
+    throw std::invalid_argument(
+        std::format("PAMPL: param '{}': an entry is given twice", table.name));
+  }
+  if (table.keys.size() >= ctx.max_expansion) {
+    throw std::invalid_argument(
+        std::format("PAMPL: param '{}' has more than {} entries "
+                    "(pampl_limits.max_expansion_size)",
+                    table.name,
+                    ctx.max_expansion));
+  }
+  table.keys.push_back(std::move(key));
+  table.values.push_back(value);
+}
+
+/// `param NAME{S1, ..., Sn} ...;` over numeric sets.  Returns false (the
+/// scanner rewound) when the statement is another param form.
+[[nodiscard]] bool parse_multidim_param(Scanner& sc,
+                                        const ParseContext& ctx,
+                                        Declarations& decl)
+{
+  const auto start = sc.pos();
+  UserTable table;
+  table.name = sc.read_ident();
+  if (table.name.empty() || !sc.consume('{')) {
+    sc.rewind(start);
+    return false;
+  }
+  const auto first = sc.read_ident();
+  if (decl.find_num_set(first) == nullptr) {
+    sc.rewind(start);
+    return false;
+  }
+  check_declared_name(ctx, table.name, "param");
+  if (decl.name_taken(table.name)) {
+    throw std::invalid_argument(
+        std::format("PAMPL: duplicate param '{}'", table.name));
+  }
+  table.index_sets.push_back(first);
+  while (sc.consume(',')) {
+    auto name = sc.read_ident();
+    if (decl.find_num_set(name) == nullptr) {
+      throw std::invalid_argument(std::format(
+          "PAMPL: param '{}' is indexed over '{}', which is not a numeric set "
+          "(declare `set {} := ...;` or fill it with a `table`)",
+          table.name,
+          name,
+          name));
+    }
+    table.index_sets.push_back(std::move(name));
+  }
+  if (!sc.consume('}')) {
+    throw std::invalid_argument(std::format(
+        "PAMPL: expected '}}' after the index sets of param '{}'", table.name));
+  }
+  const auto dims = table.index_sets.size();
+  std::map<std::vector<double>, bool> given;
+
+  if (sc.consume(';')) {
+    decl.add(std::move(table));  // declared, filled by a `table` statement
+    return true;
+  }
+  if (!sc.consume(':')) {
+    throw std::invalid_argument(
+        std::format("PAMPL: param '{}': expected ':=' (list form), ':' "
+                    "(table form) or ';' (filled by a table)",
+                    table.name));
+  }
+  if (sc.consume('=')) {
+    // List form: k1 ... kn v (`.` = missing) ...
+    while (!at_data_end(sc)) {
+      if (sc.at_end()) {
+        break;
+      }
+      std::vector<double> key;
+      key.reserve(dims);
+      for (std::size_t j = 0; j < dims; ++j) {
+        if (at_data_end(sc) || sc.at_end()) {
+          throw std::invalid_argument(std::format(
+              "PAMPL: param '{}': an entry has {} of {} keys and no value "
+              "(ragged list)",
+              table.name,
+              j,
+              dims));
+        }
+        key.push_back(sc.read_number());
+      }
+      if (at_data_end(sc) || sc.at_end()) {
+        throw std::invalid_argument(std::format(
+            "PAMPL: param '{}': the last entry has no value (ragged list)",
+            table.name));
+      }
+      if (consume_missing(sc)) {
+        continue;
+      }
+      const double v = sc.read_number();
+      check_table_key(decl, table, key);
+      add_table_entry(table, given, std::move(key), v, ctx);
+    }
+  } else {
+    // Table form (two dimensions): `: c1 ... cm := r v1 ... vm ...`
+    if (dims != 2) {
+      throw std::invalid_argument(std::format(
+          "PAMPL: param '{}': the table form needs two index sets, it has {} "
+          "(use the list form `:= k1 ... kn v ...`)",
+          table.name,
+          dims));
+    }
+    std::vector<double> cols;
+    while (true) {
+      if (sc.peek_char() == ':') {
+        (void)sc.consume(':');
+        if (!sc.consume('=')) {
+          throw std::invalid_argument(std::format(
+              "PAMPL: param '{}': expected ':=' after the column keys",
+              table.name));
+        }
+        break;
+      }
+      if (sc.at_end()) {
+        throw std::invalid_argument(std::format(
+            "PAMPL: param '{}': expected ':=' after the column keys",
+            table.name));
+      }
+      cols.push_back(sc.read_number());
+    }
+    if (cols.empty()) {
+      throw std::invalid_argument(std::format(
+          "PAMPL: param '{}': the table has no column keys", table.name));
+    }
+    std::size_t row = 0;
+    while (!at_data_end(sc)) {
+      if (sc.at_end()) {
+        break;
+      }
+      ++row;
+      const double r = sc.read_number();
+      for (std::size_t c = 0; c < cols.size(); ++c) {
+        if (at_data_end(sc) || sc.at_end()) {
+          throw std::invalid_argument(
+              std::format("PAMPL: param '{}': row {} ({}) has {} values, the "
+                          "header {} columns (ragged table)",
+                          table.name,
+                          row,
+                          r,
+                          c,
+                          cols.size()));
+        }
+        if (consume_missing(sc)) {
+          continue;
+        }
+        const double v = sc.read_number();
+        std::vector<double> key {r, cols[c]};
+        check_table_key(decl, table, key);
+        add_table_entry(table, given, std::move(key), v, ctx);
+      }
+    }
+  }
+  if (!sc.consume(';')) {
+    throw std::invalid_argument(std::format(
+        "PAMPL: expected ';' after param '{}' declaration", table.name));
+  }
+  decl.add(std::move(table));
+  return true;
+}
+
+/// `table NAME IN ["driver"] "file": [K1, ..., Kn], p1 [~ col], ...;`
+/// (after `table`).  Read at once through Arrow; the key columns fill
+/// the sets K1..Kn (declared empty or created: sorted unique values; a
+/// set with elements must contain every key), the value columns fill
+/// the params (created, or declared empty over the same sets).
+void parse_table_stmt(Scanner& sc, const ParseContext& ctx, Declarations& decl)
+{
+  const auto tname = sc.read_ident();
+  if (tname.empty()) {
+    throw std::invalid_argument("PAMPL: expected a table name after 'table'");
+  }
+  if (decl.table_stmts.contains(tname)) {
+    throw std::invalid_argument(
+        std::format("PAMPL: duplicate table '{}'", tname));
+  }
+  const auto dir = sc.read_ident();
+  if (dir != "IN") {
+    throw std::invalid_argument(std::format(
+        "PAMPL: table '{}': only `IN` tables are supported, got '{}'",
+        tname,
+        dir));
+  }
+  auto file = sc.read_string();
+  if (auto second = sc.read_string(); !second.empty()) {
+    const auto driver = file;  // `IN "csv" "file.csv"` / `IN "amplcsv" ...`
+    file = std::move(second);
+    SPDLOG_DEBUG(
+        "PAMPL table '{}': driver '{}' (format by extension)", tname, driver);
+  }
+  if (file.empty()) {
+    throw std::invalid_argument(std::format(
+        "PAMPL: table '{}': expected the file name string after IN", tname));
+  }
+  if (!sc.consume(':') || !sc.consume('[')) {
+    throw std::invalid_argument(std::format(
+        "PAMPL: table '{}': expected ': [K1, ...]' after the file name",
+        tname));
+  }
+  std::vector<std::string> keys;
+  for (bool more = true; more; more = sc.consume(',')) {
+    auto k = sc.read_ident();
+    if (k.empty()) {
+      throw std::invalid_argument(
+          std::format("PAMPL: table '{}': expected a key column", tname));
+    }
+    keys.push_back(std::move(k));
+  }
+  if (!sc.consume(']')) {
+    throw std::invalid_argument(
+        std::format("PAMPL: table '{}': expected ']' after the keys", tname));
+  }
+  std::vector<std::pair<std::string, std::string>> vals;  // param, column
+  while (sc.consume(',')) {
+    auto pname = sc.read_ident();
+    if (pname.empty()) {
+      throw std::invalid_argument(
+          std::format("PAMPL: table '{}': expected a param name", tname));
+    }
+    auto col = pname;
+    if (sc.consume('~')) {
+      col = sc.read_ident();
+      if (col.empty()) {
+        throw std::invalid_argument(std::format(
+            "PAMPL: table '{}': expected a column name after '~'", tname));
+      }
+    }
+    vals.emplace_back(std::move(pname), std::move(col));
+  }
+  if (vals.empty()) {
+    throw std::invalid_argument(
+        std::format("PAMPL: table '{}' reads no param", tname));
+  }
+  if (!sc.consume(';')) {
+    throw std::invalid_argument(
+        std::format("PAMPL: expected ';' after table '{}'", tname));
+  }
+
+  std::filesystem::path path {file};
+  if (path.is_relative()) {
+    path = ctx.base_dir / path;
+  }
+  sandbox_require(path, SandboxAccess::read, "PAMPL table file");
+  std::vector<std::string> columns = keys;
+  for (const auto& v : vals) {
+    columns.push_back(v.second);
+  }
+  auto data = read_pampl_table_columns(path, columns, ctx.max_table_bytes);
+  if (!data) {
+    throw std::invalid_argument(
+        std::format("PAMPL: table '{}': {}", tname, data.error()));
+  }
+  const auto nrows = data->front().size();
+  if (nrows > ctx.max_expansion) {
+    throw std::invalid_argument(
+        std::format("PAMPL: table '{}' has {} rows, more than {} "
+                    "(pampl_limits.max_expansion_size)",
+                    tname,
+                    nrows,
+                    ctx.max_expansion));
+  }
+
+  // Key columns → sets.
+  for (const auto& [j, k] : enumerate(keys)) {
+    const auto& col = (*data)[j];
+    if (std::ranges::any_of(col, [](double x) { return !std::isfinite(x); })) {
+      throw std::invalid_argument(std::format(
+          "PAMPL: table '{}': key column '{}' has an empty or non-finite cell",
+          tname,
+          k));
+    }
+    auto* set = decl.find_num_set(k);
+    if (set == nullptr) {
+      if (decl.name_taken(k)) {
+        throw std::invalid_argument(std::format(
+            "PAMPL: table '{}': key '{}' names a param or a stage set",
+            tname,
+            k));
+      }
+      decl.add(UserSet {
+          .name = k,
+      });
+      set = decl.find_num_set(k);
+    }
+    if (set->elements.empty()) {
+      std::vector<double> u(col.begin(), col.end());
+      std::ranges::sort(u);
+      const auto dup = std::ranges::unique(u);
+      u.erase(dup.begin(), dup.end());
+      set->elements = std::move(u);
+    } else {
+      for (const double x : col) {
+        if (!std::ranges::contains(set->elements, x)) {
+          throw std::invalid_argument(
+              std::format("PAMPL: table '{}': key {} of column '{}' is not a "
+                          "member of set '{}'",
+                          tname,
+                          x,
+                          k,
+                          k));
+        }
+      }
+    }
+  }
+
+  // Value columns → params (an empty cell is a missing point).
+  for (const auto& [i, v] : enumerate(vals)) {
+    const auto& col = (*data)[keys.size() + i];
+    auto* table = decl.find_table(v.first);
+    if (table == nullptr) {
+      check_declared_name(ctx, v.first, "param");
+      if (decl.name_taken(v.first)) {
+        throw std::invalid_argument(std::format(
+            "PAMPL: table '{}': '{}' is already a scalar param or a set",
+            tname,
+            v.first));
+      }
+      decl.add(UserTable {
+          .name = v.first,
+          .index_sets = keys,
+      });
+      table = decl.find_table(v.first);
+    } else if (table->index_sets != keys || !table->keys.empty()) {
+      throw std::invalid_argument(
+          std::format("PAMPL: table '{}': param '{}' is declared over other "
+                      "sets or already has data",
+                      tname,
+                      v.first));
+    }
+    std::map<std::vector<double>, bool> given;
+    for (std::size_t r = 0; r < nrows; ++r) {
+      if (!std::isfinite(col[r])) {
+        continue;
+      }
+      std::vector<double> key;
+      key.reserve(keys.size());
+      for (std::size_t j = 0; j < keys.size(); ++j) {
+        key.push_back((*data)[j][r]);
+      }
+      add_table_entry(*table, given, std::move(key), col[r], ctx);
+    }
+  }
+  decl.table_stmts.insert(tname);
+  SPDLOG_INFO(
+      "PAMPL table '{}': {} rows from '{}'", tname, nrows, path.string());
 }
 
 // ── Diagnostics ──────────────────────────────────────────────────────────────
@@ -1038,6 +1727,7 @@ PamplParseResult do_parse(Scanner& sc,
     std::string name;
     std::string description;
     std::optional<double> penalty;
+    std::optional<std::string> penalty_mode;  ///< `penalty hard|soft`
     std::optional<std::vector<double>> rhs_sched;
     /// `rhs [[stage 1 blocks], [stage 2 blocks], ...]`: one row per stage.
     std::optional<std::vector<std::vector<double>>> rhs_matrix;
@@ -1053,7 +1743,39 @@ PamplParseResult do_parse(Scanner& sc,
     // Try to read a header keyword
     const std::string first_word = sc.read_ident();
 
+    if (first_word == "module") {
+      // `module NAME;` (ampl_options.hpp): qualifies the file's params as
+      // `NAME.<param>`.  Any other form is not this statement (`module`
+      // is not reserved), so it falls through to the expression parser.
+      const auto mod_name = sc.read_ident();
+      const auto mod_mark = sc.mark();
+      if (!mod_name.empty() && sc.consume(';')) {
+        sc.set_mark(mod_mark);
+        check_declared_name(ctx, mod_name, "module");
+        if (!decl.module.empty()) {
+          throw std::invalid_argument(
+              std::format("PAMPL: second `module` line ('{}'; the file is "
+                          "already module '{}')",
+                          mod_name,
+                          decl.module));
+        }
+        if (statements != 1) {
+          throw std::invalid_argument(
+              std::format("PAMPL: `module {};` must be the first statement "
+                          "of the file",
+                          mod_name));
+        }
+        decl.module = mod_name;
+        continue;
+      }
+      sc.rewind(saved_pos);
+    }
+
     if (first_word == "param") {
+      // Multi-dimensional param over numeric sets (OperatingMap data).
+      if (parse_multidim_param(sc, ctx, decl)) {
+        continue;
+      }
       // Parameter declaration (an identical re-declaration of an earlier
       // param is swallowed with a warning and adds no entry).
       if (auto param = parse_param(sc, ctx, decl)) {
@@ -1064,7 +1786,34 @@ PamplParseResult do_parse(Scanner& sc,
 
     if (first_word == "set") {
       // Stage set: set NAME within stage := uid uid ... ;
-      decl.add(parse_set(sc, ctx, decl));
+      // Numeric set: set NAME [:= v v ...] ;
+      parse_set(sc, ctx, decl);
+      continue;
+    }
+
+    if (first_word == "table") {
+      // AMPL table: table NAME IN ["driver"] "file": [K, ...], v, ...;
+      parse_table_stmt(sc, ctx, decl);
+      continue;
+    }
+
+    if (first_word == "read") {
+      // read table NAME;  (the table statement already read the file)
+      if (sc.read_ident() != "table") {
+        throw std::invalid_argument("PAMPL: expected 'table' after 'read'");
+      }
+      const auto tname = sc.read_ident();
+      if (!decl.table_stmts.contains(tname)) {
+        throw std::invalid_argument(std::format(
+            "PAMPL: read table '{}': no `table {} IN ...;` statement before "
+            "it",
+            tname,
+            tname));
+      }
+      if (!sc.consume(';')) {
+        throw std::invalid_argument(
+            std::format("PAMPL: expected ';' after `read table {}`", tname));
+      }
       continue;
     }
 
@@ -1161,9 +1910,11 @@ PamplParseResult do_parse(Scanner& sc,
       // Optional header clauses between the name (or description) and the
       // mandatory colon.  Two clauses are recognised, in any order:
       //
-      //   penalty <value-expr>
+      //   penalty <value-expr> | penalty soft <value-expr> | penalty hard
       //       Soft constraint with a per-unit slack cost (mirrors
-      //       UserConstraint.penalty).  Absent ⇒ hard constraint.  The value
+      //       UserConstraint.penalty / penalty_mode).  Absent or `penalty
+      //       hard` ⇒ hard constraint; `penalty soft 0` ⇒ free slack; a
+      //       bare `penalty 0` is an error (#1104: 0 means 0).  The value
       //       is the same arithmetic-expression grammar used for param
       //       values, so it may be a literal, a param reference, or
       //       arithmetic over both (``penalty soft_floor_penalty``,
@@ -1202,24 +1953,40 @@ PamplParseResult do_parse(Scanner& sc,
         }
         const std::string kw = sc.read_ident();
         if (kw == "penalty") {
-          if (penalty.has_value()) {
+          if (penalty.has_value() || penalty_mode.has_value()) {
             throw std::invalid_argument(std::format(
                 "PAMPL: duplicate 'penalty' clause on constraint '{}'", name));
           }
           sc.skip_ws_comments();
           const auto penalty_pos = sc.pos();
-          penalty = parse_checked_value(
-              sc, decl, std::format("penalty of constraint '{}'", name));
-          // A negative (or zero) penalty silently made the constraint
-          // HARD (`is_soft = penalty > 0`); a negative cost on a slack
-          // would be a reward for violating it.
-          if (*penalty < 0.0) {
+          // `penalty hard` | `penalty soft <value>` | `penalty <value>`
+          // (#1104: the mode is a word; `hard` / `soft` are reserved in
+          // this position, a param of that name cannot be used here).
+          const std::string mode_word = sc.read_ident();
+          if (mode_word == "hard" || mode_word == "soft") {
+            penalty_mode = mode_word;
+          } else {
+            sc.rewind(penalty_pos);
+          }
+          if (mode_word != "hard") {
+            sc.skip_ws_comments();
+            penalty = parse_checked_value(
+                sc, decl, std::format("penalty of constraint '{}'", name));
+          }
+          // Same table as the JSON fields (slack_mode.hpp): a negative
+          // or non-finite cost, and a bare `penalty 0` (it used to mean
+          // HARD; 0 now always means 0) are errors.
+          const auto resolved =
+              resolve_slack(std::format("PAMPL constraint '{}'", name),
+                            {.mode = "penalty_mode", .cost = "penalty"},
+                            penalty_mode,
+                            penalty);
+          if (!resolved.has_value()) {
             sc.set_mark(penalty_pos);
-            throw std::invalid_argument(std::format(
-                "PAMPL: penalty of constraint '{}' is negative ({:g}); a "
-                "soft-constraint penalty is a cost >= 0",
-                name,
-                *penalty));
+            throw std::invalid_argument(
+                std::format("PAMPL: {} (PAMPL spelling: `penalty soft "
+                            "<value>` or `penalty hard`)",
+                            resolved.error()));
           }
         } else if (kw == "rhs") {
           if (rhs_sched || rhs_matrix || rhs_file) {
@@ -1364,6 +2131,7 @@ PamplParseResult do_parse(Scanner& sc,
       uc.active = false;
     }
     uc.penalty = penalty;  // unset ⇒ hard; set ⇒ soft slack cost
+    uc.penalty_mode = std::move(penalty_mode);  // `penalty hard|soft`
     if (scope.has_value()) {
       uc.scope = std::move(*scope);
     }
@@ -1409,8 +2177,31 @@ PamplParseResult do_parse(Scanner& sc,
     result.constraints.push_back(std::move(uc));
   }
 
+  // Parse-time folds of options, then the module qualification: every
+  // param of a module file is stored as `<module>.<name>` and every
+  // constraint resolves bare names in its module first
+  // (UserConstraint::module).
+  for (auto& p : decl.params) {
+    if (const auto it = decl.folded_uses.find(p.name);
+        it != decl.folded_uses.end())
+    {
+      p.folded = std::move(it->second);
+    }
+  }
+  if (!decl.module.empty()) {
+    for (auto& p : decl.params) {
+      p.name = ampl_qualified_name(decl.module, p.name);
+      p.module = decl.module;
+    }
+    for (auto& uc : result.constraints) {
+      uc.module = decl.module;
+    }
+  }
+
   result.params = std::move(decl.params);
   result.sets = std::move(decl.sets);
+  result.user_sets = std::move(decl.num_sets);
+  result.user_tables = std::move(decl.tables);
   return result;
 }
 
@@ -1420,7 +2211,10 @@ PamplParseResult do_parse(Scanner& sc,
 PamplParseResult parse_source(std::string_view source,
                               Uid start_uid,
                               const PamplLimits& limits,
-                              std::string_view origin)
+                              std::string_view origin,
+                              std::filesystem::path base_dir,
+                              const AmplOptionMap* ampl,
+                              std::optional<std::uint64_t> max_table_bytes)
 {
   const auto max_bytes = limits.effective_max_file_bytes();
   if (source.size() > max_bytes) {
@@ -1453,6 +2247,9 @@ PamplParseResult parse_source(std::string_view source,
   sc.rewind(skip);
   const ParseContext ctx {
       .limits = limits,
+      .base_dir = std::move(base_dir),
+      .ampl = ampl,
+      .max_table_bytes = max_table_bytes,
   };
   try {
     return do_parse(sc, ctx, start_uid, origin);
@@ -1469,9 +2266,12 @@ PamplParseResult parse_source(std::string_view source,
 
 // ── Public API ───────────────────────────────────────────────────────────────
 
-PamplParseResult PamplParser::parse_file(std::string_view filepath,
-                                         Uid start_uid,
-                                         const PamplLimits& limits)
+PamplParseResult PamplParser::parse_file(
+    std::string_view filepath,
+    Uid start_uid,
+    const PamplLimits& limits,
+    const AmplOptionMap* ampl,
+    std::optional<std::uint64_t> max_table_bytes)
 {
   const std::filesystem::path path {filepath};
   sandbox_require(path, SandboxAccess::read, "PAMPL constraint file");
@@ -1513,15 +2313,25 @@ PamplParseResult PamplParser::parse_file(std::string_view filepath,
     text.append(chunk.data(), static_cast<std::size_t>(file.gcount()));
   }
   record_input_file(manifest_role::pampl, std::string {filepath});
-  return parse_source(text, start_uid, limits, filepath);
+  return parse_source(text,
+                      start_uid,
+                      limits,
+                      filepath,
+                      path.parent_path(),
+                      ampl,
+                      max_table_bytes);
 }
 
-PamplParseResult PamplParser::parse(std::string_view source,
-                                    Uid start_uid,
-                                    const PamplLimits& limits,
-                                    std::string_view origin)
+PamplParseResult PamplParser::parse(
+    std::string_view source,
+    Uid start_uid,
+    const PamplLimits& limits,
+    std::string_view origin,
+    const AmplOptionMap* ampl,
+    std::optional<std::uint64_t> max_table_bytes)
 {
-  return parse_source(source, start_uid, limits, origin);
+  return parse_source(
+      source, start_uid, limits, origin, {}, ampl, max_table_bytes);
 }
 
 }  // namespace gtopt

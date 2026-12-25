@@ -41,6 +41,10 @@ if "--json-schema" in args:
     sys.exit(1)
 if "--lp-only" in args:
     log = Path(sets["log_directory"]) / "gtopt_1.log"
+    if args[args.index("--sandbox-root") + 1] != sets["output_directory"]:
+        sys.exit(7)
+    if "--sandbox-read-root" not in args:
+        sys.exit(8)
     log.write_text(os.environ.get("FAKE_GTOPT_LOG", "").replace("|", "\n"))
     if rc:
         print("[2026-01-01 00:00:00] [error] fake engine failure")

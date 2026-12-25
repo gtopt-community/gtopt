@@ -69,6 +69,7 @@ from gtopt_marginal_units.errors import (
     InputValidationError,
     MarginalUnitsError,
 )
+from gtopt_shared.check_options import parse_args_checked
 
 if TYPE_CHECKING:  # avoid runtime cycle; only used in type hints
     from gtopt_marginal_units._reconstruct import ZoneR3Result  # noqa: F401
@@ -87,7 +88,8 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="gtopt-marginal-units",
         description=(
             "Identify marginal generating units and attribute the bus LMP "
-            "and emission intensity.\n"
+            "and emission intensity. See "
+            "docs/scripts/gtopt_marginal_units_plan.md for the full design.\n"
             "\n"
             "Subcommand: `gtopt-marginal-units storage-impact --help` values "
             "storage dispatch at the marginal emission rate (CO2 impact).\n"
@@ -134,13 +136,37 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--scenes", type=str, help="Comma- or range-list of scenario UIDs.")
     p.add_argument("--stages", type=str, help="Comma- or range-list of stage UIDs.")
     p.add_argument("--blocks", type=str, help="Comma- or range-list of block UIDs.")
-    p.add_argument("--tol-price", type=float, default=Tolerances.default().tol_price)
-    p.add_argument("--tol-flow", type=float, default=Tolerances.default().tol_flow)
-    p.add_argument("--tol-mu", type=float, default=Tolerances.default().tol_mu)
     p.add_argument(
-        "--tol-load-mw", type=float, default=Tolerances.default().tol_load_mw
+        "--tol-price",
+        type=float,
+        default=Tolerances.default().tol_price,
+        help="LMP vs marginal cost and zone-LMP spread tolerance [$/MWh] "
+        "(default: %(default)s)",
     )
-    p.add_argument("--eps", type=float, default=Tolerances.default().eps)
+    p.add_argument(
+        "--tol-flow",
+        type=float,
+        default=Tolerances.default().tol_flow,
+        help="fractional line saturation tolerance (default: %(default)s)",
+    )
+    p.add_argument(
+        "--tol-mu",
+        type=float,
+        default=Tolerances.default().tol_mu,
+        help="line dual nonzero threshold [$/MWh] (default: %(default)s)",
+    )
+    p.add_argument(
+        "--tol-load-mw",
+        type=float,
+        default=Tolerances.default().tol_load_mw,
+        help="zone load vs sum of pmin tolerance [MW] (default: %(default)s)",
+    )
+    p.add_argument(
+        "--eps",
+        type=float,
+        default=Tolerances.default().eps,
+        help="absolute slack on dispatch bounds [MW] (default: %(default)s)",
+    )
     p.add_argument(
         "--loss-factor-warn",
         type=float,
@@ -172,6 +198,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "--zone-mode",
         choices=("congestion", "physical", "both"),
         default="congestion",
+        help="how zones are formed; accepted but not used yet: zones are "
+        "always congestion zones (default: %(default)s)",
     )
     p.add_argument(
         "--merit-ladder-depth",
@@ -285,14 +313,21 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--lng-regas-own-use",
         type=float,
-        default=0.0,
-        help="Regasifier own-use share alpha of the LNG drawn [0, 1).",
+        default=None,
+        help=(
+            "Regasifier own-use share alpha of the LNG drawn [0, 1).  "
+            "Default: the terminal's regas_fuel_share (0)."
+        ),
     )
     p.add_argument(
         "--lng-regas-rate",
         type=float,
-        default=0.0,
-        help="Regasification emissions [tCO2e per m3_LNG drawn].",
+        default=None,
+        help=(
+            "Regasification emissions [tCO2e per m3_LNG drawn].  Default: "
+            "the terminal's vaporizer fuel + fugitive methane "
+            "(regas_*_factor; 0.0022 with the defaults)."
+        ),
     )
     p.add_argument("--report", type=Path, help="Path to write a Markdown report.")
     p.add_argument(
@@ -322,7 +357,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         default=True,
         help=(
-            "Require GTOpt reduced-cost output (Generator/generation_cost) "
+            "Require gtopt reduced-cost output (Generator/generation_cost) "
             "under --output. Recommended source-run flag: "
             "`gtopt --write-out 'sol,dual,rc:Generator,Line'` — emits only "
             "the streams this tool consumes. Default: on."
@@ -337,8 +372,14 @@ def _build_parser() -> argparse.ArgumentParser:
             "the planning JSON. Useful for legacy outputs."
         ),
     )
-    p.add_argument("-v", "--verbose", action="count", default=0)
-    p.add_argument("-q", "--quiet", action="store_true")
+    p.add_argument(
+        "-v",
+        "--verbose",
+        action="count",
+        default=0,
+        help="-v: INFO, -vv: DEBUG (default: warnings)",
+    )
+    p.add_argument("-q", "--quiet", action="store_true", help="errors only")
     return p
 
 
@@ -362,7 +403,7 @@ def cli(argv: Optional[list[str]] = None) -> int:
 
         return bess_main(argv[1:])
     parser = _build_parser()
-    args = parser.parse_args(argv)
+    args = parse_args_checked(parser, argv)
     _setup_logging(args.verbose, args.quiet)
     try:
         return _run(args)
@@ -608,8 +649,8 @@ def _lng_rates_by_cell(
         links,
         lam_by_cell,
         own,
-        own_use=float(args.lng_regas_own_use),
-        regas_rate=float(args.lng_regas_rate),
+        own_use=args.lng_regas_own_use,
+        regas_rate=args.lng_regas_rate,
     )
 
 
@@ -640,7 +681,7 @@ def _validate_kind_mode(kind: str, mode: str) -> None:
         raise InputValidationError(f"--mode {mode} requires --input-kind feed-parquet.")
 
 
-def _process_cells(
+def _process_cells(  # pylint: disable=too-many-arguments
     *,
     topology: Topology,
     cells: Cells,
@@ -1399,7 +1440,7 @@ def _zone_results_from_lp_duals(
                 gens_by_bus.setdefault(g.bus_uid, []).append(g)
             all_phantom = bool(zone_bus_uids) and all(
                 is_phantom_bus(
-                    str(bb.name if (bb := bus_by_uid.get(b)) is not None else ""),
+                    str(bus_by_uid[b].name if b in bus_by_uid else ""),
                     gens_by_bus.get(b, []),
                 )
                 for b in zone_bus_uids

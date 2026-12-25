@@ -185,7 +185,7 @@ TEST_CASE("oracle ops struct_size: the host version-gates every op")  // NOLINT
 TEST_CASE("load_oracle_plugin: closed by default")  // NOLINT
 {
   // A $GTOPT_PLUGIN_DIR outside gtopt's own tree is not searched unless
-  // external plugins are allowed.
+  // external plugins are allowed (#798).
   const auto outside = gtopt::test::unique_test_dir("oracle_plugin_ext");
   fs::permissions(outside, fs::perms::owner_all);
   const auto has_fake =
@@ -223,4 +223,27 @@ TEST_CASE("load_oracle_plugin: closed by default")  // NOLINT
     }
   }
   fs::remove_all(outside);
+}
+
+TEST_CASE(  // NOLINT
+    "load_oracle_plugin: the name is one plain component [regression]")
+{
+  // #1214: `name` was pasted into the file name, so "../x"
+  // reached a library outside the plugin directories.
+  const auto dir = gtopt::test::unique_test_dir("oracle_name");
+  const std::vector<std::filesystem::path> dirs {dir};
+  for (const std::string_view bad :
+       {"../evil", "a/b", "/abs", "..", "", "x\\y", "x.y"})
+  {
+    CAPTURE(bad);
+    const auto r = gtopt::load_oracle_plugin(bad, dirs);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().message.contains("invalid stability oracle name"));
+    CHECK(r.error().searched.empty());
+  }
+  // A plain name is searched (and not found here).
+  const auto r = gtopt::load_oracle_plugin("plain_name-1", dirs);
+  REQUIRE_FALSE(r.has_value());
+  CHECK(r.error().searched.size() == 1);
+  std::filesystem::remove_all(dir);
 }

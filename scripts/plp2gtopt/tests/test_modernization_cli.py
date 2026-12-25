@@ -3,7 +3,7 @@
 
 Covers:
 - ``--aperture-chunk-size`` → ``options.sddp_options.aperture_chunk_size``
-- ``--loss-cost-eps`` → ``options.model_options.loss_cost_eps``
+- ``--loss-thermal-cost`` → ``options.model_options.loss_thermal_cost``
 - ``--lift-line-caps`` → ``options.lift_line_caps`` (dict)
 - ``--line-losses-mode tangent_signed_flow`` accepted by choices
 - LineWriter stamps ``loss_envelope`` when name is in the lift dict
@@ -69,13 +69,13 @@ def test_aperture_chunk_size_defaults_to_none() -> None:
     assert args.aperture_chunk_size is None
 
 
-def test_loss_cost_eps_defaults_to_none() -> None:
+def test_loss_thermal_cost_defaults_to_none() -> None:
     # The default lives in gtopt (0.1 $/MWh): plp2gtopt leaves the flag
-    # unset so the key is not emitted.  Pass ``--loss-cost-eps 0`` to
+    # unset so the key is not emitted.  Pass ``--loss-thermal-cost 0`` to
     # opt out.
     p = make_parser()
     args = p.parse_args(["/tmp/x"])
-    assert args.loss_cost_eps is None
+    assert args.loss_thermal_cost is None
 
 
 def test_lift_line_caps_defaults_to_none() -> None:
@@ -111,18 +111,18 @@ def test_build_options_omits_aperture_chunk_size_when_unset() -> None:
     assert "aperture_chunk_size" not in opts.get("sddp_options", {})
 
 
-def test_build_options_emits_loss_cost_eps() -> None:
-    args = _parse("--loss-cost-eps", "1e-6")
+def test_build_options_emits_loss_thermal_cost() -> None:
+    args = _parse("--loss-thermal-cost", "1e-6")
     opts = build_options(args)
-    assert opts["model_options"]["loss_cost_eps"] == 1e-6
+    assert opts["model_options"]["loss_thermal_cost"] == 1e-6
 
 
-def test_build_options_omits_loss_cost_eps_by_default() -> None:
-    # Unset ``--loss-cost-eps`` -> no ``model_options.loss_cost_eps``
+def test_build_options_omits_loss_thermal_cost_by_default() -> None:
+    # Unset ``--loss-thermal-cost`` -> no ``model_options.loss_thermal_cost``
     # key: gtopt's built-in 0.1 $/MWh default applies.
     args = _parse()
     opts = build_options(args)
-    assert "loss_cost_eps" not in opts["model_options"]
+    assert "loss_thermal_cost" not in opts["model_options"]
 
 
 def test_build_options_omits_loss_secant_segments_by_default() -> None:
@@ -139,14 +139,14 @@ def test_build_options_omits_loss_secant_segments_by_default() -> None:
     assert opts_explicit["model_options"]["loss_secant_segments"] == 4
 
 
-def test_build_options_emits_explicit_zero_loss_cost_eps() -> None:
-    # Setting ``--loss-cost-eps 0`` is the opt-out path — the explicit
+def test_build_options_emits_explicit_zero_loss_thermal_cost() -> None:
+    # Setting ``--loss-thermal-cost 0`` is the opt-out path — the explicit
     # ``0.0`` is forwarded (not omitted) so the planning JSON shows the
     # user explicitly asked for legacy behaviour.  It MUST be emitted:
     # a missing field resolves to gtopt's non-zero 0.1 default.
-    args = _parse("--loss-cost-eps", "0")
+    args = _parse("--loss-thermal-cost", "0")
     opts = build_options(args)
-    assert opts["model_options"]["loss_cost_eps"] == 0.0
+    assert opts["model_options"]["loss_thermal_cost"] == 0.0
 
 
 def test_build_options_emits_lift_line_caps_dict() -> None:

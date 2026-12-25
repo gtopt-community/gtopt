@@ -71,6 +71,7 @@ TERMINAL_STATUSES = frozenset(
         "done",
         "stopped",
         "max_iterations",
+        "stalled",
         "error",
         "converged",
         "simulation_ub_mismatch",

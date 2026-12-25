@@ -389,6 +389,37 @@ TEST_CASE("jcs tree parse and write")  // NOLINT
     CHECK(jcs::parse(deep).error().contains("nested too deeply"));
   }
 
+  SUBCASE("order and duplicates, few and many members, UTF-16 order")
+  {
+    // U+E000 sorts after U+10000 in UTF-16 (surrogates), before in UTF-8
+    const auto u = jcs::parse("{\"\uE000\":1,\"\U00010000\":2,\"z\":3}");
+    REQUIRE(u.has_value());
+    CHECK(jcs::write(*u) == "{\"z\":3,\"\U00010000\":2,\"\uE000\":1}");
+    for (const int n : {3, 24, 25, 60}) {
+      CAPTURE(n);
+      std::string doc = "{";
+      std::string sorted = "{";
+      for (int k = 0; k < n; ++k) {
+        doc += std::format("\"m{:02}\":{},", n - 1 - k, n - 1 - k);
+        sorted += std::format("{}\"m{:02}\":{}", k == 0 ? "" : ",", k, k);
+      }
+      const auto ok = jcs::parse(doc + "\"m99\":0}");
+      REQUIRE(ok.has_value());
+      CHECK(jcs::write(*ok) == sorted + ",\"m99\":0}");
+      const auto dup = jcs::parse(doc + "\"m01\":0}");
+      REQUIRE_FALSE(dup.has_value());
+      CHECK(dup.error().contains("duplicate member"));
+      CHECK(dup.error().contains("m01"));
+    }
+  }
+
+  SUBCASE("strings: escapes inside and at the ends")
+  {
+    const auto n = jcs::parse(R"({"a":"\"x\\y\u0001\u00f1\t"})");
+    REQUIRE(n.has_value());
+    CHECK(jcs::write(*n) == "{\"a\":\"\\\"x\\\\y\\u0001\u00f1\\t\"}");
+  }
+
   SUBCASE("integer_digits off = the attestation layout")
   {
     const auto n =

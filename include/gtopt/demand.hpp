@@ -156,6 +156,10 @@ struct Demand
                            ///< provenance)
 
   SingleId bus {unknown_uid};  ///< Bus ID where the demand is connected
+  /// Pricing node (Pnode) whose marginal cost values this element's
+  /// energy (CEN "barra de transferencia", ERCOT settlement point).
+  /// Unset: the connection `bus`.  Pure metadata: never read by the LP.
+  OptSingleId pricing_node {};
   OptTBRealFieldSched lmax {};  ///< Maximum served load [MW]
   OptTBRealFieldSched lmin {};  ///< Minimum served load [MW] per-(stage,
                                 ///< block); see ``DemandAttrs::lmin``.
@@ -266,6 +270,12 @@ struct Demand
   /// Pure metadata for maps and exports: never read by the LP.
   OptReal lat {};  ///< Latitude [deg], -90..90 (north positive)
   OptReal lon {};  ///< Longitude [deg], -180..180 (east positive)
+
+  /// Customers served by the demand [customers], per stage: the weight
+  /// of the demand in SAIDI / SAIFI (`model_options.reliability_mode`).
+  /// Unset → 0: the demand counts in the expected energy not supplied
+  /// only.
+  OptTRealFieldSched customers {};
 
   /**
    * @brief Sets the demand attributes from a DemandAttrs object

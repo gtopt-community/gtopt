@@ -73,6 +73,24 @@ def check_element_references(
             bus_names,
         )
 
+    # Element pricing_node -> Bus (optional; the pricing node whose CMg
+    # values the element's energy)
+    for arr, label in (
+        ("generator_array", "Generator"),
+        ("demand_array", "Demand"),
+        ("battery_array", "Battery"),
+        ("datacenter_array", "DataCenter"),
+    ):
+        for elem in sys.get(arr, []):
+            _check_ref(
+                label,
+                elem.get("name", str(elem.get("uid", "?"))),
+                "pricing_node",
+                elem.get("pricing_node"),
+                bus_uids,
+                bus_names,
+            )
+
     # Line -> Bus (bus_a, bus_b)
     for line in sys.get("line_array", []):
         name = line.get("name", str(line.get("uid", "?")))
@@ -303,5 +321,62 @@ def check_element_references(
             res_uids,
             res_names,
         )
+
+    # OperationTable inputs -> Reservoir, VolumeRight, Flow
+    vr_uids, vr_names = _build_uid_name_maps(sys, "volume_right_array")
+    flow_uids, flow_names = _build_uid_name_maps(sys, "flow_array")
+    outputs: set[str] = set()
+    for table in sys.get("operation_table_array", []):
+        name = table.get("name", str(table.get("uid", "?")))
+        outputs.update(f"{name}.{o.get('name')}" for o in table.get("outputs") or [])
+        for item in table.get("inputs") or []:
+            label = f"inputs[{item.get('name')}]"
+            for field, uids, names in (
+                ("volume", res_uids, res_names),
+                ("seepage", res_uids, res_names),
+                ("right_in", vr_uids, vr_names),
+            ):
+                _check_ref(
+                    "OperationTable",
+                    name,
+                    f"{label}.{field}",
+                    item.get(field),
+                    uids,
+                    names,
+                )
+            for flow in item.get("inflow") or []:
+                _check_ref(
+                    "OperationTable",
+                    name,
+                    f"{label}.inflow",
+                    flow,
+                    flow_uids,
+                    flow_names,
+                )
+
+    # FlowRight / VolumeRight -> `table.output`
+    for arr, label, fields in (
+        ("flow_right_array", "FlowRight", ("fmin_table", "fmax_table")),
+        (
+            "volume_right_array",
+            "VolumeRight",
+            ("start_set_if", "start_set", "start_add", "start_set_slope"),
+        ),
+    ):
+        for elem in sys.get(arr, []):
+            for field in fields:
+                ref = elem.get(field)
+                if ref is not None and ref not in outputs:
+                    findings.append(
+                        Finding(
+                            check_id="element_references",
+                            severity=Severity.CRITICAL,
+                            message=(
+                                f"{label} '{elem.get('name', elem.get('uid', '?'))}'"
+                                f": {field}={ref!r} is not an output of any "
+                                "operation table"
+                            ),
+                        )
+                    )
 
     return findings

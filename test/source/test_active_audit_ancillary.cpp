@@ -133,7 +133,10 @@ TEST_CASE("Active audit: LNG terminal commissioned in stage 2")  // NOLINT
       audit_run(lng_json(R"(, "active": [0, 1])", ""), 2, audit_options());
   const double obj = run->solve();
   REQUIRE_FALSE(std::isnan(obj));
-  CHECK(run->census("LngTerminal", 1).total() == 0);
+  // Out of service: no tank, only the `nofuel` row that keeps the linked
+  // unit at 0 MW (it has no other gas in stage 1).
+  CHECK(run->census("LngTerminal", 1).cols == 0);
+  CHECK(run->census("LngTerminal", 1).rows == 1);
   CHECK(run->census("LngTerminal", 2).total() > 0);
 }
 

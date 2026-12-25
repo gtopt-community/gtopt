@@ -707,6 +707,9 @@ TEST_CASE("LineCommitmentLP: must_run = true matches baseline objective")
 //   C1:  u[t] − u[t−1] − v[t] + w[t] = 0  (= initial_status for t=0)
 //   C3:  v[t] + w[t] ≤ 1
 
+namespace
+{
+
 [[nodiscard]] std::string make_3block_uvw_json(double startup_cost,
                                                double shutdown_cost,
                                                double initial_status = 0.0)
@@ -766,6 +769,8 @@ TEST_CASE("LineCommitmentLP: must_run = true matches baseline objective")
   })";
   return out;
 }
+
+}  // namespace
 
 TEST_CASE(
     "LineCommitmentLP u/v/w: no startup/shutdown cost ⇒ no v/w columns "
@@ -902,6 +907,9 @@ TEST_CASE("LineCommitment JSON round-trip — startup_cost + shutdown_cost")
 //
 // Anti-flicker + rolling-window cap, mirroring CommitmentLP's C6/C7/C9.
 
+namespace
+{
+
 [[nodiscard]] std::string make_5block_uvw_extras_json(
     double startup_cost,
     double shutdown_cost,
@@ -985,6 +993,8 @@ TEST_CASE("LineCommitment JSON round-trip — startup_cost + shutdown_cost")
   })";
   return out;
 }
+
+}  // namespace
 
 TEST_CASE(
     "LineCommitmentLP v1.2: min_up_time emits row family per block (v1.2)")
@@ -1333,6 +1343,9 @@ TEST_CASE(
 // has_startup_tiers() gate, (d) behavioral cold-start at t=0 with
 // no prior offline-time data.
 
+namespace
+{
+
 [[nodiscard]] std::string make_3block_tier_json(double hot_cost,
                                                 double warm_cost,
                                                 double cold_cost,
@@ -1403,6 +1416,8 @@ TEST_CASE(
   })";
   return out;
 }
+
+}  // namespace
 
 TEST_CASE(
     "LineCommitmentLP v1.3: startup tiers emit 3 cols + 3 rows per block "

@@ -261,3 +261,10 @@ def test_link_verdicts_and_fix_errors(repo: Path, capsys: pytest.CaptureFixture)
     with pytest.raises(RuntimeError, match="exists too"):
         ccc.fix_link(repo, "w2.csv")
     assert ccc.main(["-C", str(repo), str(repo / "w2.csv.zst")]) == 0
+
+
+def test_studies_tree_is_not_covered(repo: Path):
+    """``studies/`` is outside the rule: a big plain CSV there is not listed."""
+    _add(repo, "studies/case/big.csv", BIG.encode())
+    _add(repo, "data/big.csv", BIG.encode())
+    assert ccc.tracked_csvs(repo) == ["data/big.csv"]

@@ -190,7 +190,7 @@ gtopt prices the loss of a line above its `loss_envelope` (flow above
 OSE2000 lets that flow through with no penalty, so with this option
 `ose2gtopt` writes `loss_overflow_cost` = 0.1 USD/MWh
 (`gtopt_shared.loss_overflow.LOSS_OVERFLOW_EPS`, the size of
-`loss_cost_eps`) on those lines: a small guard against fictitious loss
+`loss_thermal_cost`) on those lines: a small guard against fictitious loss
 under negative bus prices, not a price on a genuine overload. At gtopt's
 default, in `pncp_sic2006_2m` 15 lines ran above their rating (Araña 066
 -> Rapel 066 at up to 54.6 MW on 15 MW), about 4.6 GWh of overflow loss
@@ -391,11 +391,14 @@ it as `CascadeLevel.system_file`s:
 
 | Level | Name | System | Model | Next level inherits its cuts |
 |-------|------|--------|-------|------------------------------|
-| L0 | `uninodal` | full | single bus, 1 `head` aperture | for good (`-1`): relaxation |
-| L1 | `reduced_transport` | `<name>.L1.json`: PLP-size, corridor equivalents (summed limits), no flowgates | no Kirchhoff, no losses | for good (`-1`): exact relaxation |
+| L0 | `uninodal` | full | single bus, `lossless`, 1 `head` aperture | for good (`-1`): relaxation |
+| L1 | `reduced_transport` | `<name>.L1.json`: PLP-size, corridor equivalents (summed limits), no flowgates | no Kirchhoff, no losses, `lossless` | for good (`-1`): exact relaxation |
 | L2 | `reduced_flowgates` | `<name>.L2.json`: the `--reduce-network plp` options (Kron, `--flowgates FILE`, `--flowgate-injections`) | Kirchhoff, losses as the case | with forgetting after `--cascade-forget N` (default 5): not a relaxation |
 | L3 | `full_network` | full | Kirchhoff, losses as the case | final level and simulation |
 
+- Every level states `model_options.lossless` (levels inherit
+  `model_options` cumulatively): `true` on L0 / L1, the case's value
+  (`false` unless the case is lossless) on L2 / L3.
 - `--cascade-levels L0,L1,L2,L3` picks a subset (e.g. `L0,L1,L2` without
   the full network).  L1 / L2 need `--reduce-network plp --plp DIR`.
 - `--cascade-iterations L0=20,L2=10` sets per-level caps.  Default: L0
@@ -465,9 +468,13 @@ with a full-network solve, `kron` gives a median corridor-flow error of
   injections at kept buses, exactly when `--kron-threshold 0`.
 - **Branches.** Every off-diagonal entry of `B_red` is a branch of
   reactance `1/|B_red[i,j]|` p.u.
-  - A branch weaker than `R` times the smaller self-susceptance of its
-    two buses is dropped (`--kron-threshold R`, default 0.01).
-  - In `plp` mode, the bus pair of a PLP line is never dropped.
+  - A fill-in (no line joins its two groups) weaker than `R` times the
+    smaller self-susceptance of its two buses is dropped
+    (`--kron-threshold R`, default 0.01).
+  - The threshold never drops a corridor of the network, the bus pair of
+    a PLP line (`plp` mode), or a fill-in that is the only path between
+    two parts of an island (`weak_corridors`, `forced_branches`,
+    `weak_bridges` in the report).
   - The report lists the dropped branches and their share of the total
     susceptance (`dropped_susceptance_share`).
 - **Corridors and fill-ins.** A branch between two groups that have
@@ -541,7 +548,7 @@ with a full-network solve, `kron` gives a median corridor-flow error of
   fill-in: the largest adjacent envelope; a `proxy`-sized envelope) gets
   `loss_overflow_cost` = C, default 0.1 USD/MWh
   (`gtopt_shared.loss_overflow.LOSS_OVERFLOW_EPS`, the size of
-  `loss_cost_eps`). Its loss above the envelope is physical loss of a
+  `loss_thermal_cost`). Its loss above the envelope is physical loss of a
   real flow, not a limit violation, so it must not be priced at the VOLL
   (gtopt's default, which made the objective move with
   `demand_fail_cost` and raised the LMPs across the equivalent). `gtopt`

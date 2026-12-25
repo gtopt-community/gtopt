@@ -15,6 +15,7 @@
 /// production factor 1 and a 100 MW demand priced at demand_fail_cost
 /// 1000 USD/MWh.  Volume units are "u" (1 u = 1 MWh of turbine energy).
 
+#include <exception>
 #include <format>
 #include <limits>
 #include <string>
@@ -46,6 +47,9 @@ struct EfinCase
   double fmin {0.0};  ///< forced release [u/h]
   bool strict {false};  ///< model_options.strict_storage_emin
   double energy_scale {0.0};  ///< 0 → default scale
+  /// `efin_mode` word (#1104); empty → inferred from `efin_cost` (a 0
+  /// cost is turned into `efin_mode: hard` by `solve_efin`).
+  std::string mode {};
 };
 
 std::string efin_system_json(const EfinCase& c)
@@ -143,7 +147,20 @@ struct EfinResult
 
 EfinResult solve_efin(const EfinCase& c)
 {
-  const auto sys = gtopt::test_json::system_from_json(efin_system_json(c));
+  auto sys = gtopt::test_json::system_from_json(efin_system_json(c));
+  auto& rsv_in = sys.reservoir_array.front();
+  if (!c.mode.empty()) {
+    rsv_in.efin_mode = c.mode;
+    if (c.mode == "hard") {
+      rsv_in.efin_cost.reset();
+    }
+  } else if (c.efin_cost <= 0.0) {
+    // #1104: 0 always means 0; a hard efin is `efin_mode: hard` without a
+    // cost (a bare `efin_cost: 0` is an input error).
+    rsv_in.efin_cost.reset();
+    rsv_in.efin_mode = "hard";
+  }
+  const bool soft = c.mode.empty() ? c.efin_cost > 0.0 : c.mode == "soft";
   const auto simulation = efin_simulation();
   const PlanningOptionsLP options(efin_options(c));
   SimulationLP sim_lp(simulation, options);
@@ -154,8 +171,8 @@ EfinResult solve_efin(const EfinCase& c)
   const auto& scenario = sim_lp.scenarios().front();
   const auto& stage = sim_lp.stages().front();
   const auto slack_col = rsv.efin_slack_col_at(scenario, stage);
-  // efin_cost = 0 → hard efin row, no slack column.
-  REQUIRE(slack_col.has_value() == (c.efin_cost > 0.0));
+  // efin_cost = 0 → `efin_mode: hard`: no slack column.
+  REQUIRE(slack_col.has_value() == soft);
   const auto col = slack_col.value_or(ColIndex {});
 
   EfinResult r;
@@ -276,4 +293,58 @@ TEST_CASE("soft efin slack never covers an unreachable emin")  // NOLINT
     CHECK(r.slack_uppb == doctest::Approx(40.0));
     CHECK_FALSE(r.optimal);
   }
+}
+
+TEST_CASE("efin_mode words: hard, soft at 0 (free), soft at a cost")  // NOLINT
+{
+  // eini 100 u, efin 80 u, emin 40 u, 100 MW demand for 1 h at a VOLL of
+  // 1000 USD/MWh (#1104: 0 always means 0).
+  SUBCASE("hard: vol_end >= 80 u, 80 MWh unserved")
+  {
+    const auto r = solve_efin(EfinCase {.mode = "hard"});
+    REQUIRE(r.optimal);
+    CHECK(r.vol_end == doctest::Approx(80.0));
+    CHECK(r.obj == doctest::Approx(80.0 * 1000.0));
+  }
+  SUBCASE("soft at 0: a free slack down to the emin floor")
+  {
+    const auto r = solve_efin(EfinCase {.efin_cost = 0.0, .mode = "soft"});
+    REQUIRE(r.optimal);
+    CHECK(r.slack == doctest::Approx(40.0));
+    CHECK(r.vol_end == doctest::Approx(40.0));
+    CHECK(r.obj == doctest::Approx(40.0 * 1000.0));
+  }
+  SUBCASE("soft at 1 USD/u, spelled out")
+  {
+    const auto r = solve_efin(EfinCase {.efin_cost = 1.0, .mode = "soft"});
+    REQUIRE(r.optimal);
+    CHECK(r.obj == doctest::Approx((40.0 * 1000.0) + 40.0));
+  }
+}
+
+TEST_CASE("efin_mode: invalid pairs fail the construction")  // NOLINT
+{
+  const auto build = [](const EfinCase& c, auto&& edit)
+  {
+    auto sys = gtopt::test_json::system_from_json(efin_system_json(c));
+    edit(sys.reservoir_array.front());
+    const auto simulation = efin_simulation();
+    const PlanningOptionsLP options(efin_options(c));
+    SimulationLP sim_lp(simulation, options);
+    CHECK_THROWS_AS(SystemLP(sys, sim_lp), std::exception);
+  };
+  // A bare efin_cost 0 (the JSON as written, no mode).
+  build(EfinCase {.efin_cost = 0.0}, [](Reservoir&) {});
+  // A cost under "hard".
+  build(EfinCase {.efin_cost = 5.0},
+        [](Reservoir& r) { r.efin_mode = "hard"; });
+  // "soft" without a cost.
+  build(EfinCase {},
+        [](Reservoir& r)
+        {
+          r.efin_cost.reset();
+          r.efin_mode = "soft";
+        });
+  // An unknown word.
+  build(EfinCase {}, [](Reservoir& r) { r.efin_mode = "inf"; });
 }

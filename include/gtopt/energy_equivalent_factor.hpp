@@ -31,13 +31,35 @@
  * m³/s·h).
  * - **LngTerminal** [MWh/m³]: the plain mean over the linked generators of
  *   1 / heat_rate.
+ * - **DieselTank** [MWh/m³]: the plain mean over the diesel generator
+ *   links of 1 / heat_rate.
+ * - **CoalStockpile** [MWh/t]: the plain mean over the coal generator
+ *   links of heating_value / heat_rate (the grade of the link's first
+ *   node; 1 / heat_rate for an ungraded node).
+ * - **GasPipe** line pack [MWh/km³] (pipes with `linepack` only): the
+ *   plain mean over the gas turbines of 1 / heat_rate (km³/MWh).
+ * - **VolumeRight** [MWh/hm³]: the downstream-chain value of its source
+ *   `reservoir` (of the first right up its `right_reservoir` chain that
+ *   has one) over the right's `flow_conversion_rate`.  No source
+ *   reservoir or no plant downstream: left unset (a ledger without
+ *   energy conversion, counted exempt).
  * - **Battery, ThermalStorage, HydrogenStorage, AmmoniaStorage,
  *   CommodityStorage**: the mean discharge (output) efficiency, 1 when
  *   unset.
  * - Anything that yields no value: 1, with a warning naming the element.
  *
- * Non-energy states (AllowancePool, VolumeRight, CapacityObject, FlowLP,
- * EmissionZone, DecisionVariable) are exempt: no field, debug log only.
+ * - **`capainst`** (every capacity owner) has no energy factor: its
+ *   SDDP elastic slack is priced at its own investment cost per MW as
+ *   the LP books it in the stage (`StateVariable::elastic_unit_cost`,
+ *   set by `CapacityObjectBase::add_to_lp`), a direct money price; not
+ *   relaxed when that cost is 0.
+ *
+ * States without an energy meaning (AllowancePool, EmissionZone, coarse
+ * DecisionVariable `state`s, the FlowLP AR inflow lag, `attr_prev` links
+ * and `capacost`) are registered with `StateVariable::elastic_relax = false`:
+ * the SDDP elastic clones never relax them (their dependent column stays
+ * fixed at the trial, no slack; the cuts carry the state with the reduced
+ * cost of that column, `pinned_link_terms`).
  * Logging: one debug line per filled element, one info summary.
  */
 

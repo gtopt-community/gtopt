@@ -48,14 +48,10 @@
 #include <string_view>
 #include <vector>
 
+#include <gtopt/arrow_types.hpp>
 #include <gtopt/csv_table_writer.hpp>
 #include <gtopt/minisign.hpp>
 #include <gtopt/trusted_key_file.hpp>
-
-namespace arrow
-{
-class Table;
-}  // namespace arrow
 
 namespace gtopt::cuts
 {
@@ -151,7 +147,8 @@ enum class CutFileFormat : std::uint8_t
 {
   text,  ///< CSV + sidecar manifest / signature
   parquet,  ///< certified Parquet (`gtopt-cuts-parquet/1`)
-  internal_parquet,  ///< SDDP cut file (typed coefficient schema v4)
+  internal_parquet,  ///< SDDP cut file (typed coefficient schema v4; a
+                     ///< flat CSV in a build without Arrow)
 };
 
 [[nodiscard]] std::string_view cut_file_format_name(CutFileFormat f);
@@ -197,8 +194,8 @@ struct CutFileContents
 /// @p t as an Arrow table, the certified-Parquet column layout:
 /// `[phase,][iteration,][scene,]` int32 (null when unset), `rhs` and one
 /// float64 column per state, file order.  No key-value metadata.
-[[nodiscard]] std::expected<std::shared_ptr<arrow::Table>, std::string>
-cut_table_to_arrow(const CutTable& t);
+[[nodiscard]] std::expected<ArrowTable, std::string> cut_table_to_arrow(
+    const CutTable& t);
 
 /// Write @p t as certified Parquet with the manifest / signature bytes
 /// (empty = absent) in the key-value metadata.  Written to a temporary
@@ -437,6 +434,18 @@ struct CutManifest
 [[nodiscard]] std::filesystem::path manifest_path_for(
     const std::filesystem::path& cuts);
 [[nodiscard]] std::filesystem::path signature_path_for(
+    const std::filesystem::path& cuts);
+
+/// The manifest sidecar a READER uses for @p cuts: `manifest_path_for` when
+/// it exists; for a compressed `x.csv.zst` / `x.csv.gz` without its own
+/// sidecar, the one written for the uncompressed `x.csv`
+/// (`x.csv.manifest.json`) — a cut file compressed after it was written
+/// keeps its provenance.  Otherwise `manifest_path_for(cuts)` (the caller
+/// finds no file there and reports it missing).
+[[nodiscard]] std::filesystem::path find_manifest_path_for(
+    const std::filesystem::path& cuts);
+/// The signature sidecar matching `find_manifest_path_for(cuts)`.
+[[nodiscard]] std::filesystem::path find_signature_path_for(
     const std::filesystem::path& cuts);
 
 // ─── Verification ─────────────────────────────────────────────────────────

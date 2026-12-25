@@ -207,7 +207,7 @@ database it falls back to the static selection.  Build one with
 run, ~4 MB).  testmon tracks Python only — data files (`scripts/cases`,
 templates, JSON) are covered by the static rules above.
 
-Measured on `scripts/` (`-n 8`): plain full run 36 s, full run
+Measured on `scripts/` (one 40-core host, `-n 8`): plain full run 36 s, full run
 recording the database 57 s; after editing one function in
 `gtopt_check_lp` testmon selects 62 tests (static: 16 dirs / 5646
 tests), after editing `gtopt_shared.compressed_open` 205 tests (static:
@@ -298,6 +298,154 @@ Exit status 1 only for findings of a `--fail-on` severity (default
 setup error.  A per-id count is printed.  Silence a false positive with
 `// cppcheck-suppress <id>` on the line before, or an entry in
 `tools/cppcheck.supp` with a one-line reason; never a blanket id.
+
+---
+
+### `nightly_full.sh`
+
+Nightly FULL run of `origin/master` on a local box, the
+backstop for the incremental CI: fetches `origin/master` into a dedicated
+worktree (`$TMPDIR/gtopt-nightly-src`), builds
+incrementally in `$TMPDIR/gtopt-nightly-build`, runs the
+full ctest (unit + integration), the full Python suite (unit with the
+coverage gate, integration, guiservice, tools) in its own venv, and the
+full lints (clang-format, clang-tidy via `run_tidy.sh`, ruff, pylint,
+mypy).  Everything runs under `nice -n 19`, `ulimit -c unlimited`,
+`TMPDIR` on local disk, at most 16 jobs, and a `flock` keeps
+two runs from overlapping.  The report (commit, per-stage pass/fail and
+duration, ctest / pytest summaries, failing tests) goes to
+`~/tmp/nightly/YYYY-MM-DD.md`; the last 14 reports and log
+dirs are kept.  Stage 5e runs the dependency security monitor
+(`dep_monitor.py` below; report in `~/tmp/nightly/YYYY-MM-DD/`).
+
+Every night (`--skip-tsan` skips it) it also builds the
+ThreadSanitizer variant in `$TMPDIR/gtopt-nightly-build-tsan`
+(clang, RelWithDebInfo `-O1 -g`, `-DUSE_SANITIZER=Thread
+-DGTOPT_USE_JEMALLOC=OFF`, integration tests on) and runs the full C++
+ctest with `GTOPT_SOLVER=highs` and `TSAN_OPTIONS` as in CLAUDE.md
+(`suppressions=tools/tsan.supp`, `log_path=logs/<day>/tsan/tsan`).  The
+report gets a "ThreadSanitizer (clang)" section with the ctest summary,
+the failing tests and the unsuppressed reports.  This replaces the
+GitHub TSan workflow's push/nightly triggers (`tsan.yml` is now
+`workflow_dispatch` only).  It is also the nightly's clang build: the
+plain clang build + ctest (stage 3b) is off unless `--clang` is passed.
+
+Before it (`--skip-noarrow` skips it) comes a build without Arrow
+(`-DGTOPT_USE_ARROW=OFF`, `$TMPDIR/gtopt-nightly-build-noarrow`) and its
+ctest minus the `slow` label: public CI only runs a smoke test of that
+configuration.
+
+After it (`--skip-asan` skips it) comes an AddressSanitizer +
+UndefinedBehaviorSanitizer build in
+`$TMPDIR/gtopt-nightly-build-asan` (same clang,
+`-DUSE_SANITIZER='Address;Undefined'`, `GTOPT_HARDENING` on as by default,
+jemalloc off) with the full C++ ctest (`detect_leaks=0`, UBSan halts on
+the first report); the report gets an "AddressSanitizer +
+UndefinedBehaviorSanitizer (clang)" section.
+
+After the lints (`--skip-cppcheck` skips it) an advisory cppcheck pass
+(`run_cppcheck.sh --all --fail-on none` on the clang-tidy DB) logs to
+`cppcheck.log`, writes `cppcheck-findings.txt`, and adds a "cppcheck
+(advisory)" section with the per-id counts; findings never fail the
+night, only a cppcheck setup error does.
+
+After the C++ coverage (lcov) stage it profiles a few small full solves
+(`profiling/` sub-project, RelWithDebInfo g++ build, callgrind +
+`/usr/bin/time`; LP, expansion, battery, UC/MIP and SDDP cases; cases
+via `GTOPT_NIGHTLY_PROF_CASES`) and cross-checks the two with
+`tools/nightly_crosscheck.py`: hot lines with no test coverage, lines
+used by the profiled runs but never tested, lines tested but unused by
+the runs, and the hottest functions with their coverage.  The report
+also shows wall time, peak RSS and callgrind Ir per case and the C++ /
+Python coverage totals, each with its change vs the previous night
+(regressions > 10 % and coverage drops are flagged); CSV/JSON land in
+`logs/<day>/{profiling,crosscheck}/`.  Callgrind needs `valgrind`
+(`sudo apt install valgrind`); without it only timing/RSS are reported.
+
+```bash
+tools/nightly_full.sh                 # full run
+tools/nightly_full.sh --skip-lint     # tests only
+tools/nightly_full.sh --skip-profiling --skip-crosscheck
+tools/nightly_full.sh --clang         # also the plain clang build + ctest
+# The report ends with "Builds kept": every build dir persists, with the
+# commands to re-run tests / coverage / profiling without recompiling.
+# crontab (02:00 daily) -- not installed automatically:
+# 0 2 * * * $TMPDIR/gtopt-nightly-src/tools/nightly_full.sh >> ~/tmp/nightly/cron.log 2>&1
+```
+
+Exit status 1 only for findings of a `--fail-on` severity (default
+`error,warning`; `performance` / `portability` are advisory), 2 on a
+setup error.  A per-id count is printed.  Silence a false positive with
+`// cppcheck-suppress <id>` on the line before, or an entry in
+`tools/cppcheck.supp` with a one-line reason; never a blanket id.
+
+---
+
+### `dep_monitor.py`
+
+Dependency security monitor for what GitHub Dependabot does not cover.
+Dependabot runs on the public repo only (pip, npm, github-actions;
+`.github/dependabot.yml` stays out of the public port), and the dev
+repo has no Actions, so this runs in the nightly (stage 5e).
+
+1. **Inventory**: CPM pins (static CMake parsing: `daw_json_link`,
+   `header_libraries`, `utf_range`, spdlog, doctest, strong_type,
+   cmake-scripts, m.css), Python lock pins (`requirements*.txt`) and the
+   versions installed in the running interpreter, every
+   `package-lock.json` entry, dpkg / conda C++ libraries (Arrow/Parquet,
+   Boost, zstd, lz4, snappy, zlib, libsodium, jemalloc, CBC/CLP, LAPACK,
+   mdbtools, graphviz), HiGHS / SCIP from their version headers
+   (`~/opt/highs-<pin>`, `~/.local/opt/scip`).
+2. **Vulnerabilities** from OSV.dev (`/v1/querybatch`): PyPI, npm and the
+   distro (`Ubuntu:<rel>[:LTS]` / `Debian:<rel>`, source package +
+   version) directly; GitHub-hosted C++ libraries by pinned commit or
+   `GIT` tag; plus the GitHub repository security advisories
+   (`gh api repos/<o>/<r>/security-advisories`).  Only package names,
+   versions and public upstream commit ids leave the box.  Upstream-tag
+   matches of a distro/conda build are informational (`upstream` scope:
+   the package may carry a backported fix).
+3. **Outdated**: latest upstream release (`gh api`, pre-releases
+   skipped), PyPI / npm latest for direct dependencies.
+4. **Unaudited pins**: `tools/dep_audit.lock` via
+   `tools/check_dep_audit.py` (compatible built-in reader when that
+   module is absent; a missing lock is a warning).
+
+Report: `$GTOPT_NIGHTLY_REPORTS/<day>/dep_monitor.{md,json}`
+(default `~/tmp/nightly/<day>/`), excerpted in the nightly report.
+Exit 1 only on a known vulnerability **with a fixed version** or an
+unaudited pin; network / gh errors are warnings (bounded timeouts).
+
+```bash
+python tools/dep_monitor.py                # report only
+python tools/dep_monitor.py --offline      # inventory + audit lock, no network
+python tools/dep_monitor.py --issues       # + sync the development-tracker issues
+python tools/dep_monitor.py --propose      # + bump/test branches (weekly)
+```
+
+- `--propose`: for each vulnerable or outdated **CPM or pip** dependency
+  (pip: direct ones, or any vulnerable one) a local branch
+  `deps/<name>-<version>` in a scratch worktree from `origin/master`:
+  CPM pin bumped to the latest release (commit-pinned, tag in the
+  comment), pip lock refreshed with `uv pip compile --upgrade-package`
+  (security floor raised in `pyproject.toml` when vulnerable).  The
+  affected tests run (`affected_tests.py --run`; CPM in a fresh CIFast
+  build, pip in a fresh venv from the lock); green sets
+  `ready/deps-<name>-<version>`, red keeps the branch and puts the log
+  tail in the report.  Dependencies in `tools/dep_audit.lock` (e.g.
+  daw_json_link) stop at **needs audit**: run the named auditor agent
+  and update the lock before setting `ready/`.  Never pushes, forces or
+  stashes; existing branches are not redone.  System / conda libraries
+  and solvers only get the recommended command (`apt-get` / `conda` /
+  rebuild into `~/opt`); nothing runs with sudo.
+- `--issues`: one issue per vulnerable dependency on the origin repo
+  (the development repository; the public `gtopt-community/gtopt` is refused), labels
+  `security` + `dependencies`, deduplicated by advisory id / alias,
+  commented + edited when its advisory set changes, reopened on
+  regression, closed when fixed; plus the tracking issue "Dependency
+  security status" with the report summary.
+- Nightly: every night with `--issues`; `--propose` on Sundays
+  (`GTOPT_NIGHTLY_DEPS_PROPOSE_DAY`, `--propose-deps` forces it,
+  `--skip-deps` skips the stage).
 
 ---
 

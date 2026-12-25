@@ -7,6 +7,7 @@
  *            see LICENSING.md
  */
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -15,7 +16,13 @@
 #include <arrow/io/file.h>
 #include <arrow/util/key_value_metadata.h>
 #include <doctest/doctest.h>
+#include <gtopt/builtin_defaults.hpp>
+#include <gtopt/gtopt_json_io.hpp>
 #include <gtopt/gtopt_main.hpp>
+#include <gtopt/json_canonical.hpp>
+#include <gtopt/main_options.hpp>
+#include <gtopt/option_class.hpp>
+#include <gtopt/planning_options.hpp>
 #include <gtopt/run_manifest.hpp>
 #include <gtopt/sha256.hpp>
 #include <parquet/file_reader.h>
@@ -256,7 +263,7 @@ TEST_CASE("gtopt_main writes the run manifest when enabled")  // NOLINT
           != std::string::npos);
     CHECK(text.find(R"("options": {)") != std::string::npos);
     CHECK(text.find(R"("name": ")") != std::string::npos);
-    //: the layout the result streams were written in.
+    // the layout the result streams were written in.
     CHECK(text.contains(R"("output_partition_effective": "per_scene")"));
     CHECK_FALSE(text.contains(R"("output_failures")"));
 
@@ -376,4 +383,157 @@ TEST_CASE("gtopt_main: a result file that cannot be written exits 7")  // NOLINT
   CHECK(text.contains("Generator"));
   CHECK(fs::is_regular_file(out / "Generator"));
   fs::remove_all(base);
+}
+
+TEST_CASE(
+    "RunManifest option classes cover every PlanningOptions key")  // NOLINT
+{
+  // Materialise the built-in defaults (applied as `--set` overlays) plus
+  // the C++-defaulted fields that gtopt-defaults.conf does not carry, so
+  // every override is serialised.
+  const auto& defaults = builtin_defaults();
+  Planning planning {};
+  for (std::size_t i = 0; i < defaults.size(); ++i) {
+    const auto& spec = defaults.specs()[i];
+    std::string group = std::string {spec.section} + "_options";
+    if (spec.section == "planning") {
+      group.clear();
+    }
+    std::string leaf {spec.key};
+    std::ranges::replace(leaf, '-', '_');
+    std::string path = group;
+    if (!path.empty()) {
+      path += '.';
+    }
+    path += leaf;
+    // A few DefaultRef-only defaults (e.g. sddp max-iterations-level0)
+    // have no PlanningOptions JSON member; skip those.
+    if (!apply_set_options_checked(
+            planning, {path + "=" + std::string {defaults.text(i)}}))
+    {
+      continue;
+    }
+  }
+  auto& po = planning.options;
+  po.model_options.ac_check_threads = 1;
+  po.model_options.ldf_ac_threads = 1;
+  po.input_options.long_index_build = LongIndexBuild::sorted;
+  po.cascade_options.write_level_outputs = true;
+  auto& mx = po.lp_matrix_options;
+  mx.compute_stats = true;
+  mx.label_meta_without_names = true;
+  mx.share_label_meta = true;
+  mx.deferred_label_check = true;
+  mx.lp_build_threads = 1;
+  mx.drop_element_collections = true;
+  mx.output_plan = OutputPlanMode::capture;
+  mx.output_plan_max_cells = 16;
+  mx.output_plan_storage = ResidentStorage::memory;
+  mx.aperture_resident_storage = ResidentStorage::memory;
+  mx.solution_cache_storage = ResidentStorage::memory;
+  mx.basis_storage = ResidentStorage::memory;
+  mx.aperture_resident_collections = true;
+  mx.validation.enable = true;
+
+  const auto text = planning_options_to_json(po);
+  const auto root = jcs::parse(text);
+  REQUIRE(root.has_value());
+  REQUIRE(root->is_object());
+  REQUIRE_FALSE(root->members.empty());
+
+  for (const auto& [key, value] : root->members) {
+    INFO("top-level option: ", key);
+    REQUIRE(option_class_for_path(key).has_value());
+    if (value.is_object()) {
+      for (const auto& [leaf, unused] : value.members) {
+        static_cast<void>(unused);
+        std::string path = key;
+        path += '.';
+        path += leaf;
+        INFO("nested option: ", path);
+        REQUIRE(option_class_for_path(path).has_value());
+      }
+    }
+  }
+
+  for (const auto& o : option_class_overrides()) {
+    INFO("override: ", o.group, ".", o.leaf);
+    const auto* group = root->find(o.group);
+    REQUIRE(group != nullptr);
+    REQUIRE(group->is_object());
+    if (group->find(o.leaf) == nullptr) {
+      // DefaultRef-only keys (e.g. sddp pool_cpu_factor) live in
+      // gtopt-defaults.conf without a PlanningOptions JSON member.
+      const std::string section(o.group.substr(0, o.group.size() - 8));
+      std::string key(o.leaf);
+      std::ranges::replace(key, '_', '-');
+      const bool in_defaults =
+          std::ranges::any_of(defaults.specs(),
+                              [&](const DefaultSpec& s)
+                              { return s.section == section && s.key == key; });
+      REQUIRE(in_defaults);
+    }
+    const auto group_cls = option_group_class(o.group);
+    REQUIRE(group_cls.has_value());
+    CHECK(group_cls.value_or(OptionClass::cosmetic) != o.cls);
+  }
+}
+
+TEST_CASE("RunManifest run-configuration signatures separate option classes")
+{
+  auto& m = RunManifest::instance();
+  const auto make_json = [](int threads, int decimals, double fail_cost)
+  {
+    PlanningOptions o;
+    o.solver_options.threads = threads;
+    o.output_round_decimals = decimals;
+    o.model_options.demand_fail_cost = fail_cost;
+    return planning_options_to_json(o);
+  };
+
+  m.begin_run();
+  m.set_options_json(make_json(1, 7, 1000.0));
+  const auto model0 = m.model_signature();
+  const auto result0 = m.result_signature();
+  const auto config0 = m.config_signature();
+  REQUIRE(model0.size() == 64);
+  REQUIRE(result0.size() == 64);
+  REQUIRE(config0.size() == 64);
+
+  SUBCASE("cosmetic option changes only config_signature")
+  {
+    m.set_options_json(make_json(1, 3, 1000.0));
+    CHECK(m.model_signature() == model0);
+    CHECK(m.result_signature() == result0);
+    CHECK(m.config_signature() != config0);
+  }
+
+  SUBCASE("numerical option changes result and config signatures")
+  {
+    m.set_options_json(make_json(4, 7, 1000.0));
+    CHECK(m.model_signature() == model0);
+    CHECK(m.result_signature() != result0);
+    CHECK(m.config_signature() != config0);
+  }
+
+  SUBCASE("model option changes all three signatures")
+  {
+    m.set_options_json(make_json(1, 7, 2000.0));
+    CHECK(m.model_signature() != model0);
+    CHECK(m.result_signature() != result0);
+    CHECK(m.config_signature() != config0);
+  }
+
+  SUBCASE("to_json writes the three signatures")
+  {
+    const auto text = m.to_json("optimal");
+    CHECK(text.contains(R"("model_signature": ")"));
+    CHECK(text.contains(R"("result_signature": ")"));
+    CHECK(text.contains(R"("config_signature": ")"));
+  }
+
+  m.begin_run();
+  CHECK(m.model_signature().empty());
+  CHECK(m.result_signature().empty());
+  CHECK(m.config_signature().empty());
 }

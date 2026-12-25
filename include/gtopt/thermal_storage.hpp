@@ -105,6 +105,8 @@ struct ThermalStorage
   OptReal eini {};  ///< Initial thermal SoC [MWh_th].
   OptReal efin {};  ///< Minimum terminal SoC [MWh_th].
   OptReal efin_cost {};  ///< Penalty per unit of efin shortfall [$/MWh_th].
+  OptName efin_mode {};  ///< "hard" | "soft" (#1104); unset: soft
+                         ///< when efin_cost > 0, else hard
 
   OptTBRealFieldSched soft_emin {};  ///< Soft minimum SoC [MWh_th].
   OptTBRealFieldSched

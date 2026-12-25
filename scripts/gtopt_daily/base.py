@@ -19,7 +19,10 @@ from typing import Any
 
 import numpy as np
 import pyarrow.parquet as pq
-from gtopt_shared.json_input import json_files_in, load_json, logical_json_path
+from gtopt_shared.agreement_files import AgreementFile, agreement_files
+from gtopt_shared.case_files import merge_system_files
+from gtopt_shared.json_input import load_json
+from gtopt_shared.json_input import json_files_in, logical_json_path
 
 
 @dataclass
@@ -36,6 +39,8 @@ class BaseCase:
     hour_stage: np.ndarray
     #: 0-based position of the hour's block inside its stage.
     hour_position: np.ndarray
+    #: The irrigation agreements the base keeps in their own files.
+    agreements: tuple[AgreementFile, ...] = ()
 
     @property
     def simulation(self) -> dict[str, Any]:
@@ -148,7 +153,10 @@ def load_base(directory: Path | str) -> BaseCase:
     """Load a ``plp2gtopt`` output directory."""
     d = Path(directory)
     json_path = find_case_json(d)
-    data = load_json(json_path)
+    # the whole base case: its system_files fragments merged, so a daily
+    # case built in another directory is complete and self-contained
+    main = load_json(json_path)
+    data = merge_system_files(main, json_path)
     sim = data["simulation"]
     bhm = sim.get("block_hour_map")
     if not isinstance(bhm, str):
@@ -174,4 +182,5 @@ def load_base(directory: Path | str) -> BaseCase:
         hour_block=hour_block,
         hour_stage=stage_of[hour_block],
         hour_position=pos_of[hour_block],
+        agreements=agreement_files(main, json_path),
     )

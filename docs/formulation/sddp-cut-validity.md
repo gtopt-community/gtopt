@@ -491,7 +491,7 @@ shared-per-LP α column ($\varphi_0$):
 | `accumulate` | sum of all scenes' cuts broadcast to every α | **INVALID** — **REMOVED 2026-07-08** — for $K>1$ cuts (Lemma A1 remark: sums over-count) — even for identical scenes the RHS sums; only degenerate single-cut iterations escape |
 | `broadcast_mean` | per-scene average, then **sum** across scenes, broadcast | **INVALID** — **REMOVED 2026-07-08** — for heterogeneous scenes; the cross-scene *sum* of per-scene averages is again an over-count unless the per-scene averages coincide and... see remark below |
 | `max` | every cut broadcast onto every LP's shared α | **INVALID** — **REMOVED 2026-07-08** — for heterogeneous scenes: forces $\varphi_0^D \ge p_S Q_S^\*(\cdot)$ for all $S$, i.e. the max of unrelated bounds; valid only for literally identical sample paths (identical-Q).  The conditionally valid form — rescaled by $p_d/p_s$ and gated by a start-up exchangeability check — is `one_phi` (§7.1) |
-| `one_phi` | scene-$s$ cuts stay on $s$'s single α **and** are copied onto every other scene's single α with RHS and state coefficients multiplied by $p_d/p_s$ | **VALID under A9 (scene exchangeability)** — Theorem OP1 (§7.1); invalid without it (Proposition OP2).  The solver refuses the mode at start-up unless its check passes |
+| `one_phi` | scene-$s$ cuts stay on $s$'s single α **and** are copied onto every other scene's single α with RHS and state coefficients multiplied by $p_d/p_s$ | **VALID under A9 (scene exchangeability)** — Theorem OP1 (§7.1); invalid without it (Proposition OP2).  When the start-up check fails the solver warns and still shares across all scenes (the user's choice; an approximation, as in PLP); refused only without backward apertures |
 | `multicut` | scene-$S$ cuts land on dedicated $\varphi_S$ in every LP | **VALID for the resampled process** — see Theorems M1/M4 (§8): with the M4 pricing $w_r = p_s$ (implemented 2026-07-08) the LB bounds the process resampled with measure $q_r = p_r$ for **any** probability vector.  (The pre-M4 uniform $1/N$ pricing was unsound for non-uniform probabilities — Theorem M3, historical.) |
 
 **Theorem N1 (`none` is valid).**  *Under `cut_sharing = none`, at
@@ -640,25 +640,34 @@ with ratio $1$, asserts $V_1^{(1)}(0) \ge p_1 c D > 0$. $\qquad\blacksquare$
 
 This is why the `max` broadcast was removed.  `one_phi` is that
 broadcast plus the $p_d/p_s$ rescale (without it the copy is invalid
-even under A9 when $p_s > p_d$) plus a start-up check that refuses the
-case above.  The pins: `test_cut_oracle_one_phi.cpp` ("valid and
-faster on exchangeable scenes"; "invalid on different sample paths
-(measured)", forced past the check, shows reachable violations and an
-LB above the tree optimum).
+even under A9 when $p_s > p_d$) plus a start-up check that warns in
+the case above (and refuses it when no backward apertures are active).
+The pins: `test_cut_oracle_one_phi.cpp` ("valid and faster on
+exchangeable scenes"; "invalid on different sample paths (measured)",
+forced past the aperture refusal, shows reachable violations and an LB
+above the tree optimum; "unexchangeable scenes: warning, cuts shared by
+all scenes").
 
 **Start-up check** (`SDDPMethod`, `source/sddp_method.cpp`, block
-"cut_sharing = one_phi: the scenes must share the same future"; more
+"cut_sharing = one_phi: do the scenes share the same future?"; more
 than one scene): the run fails with `InvalidInput` when no backward
-apertures are active (`aperture_cuts_effective()`), or when
-`SddpCutOracle::check_scene_exchangeability`
-(`source/sddp_cut_oracle.cpp`) reports a difference.  The check
+apertures are active (`aperture_cuts_effective()`).  Under `one_phi`
+the LP comparison below (`SddpCutOracle::check_scene_exchangeability`,
+`source/sddp_cut_oracle.cpp`) is NOT run — it is costly and using
+`one_phi` is the user's decision: a requested `full` / `sample` / `both`
+is ignored with a WARNING (`both` keeps its input check), and the input
+groups and volume-dependent elements only warn.  The cuts are always
+shared across all scenes, an approximation (PLP-like) when the futures
+differ.  The LP comparison serves `exchangeable` (and
+`aperture_fcut_sharing` outside `one_phi`).  The check
 compares, for every phase $k \ge 1$ and every backward aperture of
 the phase applied, each scene's LP with scene 0's: column and row
 bounds, right-hand sides and costs always, coefficients when the cell
 is small enough (below), all in physical units, costs up to the ratio
 $p_s/p_0$ (relative tolerance $10^{-9}$); incoming-state and α columns
-are skipped.  `one_phi_allow_unexchangeable = true` turns both refusals
-into warnings — Theorem OP1 then no longer applies.
+are skipped.  Theorem OP1 then no longer applies to the shared cuts.
+`one_phi_allow_unexchangeable = true` (C++ only, for tests) turns the
+remaining no-apertures refusal into a warning too.
 
 The check reads no LP data from the solver and builds no backend: each
 (scene, phase) LP is rebuilt from gtopt's own model data
@@ -677,7 +686,7 @@ three apertures per phase (first, middle, last); `off` skips the check
 under `one_phi` (with a warning; `exchangeable` needs the groups and
 refuses `off`).
 
-**Input check (default, `exchangeability_check = input`).**
+**Input check (default, `exchangeability_check = input`, #1006).**
 The LP of a (scene, phase) is built deterministically from the input,
 and the scene enters it only through scenario-indexed data, the
 scene → scenario map and probabilities, user-constraint scenario
@@ -711,9 +720,9 @@ Groups declared in `Scene.exchange_group` (the converters write them) are
 verified: two scenes declared together whose data differ is a validation
 error, a finer declaration is kept.  Otherwise the computed groups are
 written into the scenes.  `one_phi` over more than one group is a
-validation error (exit code 2, no LP) unless
-`one_phi_allow_unexchangeable`; SDDP then uses `Scene.exchange_group`
-directly and skips the LP comparison.  Deshielo phases always raise a
+validation WARNING (the shared cuts are an approximation, PLP-like; the
+run goes on and shares across all scenes); SDDP uses
+`Scene.exchange_group` directly and skips the LP comparison.  Deshielo phases always raise a
 warning naming them: an incorrect stochastic model (the converter default
 rebuilds them stagewise independent).
 
@@ -747,8 +756,13 @@ at phase boundaries changes nothing.
 - *Volume-dependent coefficients* (`update_lp`: production factor,
   seepage, discharge limit) re-linearise each scene's LP at its own
   trial state after the first forward pass, which breaks A9 (i).  The
-  code only warns; the shared cuts are then exact for the scene that
-  built them.
+  input check therefore lists such elements (a `ReservoirProductionFactor`
+  with `production_factor_mode` not `fixed`, a `ReservoirSeepage` or
+  `ReservoirDischargeLimit` curve of two or more segments): `one_phi`
+  gets a validation WARNING naming them (the cuts are still shared
+  across all scenes, an approximation PLP also makes: using `one_phi`
+  is the user's decision), and `exchangeable` gives every scene its own
+  group (no cut shared) with a warning (#1006).
 - *Large cells*: a cell above `max_probe_entries` ($5\times10^6$
   rows × columns) is compared on bounds, right-hand sides and costs
   only (`matrix_checked = false`, warning suggesting
@@ -974,15 +988,68 @@ oracle of §14 does (`test_cut_oracle_persistence.cpp`).*
 > RHS under `Flow.inflow_model`, replay-covered via `pending_rhs`).  The forward
 > UB then estimates the SAME
 > $q_r = p_r$ process the multicut LB certifies, dissolving the
-> Corollary-M2 mismatch by construction.  v1 caveat: the pure-Benders
-> backward pass builds scenario-$s$'s cut from scene-$s$'s LP carrying
-> the *sampled* realization's bounds (the same realization the forward
-> pass solved — cached on the phase state), which is exact on identical
-> dynamics (strict oracle case) but only demonstrative on
-> heterogeneous dynamics (WARN-tier); the certified heterogeneous
-> route remains the aperture backward pass, which re-solves every
-> realization explicitly.  Default `persistent` is byte-identical to
-> the historical forward pass.
+> Corollary-M2 mismatch by construction.  Default `persistent` is
+> byte-identical to the historical forward pass.
+>
+> **Cut routing under resampling (#1113, 2026-12-14).**  The
+> pure-Benders backward pass of driver $s$ re-solves the target phase at
+> the forward trial state.  If the forward pass drew realization
+> $r \ne s$ there, a cut built at $r$'s data is a cut of
+> $p_s \tilde V_r$, not of $p_s \tilde V_s$.  Up to 2026-12-13 it was
+> installed on the driver's own column ($\varphi_s$, or the single α),
+> which over-tightens: on the eflow Latin-square case without apertures
+> (`cases/hydro_thermal_eflow`, tree value 11.722) the LB reached 20.78
+> under `multicut` and 21.33 under `none` / `exchangeable`.  Now
+> (`resampled_cut_route`):
+>
+> - `multicut`: two cuts.  One is built at $r$ and installed on
+>   $\varphi_r$, with the intercept and state coefficients scaled by
+>   $p_r / p_s$: scene $s$'s LP folds $p_s$ into its costs, so at $r$'s
+>   data it returns $p_s \tilde V_r$, and the rescale makes the cut
+>   bound $p_r \tilde V_r$ — the quantity $\varphi_r$ carries (Prop. M4:
+>   $\varphi_r$ is cut on scene $r$'s $p_r$-folded LP and priced $p_s$
+>   in scene $s$'s LP, so
+>   $p_s \sum_r \varphi_r = p_s \sum_r p_r \tilde V_r$).  The other is built at the driver's own data and installed on
+>   $\varphi_s$, exactly the cut the persistent forward pass gives that
+>   cell, so on identical scenes the resampled run keeps the persistent
+>   bounds.  Every $\varphi_r$ then receives cuts at the trial states of
+>   every driver, which the bound of the resampled process needs to
+>   reach its value: a column cut only at its own scene's trial states
+>   stays loose at the states the other scenes visit (below).
+> - every other mode: the target is re-solved at the driver's own data
+>   at the same trial state (the draw only moves the trial state); the
+>   cut is dropped when that re-solve does not run
+>   (`backward_resolve_target = false`) or is not optimal.
+>
+> The rule behind both: the cached cut data of a cell belong to ONE
+> realization (the forward draw, or the last successful re-solve), and a
+> cut is built only from data of the realization of its column.  Under
+> `multicut` the own-data cut runs first; when its re-solve succeeded the
+> cache holds $s$'s data, so the drawn cut on $\varphi_r$ needs its own
+> successful re-solve at $r$ or is dropped (2026-12-16; before, a failed
+> drawn re-solve put $s$'s data on $\varphi_r$).  Dropped cuts are counted
+> per iteration (`foreign_cuts_dropped`); with
+> `backward_resolve_target = false` about $(N-1)/N$ of the cells lose
+> their cut, which the solver warns about at start-up.
+>
+> The aperture backward pass is unaffected: its expected cut comes from
+> the aperture data, which overwrite the drawn bounds.  Its fallback cut
+> (bcut) of a drawn cell follows the same rule: re-solved at the scene's
+> own data, or dropped.  The re-draw rewrites the inflows and profiles
+> only (`update_aperture`); other scenario data (generation cost, DLR
+> weather) keep the solving scene's values, and the solver warns when
+> the scenes differ there.
+>
+> **Coverage of $\varphi_r$ under the aperture backward pass.**  With
+> apertures the cut of driver $s$ still bounds $\varphi_s$, built at
+> $s$'s trial states only.  The phase-0 trial state of $s$ depends on
+> $s$'s own first-phase data (never re-drawn), so $\varphi_r$ is never
+> cut at the first-phase states of the other scenes, and the LB can
+> stay below the value of the resampled process although every cut is
+> valid — the eflow cases with `multicut` stop at 11.648148 instead of
+> 11.722222 (#1113).  When the scenes face the same future
+> (the exchangeability check), `cut_sharing_mode = exchangeable` shares
+> the cuts and reaches 11.722222.
 
 **Theorem M3 (non-uniform probabilities under the historical $1/N$
 pricing — unsound; superseded by M4).**  *For general $p_s$, with every
@@ -1346,6 +1413,26 @@ requires the clone to have *lowered* dep while its dual asks for more
 belongs to the oracle harness's randomized checks.
 $\qquad\blacksquare$
 
+**States the clone keeps fixed.**  A state registered with
+`elastic_relax = false` (capacost, coarse DecisionVariable, AR inflow
+lag, `attr_prev`, EmissionZone, AllowancePool) has no slack: its dependent
+column stays at $lo = hi = \hat v_i$.  $\mu$ is a function of that trial
+too, with partial subgradient $rc_i$, the reduced cost of the fixed
+column.  FC1 then reads, with $R$ the relaxed and $F$ the fixed states,
+
+```math
+\sum_{i \in R} \pi_i x_i - \sum_{i \in F} rc_i\, x_i \;\ge\;
+\sum_{i \in R} \pi_i \hat v_i - \sum_{i \in F} rc_i\, \hat v_i
++ \mu(\hat v) ,
+```
+
+by the same convexity argument in the joint variable $(x_R, x_F)$.
+Leaving the $F$ terms out proves the row only on the slice
+$x_F = \hat v_F$ and removes feasible states elsewhere.  All builders take
+the terms from `pinned_link_terms`; physical reduced costs
+(`get_col_cost()`) are already per physical state unit, so only $\kappa$
+is divided out.
+
 Filters on this path: non-finite duals skipped;
 $|\pi| < \varepsilon$ dropped (Theorem-O3-style bound); the PLP-parity
 $|\delta|$-relative drop (`:392-394`); RHS bump **disabled**
@@ -1387,7 +1474,9 @@ guarantee is therefore: per-link cuts never *mislabel* a
 subproblem-feasible trial point as requiring more state than the
 aggregated cut plus the quantified perturbations — i.e. they are
 sound only up to (a) substitutability over-cuts and (b) the
-$k$FactEps schedule.  Runs where exactness matters should use the
+$k$FactEps schedule.  When $\mu$ depends on a fixed state
+($rc_i \ne 0$, $i \in F$) no per-link cut is emitted and the aggregated
+form is used.  Runs where exactness matters should use the
 aggregated form (`multi_cut` off) — this is the configuration the
 oracle harness certifies.
 

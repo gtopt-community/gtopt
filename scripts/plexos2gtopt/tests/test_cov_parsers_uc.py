@@ -585,6 +585,68 @@ def test_hard_list_override_and_structural_infeasibility(
     assert out["INFEAS"].active is False
 
 
+def test_hard_list_never_overrides_explicit_include_st_zero(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """internal #1130: an untagged ``Include in ST Schedule = 0`` wins.
+
+    ``CRCA_BAT_BOLERO_FV`` is in the PLEXOS-HARD list (RES20260422 audit)
+    but DATOS20260517 disables it with one untagged ``0`` row; forcing it
+    active made the PCP 2026-05-17 LP infeasible.  A dual-row ``0`` +
+    Scenario-tagged ``-1`` (scenario not in the Model) keeps the override.
+    """
+    monkeypatch.setattr(
+        P, "_load_plexos_hard_uc_list", lambda: frozenset({"CRCA", "DUAL"})
+    )
+    kit = UcKit()
+    gen = kit.obj("Generator", "G")
+    p_inc = kit.prop(kit.sys_coll, "Include in ST Schedule")
+    scen = kit.obj("Scenario", "S_ON_ELSEWHERE")
+    crca = kit.con("CRCA", sense=-1.0, rhs=0.0)
+    kit.data(kit.sys_mid("Constraint", crca), p_inc, 0.0)
+    dual = kit.con("DUAL", sense=-1.0, rhs=0.0)
+    kit.data(kit.sys_mid("Constraint", dual), p_inc, 0.0)
+    kit.data(kit.sys_mid("Constraint", dual), p_inc, -1.0, tags=[scen])
+    for con in (crca, dual):
+        kit.term("Generator", gen, con, "Generation Coefficient", 1.0)
+    with caplog.at_level(logging.WARNING, logger=P.logger.name):
+        out = _ucs(kit, tmp_path)
+    assert out["CRCA"].active is False
+    assert out["DUAL"].active is not False
+    msgs = [r.getMessage() for r in caplog.records]
+    assert any("CRCA" in m and P.PLEXOS_HARD_UC_AUDIT in m for m in msgs)
+    assert not any("DUAL" in m and "disables it explicitly" in m for m in msgs)
+
+
+def test_include_in_st_explicit_zero_date_window_and_tags() -> None:
+    """Only date-applicable rows count; any Scenario tag or non-0 -> False."""
+    kit = UcKit()
+    p_inc = kit.prop(kit.sys_coll, "Include in ST Schedule")
+    scen = kit.obj("Scenario", "S")
+    con = kit.con("X")
+    mid = kit.sys_mid("Constraint", con)
+    kit.data(mid, p_inc, 0.0)
+    kit.data(
+        mid,
+        p_inc,
+        -1.0,
+        date_from=datetime(2022, 4, 9),
+        date_to=datetime(2022, 4, 9),
+    )
+    rows = kit.db.data_for(mid, p_inc)
+    when = datetime(2026, 5, 17)
+    assert P.include_in_st_explicit_zero(kit.db, rows, when)
+    assert not P.include_in_st_explicit_zero(kit.db, rows, None)
+    assert not P.include_in_st_explicit_zero(kit.db, [], when)
+    tagged = kit.sys_mid("Constraint", kit.con("Y"))
+    kit.data(tagged, p_inc, 0.0, tags=[scen])
+    assert not P.include_in_st_explicit_zero(
+        kit.db, kit.db.data_for(tagged, p_inc), when
+    )
+
+
 def test_reserve_terms_without_profiles_keep_scalar(tmp_path: Path) -> None:
     """Reserve Provision terms whose reserves carry no profile keep the scalar."""
     kit = UcKit()
@@ -608,3 +670,38 @@ def test_unresolved_reference_without_close_match(tmp_path: Path) -> None:
             kit.db, bundle(tmp_path), emitted_names={"Generator": frozenset({"ZZ"})}
         )
     assert "closest emitted name" not in str(err.value)
+
+
+def test_include_in_st_explicit_zero_active_scenario_tier() -> None:
+    """[regresión] Only the winning tier counts: an ACTIVE scenario's ``0``
+    is explicit (it was refused for carrying a tag, and the PLEXOS-HARD
+    list re-activated the object), an active ``-1`` over an untagged ``0``
+    is not a zero, and an inactive-tagged row keeps the untagged ``0``
+    ambiguous (the #1130 DUAL case)."""
+    kit = UcKit()
+    p_inc = kit.prop(kit.sys_coll, "Include in ST Schedule")
+    on = kit.obj("Scenario", "S_ACTIVE")
+    off = kit.obj("Scenario", "S_INACTIVE")
+    active = {on}
+    when = datetime(2026, 5, 17)
+
+    cases = {
+        # the active scenario switches it off over an untagged -1
+        "off_over_base": (((-1.0, []), (0.0, [on])), True),
+        "off_alone": (((0.0, [on]),), True),
+        # the active scenario switches it on: not a zero
+        "on_over_base_zero": (((0.0, []), (-1.0, [on])), False),
+        # an inactive-tagged -1 keeps the untagged 0 ambiguous
+        "inactive_dual": (((0.0, []), (-1.0, [off])), False),
+        # the active tier decides even with inactive-tagged rows around
+        "active_with_inactive": (((-1.0, [off]), (0.0, [on])), True),
+    }
+    mids = {}
+    for name, (items, _) in cases.items():
+        mids[name] = kit.sys_mid("Constraint", kit.con(name))
+        for value, tags in items:
+            kit.data(mids[name], p_inc, value, tags=tags or None)
+    for name, (_, expected) in cases.items():
+        rows = kit.db.data_for(mids[name], p_inc)
+        got = P.include_in_st_explicit_zero(kit.db, rows, when, active)
+        assert got is expected, name

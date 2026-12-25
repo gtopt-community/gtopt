@@ -292,7 +292,7 @@ class TestApplyEmissionOverridesSystemWide:
         ):
             assert name not in mo
 
-    def test_loss_cost_eps_in_emission_units(self) -> None:
+    def test_loss_thermal_cost_in_emission_units(self) -> None:
         """The loss tie-breaker follows the SCC bridge.
 
         Left at gtopt's 0.1 default it would read as 0.1 tCO2eq per MWh of
@@ -301,19 +301,19 @@ class TestApplyEmissionOverridesSystemWide:
         pl = _make_planning()
         apply_emission_overrides(pl)
         mo = pl["options"]["model_options"]
-        assert mo["loss_cost_eps"] == pytest.approx(0.1 / 35.0)
+        assert mo["loss_thermal_cost"] == pytest.approx(0.1 / 35.0)
         # The cost-mode default value is converted too.
         pl = _make_planning()
-        pl["options"]["model_options"]["loss_cost_eps"] = 0.1
+        pl["options"]["model_options"]["loss_thermal_cost"] = 0.1
         apply_emission_overrides(pl)
-        assert pl["options"]["model_options"]["loss_cost_eps"] == pytest.approx(
+        assert pl["options"]["model_options"]["loss_thermal_cost"] == pytest.approx(
             0.1 / 35.0
         )
         # An explicit user value is kept (0 disables the tie-breaker).
         pl = _make_planning()
-        pl["options"]["model_options"]["loss_cost_eps"] = 0.0
+        pl["options"]["model_options"]["loss_thermal_cost"] = 0.0
         apply_emission_overrides(pl)
-        assert pl["options"]["model_options"]["loss_cost_eps"] == 0.0
+        assert pl["options"]["model_options"]["loss_thermal_cost"] == 0.0
 
     def test_hydro_use_value_dropped_from_model_options(self) -> None:
         pl = _make_planning()

@@ -195,16 +195,18 @@ else()
   )
 endif()
 
-# guiservice imports four gtopt_shared modules at app import time:
+# guiservice imports five gtopt_shared modules at app import time:
 # safe_archive (upload limits, _zip_helpers.py; standard library only),
 # dataframe (int32-normalised Parquet writes; numpy / pandas / pyarrow,
 # already in requirements.txt), output_reader (output CSV / Parquet reads,
-# _zip_helpers.py; pandas / pyarrow) and gui_security (security headers,
-# host checks and auth, _security.py; standard library only).  Install
+# _zip_helpers.py; pandas / pyarrow), gui_security (security headers,
+# host checks and auth, _security.py; standard library only) and
+# solution_csv (objective, _zip_helpers.py; standard library only).  Install
 # them next to gtopt_diagram so the installed layout imports them as
 # ``gtopt_shared.<module>``; a missing one kills app.py at import time
 # (the gtopt_gui launcher then never sees the service come up).
-foreach(_gtopt_shared_mod IN ITEMS safe_archive dataframe output_reader gui_security)
+foreach(_gtopt_shared_mod IN ITEMS safe_archive dataframe output_reader gui_security
+        solution_csv)
   set(_gtopt_shared_src
     "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/gtopt_shared/${_gtopt_shared_mod}.py")
   if(NOT EXISTS "${_gtopt_shared_src}")

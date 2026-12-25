@@ -862,6 +862,47 @@ def case_dlr_pipeline_synthetic(ctx: CliRun) -> None:
 
 
 # ---------------------------------------------------------------------------
+# almeida2gtopt
+# ---------------------------------------------------------------------------
+
+
+@e2e("almeida2gtopt")
+def case_almeida_toy_two_plants(ctx: CliRun) -> None:
+    """8pp1-dq41 layout (synthetic 2-plant cascade) -> monthly SDDP case."""
+    # pylint: disable-next=import-outside-toplevel,import-error
+    from almeida2gtopt.tests.conftest import SYSTEM_M3S, inflow_text
+
+    (ctx.tmp_path / "TOY2.txt").write_bytes(SYSTEM_M3S.encode("latin-1"))
+    (ctx.tmp_path / "inflows_TOY2.txt").write_text(inflow_text(), encoding="utf-8")
+    out = ctx.tmp_path / "toy.json"
+    ctx.run([ctx.tmp_path / "TOY2.txt", "-o", out])
+    data = assert_planning_json(out)
+    assert len(data["simulation"]["phase_array"]) == 12
+    assert len(data["system"]["turbine_array"]) == 2
+
+
+# ---------------------------------------------------------------------------
+# ameba2gtopt
+# ---------------------------------------------------------------------------
+
+
+@e2e("ameba2gtopt")
+def case_ameba_tiny_package(ctx: CliRun) -> None:
+    """Synthetic AMEBA input package (ameba2gtopt test fixture) -> case."""
+    # pylint: disable-next=import-outside-toplevel,import-error
+    from ameba2gtopt.tests.conftest import build_package
+
+    pkg = build_package(ctx.tmp_path / "pkg")
+    out = ctx.tmp_path / "case"
+    ctx.run(
+        ["convert", pkg, "-o", out, "--name", "tiny", "--months", "1,7"]
+        + ["--hours-per-block", "12"]
+    )
+    data = assert_planning_json(out / "tiny.json")
+    assert data["system"]["battery_array"]
+
+
+# ---------------------------------------------------------------------------
 # tcheby2gtopt
 # ---------------------------------------------------------------------------
 
@@ -1184,4 +1225,337 @@ def case_ose2gtopt_mini_solve(ctx: CliRun) -> None:
     """Synthetic OSE2000 database -> gtopt SDDP solve with HiGHS."""
     case_json = _ose2gtopt_mini(ctx)
     output = ctx.run_gtopt(case_json, "--solver", "highs")
+    assert_solved(output)
+
+
+# ---------------------------------------------------------------------------
+# pwxlsx2gtopt: PowerWorld record-dump workbooks (synthetic 4-bus workbook)
+# ---------------------------------------------------------------------------
+
+
+@e2e("pwxlsx2gtopt")
+def case_pwxlsx2gtopt_powerworld_and_dynamics(ctx: CliRun) -> None:
+    """The powerworld point + Pout reference; the opf point + dynamics."""
+    from pwxlsx2gtopt.tests._synthetic import (  # pylint: disable=import-outside-toplevel
+        GAMS_TEXT,
+        make_workbook,
+    )
+
+    book = make_workbook(ctx.tmp_path / "pw.xlsx")
+    out = ctx.tmp_path / "pf"
+    ctx.run([book, "--operating-point", "powerworld", "--reference",
+             "--no-case-credential", "-o", out])  # fmt: skip
+    assert_planning_json(out / "pw.json")
+    assert (out / "powerworld_buses.csv").stat().st_size > 0
+    gams = ctx.tmp_path / "m.gms"
+    gams.write_text(GAMS_TEXT, encoding="utf-8")
+    ctx.run([book, "--gams", gams, "--legacy-profile", "tscopf", "--dynamics",
+             "--no-case-credential", "-o", ctx.tmp_path / "opf"])  # fmt: skip
+    assert (ctx.tmp_path / "opf" / "pw.dyn.json").stat().st_size > 0
+
+
+# ---------------------------------------------------------------------------
+# jooshaki2gtopt: reliability workbooks (synthetic 5-node TSG 2020 workbook)
+# ---------------------------------------------------------------------------
+
+
+@e2e("jooshaki2gtopt", needs_gtopt=True)
+def case_jooshaki2gtopt_reliability_solve_and_fmea(ctx: CliRun) -> None:
+    """Synthetic 5-node workbook -> EENS/SAIDI/SAIFI planning solved by
+    gtopt; --fmea prints the closed-form indices."""
+    from jooshaki2gtopt.tests._synthetic import (  # pylint: disable=import-outside-toplevel
+        write_tj2p,
+    )
+
+    book = write_tj2p(ctx.tmp_path / "5-Node.xlsx")
+    case_json = ctx.tmp_path / "rel5.json"
+    ctx.run([book, "--name", "rel5", "-o", case_json])
+    case = assert_planning_json(case_json)
+    assert case["options"]["model_options"]["reliability_mode"] == "radial_flow"
+    assert_solved(ctx.run_gtopt(case_json, "--solver", "highs"))
+    res = ctx.run([book, "--fmea", "--open-branches", "l5"])
+    assert json.loads(res.stdout)["eens_mwh_per_yr"] > 0.0
+
+
+# ---------------------------------------------------------------------------
+# gilda2gtopt: gilda-opts HEMS cases (shipped example cases)
+# ---------------------------------------------------------------------------
+
+
+@e2e("gilda2gtopt", needs_gtopt=True)
+def case_gilda2gtopt_home_case_solve(ctx: CliRun) -> None:
+    """gilda-opts demand_grid_local_source -> planning solved by gtopt at
+    gilda's objective without the power tariff (-106); the tariff is
+    refused unless --drop-unsupported-costs, a TSSA case always (rc 2)."""
+    from gilda2gtopt.tests.test_gilda2gtopt import (  # pylint: disable=import-outside-toplevel
+        GILDA_OPTS,
+    )
+
+    src = GILDA_OPTS / "demand_grid_local_source.json"
+    res = ctx.run([src, "-o", ctx.tmp_path], expect_rc=2)
+    assert "power_tariff" in res.stderr and "Traceback" not in res.stderr
+    ctx.run([src, "-o", ctx.tmp_path, "--drop-unsupported-costs"])
+    case_json = ctx.tmp_path / "demand_grid_local_source.json"
+    assert_planning_json(case_json)
+    out = ctx.run_gtopt(case_json, "--solver", "highs")
+    assert_solved(out)
+    from gtopt_shared.solution_csv import (  # pylint: disable=import-outside-toplevel
+        parse_solution_csv,
+    )
+
+    row = parse_solution_csv((out / "solution.csv").read_text(encoding="utf-8"))
+    assert abs(float(row["obj_value"]) + 106.0) < 1e-6, row
+    res = ctx.run([GILDA_OPTS / "demand_grid_tssa.json", "-o", ctx.tmp_path],
+                  expect_rc=2)  # fmt: skip
+    assert "'tssas'" in res.stderr
+
+
+# ---------------------------------------------------------------------------
+# ercsv2gtopt: energy + reserve dispatch tables (synthetic 3-bus dataset)
+# ---------------------------------------------------------------------------
+
+
+@e2e("ercsv2gtopt")
+def case_ercsv2gtopt_reserve_case_and_reference(ctx: CliRun) -> None:
+    """A synthetic 3-bus dataset gives a reserve case + reference LP."""
+    from ercsv2gtopt.tests.test_ercsv2gtopt import (  # pylint: disable=import-outside-toplevel
+        write_tables,
+    )
+
+    data = write_tables(ctx.tmp_path / "ds")
+    out = ctx.tmp_path / "out"
+    ctx.run([data, "--name", "er", "--hours", "2", "--reference",
+             "--no-case-credential", "-o", out])  # fmt: skip
+    case = assert_planning_json(out / "er.json")
+    assert case["system"]["reserve_zone_array"][0]["urreq"] == 12.0
+    with (out / "er_reference.csv").open(encoding="utf-8", newline="") as fh:
+        first = next(csv.DictReader(fh))
+    assert first["quantity"] == "total_cost" and float(first["value"]) == 5416.0
+
+
+@e2e("ercsv2gtopt")
+def case_ercsv2gtopt_check_options(ctx: CliRun) -> None:
+    """--check-options: rc 0 + the options JSON for valid values, rc 2
+    naming the option for --hours 0 / nan / a bad reserve, nothing
+    read or written either way (the dataset does not even exist)."""
+    missing = ctx.tmp_path / "no-dataset"
+    out = ctx.tmp_path / "out"
+    ok = ctx.run([missing, "--hours", "12", "--reserve-up", "10%",
+                  "--check-options", "-o", out])  # fmt: skip
+    doc = json.loads(ok.stdout)
+    assert doc["tool"] == "ercsv2gtopt" and doc["options"]["hours"] == 12
+    for bad, flag in (
+        (["--hours", "0"], "--hours"),
+        (["--demand-fail-cost", "nan"], "--demand-fail-cost"),
+        (["--reserve-down", "-5"], "--reserve-down"),
+    ):
+        res = ctx.run([missing, *bad, "--check-options", "-o", out], expect_rc=2)
+        assert flag in res.stderr and "Traceback" not in res.stderr, res.stderr
+    assert not out.exists()
+
+
+# ---------------------------------------------------------------------------
+# pbcep2gtopt: Power-Based GEP workbook (synthetic 3-bus dataset)
+# ---------------------------------------------------------------------------
+
+
+@e2e("pbcep2gtopt", needs_gtopt=True)
+def case_pbcep2gtopt_expansion_uc_solve(ctx: CliRun) -> None:
+    """Synthetic PB-CEP workbook -> multi-scenario GEP + UC + reserve MIP."""
+    from pbcep2gtopt.tests._synthetic import (  # pylint: disable=import-outside-toplevel
+        make_workbook,
+    )
+
+    book = make_workbook(ctx.tmp_path / "pb.xlsx")
+    out = ctx.tmp_path / "out"
+    ctx.run([book, "--name", "pb", "--no-case-credential", "-o", out])
+    case = assert_planning_json(out / "pb.json")
+    assert len(case["simulation"]["scenario_array"]) == 2
+    assert (
+        case["system"]["reserve_zone_array"][0]["urreq_planes"][0]["demand_coef"]
+        == 0.05
+    )
+    output = ctx.run_gtopt(out / "pb.json", "--solver", "highs")
+    assert_solved(output)
+
+
+# ---------------------------------------------------------------------------
+# sc3002gtopt: 300-bus energy + reserve pricing workbook (synthetic 3-bus)
+# ---------------------------------------------------------------------------
+
+
+@e2e("sc3002gtopt", needs_gtopt=True)
+def case_sc3002gtopt_reserve_and_reference(ctx: CliRun) -> None:
+    """Synthetic pricing workbook + MATPOWER .m -> reserve DC-OPF + reference."""
+    from sc3002gtopt.tests._synthetic import (  # pylint: disable=import-outside-toplevel
+        make_matpower,
+        make_workbook,
+    )
+
+    book = make_workbook(ctx.tmp_path / "300_case_results.xlsx")
+    mpc = make_matpower(ctx.tmp_path / "case300.m")
+    out = ctx.tmp_path / "out"
+    ctx.run([book, "--matpower", mpc, "--reference", "--no-case-credential", "-o", out])
+    case = assert_planning_json(out / "fcqy300_reserve.json")
+    assert case["system"]["reserve_zone_array"][0]["contingency_generators"] == [
+        "g1",
+        "g2",
+    ]
+    assert (out / "fcqy300_reserve_reference.csv").stat().st_size > 0
+    output = ctx.run_gtopt(out / "fcqy300_reserve.json", "--solver", "highs")
+    assert_solved(output)
+
+
+# ---------------------------------------------------------------------------
+# ccucpdf2gtopt: CCUC PDF tables (synthetic pdftotext -layout output)
+# ---------------------------------------------------------------------------
+
+
+@e2e("ccucpdf2gtopt", needs_gtopt=True)
+def case_ccucpdf2gtopt_uc_losses_solve(ctx: CliRun) -> None:
+    """Synthetic pdftotext output -> lossy UC + N-1 reserve MIP solved by HiGHS."""
+    import os  # noqa: PLC0415
+    import sys  # noqa: PLC0415
+
+    from ccucpdf2gtopt.tests._synthetic import (  # pylint: disable=import-outside-toplevel
+        synthetic_text,
+    )
+
+    bin_dir = ctx.tmp_path / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "pdftotext"
+    stub.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        f"sys.stdout.write({synthetic_text('rts24')!r})\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    ctx.env["PATH"] = os.pathsep.join([str(bin_dir), os.environ.get("PATH", "")])
+    pdf = ctx.tmp_path / "rts.pdf"
+    pdf.write_bytes(b"%PDF-1.4 synthetic")
+    out = ctx.tmp_path / "out"
+    ctx.run([pdf, "--hours", "4", "--no-case-credential", "-o", out])
+    case = assert_planning_json(out / "ccuc_losses_rts24.json")
+    assert case["options"]["model_options"]["line_losses_mode"] == "piecewise"
+    assert len(case["system"]["commitment_array"]) == 3
+    output = ctx.run_gtopt(out / "ccuc_losses_rts24.json", "--solver", "highs")
+    assert_solved(output)
+
+
+# ---------------------------------------------------------------------------
+# dcfreq2gtopt: islanded AI data-center microgrid frequency reserve (synthetic)
+# ---------------------------------------------------------------------------
+
+
+@e2e("dcfreq2gtopt", needs_gtopt=True)
+def case_dcfreq2gtopt_microgrid_ffr_solve(ctx: CliRun) -> None:
+    """Synthetic ERA5 + GPU zip -> frequency-constrained microgrid MIP solved by HiGHS."""
+    from dcfreq2gtopt.tests._synthetic import (  # pylint: disable=import-outside-toplevel
+        write_synthetic_zip,
+    )
+
+    zpath = write_synthetic_zip(ctx.tmp_path / "synthetic_dc.zip")
+    out = ctx.tmp_path / "out"
+    ctx.run(
+        [
+            zpath,
+            "--site",
+            "Testville",
+            "--hours",
+            "4",
+            "--no-case-credential",
+            "-o",
+            out,
+        ]
+    )
+    case = assert_planning_json(out / "dc_freq_reserve_campus.json")
+    assert len(case["system"]["reserve_zone_array"]) == 2
+    assert len(case["system"]["inertia_provision_array"]) == 4
+    assert case["options"]["model_options"]["line_losses_mode"] == "tangent_signed_flow"
+    output = ctx.run_gtopt(out / "dc_freq_reserve_campus.json", "--solver", "highs")
+    assert_solved(output)
+
+
+# ameba2gtopt: synthetic AMEBA package -> gtopt solve -> compare tables
+# ---------------------------------------------------------------------------
+
+
+@e2e("ameba2gtopt", needs_gtopt=True)
+def case_ameba2gtopt_tiny_solve_compare(ctx: CliRun) -> None:
+    """Synthetic AMEBA package -> gtopt solve -> compare summary tables."""
+    from ameba2gtopt.tests.conftest import (  # pylint: disable=import-outside-toplevel
+        build_package,
+    )
+
+    pkg = build_package(ctx.tmp_path / "Input")
+    case_dir = ctx.tmp_path / "case"
+    ctx.run(
+        [
+            "convert",
+            pkg,
+            "-o",
+            case_dir,
+            "--name",
+            "tiny",
+            "--months",
+            "1,7",
+            "--hours-per-block",
+            "12",
+        ]
+    )
+    case_json = case_dir / "tiny.json"
+    data = assert_planning_json(case_json)
+    assert len(data["simulation"]["stage_array"]) == 4
+    output = ctx.run_gtopt(case_json, "--solver", "highs")
+    assert_solved(output)
+    csv_dir = ctx.tmp_path / "tables"
+    ctx.run(
+        [
+            "compare",
+            case_dir,
+            "--output-dir",
+            output,
+            "--ameba-input",
+            pkg,
+            "--csv-dir",
+            csv_dir,
+        ]
+    )
+    for table in ("gen_inv", "gen_twh", "cmg"):
+        assert (csv_dir / f"{table}.csv").stat().st_size > 0
+
+
+# ---------------------------------------------------------------------------
+# almeida2gtopt: Brazilian hydro test system (IEEE DataPort 8pp1-dq41 layout)
+# ---------------------------------------------------------------------------
+
+
+@e2e("almeida2gtopt", needs_gtopt=True)
+def case_almeida2gtopt_toy_sddp_solve(ctx: CliRun) -> None:
+    """Synthetic TOY2 system -> monthly SDDP case solved by HiGHS."""
+    from almeida2gtopt.tests.conftest import (  # pylint: disable=import-outside-toplevel
+        SYSTEM_M3S,
+        inflow_text,
+    )
+
+    src = ctx.tmp_path / "src"
+    src.mkdir()
+    (src / "TOY2.txt").write_bytes(SYSTEM_M3S.encode("latin-1"))
+    (src / "inflows_TOY2.txt").write_text(inflow_text(), encoding="utf-8")
+    out = ctx.tmp_path / "out"
+    ctx.run(
+        [
+            src / "TOY2.txt",
+            "-o",
+            out / "toy.json",
+            "--max-scenarios",
+            "1",
+            "--sddp-max-iterations",
+            "5",
+        ]
+    )
+    case_json = assert_planning_json(out / "toy.json")
+    assert len(case_json["simulation"]["phase_array"]) == 12
+    output = ctx.run_gtopt(out / "toy.json", "--solver", "highs")
     assert_solved(output)

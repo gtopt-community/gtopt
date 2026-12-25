@@ -7,8 +7,10 @@
  *            see LICENSING.md
  */
 #include <algorithm>
+#include <cmath>
 #include <expected>
 #include <format>
+#include <optional>
 #include <ranges>
 #include <stdexcept>
 #include <string>
@@ -29,6 +31,32 @@
 namespace
 {
 using namespace gtopt;
+
+/// Reserve shortage price of one block (`urcost` / `drcost`, or the
+/// `model_options.reserve_shortage_cost` fallback), rejected when negative
+/// or not finite: a negative price rewards leaving the requirement unmet
+/// (fixed form) or makes the plane form unbounded (`R = s → ∞`).
+/// `validate_planning` rejects inline values; this catches file-backed
+/// schedules and the global fallback.
+[[nodiscard]] std::optional<double> checked_shortage_cost(
+    const SystemContext& sc,
+    const StageLP& stage,
+    const BlockLP& block,
+    const auto& cost,
+    std::string_view rname)
+{
+  const auto c = sc.reserve_shortage_cost(stage, block, cost);
+  if (c && !(*c >= 0.0 && std::isfinite(*c))) {
+    throw std::invalid_argument(std::format(
+        "ReserveZone {} shortage cost = {} at stage {} block {} must be "
+        "finite and >= 0",
+        rname,
+        *c,
+        stage.uid(),
+        block.uid()));
+  }
+  return c;
+}
 
 std::expected<void, Error> add_requirement(const std::string_view cname,
                                            const SystemContext& sc,
@@ -89,7 +117,8 @@ std::expected<void, Error> add_requirement(const std::string_view cname,
     // `rr.cost` is now per-(stage, block): resolve per block via the
     // overload that consults `model_options.reserve_shortage_cost` as
     // fallback (mirrors PR-A's `demand_fail_cost(stage, block, fcost)`).
-    const auto block_rcost = sc.reserve_shortage_cost(stage, block, rr.cost);
+    const auto block_rcost =
+        checked_shortage_cost(sc, stage, block, rr.cost, rname);
 
     const auto block_context =
         make_block_context(scenario.uid(), stage.uid(), block.uid());
@@ -678,7 +707,7 @@ bool ReserveZoneLP::add_dynamic_requirements(const SystemContext& sc,
         dexo = *given;
       } else {
         for (const auto* d : demand_set) {
-          dexo += d->block_lmax_at(scenario, stage, buid).value_or(0.0);
+          dexo += d->requested_load_at(scenario, stage, buid).value_or(0.0);
         }
         dexo *= demand_load_factor_;
       }
@@ -734,6 +763,7 @@ bool ReserveZoneLP::add_dynamic_requirements(const SystemContext& sc,
         });
         rr.contingency_cols[st_key][buid] = *ccol;
         std::vector<GenRowRef> gen_refs;
+        std::vector<ContingencyEval> cevals;
         int k = 0;
         // C − Σ a_g·p_g − Σ a_d·load_d − Σ a_l·flow_l
         //   ≥ offset + Σ a_d·load_offset_d          (one row per candidate)
@@ -748,13 +778,19 @@ bool ReserveZoneLP::add_dynamic_requirements(const SystemContext& sc,
           crow[*ccol] = 1.0;
           double rhs = group.offset.optval(suid, buid).value_or(0.0);
           bool any = false;
+          PlaneEval ceval;
+          const auto add_term = [&](ColIndex c, double a)
+          {
+            crow[c] -= a;
+            ceval.terms.emplace_back(c, a);
+          };
           std::vector<std::pair<ElementIndex<GeneratorLP>, double>> members;
           for (const auto& [gi, a] : group.generators) {
             if (const auto t =
                     generation_terms(sc.element(gi), scenario, stage, buid))
             {
               for (const auto& [col, w] : t->cols) {
-                crow[col] -= a * w;
+                add_term(col, a * w);
               }
               members.emplace_back(gi, a);
               any = true;
@@ -765,7 +801,7 @@ bool ReserveZoneLP::add_dynamic_requirements(const SystemContext& sc,
                     demand_load_terms(sc.element(di), scenario, stage, buid))
             {
               for (const auto& [col, w] : t->cols) {
-                crow[col] -= a * w;
+                add_term(col, a * w);
               }
               rhs += a * t->offset;
               any = true;
@@ -775,7 +811,7 @@ bool ReserveZoneLP::add_dynamic_requirements(const SystemContext& sc,
             for (const auto& [col, w] :
                  line_flow_terms(sc.element(li), scenario, stage, buid).cols)
             {
-              crow[col] -= a * w;
+              add_term(col, a * w);
               any = true;
             }
           }
@@ -783,6 +819,11 @@ bool ReserveZoneLP::add_dynamic_requirements(const SystemContext& sc,
             continue;
           }
           const auto row = lp.add_row(std::move(crow.greater_equal(rhs)));
+          ceval.rhs = rhs;
+          cevals.push_back(ContingencyEval {
+              .row = row,
+              .eval = std::move(ceval),
+          });
           for (const auto& [gi, a] : members) {
             gen_refs.push_back(GenRowRef {
                 .generator = gi,
@@ -794,6 +835,7 @@ bool ReserveZoneLP::add_dynamic_requirements(const SystemContext& sc,
         if (!gen_refs.empty()) {
           rr.contingency_gen_refs[st_key][buid] = std::move(gen_refs);
         }
+        rr.contingency_evals[st_key][buid] = std::move(cevals);
       }
 
       // Planes: R − ic·I − cc·C − fc·F − dc·D_endo ≥ alpha + dc·D_exo.
@@ -864,7 +906,9 @@ bool ReserveZoneLP::add_dynamic_requirements(const SystemContext& sc,
           .context = bctx,
       };
       brow[rcol] = -1.0;
-      if (const auto rcost = sc.reserve_shortage_cost(stage, block, rr.cost)) {
+      if (const auto rcost =
+              checked_shortage_cost(sc, stage, block, rr.cost, req_name))
+      {
         const auto scol = lp.add_col({
             .cost = CostHelper::block_ecost(scenario, stage, block, *rcost),
             .class_name = cname,
@@ -1040,8 +1084,7 @@ bool ReserveZoneLP::add_to_lp(const SystemContext& sc,
 
 void ReserveZoneLP::add_plane_output(OutputContext& out,
                                      const auto& rr,
-                                     const auto& names,
-                                     std::string_view binding_name) const
+                                     const auto& names) const
 {
   static constexpr std::string_view cname = Element::class_name.full_name();
   if (rr.plane_rows.empty()) {
@@ -1068,23 +1111,84 @@ void ReserveZoneLP::add_plane_output(OutputContext& out,
     }
     out.add_row_dual(cname, names[k], pid, rows);
   }
+}
 
-  // Binding plane: argmax_k (rhs_k + Σ coef·x); 0 when the floor is
-  // strictly above every plane.
-  STBIndexHolder<double> binding;
-  map_reserve(binding, rr.plane_evals.size());
+void ReserveZoneLP::note_contingency_reserve(bool upward,
+                                             const ScenarioLP& scenario,
+                                             const StageLP& stage,
+                                             BlockUid buid,
+                                             RowIndex row,
+                                             ColIndex col,
+                                             double coef) const
+{
+  auto& holder = (upward ? ur : dr).contingency_evals;
+  const auto it = holder.find(std::tuple {scenario.uid(), stage.uid()});
+  if (it == holder.end()) {
+    return;
+  }
+  const auto bit = it->second.find(buid);
+  if (bit == it->second.end()) {
+    return;
+  }
+  for (auto& ceval : bit->second) {
+    if (ceval.row == row) {
+      ceval.eval.terms.emplace_back(col, coef);
+    }
+  }
+}
+
+ReserveZoneLP::RequirementValues ReserveZoneLP::requirement_values(
+    const OutputContext& out, const auto& rr)
+{
+  const auto value_of = [&out](const PlaneEval& eval,
+                               std::optional<ColIndex> ccol,
+                               double contingency)
+  {
+    double v = eval.rhs;
+    for (const auto& [c, a] : eval.terms) {
+      v += a * (ccol && c == *ccol ? contingency : out.primal(c));
+    }
+    return v;
+  };
+
+  RequirementValues values;
+  map_reserve(values.requirement, rr.plane_evals.size());
+  map_reserve(values.binding, rr.plane_evals.size());
   for (const auto& [st_key, bevals] : rr.plane_evals) {
-    auto& dst = binding[st_key];
-    map_reserve(dst, bevals.size());
+    auto& req = values.requirement[st_key];
+    auto& binding = values.binding[st_key];
+    map_reserve(req, bevals.size());
+    map_reserve(binding, bevals.size());
     const auto fit = rr.floors.find(st_key);
+    const auto cit = rr.contingency_cols.find(st_key);
+    const auto eit = rr.contingency_evals.find(st_key);
     for (const auto& [buid, pevals] : bevals) {
+      // C = max(0, max_k candidate_k): 0 is the column's lower bound.
+      std::optional<ColIndex> ccol;
+      double contingency = 0.0;
+      if (cit != rr.contingency_cols.end()) {
+        if (const auto c = cit->second.find(buid); c != cit->second.end()) {
+          ccol = c->second;
+        }
+      }
+      if (ccol) {
+        if (eit != rr.contingency_evals.end()) {
+          if (const auto e = eit->second.find(buid); e != eit->second.end()) {
+            for (const auto& ceval : e->second) {
+              contingency = std::max(contingency,
+                                     value_of(ceval.eval, std::nullopt, 0.0));
+            }
+          }
+        }
+        values.contingency[st_key][buid] = contingency;
+      }
+
+      // Binding plane: argmax_k (rhs_k + Σ coef·x); 0 when the floor is
+      // strictly above every plane.
       double best = -DblMax;
       double best_k = 0.0;
       for (std::size_t k = 0; k < pevals.size(); ++k) {
-        double v = pevals[k].rhs;
-        for (const auto& [c, a] : pevals[k].terms) {
-          v += a * out.primal(c);
-        }
+        const double v = value_of(pevals[k], ccol, contingency);
         if (v > best + 1e-9) {
           best = v;
           best_k = static_cast<double>(k + 1);
@@ -1096,10 +1200,30 @@ void ReserveZoneLP::add_plane_output(OutputContext& out,
           rfloor = f->second;
         }
       }
-      dst[buid] = rfloor > best + 1e-9 ? 0.0 : best_k;
+      req[buid] = std::max(rfloor, best);
+      binding[buid] = rfloor > best + 1e-9 ? 0.0 : best_k;
     }
   }
-  out.add_col_sol_values(cname, binding_name, pid, binding);
+  return values;
+}
+
+void ReserveZoneLP::add_requirement_output(OutputContext& out,
+                                           const auto& rr,
+                                           std::string_view req_name,
+                                           std::string_view cont_name,
+                                           std::string_view binding_name) const
+{
+  static constexpr std::string_view cname = Element::class_name.full_name();
+  if (rr.plane_evals.empty()) {
+    return;
+  }
+  const auto pid = id();
+  const auto values = requirement_values(out, rr);
+  out.add_col_sol_values(cname, req_name, pid, values.requirement);
+  if (!values.contingency.empty()) {
+    out.add_col_sol_values(cname, cont_name, pid, values.contingency);
+  }
+  out.add_col_sol_values(cname, binding_name, pid, values.binding);
 }
 
 void ReserveZoneLP::add_credit_output(OutputContext& out) const
@@ -1179,11 +1303,17 @@ bool ReserveZoneLP::add_to_output(OutputContext& out) const
   static constexpr std::string_view cname = Element::class_name.full_name();
   const auto pid = id();
 
-  out.add_col_sol(cname, UrequirementName, pid, ur.requirement_cols);
+  // Planes mode: `R` and `C` are reported from their definitions, see
+  // RequirementValues.  The columns stay visible to PAMPL (`up` / `dn`).
+  if (ur.plane_evals.empty()) {
+    out.add_col_sol(cname, UrequirementName, pid, ur.requirement_cols);
+  }
   out.add_col_cost(cname, UrequirementName, pid, ur.requirement_cols);
   out.add_row_dual(cname, UrequirementName, pid, ur.requirement_rows);
 
-  out.add_col_sol(cname, DrequirementName, pid, dr.requirement_cols);
+  if (dr.plane_evals.empty()) {
+    out.add_col_sol(cname, DrequirementName, pid, dr.requirement_cols);
+  }
   out.add_col_cost(cname, DrequirementName, pid, dr.requirement_cols);
   out.add_row_dual(cname, DrequirementName, pid, dr.requirement_rows);
 
@@ -1199,20 +1329,18 @@ bool ReserveZoneLP::add_to_output(OutputContext& out) const
   if (!dr.surplus_cols.empty()) {
     out.add_col_sol(cname, DrsurplusName, pid, dr.surplus_cols);
   }
-  if (!ur.contingency_cols.empty()) {
-    out.add_col_sol(cname, UrcontingencyName, pid, ur.contingency_cols);
-  }
-  if (!dr.contingency_cols.empty()) {
-    out.add_col_sol(cname, DrcontingencyName, pid, dr.contingency_cols);
-  }
   if (!inertia_cols_.empty()) {
     out.add_col_sol(cname, InertiaName, pid, inertia_cols_);
   }
   if (!dsys_cols_.empty()) {
     out.add_col_sol(cname, DsysName, pid, dsys_cols_);
   }
-  add_plane_output(out, ur, UrplaneNames, UrplaneBindingName);
-  add_plane_output(out, dr, DrplaneNames, DrplaneBindingName);
+  add_requirement_output(
+      out, ur, UrequirementName, UrcontingencyName, UrplaneBindingName);
+  add_requirement_output(
+      out, dr, DrequirementName, DrcontingencyName, DrplaneBindingName);
+  add_plane_output(out, ur, UrplaneNames);
+  add_plane_output(out, dr, DrplaneNames);
   add_credit_output(out);
   add_ac_output(out);
 

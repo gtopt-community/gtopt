@@ -7,9 +7,13 @@
  */
 
 #include <algorithm>
+#include <cstddef>
+#include <functional>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -978,8 +982,8 @@ TEST_CASE(
     "select_apertures — stride mode picks evenly spaced entries")  // NOLINT
 {
   using namespace gtopt;
-  // 8 entries with N=4 under endpoint-inclusive formula
-  // i*(total-1)/(n-1) = i*7/3:  i=0→0, i=1→2, i=2→4, i=3→7.
+  // 8 entries with N=4 under the endpoint-inclusive rounded formula
+  // round(i*(total-1)/(n-1)) = round(i*7/3):  0, 2.33→2, 4.67→5, 7.
   // Picks wettest (Uid{1}) and driest (Uid{8}) plus two interior.
   const std::vector<Uid> phase_aps {
       Uid {1},
@@ -995,9 +999,9 @@ TEST_CASE(
       phase_aps, std::optional<int> {4}, ApertureSelectionMode::stride);
   REQUIRE(out.size() == 4);
   CHECK(out[0] == Uid {1});  // index 0 (wettest)
-  CHECK(out[1] == Uid {3});  // index 7/3 = 2
-  CHECK(out[2] == Uid {5});  // index 14/3 = 4
-  CHECK(out[3] == Uid {8});  // index 21/3 = 7 (driest)
+  CHECK(out[1] == Uid {3});  // round(7/3) = 2
+  CHECK(out[2] == Uid {6});  // round(14/3) = 5
+  CHECK(out[3] == Uid {8});  // 21/3 = 7 (driest)
 }
 
 TEST_CASE(
@@ -1062,8 +1066,8 @@ TEST_CASE(
 TEST_CASE(
     "select_apertures — stride mode N=3 includes first, mid, last")  // NOLINT
 {
-  // 6 entries with N=3: indices i*(6-1)/(3-1) = 0, 2, 5.
-  // → Uid{10}, Uid{30}, Uid{60} (first, middle-ish, last).
+  // 6 entries with N=3: positions round(i*(6-1)/(3-1)) = 0, round(2.5)=3
+  // (half up), 5 → Uid{10}, Uid{40}, Uid{60} (first, middle, last).
   using namespace gtopt;
   const std::vector<Uid> phase_aps {
       Uid {10},
@@ -1077,8 +1081,46 @@ TEST_CASE(
       phase_aps, std::optional<int> {3}, ApertureSelectionMode::stride);
   REQUIRE(out.size() == 3);
   CHECK(out[0] == Uid {10});  // index 0
-  CHECK(out[1] == Uid {30});  // index 0*(6-1)/(3-1)=0, 1*(5)/(2)=2
+  CHECK(out[1] == Uid {40});  // round(1*5/2) = round(2.5) = 3
   CHECK(out[2] == Uid {60});  // index (6-1)=5
+}
+
+TEST_CASE(  // NOLINT
+    "select_aperture_indices — stride spreads N over M, both ends kept")
+{
+  using namespace gtopt;
+  using Idx = std::vector<std::size_t>;
+  const auto stride = [](std::size_t m, int n)
+  {
+    return select_aperture_indices(
+        m, std::optional<int> {n}, ApertureSelectionMode::stride);
+  };
+  // round(i * (M-1) / (N-1)), i = 0..N-1: first = wettest, last = driest.
+  CHECK(stride(20, 4) == Idx {0, 6, 13, 19});
+  CHECK(stride(20, 8) == Idx {0, 3, 5, 8, 11, 14, 16, 19});
+  CHECK(stride(40, 4) == Idx {0, 13, 26, 39});
+  CHECK(stride(40, 8) == Idx {0, 6, 11, 17, 22, 28, 33, 39});
+  // N = 1: the middle entry (M / 2).
+  CHECK(stride(20, 1) == Idx {10});
+  CHECK(stride(40, 1) == Idx {20});
+  // N >= M keeps every entry.
+  Idx all20(20);
+  std::ranges::iota(all20, std::size_t {0});
+  CHECK(stride(20, 20) == all20);
+  CHECK(stride(20, 99) == all20);
+  // Strictly increasing (no duplicate) for every N < M.
+  for (std::size_t m = 2; m <= 40; ++m) {
+    for (int n = 2; std::cmp_less(n, m); ++n) {
+      const auto idx = stride(m, n);
+      CAPTURE(m);
+      CAPTURE(n);
+      REQUIRE(idx.size() == static_cast<std::size_t>(n));
+      CHECK(idx.front() == 0);
+      CHECK(idx.back() == m - 1);
+      CHECK(std::ranges::adjacent_find(idx, std::greater_equal<>())
+            == idx.end());
+    }
+  }
 }
 
 TEST_CASE(

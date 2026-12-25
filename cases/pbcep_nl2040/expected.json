@@ -1,0 +1,31 @@
+{
+  "pbcep_nl2040": {
+    "description": "stylised Netherlands 2040 power-based GEP (DataPort 10.21227/rekw-2362), 4 x 168 h multi-scenario expansion + UC + reserve MIP at solver_options.mip_gap = 0.01: objective [USD/week] within 1.2 % of the tight-gap CPLEX reference 68 439 382.51 (HiGHS 1 % gap: 68 575 791; deterministic CPLEX 1 % gap: 68 678 486.28), unserved load bounded by 10 MW in any block and zero reserve shortage",
+    "objective": 68439382.50821112,
+    "rtol": 0.012,
+    "atol": 1e-06,
+    "checks": [
+      {
+        "file": "DemandProfile/unserved_sol",
+        "uid": 10003,
+        "stage": 1,
+        "max": 10.0,
+        "note": "at most 10 MW shed in any block of scenario 4 (tight-gap CPLEX sheds 0)"
+      },
+      {
+        "file": "ReserveZone/urshortage_sol",
+        "uid": 1,
+        "stage": 1,
+        "max": 0.0,
+        "note": "2.5 % up secondary reserve on Dutch load fully covered"
+      },
+      {
+        "file": "ReserveZone/drshortage_sol",
+        "uid": 1,
+        "stage": 1,
+        "max": 0.0,
+        "note": "2.5 % down secondary reserve on Dutch load fully covered"
+      }
+    ]
+  }
+}

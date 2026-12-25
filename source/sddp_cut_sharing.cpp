@@ -141,12 +141,26 @@ void share_cuts_for_phase(
     all_sources.insert(all_sources.end(), cuts.size(), si);
   }
   const bool own_scene_copy = planning.options().sddp_share_cut_own_scene();
+  // Cut coefficient filter (`cut_coeff_filter.hpp`), against the
+  // destination LP's column box — same as every other install path.
+  const double ceps = planning.options().sddp_cut_coeff_eps();
 
   if (all_cuts.empty()) {
     return;
   }
 
   if (mode == CutSharingMode::one_phi || mode == CutSharingMode::exchangeable) {
+    // PLP (`FSeparaCortes`, plp-agrespd.f): under one phi the cuts of a
+    // snowmelt stage stay in their own simulation.  The flag read is the one
+    // of the stage whose LP receives the cut, as in the multicut pricing.
+    // `exchangeable` groups are proven per scene, so they need no rule.
+    if (mode == CutSharingMode::one_phi
+        && planning.options().sddp_dependent_hydrology_mode()
+            == DependentHydrologyMode::persistent
+        && phase_has_dependent_hydrology(sim.phases()[phase_index]))
+    {
+      return;
+    }
     // `exchangeable`: copies stay inside a group of scenes proven to
     // share the same future (`scene_groups`, from the start-up check).
     const auto same_group = [&](SceneIndex a, SceneIndex b)
@@ -193,6 +207,11 @@ void share_cuts_for_phase(
         continue;
       }
       auto& li = planning.system(dst, phase_index).linear_interface();
+      // Filtered AFTER the p_d / p_s rescale: the rescale can push a
+      // term below the threshold.
+      for (auto& cut : stamped_cuts) {
+        std::ignore = li.filter_cut_row(cut, ceps);
+      }
       li.add_rows(stamped_cuts, /*eps=*/0.0);
       for (const auto& cut : stamped_cuts) {
         li.record_cut_row(cut);
@@ -237,9 +256,6 @@ void share_cuts_for_phase(
 
     // Step 1: bulk row dispatch — single backend call.
     auto& li = planning.system(scene_index, phase_index).linear_interface();
-    // Cut coefficient filter (`cut_coeff_filter.hpp`), against the
-    // destination LP's column box — same as every other install path.
-    const double ceps = planning.options().sddp_cut_coeff_eps();
     for (auto& cut : stamped_cuts) {
       std::ignore = li.filter_cut_row(cut, ceps);
     }

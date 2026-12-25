@@ -14,7 +14,10 @@
 #   -j  build jobs           [nproc]
 #   --build-only             configure + build, do not fuzz
 #   --replay                 only replay the corpora (-runs=0), no mutation
-#   TARGET...                subset (default: every fuzz/fuzz_*.cpp)
+#   TARGET...                subset (default: every target the configured
+#                            build defines, gtopt_fuzz_targets.txt; a
+#                            fuzz/fuzz_*.cpp left out, e.g. without HiGHS,
+#                            is reported and skipped)
 #
 # Crash / leak / timeout inputs go to <corpus root>/../artifacts/<target>-*.
 # Exit code: 0 when no target found a crash, 1 otherwise, 2 on build errors.
@@ -40,19 +43,16 @@ while [ $# -gt 0 ]; do
     -j) JOBS=$2; shift 2 ;;
     --build-only) BUILD_ONLY=1; shift ;;
     --replay) REPLAY=1; shift ;;
-    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
     -*) echo "unknown option $1" >&2; exit 2 ;;
     *) TARGETS+=("$1"); shift ;;
   esac
 done
 read -r -a NICE_CMD <<< "${NICE:-nice -n 10}"
 
-if [ ${#TARGETS[@]} -eq 0 ]; then
-  for f in "$SRC"/fuzz/fuzz_*.cpp; do
-    t=$(basename "$f" .cpp)
-    TARGETS+=("${t#fuzz_}")
-  done
-fi
+# Targets named on the command line; empty = every target the configured
+# build defines (see "targets" below).
+EXPLICIT_TARGETS=${#TARGETS[@]}
 
 # ---- compiler ---------------------------------------------------------------
 cc=${FUZZ_CC:-}
@@ -79,13 +79,51 @@ echo "run_fuzzers: compiler ${cxx} ($("$cxx" --version | head -1))"
 extra=()
 pin=$(grep -A2 '^set(GTOPT_HIGHS_PIN_VERSION' "$SRC/cmake_local/FindHiGHS.cmake" \
   | sed -n 's/^ *"\([0-9][0-9.]*\)"$/\1/p')
-if [ -n "$pin" ] && [ -d "${HOME}/opt/highs-${pin}/lib/cmake/highs" ]; then
+# The pinned fork (tools/highs_pin.sh) first, else the plain release.
+# shellcheck source=/dev/null
+fork=$(. "$SRC/tools/highs_pin.sh" \
+  && echo "${HOME}/opt/highs-${HIGHS_PIN_VERSION}-${HIGHS_FORK}-${HIGHS_RECIPE}")
+if [ -d "${fork}/lib/cmake/highs" ]; then
+  extra+=(-DHIGHS_ROOT_DIR="$fork")
+elif [ -n "$pin" ] && [ -d "${HOME}/opt/highs-${pin}/lib/cmake/highs" ]; then
+  echo "run_fuzzers: pinned HiGHS fork not found (${fork}); using highs-${pin}" >&2
   extra+=(-DHIGHS_ROOT_DIR="${HOME}/opt/highs-${pin}")
 fi
 # shellcheck disable=SC2206  # intentional word splitting of user args
 extra+=(${GTOPT_FUZZ_CMAKE_ARGS:-})
 
 # ---- configure + build ------------------------------------------------------
+# An existing build keeps its cache, but the -D values asked for now
+# (HiGHS prefix of the current pin, GTOPT_FUZZ_CMAKE_ARGS) must win: a
+# build first configured with another HiGHS prefix found none and left
+# solver_options_apply out (nightly 2026-12-18: cached
+# HIGHS_ROOT_DIR=~/opt/highs-1.16.0 after the pin moved to 1.16.1).
+cache_differs() {  # true when a -DNAME[:TYPE]=VALUE of "${extra[@]}" is not cached
+  local a name value
+  local -A want=()
+  for a in "${extra[@]}"; do  # the last -DNAME=... wins, as in cmake
+    case "$a" in -D*=*) ;; *) continue ;; esac
+    name=${a#-D}
+    value=${name#*=}
+    name=${name%%=*}
+    want[${name%%:*}]=$value
+  done
+  for name in "${!want[@]}"; do
+    grep -qxF "${name}=${want[$name]}" \
+      <(sed -n "s/^${name}:[A-Z]*=/${name}=/p" "$BUILD/CMakeCache.txt") \
+      || return 0
+  done
+  return 1
+}
+# Re-run configure on an existing build when its cache disagrees with the
+# -D values above, or when it predates gtopt_fuzz_targets.txt.
+if [ -f "$BUILD/build.ninja" ] && [ -f "$BUILD/CMakeCache.txt" ]; then
+  if [ ! -f "$BUILD/gtopt_fuzz_targets.txt" ] \
+    || { [ ${#extra[@]} -gt 0 ] && cache_differs; }; then
+    echo "run_fuzzers: re-configuring $BUILD${extra[*]:+ with ${extra[*]}}"
+    "${NICE_CMD[@]}" cmake -S "$SRC/all" -B "$BUILD" "${extra[@]}" || exit 2
+  fi
+fi
 if [ ! -f "$BUILD/build.ninja" ]; then
   launcher=()
   if command -v ccache >/dev/null; then
@@ -108,6 +146,46 @@ if [ ! -f "$BUILD/build.ninja" ]; then
     -DGTOPT_BUILD_WEBSERVICE=OFF \
     -DGTOPT_BUILD_GUISERVICE=OFF || exit 2
 fi
+# ---- targets: only the ones this configure defined ------------------------
+# fuzz/CMakeLists.txt lists them in gtopt_fuzz_targets.txt; a fuzz_<t>.cpp
+# can be left out (solver_options_apply needs HiGHS), and asking ninja for
+# it is "unknown target" (nightly 2026-12-18).
+configured_list="$BUILD/gtopt_fuzz_targets.txt"
+if [ ! -f "$configured_list" ]; then
+  echo "run_fuzzers: $configured_list missing: the configure of $BUILD" \
+    "defined no fuzz targets (clang + -DGTOPT_BUILD_FUZZERS=ON?)" >&2
+  exit 2
+fi
+mapfile -t configured < <(grep -v '^$' "$configured_list")
+is_configured() {
+  local c
+  for c in "${configured[@]}"; do [ "$c" = "$1" ] && return 0; done
+  return 1
+}
+if [ "$EXPLICIT_TARGETS" -gt 0 ]; then
+  for t in "${TARGETS[@]}"; do
+    if ! is_configured "$t"; then
+      echo "run_fuzzers: target '$t' is not configured in $BUILD" \
+        "(configured: ${configured[*]})" >&2
+      exit 2
+    fi
+  done
+else
+  TARGETS=("${configured[@]}")
+  for f in "$SRC"/fuzz/fuzz_*.cpp; do
+    t=$(basename "$f" .cpp)
+    t=${t#fuzz_}
+    is_configured "$t" && continue
+    why="not in this configure's target list"
+    [ "$t" = solver_options_apply ] && why="needs HiGHS, not found by this configure"
+    echo "run_fuzzers: fuzz_${t} skipped: ${why}"
+  done
+fi
+if [ ${#TARGETS[@]} -eq 0 ]; then
+  echo "run_fuzzers: no fuzz target configured in $BUILD" >&2
+  exit 2
+fi
+
 build_targets=()
 for t in "${TARGETS[@]}"; do
   build_targets+=(--target "fuzz_$t")
@@ -122,11 +200,11 @@ mkdir -p "$ARTIFACTS"
 export ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=0 abort_on_error=1}"
 export UBSAN_OPTIONS="${UBSAN_OPTIONS:-print_stacktrace=1 halt_on_error=1}"
 crashes=0
-printf '%-16s %-8s %10s %8s  %s\n' target result execs corpus note
+printf '%-24s %-8s %10s %8s  %s\n' target result execs corpus note
 for t in "${TARGETS[@]}"; do
   bin=$(find "$BUILD" -type f -name "fuzz_$t" -perm -u+x | head -1)
   if [ -z "$bin" ]; then
-    printf '%-16s %-8s\n' "$t" "NO-BIN"
+    printf '%-24s %-8s\n' "$t" "NO-BIN"
     crashes=$((crashes + 1))
     continue
   fi
@@ -152,7 +230,9 @@ for t in "${TARGETS[@]}"; do
   if [ "$REPLAY" != 1 ]; then
     case "$t" in
       pampl|constraint_expr) args+=(-dict="$SRC/fuzz/pampl.dict") ;;
-      planning_json) args+=(-dict="$SRC/fuzz/planning_json.dict") ;;
+      fast_float) args+=(-dict="$SRC/fuzz/fast_float.dict") ;;
+      planning_json|planning_json_roundtrip|json_number)
+        args+=(-dict="$SRC/fuzz/planning_json.dict") ;;
     esac
   fi
   "${NICE_CMD[@]}" "$bin" "${args[@]}" -print_final_stats=1 \
@@ -161,11 +241,11 @@ for t in "${TARGETS[@]}"; do
   execs=$(sed -n 's/^stat::number_of_executed_units: *//p' "$log" | tail -1)
   ninputs=$(find "$corpus" -type f | wc -l)
   if [ $rc -eq 0 ]; then
-    printf '%-16s %-8s %10s %8s\n' "$t" ok "${execs:-?}" "$ninputs"
+    printf '%-24s %-8s %10s %8s\n' "$t" ok "${execs:-?}" "$ninputs"
   else
     crashes=$((crashes + 1))
     note=$(grep -m1 -E 'ERROR: (AddressSanitizer|libFuzzer|UndefinedBehavior)|runtime error' "$log")
-    printf '%-16s %-8s %10s %8s  %s (log %s)\n' "$t" "CRASH" \
+    printf '%-24s %-8s %10s %8s  %s (log %s)\n' "$t" "CRASH" \
       "${execs:-?}" "$ninputs" "${note:-rc=$rc}" "$log"
   fi
 done

@@ -17,6 +17,7 @@
 #include <format>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <gtopt/compressed_text_file.hpp>
@@ -28,6 +29,7 @@
 #include <gtopt/pampl_parser.hpp>
 #include <gtopt/path_sandbox.hpp>
 #include <gtopt/run_manifest.hpp>
+#include <gtopt/system_arrays.hpp>
 
 namespace gtopt
 {
@@ -61,6 +63,17 @@ std::expected<void, std::string> load_user_constraints(Planning& planning)
       return std::unexpected(ok.error());
     }
 
+    // Every element this file defines remembers it (cascade level
+    // exclude_files / only_files); an identical re-declaration adds the
+    // file to the element already there.
+    const auto file_base = filepath.filename().string();
+    auto& origins = planning.system.element_origins;
+    const auto tag = [&](std::string_view array, const auto& element)
+    {
+      const auto [uid, name] = element_identity(element);
+      origins.add(array, uid, name, file_base);
+    };
+
     try {
       // Determine next UID to avoid collisions with inline constraints
       const auto& existing = planning.system.user_constraint_array;
@@ -81,8 +94,16 @@ std::expected<void, std::string> load_user_constraints(Planning& planning)
 
       if (ext == ".pampl") {
         const auto& limits = planning.options.sanity_options.pampl_limits;
-        auto pampl_result =
-            PamplParser::parse_file(filepath.string(), next_uid, limits);
+        // The global run-time options (options.ampl + --set ampl.*)
+        // replace the defaults of the file module's option params before
+        // any value is folded (ampl_options.hpp).
+        const auto& ampl = planning.options.ampl;
+        auto pampl_result = PamplParser::parse_file(
+            filepath.string(),
+            next_uid,
+            limits,
+            ampl ? &*ampl : nullptr,
+            planning.options.resource_limits.input_file_cap());
 
         // A param redefined by a second file (or by the JSON
         // user_param_array) with a DIFFERENT value is rejected: the two
@@ -92,12 +113,22 @@ std::expected<void, std::string> load_user_constraints(Planning& planning)
         // ``soft_floor_penalty``) once per uc_<family>.pampl file (#1000).
         std::vector<UserParam> params_to_add;
         if (limits.effective_enable()) {
-          const auto& existing_params = planning.system.user_param_array;
+          auto& existing_params = planning.system.user_param_array;
           for (auto& p : pampl_result.params) {
             const auto it =
                 std::ranges::find(existing_params, p.name, &UserParam::name);
             if (it != existing_params.end()) {
               if (*it == p) {
+                tag("user_param_array", *it);
+                // The param's folds in THIS file count too: a later value
+                // (cascade level, reloaded case) cannot reach them.
+                for (auto& use : p.folded.value_or(std::vector<Name> {})) {
+                  auto& folded = it->folded.has_value() ? *it->folded
+                                                        : it->folded.emplace();
+                  if (!std::ranges::contains(folded, use)) {
+                    folded.push_back(std::move(use));
+                  }
+                }
                 SPDLOG_WARN(
                     "PAMPL file '{}': ignoring re-declaration of param '{}' "
                     "(identical value; already defined by an earlier user "
@@ -124,6 +155,12 @@ std::expected<void, std::string> load_user_constraints(Planning& planning)
             params_to_add.size(),
             filepath.string());
 
+        for (const auto& uc : pampl_result.constraints) {
+          tag("user_constraint_array", uc);
+        }
+        for (const auto& p : params_to_add) {
+          tag("user_param_array", p);
+        }
         auto& arr = planning.system.user_constraint_array;
         arr.insert(arr.end(),
                    std::make_move_iterator(pampl_result.constraints.begin()),
@@ -133,9 +170,55 @@ std::expected<void, std::string> load_user_constraints(Planning& planning)
         parr.insert(parr.end(),
                     std::make_move_iterator(params_to_add.begin()),
                     std::make_move_iterator(params_to_add.end()));
+
+        // Numeric sets and multi-dimensional params (OperatingMap
+        // data): a name defined twice with other data is an
+        // error, an identical re-definition is skipped.
+        const auto merge_named =
+            [&](auto& target,
+                auto& source,
+                std::string_view kind,
+                std::string_view array) -> std::expected<void, std::string>
+        {
+          for (auto& item : source) {
+            const auto it = std::ranges::find(
+                target, item.name, [](const auto& x) { return x.name; });
+            if (it != target.end()) {
+              if (*it == item) {
+                tag(array, *it);
+                continue;
+              }
+              return std::unexpected(
+                  std::format("PAMPL file '{}': {} '{}' is already defined",
+                              filepath.string(),
+                              kind,
+                              item.name));
+            }
+            tag(array, item);
+            target.push_back(std::move(item));
+          }
+          return {};
+        };
+        if (auto ok = merge_named(planning.system.user_set_array,
+                                  pampl_result.user_sets,
+                                  "set",
+                                  "user_set_array");
+            !ok)
+        {
+          return std::unexpected(ok.error());
+        }
+        if (auto ok = merge_named(planning.system.user_table_array,
+                                  pampl_result.user_tables,
+                                  "param",
+                                  "user_table_array");
+            !ok)
+        {
+          return std::unexpected(ok.error());
+        }
       } else {
         // Default: treat as JSON array of UserConstraint
-        auto file_content = read_json_input_text(filepath);
+        auto file_content = read_json_input_text(
+            filepath, planning.options.resource_limits.input_file_cap());
         if (!file_content) {
           return std::unexpected(std::format(
               "Cannot read user_constraint_file '{}'", filepath.string()));
@@ -149,6 +232,9 @@ std::expected<void, std::string> load_user_constraints(Planning& planning)
                     loaded.size(),
                     filepath.string());
 
+        for (const auto& uc : loaded) {
+          tag("user_constraint_array", uc);
+        }
         auto& arr = planning.system.user_constraint_array;
         arr.insert(arr.end(),
                    std::make_move_iterator(loaded.begin()),

@@ -37,7 +37,7 @@
 //      p_c/Pc + p_d/Pd ≤ 1) only halves the cap, from (1 − η²)·P = 19 MW
 //      to (1 − η²)/(1 + η²)·P = 10.5 MW; nothing forbids partial
 //      simultaneity in pure LP.
-//   2. charge/discharge costs behave like `loss_cost_eps`: a price FLOOR
+//   2. charge/discharge costs behave like `loss_thermal_cost`: a price FLOOR
 //      at −cost·(1 + η²)/(1 − η²) while the sink is interior, a blocker
 //      only above incentive·(1 − η²)/(1 + η²).
 //   3. Under the CPF incentive the battery is NOT a sink: the charge is
@@ -232,7 +232,7 @@ TEST_CASE(
         == doctest::Approx(kBatPbat * (1.0 - kBatRoundTrip)).epsilon(1e-4));
   CHECK(noenv.charge == doctest::Approx(kBatPbat));
 
-  // A cycle cost is a palliative, like loss_cost_eps: burning 1 MW costs
+  // A cycle cost is a palliative, like loss_thermal_cost: burning 1 MW costs
   // cost·(1 + η²)/(1 − η²) = 9.53·cost, so it blocks only above
   // 9 990 / 9.53 = 1 049 $/MWh.
   const auto cost1 = bat_solve({.cycle_cost = 1.0});

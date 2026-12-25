@@ -21,7 +21,9 @@
  * and that the option never changes an ordinary optimal solve.
  */
 
+#include <array>
 #include <cstddef>
+#include <fstream>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -38,6 +40,7 @@
 
 #include "json_parse_helpers.hpp"
 #include "log_capture.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 
@@ -309,7 +312,13 @@ TEST_CASE(  // NOLINT
       const auto res = use_resolve ? li.resolve(opts) : li.initial_solve(opts);
       CHECK_FALSE(res.has_value());
       CHECK_FALSE(li.is_optimal());
-      CHECK(li.solver_stats().fallback_solves >= 2);
+      // A proof of infeasibility ends the cycle once a second algorithm
+      // confirms it: the dual fallback when barrier proved it, the primal
+      // one too when barrier ended on a weaker verdict (CPLEX: "infeasible
+      // or unbounded").
+      const auto fallbacks = li.solver_stats().fallback_solves;
+      CHECK(fallbacks >= 1);
+      CHECK(fallbacks <= 2);
 
       // One WARN summary line naming every attempt with its native
       // status code and name, and the outcome.
@@ -325,7 +334,9 @@ TEST_CASE(  // NOLINT
         found = true;
         CHECK(m.contains("barrier: status "));
         CHECK(m.contains(" -> dual: status "));
-        CHECK(m.contains(" -> primal: status "));
+        // The primal attempt runs only when the dual one was the first
+        // proof, i.e. exactly when two fallbacks ran.
+        CHECK(m.contains(" -> primal: status ") == (fallbacks == 2));
         CHECK(m.contains("final: non-optimal"));
         CHECK_FALSE(m.contains("status -1 'n/a'"));  // native status known
         if (solver == "cplex") {
@@ -336,6 +347,133 @@ TEST_CASE(  // NOLINT
       CHECK(found);
     }
   }
+}
+
+TEST_CASE(  // NOLINT
+    "fallback cycle visits all 3 algorithms in order on a non-proven failure")
+{
+  // A failure that proves nothing (here an iteration limit of 0, set
+  // through the HiGHS options file of every solve, highs_param_file.hpp)
+  // keeps the whole algorithm cycle: with `max_fallbacks = 2` every start
+  // algorithm is followed by the other two, in the order
+  // barrier -> dual -> primal -> barrier, and the WARN summary names
+  // each attempt.  Only a proof of infeasibility ends the cycle early.
+  if (!have_aoi_solver("highs")) {
+    return;
+  }
+  const auto dir = test::unique_test_dir("fallback_cycle_itlim");
+  {
+    std::ofstream f {dir / "highs.opts"};
+    f << "simplex_iteration_limit = 0\n";
+    f << "ipm_iteration_limit = 0\n";
+  }
+
+  // The cycle barrier -> dual -> primal -> barrier, from each start.
+  struct Order
+  {
+    LPAlgo start {LPAlgo::barrier};
+    std::array<std::string_view, 3> attempts {};
+  };
+  for (const auto& [start, attempts] :
+       {
+           Order {
+               .start = LPAlgo::barrier,
+               .attempts =
+                   {
+                       "barrier: status ",
+                       " -> dual: status ",
+                       " -> primal: status ",
+                   },
+           },
+           Order {
+               .start = LPAlgo::dual,
+               .attempts =
+                   {
+                       "dual: status ",
+                       " -> primal: status ",
+                       " -> barrier: status ",
+                   },
+           },
+           Order {
+               .start = LPAlgo::primal,
+               .attempts =
+                   {
+                       "primal: status ",
+                       " -> barrier: status ",
+                       " -> dual: status ",
+                   },
+           },
+       })
+  {
+    CAPTURE(start);
+    for (const bool use_resolve : {false, true}) {
+      CAPTURE(use_resolve);
+      LinearInterface li("highs");
+      // max x + y  s.t.  x + 2y <= 4,  3x + y <= 6,  x, y in [0, 10]:
+      // feasible and bounded, but no basis of zero pivots is optimal.
+      const auto x = li.add_col(SparseCol {
+          .uppb = 10.0,
+          .cost = -1.0,
+      });
+      const auto y = li.add_col(SparseCol {
+          .uppb = 10.0,
+          .cost = -1.0,
+      });
+      SparseRow r1;
+      r1[x] = 1.0;
+      r1[y] = 2.0;
+      r1.lowb = -LinearProblem::DblMax;
+      r1.uppb = 4.0;
+      (void)li.add_row(r1);
+      SparseRow r2;
+      r2[x] = 3.0;
+      r2[y] = 1.0;
+      r2.lowb = -LinearProblem::DblMax;
+      r2.uppb = 6.0;
+      (void)li.add_row(r2);
+
+      const SolverOptions opts {
+          .algorithm = start,
+          .threads = 1,
+          .presolve = false,
+          .param_file = (dir / "highs.opts").string(),
+          .max_fallbacks = 2,
+      };
+      const test::LogCapture logs(4096);
+      const auto res = use_resolve ? li.resolve(opts) : li.initial_solve(opts);
+      CHECK_FALSE(res.has_value());
+      CHECK_FALSE(li.is_optimal());
+      CHECK(li.get_status() != 2);  // nothing was proven
+      // Every allowed fallback ran: the cycle did not stop early and did
+      // not get stuck on one algorithm.
+      CHECK(li.solver_stats().fallback_solves == 2);
+
+      const std::string_view cycle = use_resolve
+          ? "resolve fallback cycle: "
+          : "initial_solve fallback cycle: ";
+      CHECK(count_containing(logs, cycle) == 1);
+      bool found = false;
+      for (const auto& m : logs.messages()) {
+        if (!m.contains(cycle)) {
+          continue;
+        }
+        found = true;
+        // Each attempt follows the previous one in the log line.
+        std::size_t pos = 0;
+        for (const auto needle : attempts) {
+          CAPTURE(needle);
+          const auto at = m.find(needle, pos);
+          CHECK(at != std::string::npos);
+          if (at != std::string::npos) {
+            pos = at + needle.size();
+          }
+        }
+        CHECK(m.contains("final: non-optimal"));
+      }
+      CHECK(found);
+    }
+  }
+  test::remove_test_path(dir);
 }
 
 TEST_CASE("optimal solve logs no fallback cycle")  // NOLINT

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from gtopt_shared.case_reader import GtoptCase
 from gtopt_shared.gtopt_binary import find_gtopt_binary
+from gtopt_shared.check_options import parse_args_checked
 
 from gtopt_sced import agc as agc_mod
 from gtopt_sced import sced as sced_mod
@@ -28,7 +29,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="gtopt_sced",
         description="Sub-hourly re-dispatch (1..60 min) around a solved gtopt case.",
     )
-    p.add_argument("-v", "--verbose", action="store_true")
+    p.add_argument("-v", "--verbose", action="store_true", help="verbose logs")
     sub = p.add_subparsers(dest="command", required=True)
 
     s = sub.add_parser("sced", help="rolling look-ahead SCED")
@@ -62,17 +63,43 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument(
         "--far-count", type=int, default=0, help="coarse look-ahead intervals"
     )
-    s.add_argument("--start-minute", type=float, default=0.0)
-    s.add_argument("--steps", type=int, default=1, help="windows to roll")
-    s.add_argument("--resample", choices=("step", "linear"), default="step")
-    s.add_argument("--storage-coupling", choices=sced_mod.COUPLINGS, default="value")
     s.add_argument(
-        "--forecast-correction", choices=sced_mod.CORRECTIONS, default="none"
+        "--start-minute",
+        type=float,
+        default=0.0,
+        help="start of the first window [min] (default: %(default)s)",
     )
-    s.add_argument("--scenario-index", type=int, default=0)
+    s.add_argument("--steps", type=int, default=1, help="windows to roll")
+    s.add_argument(
+        "--resample",
+        choices=("step", "linear"),
+        default="step",
+        help="forecast resampling to the interval grid (default: %(default)s)",
+    )
+    s.add_argument(
+        "--storage-coupling",
+        choices=sced_mod.COUPLINGS,
+        default="value",
+        help="window-end storage coupling (default: %(default)s)",
+    )
+    s.add_argument(
+        "--forecast-correction",
+        choices=sced_mod.CORRECTIONS,
+        default="none",
+        help="bias the look-ahead by the measured error (default: %(default)s)",
+    )
+    s.add_argument(
+        "--scenario-index",
+        type=int,
+        default=0,
+        help="upstream scenario to follow (default: %(default)s)",
+    )
     s.add_argument("--ramps", type=Path, help="CSV name,ramp_up,ramp_down")
     s.add_argument(
-        "--ramp-unit", choices=("mw_per_min", "mw_per_h"), default="mw_per_min"
+        "--ramp-unit",
+        choices=("mw_per_min", "mw_per_h"),
+        default="mw_per_min",
+        help="unit of --ramps (default: %(default)s)",
     )
     s.add_argument("--snapshots", type=Path, help="recorded measurement stream (CSV)")
     s.add_argument(
@@ -121,8 +148,18 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--sced-out", type=Path, required=True, help="sced result dir")
     a.add_argument("--units", type=Path, required=True, help="regulating units CSV")
     a.add_argument("--snapshots", type=Path, required=True, help="stream with ace rows")
-    a.add_argument("--mode", choices=agc_mod.MODES, default="economic")
-    a.add_argument("--profile", choices=("ramp", "step"), default="ramp")
+    a.add_argument(
+        "--mode",
+        choices=agc_mod.MODES,
+        default="economic",
+        help="allocation by price order or by participation factor pf (default: %(default)s)",
+    )
+    a.add_argument(
+        "--profile",
+        choices=("ramp", "step"),
+        default="ramp",
+        help="base-point profile between SCED intervals (default: %(default)s)",
+    )
     a.add_argument("--minutes", type=float, default=1.0, help="AGC step [min]")
     a.add_argument("--out", type=Path, required=True, help="setpoints CSV")
     return p
@@ -242,7 +279,7 @@ def _agc(args: argparse.Namespace) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point."""
-    args = build_parser().parse_args(argv)
+    args = parse_args_checked(build_parser(), argv)
     logging.basicConfig(
         level=logging.INFO if args.verbose else logging.WARNING,
         format="%(levelname)s %(name)s: %(message)s",

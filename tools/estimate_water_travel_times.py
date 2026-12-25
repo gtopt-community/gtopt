@@ -35,13 +35,13 @@ Inputs (all cached, re-runs offline):
   ~/data/fuentes/osm_overpass/*.json                (Overpass, ODbL)
   ~/data/fuentes/opentopodata/srtm30m_points.json   (SRTM, public domain)
   ~/data/fuentes/cen_infotecnica/...                (CEN Infotécnica 11.1.39)
-  plp_2y case + PLP source (the companion case repository)
+  plp_2y case + PLP source (the internal case repository)
 
 Usage:
   python3 -I tools/estimate_water_travel_times.py [--fetch] [--no-plots]
   python3 -I tools/estimate_water_travel_times.py --ponds-only
       (regulation_ponds.csv/md + real_production_factors.csv only, from the
-      Infotécnica cache + the hand-curated ponds_manual.csv)
+      Infotécnica cache + docs/analysis/hydro_travel_time/ponds_manual.csv)
 """
 
 from __future__ import annotations
@@ -76,7 +76,7 @@ REPO = Path(__file__).resolve().parents[1]
 OUT_DEFAULT = REPO / "docs" / "analysis" / "hydro_travel_time"
 PROFILES_DEFAULT = Path.home() / "data/fuentes/hydro_travel_time/profiles"
 CASE_REL = Path("chile/medium_long_term/plp_2y")
-CASES_FALLBACK = HOME / "git" / "gtopt-cases"
+CASES_FALLBACK = HOME / "git" / "gtopt-wt" / "the internal case repository"
 
 # ---------------------------------------------------------------- model
 N_STEEP, N_FOOT, N_VALLEY = 0.045, 0.040, 0.035
@@ -1862,7 +1862,7 @@ UNIT_P_FIELD = (
 )
 UNIT_Q_FIELD = "13.1.8 Caudal máximo de turbinación"
 TURB_P_FIELD = "11.1.36 Potencia nominal de la turbina hidráulica"
-PLP_SRC = "PLP plpcnfce.dat Rendi (plp_2y source)"
+PLP_SRC = "PLP plpcnfce.dat Rendi (plp_2y source, the internal case repository)"
 
 
 @dataclass
@@ -2316,7 +2316,7 @@ def write_reports(out: Path, rows: list[dict], topo: list[dict]) -> None:
             "* CEN Infotécnica public API, unit technical sheets 11.1.39 (cite; "
             "no explicit licence) - `~/data/fuentes/cen_infotecnica`."
         ),
-        "* PLP plp_2y source files (CEN) and the gtopt case.",
+        "* PLP plp_2y source files (CEN) and the gtopt case, the internal case repository.",
         (
             "* No published Chilean travel-time table was found; CEN PCP PLEXOS "
             "uses Waterway Traversal Time = 0 h everywhere."
@@ -2455,7 +2455,7 @@ def write_ponds(out: Path, rows: list[dict], pf_rows: list[dict] | None = None) 
             "(offline, from the caches in `~/data/fuentes/cen_infotecnica` and "
             "the hand-curated, cited [ponds_manual.csv](ponds_manual.csv)).  "
             "Feeds the `plp2gtopt --ror-as-reservoirs` whitelist "
- "(`scripts/gtopt_expand/templates/ror_equivalence.csv`).  "
+            "(`scripts/gtopt_expand/templates/ror_equivalence.csv`).  "
             "Every serie central and every hydro pasada of plp_2y with "
             "a bus (abstract PLP junction nodes, `barra = 0`, are skipped) has "
             "one row in [regulation_ponds.csv](regulation_ponds.csv)."

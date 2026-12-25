@@ -36,6 +36,7 @@
 #include <gtopt/capacity.hpp>
 #include <gtopt/emission_capture.hpp>
 #include <gtopt/emission_source.hpp>
+#include <gtopt/fuel_period.hpp>
 #include <gtopt/generator_enums.hpp>
 #include <gtopt/lp_class_name.hpp>
 
@@ -238,6 +239,10 @@ struct Generator
                            ///< used by the LP solver.
 
   SingleId bus {unknown_uid};  ///< Bus ID where the generator is connected
+  /// Pricing node (Pnode) whose marginal cost values this element's
+  /// energy (CEN "barra de transferencia", ERCOT settlement point).
+  /// Unset: the connection `bus`.  Pure metadata: never read by the LP.
+  OptSingleId pricing_node {};
 
   OptTBRealFieldSched pmin {};  ///< Minimum active power output [MW]
   OptTBRealFieldSched pmax {};  ///< Maximum active power output [MW]
@@ -399,6 +404,13 @@ struct Generator
   /// AND adds `rate × (combustion + upstream) × cost` to the
   /// generator's dispatch-column cost (paid per MWh generated).
   Array<EmissionCapture> emission_captures {};
+
+  /// Declared fuel in use of a multi-fuel unit (input data, never
+  /// optimised): switch points ``{stage, block?, fuel_carrier}``.  Only the
+  /// generator link of the declared carrier (``DieselGeneratorLink``,
+  /// ``CoalGeneratorLink``) draws fuel in a period; see
+  /// ``fuel_period.hpp``.  Empty = every link of the unit draws.
+  Array<FuelPeriod> fuel_schedule {};
 
   /// Maintenance outage schedule [p.u. of the unit, 0..1] per (stage,
   /// block), kept apart from `pmax` (derates / profiles) and from

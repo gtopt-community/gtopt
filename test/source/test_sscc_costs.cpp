@@ -36,11 +36,13 @@
 #include <gtopt/gtopt_json_io.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/planning_lp.hpp>
+#include <gtopt/reserve_negative_cost.hpp>
 #include <gtopt/reserve_provision_lp.hpp>
 #include <gtopt/reserve_zone_lp.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/validate_planning.hpp>
 
+#include "log_capture.hpp"
 #include "lp_names_helpers.hpp"
 #include "solver_test_helpers.hpp"
 
@@ -507,6 +509,198 @@ TEST_CASE("SSCC per-service cost: negative reserve cost is rejected")  // NOLINT
     for (const auto& e : vr.errors) {
       CHECK_FALSE(e.contains("urcost"));
     }
+  }
+}
+
+TEST_CASE("SSCC per-service cost: refusal names the opt-in")  // NOLINT
+{
+  auto c = two_service_case(50.0, -1.0, 7.0);
+  auto planning = parse_planning_json(c.str());
+  const auto vr = validate_planning(planning);
+  bool hint = false;
+  for (const auto& e : vr.errors) {
+    hint = hint || (e.contains("urcost") && e.contains("allow_negative_cost"));
+  }
+  CHECK(hint);
+  CHECK_THROWS_WITH(PlanningLP(parse_planning_json(c.str())),
+                    doctest::Contains("allow_negative_cost"));
+}
+
+namespace
+{
+
+/// One unit g1 (10 $/MWh, 100 MW) serving 50 MW over two blocks, with a
+/// 10 MW down requirement and a down provision of cost @p drcost and
+/// optional cap / opt-in (@p extra, JSON members with a leading comma).
+SsccCase signed_cost_case(std::string_view drcost, std::string_view extra)
+{
+  SsccCase c;
+  c.nblocks = 2;
+  c.demands = R"({"uid": 1, "name": "d1", "bus": 1, "capacity": 50})";
+  c.generators =
+      R"({"uid": 1, "name": "g1", "bus": 1, "gcost": 10, "capacity": 100})";
+  c.reserve_zones = R"({"uid": 1, "name": "cpf", "drreq": 10, "drcost": 1000})";
+  c.reserve_provisions = std::format(
+      R"({{"uid": 1, "name": "g1_cpf", "generator": "g1",
+          "reserve_zones": ["cpf"], "dr_provision_factor": 1,
+          "drcost": {}{}}})",
+      drcost,
+      extra);
+  return c;
+}
+
+}  // namespace
+
+TEST_CASE("SSCC per-service cost: allow_negative_cost opt-in")  // NOLINT
+{
+  SUBCASE("accepts a negative per-block drcost; the cap bounds it")
+  {
+    const auto c = signed_cost_case(
+        "[[-2, -1]]", R"(, "drmax": 30, "allow_negative_cost": true)");
+    auto planning = parse_planning_json(c.str());
+    const gtopt::test::LogCapture logs;
+    const auto vr = validate_planning(planning);
+    for (const auto& e : vr.errors) {
+      CHECK_FALSE(e.contains("drcost"));
+      CHECK_FALSE(e.contains("drmax"));
+    }
+    // Loud warning: count, most negative value, element and block.
+    CHECK(logs.contains("NEGATIVE RESERVE COSTS (validation)"));
+    CHECK(logs.contains("1 ReserveProvision(s), 2 block cost(s)"));
+    CHECK(
+        logs.contains("-2 USD/MW·h at ReserveProvision 'g1_cpf' drcost[0][0]"));
+    CHECK(logs.contains("out-of-merit dispatch"));
+    CHECK(logs.contains("--reserve-pricing cen"));
+    bool listed = false;
+    for (const auto& w : vr.warnings) {
+      listed = listed || w.contains("NEGATIVE RESERVE COSTS");
+    }
+    CHECK(listed);
+    reset_negative_reserve_cost_tally();
+    const SsccSolved s(c);
+    // The credit fills the cap (30 MW > the 10 MW requirement): the LP
+    // over-provides down reserve because holding it pays.
+    CHECK(s.dn("g1_cpf", 0) == doctest::Approx(30.0));
+    CHECK(s.dn("g1_cpf", 1) == doctest::Approx(30.0));
+    CHECK(s.gen("g1", 0) == doctest::Approx(50.0));
+    CHECK(
+        s.obj()
+        == doctest::Approx((2.0 * 50.0 * 10.0) - (30.0 * 2.0) - (30.0 * 1.0)));
+  }
+  SUBCASE("positive and zero costs behave as without the flag")
+  {
+    const auto c = signed_cost_case(
+        "[[3, 0]]", R"(, "drmax": 30, "allow_negative_cost": true)");
+    {
+      auto planning = parse_planning_json(c.str());
+      const gtopt::test::LogCapture logs;
+      const auto vr = validate_planning(planning);
+      // No negative cost: no warning, only the "unused opt-in" note.
+      CHECK_FALSE(logs.contains("NEGATIVE RESERVE COSTS"));
+      CHECK(logs.contains("the opt-in is unused"));
+      CHECK(vr.warnings.empty());
+    }
+    reset_negative_reserve_cost_tally();
+    const SsccSolved s(c);
+    CHECK(negative_reserve_cost_tally().blocks == 0);
+    CHECK(s.dn("g1_cpf", 0) == doctest::Approx(10.0));
+    CHECK(s.obj() == doctest::Approx((2.0 * 50.0 * 10.0) + (10.0 * 3.0)));
+  }
+  SUBCASE("without a cap it is refused (validation and LP builder)")
+  {
+    const auto c =
+        signed_cost_case("[[-2, -1]]", R"(, "allow_negative_cost": true)");
+    auto planning = parse_planning_json(c.str());
+    const auto vr = validate_planning(planning);
+    bool found = false;
+    for (const auto& e : vr.errors) {
+      found = found
+          || (e.contains("g1_cpf") && e.contains("drmax")
+              && e.contains("allow_negative_cost"));
+    }
+    CHECK(found);
+    CHECK_THROWS_WITH(PlanningLP(parse_planning_json(c.str())),
+                      doctest::Contains("capability bound"));
+  }
+  SUBCASE("default (flag unset or false) still refuses")
+  {
+    for (const std::string_view extra :
+         {R"(, "drmax": 30)", R"(, "drmax": 30, "allow_negative_cost": false)"})
+    {
+      const auto c = signed_cost_case("[[-2, -1]]", extra);
+      auto planning = parse_planning_json(c.str());
+      const gtopt::test::LogCapture logs;
+      const auto vr = validate_planning(planning);
+      CHECK_FALSE(logs.contains("NEGATIVE RESERVE COSTS"));
+      bool found = false;
+      for (const auto& e : vr.errors) {
+        found = found || (e.contains("g1_cpf") && e.contains("drcost"));
+      }
+      CHECK(found);
+    }
+  }
+  SUBCASE("JSON round trip keeps the flag")
+  {
+    const auto c =
+        signed_cost_case("-1", R"(, "drmax": 30, "allow_negative_cost": true)");
+    const auto planning = parse_planning_json(c.str());
+    REQUIRE(planning.system.reserve_provision_array.size() == 1);
+    CHECK(planning.system.reserve_provision_array.front()
+              .allow_negative_cost.value_or(false));
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "SSCC per-service cost: a down-reserve credit lifts a thermal above pmin")
+{
+  // Night block: demand 100 MW, the marginal unit `h` costs 50 $/MWh.
+  // `andina` (CV 59 $/MWh, must-run at pmin 40, down cap 30 MW) gets the
+  // CEN-style down credit −CV·γ.  Raising it 1 MW costs CV − price =
+  // 9 $/MWh and frees 1 MW of footroom worth |credit|: it is lifted out
+  // of merit only when |credit| > 9.
+  const auto make = [](double credit)
+  {
+    SsccCase c;
+    c.chronological = true;
+    c.demands = R"({"uid": 1, "name": "d1", "bus": 1, "capacity": 100})";
+    c.generators = R"(
+        {"uid": 1, "name": "h", "bus": 1, "gcost": 50, "capacity": 200},
+        {"uid": 2, "name": "andina", "bus": 1, "gcost": 59, "capacity": 100})";
+    c.commitments =
+        R"({"uid": 1, "name": "uc_andina", "generator": "andina", "pmin": 40,
+            "must_run": true, "initial_status": 1})";
+    c.reserve_zones =
+        R"({"uid": 1, "name": "cpf", "drreq": 10, "drcost": 1000})";
+    c.reserve_provisions = std::format(
+        R"({{"uid": 1, "name": "h_cpf", "generator": "h",
+            "reserve_zones": ["cpf"], "drmax": 100, "dr_provision_factor": 1}},
+           {{"uid": 2, "name": "andina_cpf", "generator": "andina",
+            "reserve_zones": ["cpf"], "drmax": 30, "dr_provision_factor": 1,
+            "drcost": {}, "allow_negative_cost": true}})",
+        credit);
+    return c;
+  };
+
+  reset_negative_reserve_cost_tally();
+  SUBCASE("credit 17.7 (= 59 x 0.3) > 9: lifted to pmin + cap")
+  {
+    const SsccSolved s(make(-17.7));
+    CHECK(s.gen("andina") == doctest::Approx(70.0));
+    CHECK(s.dn("andina_cpf") == doctest::Approx(30.0));
+    CHECK(s.gen("h") == doctest::Approx(30.0));
+    CHECK(s.obj()
+          == doctest::Approx((70.0 * 59.0) + (30.0 * 50.0) - (30.0 * 17.7)));
+    CHECK(negative_reserve_cost_tally().min_cost == doctest::Approx(-17.7));
+    reset_negative_reserve_cost_tally();
+  }
+  SUBCASE("credit 5 < 9: stays at pmin, no out-of-merit energy")
+  {
+    const SsccSolved s(make(-5.0));
+    CHECK(s.gen("andina") == doctest::Approx(40.0));
+    CHECK(s.dn("andina_cpf") == doctest::Approx(0.0));
+    CHECK(s.gen("h") == doctest::Approx(60.0));
+    CHECK(s.obj() == doctest::Approx((40.0 * 59.0) + (60.0 * 50.0)));
+    reset_negative_reserve_cost_tally();
   }
 }
 

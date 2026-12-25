@@ -17,14 +17,16 @@ from psse2gtopt.raw_parser import SOURCE_FORMAT, detect_version
 def test_detect_fixture_revisions(
     ieee14_raw: Path, ieee39_raw: Path, synthetic_raw: Path, data_dir: Path
 ) -> None:
+    assert detect_version(data_dir / "pom_v30.raw") == "30"
     assert detect_version(ieee14_raw) == "32"
     assert detect_version(ieee39_raw) == "33"
     assert detect_version(synthetic_raw) == "33"
     assert detect_version(data_dir / "rev36_case.raw") == "36"
     assert detect_version(data_dir / "synth7_v34.raw") == "34"
     assert detect_version(data_dir / "synth7_v35.raw") == "35"
-    # Every declared tested revision is exercised by a fixture.
-    assert set(SOURCE_FORMAT.tested) == {"32", "33", "34", "35", "36"}
+    # Every declared tested revision is exercised by a fixture (31: a
+    # rewrite of pom_v33.raw in test_pom_semantics.py).
+    assert set(SOURCE_FORMAT.tested) == {"30", "31", "32", "33", "34", "35", "36"}
 
 
 def test_detect_v35_header(tmp_path: Path) -> None:
@@ -53,7 +55,8 @@ def test_help_lists_versions(capsys: pytest.CaptureFixture[str]) -> None:
     out = " ".join(capsys.readouterr().out.split())
     assert format_source_versions(SOURCE_FORMAT) in out
     assert (
-        "Supported: 32, 33, 34, 35, 36 (tested: 32, 33, 34, 35, 36; default 33)" in out
+        "Supported: 30, 31, 32, 33, 34, 35, 36 "
+        "(tested: 30, 31, 32, 33, 34, 35, 36; default 33)" in out
     )
 
 
@@ -74,12 +77,12 @@ def test_cli_override_logged(
     assert "overrides the version 32 detected" in caplog.text
 
 
-def test_unknown_revision_falls_back(
+def test_old_revision_is_refused(
     synthetic_raw: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    raw = tmp_path / "rev31.raw"
-    raw.write_text(synthetic_raw.read_text().replace(", 33,", ", 31,", 1))
+    raw = tmp_path / "rev29.raw"
+    raw.write_text(synthetic_raw.read_text().replace(", 33,", ", 29,", 1))
     with caplog.at_level(logging.INFO):
-        convert_psse_case({"input": raw, "output_dir": tmp_path / "o"})
-    assert "unknown version '31'" in caplog.text
-    assert "closest known version 32" in caplog.text
+        with pytest.raises(ValueError, match="revision 29 is older"):
+            convert_psse_case({"input": raw, "output_dir": tmp_path / "o"})
+    assert "unknown version '29'" in caplog.text

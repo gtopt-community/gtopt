@@ -2,10 +2,10 @@
 Sparse LU backend plugins
 -------------------------
 
-Optional backends of the sparse LU layer (include/gtopt/sparse_lu.hpp),
+Optional backends of the sparse LU (gtopt-lu, include/gtopt/sparse_lu.hpp),
 each a MODULE library ``libgtopt_sparse_lu_<name>.so`` dlopen'd at run
-time from the LP solver plugins' search path.  They only use the layer's
-header (no gtopt library) and link their solver library dynamically
+time from the LP solver plugins' search path.  They only use the
+gtopt-lu headers (no gtopt library) and link their solver library dynamically
 (KLU is LGPL-2.1+).  They are opt-in: the builtin LU (always compiled
 in, the ``auto`` choice) matched or beat them in the bake-off, so none
 is built unless asked for.  An option set ON whose library is not found
@@ -60,6 +60,10 @@ function(gtopt_add_sparse_lu_plugin name source include_dir)
             DESTINATION lib/gtopt/plugins)
   endif()
   target_include_directories(${_t} PRIVATE "${PROJECT_SOURCE_DIR}/include")
+  # the gtopt-lu headers (the Ops table and its types); header-only use,
+  # the plugin does not link the library
+  target_include_directories(${_t} PRIVATE
+    "$<TARGET_PROPERTY:gtlu,INTERFACE_INCLUDE_DIRECTORIES>")
   target_include_directories(${_t} SYSTEM PRIVATE "${include_dir}")
   target_link_libraries(${_t} PRIVATE ${ARGN})
   set_target_properties(${_t} PROPERTIES

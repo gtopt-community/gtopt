@@ -27,14 +27,17 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <format>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
 
 #include <gtopt/capacity_object_lp.hpp>
+#include <gtopt/carrier_arc.hpp>
 #include <gtopt/carrier_process.hpp>
 #include <gtopt/utils.hpp>
 
@@ -49,8 +52,9 @@ class CarrierProcessLP : public CapacityObjectLP<CarrierProcess>
 public:
   /// Activity column of mode 1 (and the PAMPL attribute of mode 1).
   static constexpr std::string_view ActivityName {"activity"};
-  /// Activity columns of modes 1..max_modes (mode 1 is ``activity``).
-  static constexpr std::array<std::string_view, CarrierProcess::max_modes>
+  /// Activity columns of the named modes 1..8 (mode 1 is ``activity``);
+  /// `mode_activity_name` names every mode.
+  static constexpr std::array<std::string_view, CarrierProcess::max_named_modes>
       ModeActivityNames {
           "activity",
           "activity_2",
@@ -96,22 +100,29 @@ public:
     return m_modes_;
   }
 
+  /// Name of the activity column of mode slot @p slot (0-based):
+  /// `activity`, `activity_2`, … (stable storage, any slot below
+  /// `CarrierProcess::max_modes`).
+  [[nodiscard]] static std::string_view mode_activity_name(std::size_t slot);
+
   /// Activity columns of @p mode (1-based) in a cell; empty when the
   /// process (or one of its nodes) is out of service there, or when
   /// the process has fewer modes.  Throws `std::out_of_range` for a
-  /// mode outside [1, max_modes].
-  [[nodiscard]] const auto& activity_cols_at(const ScenarioLP& scenario,
-                                             const StageLP& stage,
-                                             int mode = 1) const
+  /// mode outside [1, max(num_modes, max_named_modes)].
+  [[nodiscard]] const BIndexHolder<ColIndex>& activity_cols_at(
+      const ScenarioLP& scenario, const StageLP& stage, int mode = 1) const
   {
     const auto slot = checked_integral<std::size_t>(mode - 1);
-    if (!slot || *slot >= m_activity_cols_.size()) {
-      throw std::out_of_range {
-          std::format("CarrierProcessLP: mode {} out of range [1, {}]",
-                      mode,
-                      CarrierProcess::max_modes)};
+    const auto limit = std::max(
+        m_modes_, static_cast<std::size_t>(CarrierProcess::max_named_modes));
+    if (!slot || *slot >= limit) {
+      throw std::out_of_range {std::format(
+          "CarrierProcessLP: mode {} out of range [1, {}]", mode, limit)};
     }
-    return find_or_empty_inner(m_activity_cols_.at(*slot), scenario, stage);
+    if (*slot >= m_activity_cols_.size()) {
+      return empty_activity_cols();
+    }
+    return find_or_empty_inner(m_activity_cols_[*slot], scenario, stage);
   }
 
   /// Capacity rows of a cell (``≥``, dual ≥ 0); empty when the process
@@ -143,6 +154,19 @@ public:
   [[nodiscard]] auto param_capmin(StageUid s) const { return m_capmin_.at(s); }
   /// @}
 
+  /// Lossless mode: the arc of a one-input, one-output conversion (unset
+  /// otherwise) and its columns in a cell, read by `CarrierLoop`.
+  [[nodiscard]] const std::optional<CarrierArc>& loop_arc() const noexcept
+  {
+    return m_loop_arc_;
+  }
+  [[nodiscard]] const BIndexHolder<CarrierLoopColumn>* find_loop_columns(
+      const ScenarioLP& scenario, const StageLP& stage) const noexcept
+  {
+    const auto it = m_loop_columns_.find({scenario.uid(), stage.uid()});
+    return it != m_loop_columns_.end() ? &it->second : nullptr;
+  }
+
 private:
   OptTBRealSched m_vcost_;
   OptTBRealSched m_capacity_factor_;
@@ -150,9 +174,16 @@ private:
   OptTRealSched m_capmin_;
   std::size_t m_modes_ {1};
 
-  std::array<STBIndexHolder<ColIndex>, CarrierProcess::max_modes>
-      m_activity_cols_ {};
+  /// The shared empty holder of `activity_cols_at` for an unused mode.
+  [[nodiscard]] static const BIndexHolder<ColIndex>& empty_activity_cols();
+
+  std::vector<STBIndexHolder<ColIndex>> m_activity_cols_ {};
   STBIndexHolder<RowIndex> m_capacity_rows_;
+
+  bool m_lossless_ {false};  ///< `model_options.lossless`
+  std::optional<CarrierArc> m_loop_arc_ {};
+  STBIndexHolder<CarrierLoopColumn> m_loop_columns_ {};
+  STBIndexHolder<CarrierLoopFold> m_loop_folds_ {};
 };
 
 static_assert(CarrierProcessLP::Element::class_name

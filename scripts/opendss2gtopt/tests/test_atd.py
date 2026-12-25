@@ -586,6 +586,30 @@ def test_runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert "solver_options.mip_gap=0.02" in seen[1]
     case = json.loads((tmp_path / "w" / "case.json").read_text(encoding="utf-8"))
     assert case["options"]["output_format"] == "csv"
+    # LP stage: dual simplex; the cplex.prm (dual presolve) only for CPLEX.
+    assert case["options"]["solver_options"] == {"algorithm": "dual"}
+    mip = json.loads((tmp_path / "w2" / "case.json").read_text(encoding="utf-8"))
+    assert "solver_options" not in mip["options"]
+    atd_study.GtoptRunner("gtopt", "cplex", 2)(
+        {"options": {}}, tmp_path / "w4", lp=True
+    )
+    so = json.loads((tmp_path / "w4" / "case.json").read_text(encoding="utf-8"))[
+        "options"
+    ]["solver_options"]
+    assert so["algorithm"] == "dual"
+    prm = Path(so["param_file"])
+    assert prm.is_absolute() and prm.parent.name == "solvers"
+    assert "CPXPARAM_Preprocessing_Dual" in prm.read_text(encoding="utf-8")
+    # A caller's own settings win.
+    atd_study.GtoptRunner("gtopt", "cplex", 2)(
+        {"options": {"solver_options": {"algorithm": "barrier", "param_file": "x"}}},
+        tmp_path / "w5",
+        lp=True,
+    )
+    so5 = json.loads((tmp_path / "w5" / "case.json").read_text(encoding="utf-8"))[
+        "options"
+    ]["solver_options"]
+    assert so5 == {"algorithm": "barrier", "param_file": "x"}
 
 
 def test_cli(

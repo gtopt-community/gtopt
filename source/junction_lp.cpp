@@ -133,6 +133,13 @@ bool JunctionLP::add_to_lp(const SystemContext& sc,
   // assignment stays unconditional.
   const auto st_key = std::tuple {scenario.uid(), stage.uid()};
   balance_rows[st_key] = std::move(brows);
+  if (dcols.size() > 1 && m_spill_om_.has_value()
+      && sc.element<ReservoirLP>(ReservoirLPSId {m_spill_om_->reservoir_uid})
+             .spill_is_uniform_at(sc, stage))
+  {
+    add_uniform_spill(
+        lp, Element::class_name.full_name(), uid(), scenario, stage, dcols);
+  }
   if (!dcols.empty()) {
     drain_cols[st_key] = std::move(dcols);
     // Register PAMPL-visible columns — drain only exists when enabled.

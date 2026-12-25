@@ -28,6 +28,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -58,8 +59,9 @@ public:
   /// ASCII-fied name of element @p uid of class @p class_snake (snake_case,
   /// the registry convention: `"line"`, `"reservoir_production_factor"`).
   /// Empty when the pair is not registered or the name is empty — the
-  /// caller then keeps the compact label.  The first call builds the
-  /// cache; the view stays valid for the cache's lifetime.
+  /// caller then keeps the compact label.  Names of one class that ASCII-fy
+  /// to the same text get `_<uid>` appended; others are unchanged.  The first
+  /// call builds the cache; the view stays valid for the cache's lifetime.
   [[nodiscard]] std::string_view lookup(std::string_view class_snake,
                                         Uid uid) const;
 
@@ -84,6 +86,8 @@ private:
   };
 
   void populate() const;
+  /// Append the uid to the names two elements of one class share.
+  void make_unique() const;
 
   const AmplElementNameMap& m_names_;
   mutable std::once_flag m_once_;
@@ -91,6 +95,8 @@ private:
   /// One arena holding every ASCII-fied name; reserved once, so the
   /// `ascii_name` views never dangle.
   mutable std::string m_arena_;
+  /// Names made unique (`<ascii name>_<uid>`); stable addresses.
+  mutable std::deque<std::string> m_unique_names_;
   /// Sorted by (class_snake, uid); probed by binary search.
   mutable std::vector<Entry> m_entries_;
 };

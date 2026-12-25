@@ -648,34 +648,37 @@ TEST_CASE("line_direction LP — protection by uid reference")  // NOLINT
 TEST_CASE("line_direction LP — one-sided tangent_signed_flow")  // NOLINT
 {
   // K = 4 tangents at ±fmax/4, ±3fmax/4, L = 1 secant: two-sided
-  // = 3 cols (f, ℓ, v) + 7 rows (4 tangents, 2 abs, chord); one-sided
-  // = 2 cols + 3 rows (2 live tangents, chord on f).
+  // = 2 cols (f, ℓ) + 4 rows (4 tangents; no v, abs rows or chord on a
+  // single piece); one-sided = 2 cols + 3 rows (2 live tangents, chord
+  // on f).
   constexpr std::string_view tsf =
       R"(, "resistance": 1.0, "voltage": 100,
          "line_losses_mode": "tangent_signed_flow", "loss_segments": 4)";
-  const std::string mo = R"(, "loss_flow_abs_cost": 0)";
+  const std::string mo;
   const auto off = build_and_solve(chain_json(mo, tsf));
   const auto fa =
       build_and_solve(chain_json(mo, tsf, R"(, "flow_direction": "ab")"));
-  CHECK(off.cols - fa.cols == 2 * 1);
-  CHECK(off.rows - fa.rows == 2 * 4);
+  CHECK(off.cols - fa.cols == 2 * 0);
+  CHECK(off.rows - fa.rows == 2 * 1);
   CHECK(fa.obj == doctest::Approx(off.obj).epsilon(1e-9));
 
-  SUBCASE("L = 2 secants keep v columns with one equality row")
+  SUBCASE("L = 2 secants without the |f| proxy: same LP as L = 1")
   {
-    const std::string mo2 =
-        R"(, "loss_flow_abs_cost": 0, "loss_secant_segments": 2)";
+    // No v columns or abs rows by default (loss_flow_abs_cost unset).
+    const std::string mo2 = R"(, "loss_secant_segments": 2)";
     const auto off2 = build_and_solve(chain_json(mo2, tsf));
     const auto fa2 =
         build_and_solve(chain_json(mo2, tsf, R"(, "flow_direction": "ab")"));
-    CHECK(off2.cols == fa2.cols);
-    CHECK(off2.rows - fa2.rows == 2 * (2 + 1));  // 2 tangents + 1 abs row
+    CHECK(off2.cols == off.cols);
+    CHECK(off2.rows == off.rows);
+    CHECK(off2.cols - fa2.cols == 2 * 0);
+    CHECK(off2.rows - fa2.rows == 2 * 1);
     CHECK(fa2.obj == doctest::Approx(off2.obj).epsilon(1e-9));
   }
   SUBCASE("SOS2 ladder keeps the live-side breakpoints only")
   {
-    const std::string mo3 = R"(, "loss_flow_abs_cost": 0,
-        "loss_secant_segments": 2, "loss_use_sos2": true)";
+    const std::string mo3 =
+        R"(, "loss_secant_segments": 2, "loss_use_sos2": true)";
     // Needs a backend with native SOS2 (CPLEX / Gurobi); others throw
     // at assembly, which is not what this test is about.
     try {
@@ -718,7 +721,7 @@ TEST_CASE(  // NOLINT
   // b1 has a 300 MW must-run unit (soft pmin, 100 $/MWh shortfall) and
   // only 80 + 60 MW of load downstream.  With both directions the LP can
   // burn the surplus as fictitious loss by circulating flow on the
-  // lossy lines (at loss_cost_eps per MWh); one-way lines cannot, so
+  // lossy lines (at loss_thermal_cost per MWh); one-way lines cannot, so
   // the shortfall is paid instead (higher, honest cost).
   constexpr std::string_view lossy =
       R"(, "resistance": 10.0, "voltage": 100, "line_losses_mode": "piecewise",

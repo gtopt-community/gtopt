@@ -22,6 +22,7 @@
 #include <gtopt/defaults_file_hash.hpp>
 #include <gtopt/logging.hpp>
 #include <gtopt/process_util.hpp>
+#include <gtopt/sealed_mode.hpp>
 #include <gtopt/security_checks.hpp>
 
 namespace gtopt
@@ -302,6 +303,11 @@ LoaderEnvVerdict loader_env_verdict(const std::vector<std::string>& vars,
   };
 }
 
+bool strict_loader_implied(OwnTreeKind kind, bool sealed) noexcept
+{
+  return sealed && kind == OwnTreeKind::install;
+}
+
 LoaderEnvVerdict running_loader_env_verdict()
 {
   const auto vars = loader_variables_set(
@@ -311,7 +317,9 @@ LoaderEnvVerdict running_loader_env_verdict()
   const bool strict =
       env_flag_on(std::getenv(std::string {k_strict_loader_env}.c_str()),
                   k_strict_loader_env);
-  return loader_env_verdict(vars, running_own_tree().kind, strict);
+  const auto kind = running_own_tree().kind;
+  return loader_env_verdict(
+      vars, kind, strict || strict_loader_implied(kind, sealed::active()));
 }
 
 }  // namespace gtopt

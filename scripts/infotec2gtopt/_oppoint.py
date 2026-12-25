@@ -93,6 +93,11 @@ class OpOptions:
     ac_fields: bool = False
     #: lines below this |z| [p.u. on 100 MVA] share one voltage set point
     vcluster_z_pu: float = 2e-3
+    #: measured withdrawals per network bus (CSV ``bus,block,mw``): the
+    #: demand of a placed case bus is spread over the measured buses
+    #: electrically nearest to it, in proportion to their measured MW of
+    #: the block (``demand_split`` in the report); None = mapped bus only
+    demand_weights: Path | None = None
 
 
 def class_value(
@@ -467,6 +472,102 @@ def _write_ac_fields(
     return {"generators": len(gen_bus), "demands": len(rows)}
 
 
+_PLACE_HOPS = 3  # case-line hops searched to place an unmapped case bus
+
+
+def read_weights(
+    path: Path, bus_name: Mapping[int, str], block_uids: Sequence[int]
+) -> dict[int, np.ndarray]:
+    """Measured withdrawals ``bus,block,mw`` -> {network bus uid: MW per
+    block position}.  Unknown bus names and blocks are skipped (logged);
+    negative values count as withdrawals too (meter sign conventions)."""
+    uid_of = {n: u for u, n in bus_name.items()}
+    pos = {int(b): i for i, b in enumerate(block_uids)}
+    df = pd.read_csv(path)
+    out: dict[int, np.ndarray] = {}
+    unknown: set[str] = set()
+    for bus, blk, mw in df[["bus", "block", "mw"]].itertuples(index=False):
+        uid = uid_of.get(str(bus))
+        i = pos.get(int(blk))
+        if uid is None:
+            unknown.add(str(bus))
+            continue
+        if i is None:
+            continue
+        out.setdefault(uid, np.zeros(len(block_uids)))[i] += abs(float(mw))
+    if unknown:
+        logger.warning(
+            "demand weights: %d bus names not in the network (e.g. %s)",
+            len(unknown),
+            ", ".join(sorted(unknown)[:5]),
+        )
+    return out
+
+
+def _branch_pu(ln: Mapping[str, Any]) -> float:
+    """|x| of a branch in p.u. on 100 MVA (ohm on its ``voltage``)."""
+    kv = float(ln.get("voltage") or 0.0)
+    x = abs(float(ln.get("reactance") or 0.0))
+    return x * 100.0 / (kv * kv) if kv > 0 else x
+
+
+def demand_split(
+    system: Mapping[str, Any],
+    main: set[int],
+    anchors: Mapping[str, list[int]],
+    weights: Mapping[int, np.ndarray],
+    report: dict[str, Any],
+) -> dict[str, tuple[list[int], np.ndarray]]:
+    """Spread each mapped case bus's demand over measured buses.
+
+    Every measured bus of the main island joins the case bus whose mapped
+    (anchor) buses are electrically nearest (multi-source Dijkstra on |x|
+    in p.u.).  Returns {case bus: (measured buses, shares per block)}, the
+    shares of a block proportional to the measured MW (all zero when the
+    block has no measurement: the mapped placement is kept then)."""
+    import heapq  # noqa: PLC0415
+
+    adj: dict[int, list[tuple[int, float]]] = defaultdict(list)
+    for ln in system.get("line_array", ()):
+        a, b = int(ln["bus_a"]), int(ln["bus_b"])
+        if a in main and b in main:
+            x = _branch_pu(ln)
+            adj[a].append((b, x))
+            adj[b].append((a, x))
+    best: dict[int, tuple[float, str]] = {}
+    heap: list[tuple[float, str, int]] = []
+    for cb, buses in sorted(anchors.items()):
+        for u in buses:
+            heap.append((0.0, cb, u))
+    heapq.heapify(heap)
+    while heap:
+        d, cb, u = heapq.heappop(heap)
+        if u in best:
+            continue
+        best[u] = (d, cb)
+        for v, x in adj.get(u, ()):
+            if v not in best:
+                heapq.heappush(heap, (d + x, cb, v))
+    groups: dict[str, list[int]] = defaultdict(list)
+    for u in sorted(weights):
+        if u in best and np.any(weights[u]):
+            groups[best[u][1]].append(u)
+    out: dict[str, tuple[list[int], np.ndarray]] = {}
+    rep: dict[str, Any] = {}
+    for cb, buses in sorted(groups.items()):
+        m = np.stack([weights[u] for u in buses], axis=1)
+        tot = m.sum(axis=1, keepdims=True)
+        w = np.divide(m, tot, out=np.zeros_like(m), where=tot > 0)
+        out[cb] = (buses, w)
+        rep[cb] = {
+            "buses": len(buses),
+            "blocks_measured": int((tot > 0).sum()),
+            "max_distance_pu": round(max(best[u][0] for u in buses), 4),
+        }
+    report["demand_split"] = rep
+    return out
+
+
 def main_island(planning: dict[str, Any]) -> set[int]:
     """Bus uids of the largest connected component of a network JSON."""
     from infotec2gtopt._acflow import _islands  # noqa: PLC0415 - cycle
@@ -594,6 +695,7 @@ def build(
         "matches_rejected_examples": {},
         "fuzzy_buses": {},
         "via_line_buses": {},
+        "islanded_matches": {},
     }
     bus_name = {int(b["uid"]): str(b["name"]) for b in sys_["bus_array"]}
     main = main_island(planning)
@@ -626,14 +728,21 @@ def build(
         case.elements("generator_array"), case_buses, mp, units, rows_m
     )
 
+    def in_main(got: list[tuple[int, float]] | None) -> list[tuple[int, float]]:
+        """The buses of ``got`` in the main island, shares renormalised:
+        an injection on another island never reaches the AC flow."""
+        kept = [(u, s) for u, s in got or () if u in main]
+        tot = sum(s for _, s in kept)
+        return [(u, s / tot) for u, s in kept] if tot > 0 else []
+
     def place(bname: str) -> list[tuple[int, float]] | None:
-        """Infotécnica buses of a case bus: mapped, else the buses of the
-        matched units on it (a gtopt internal bus such as a DC-coupled
-        battery's, or an unmatched bus with known plants)."""
-        got = mp.bus.get(bname)
+        """Infotécnica buses of a case bus in the main island: mapped, else
+        the buses of the matched units on it (a gtopt internal bus such as
+        a DC-coupled battery's, or an unmatched bus with known plants)."""
+        got = in_main(mp.bus.get(bname))
         if got:
             return got
-        got = at_units.get(bname)
+        got = in_main(at_units.get(bname))
         if got:
             report["relocated_buses"][bname] = [uid for uid, _ in got]
             return got
@@ -645,11 +754,22 @@ def build(
                     "buses": [bus_name[u] for u, _ in got],
                 }
                 return got
-        for nb in neighbours.get(bname, ()):
-            got = mp.bus.get(nb) or at_units.get(nb)
-            if got:
-                report["via_line_buses"][bname] = nb
-                return got
+        # nearest case bus over case lines (breadth first, a few hops):
+        # a plant behind its own step-up bus, or on an islanded site
+        seen, front = {bname}, [bname]
+        for _ in range(_PLACE_HOPS):
+            nxt = []
+            for cb in front:
+                for nb in neighbours.get(cb, ()):
+                    if nb in seen:
+                        continue
+                    seen.add(nb)
+                    got = in_main(mp.bus.get(nb)) or in_main(at_units.get(nb))
+                    if got:
+                        report["via_line_buses"][bname] = nb
+                        return got
+                    nxt.append(nb)
+            front = nxt
         return None
 
     for gen in case.elements("generator_array"):
@@ -673,6 +793,13 @@ def build(
         elif targets and how == "plant_key":
             report["matched_by_plant_key"] += 1
         if targets:
+            # units on another island: their energy goes to the case bus
+            kept = [(u, s) for u, s in targets if int(units[u]["bus"]) in main]
+            if len(kept) < len(targets):
+                report["islanded_matches"][name] = round(float(arr.max()), 3)
+                tot = sum(s for _, s in kept)
+                targets = [(u, s / tot) for u, s in kept] if tot > 0 else []
+        if targets:
             gen_bus[int(gen["uid"])] = int(units[targets[0][0]]["bus"])
             for uid, share in targets:
                 unit_p[uid] += arr * share
@@ -685,6 +812,7 @@ def build(
                 p_unm[uid] += arr * share
         else:
             lost -= arr
+    dem_rows: list[tuple[int, str, np.ndarray, list[tuple[int, float]]]] = []
     for dem in case.elements("demand_array"):
         arr = load_sol.get(int(dem["uid"]))
         if arr is None or not np.any(arr):
@@ -698,9 +826,36 @@ def build(
             report["unmatched_demand_buses"][bname] = round(prev + float(arr.max()), 3)
             lost += arr
             continue
-        dem_bus[int(dem["uid"])] = placed[0][0]
-        for uid, share in placed:
-            p_load[uid] += arr * share
+        dem_rows.append((int(dem["uid"]), bname, arr, placed))
+    split: dict[str, tuple[list[int], np.ndarray]] = {}
+    if opts.demand_weights is not None:
+        # every placed case bus anchors its measured neighbourhood, except
+        # buses placed at their units' sites (a battery's internal bus)
+        anchors = {
+            b: [u for u, _ in placed]
+            for _, b, _, placed in dem_rows
+            if b not in report["relocated_buses"]
+        }
+        split = demand_split(
+            sys_,
+            main,
+            anchors,
+            read_weights(opts.demand_weights, bus_name, g.block_uids),
+            report,
+        )
+    for duid, bname, arr, placed in dem_rows:
+        dem_bus[duid] = placed[0][0]
+        got = split.get(bname)
+        if got is None:
+            for uid, share in placed:
+                p_load[uid] += arr * share
+            continue
+        buses, w = got  # w: (n_blocks, len(buses)), rows sum to 1 or 0
+        tot = w.sum(axis=1)
+        for uid, share in placed:  # blocks without measurements
+            p_load[uid] += arr * (tot <= 0) * share
+        for k, uid in enumerate(buses):
+            p_load[uid] += arr * w[:, k]
     report["unplaced_mw_max"] = round(
         float(np.abs(lost).max()) if lost.size else 0.0, 3
     )

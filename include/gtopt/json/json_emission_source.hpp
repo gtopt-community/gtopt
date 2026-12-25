@@ -51,7 +51,11 @@ struct EmissionSourceConstructor
       OptTRealFieldSched rate,
       OptTRealFieldSched upstream_rate,
       OptTRealFieldSched fuel_rate,
-      OptTRealFieldSched upstream_fuel_rate) const
+      OptTRealFieldSched upstream_fuel_rate,
+      OptSingleId diesel_generator_link,
+      OptSingleId fuel_oil_generator_link,
+      OptSingleId coal_generator_link,
+      OptSingleId firewood_generator_link) const
   {
     EmissionSource s;
     s.uid = uid.value_or(gtopt::unknown_uid);
@@ -64,6 +68,10 @@ struct EmissionSourceConstructor
     s.upstream_rate = std::move(upstream_rate);
     s.fuel_rate = std::move(fuel_rate);
     s.upstream_fuel_rate = std::move(upstream_fuel_rate);
+    s.diesel_generator_link = std::move(diesel_generator_link);
+    s.fuel_oil_generator_link = std::move(fuel_oil_generator_link);
+    s.coal_generator_link = std::move(coal_generator_link);
+    s.firewood_generator_link = std::move(firewood_generator_link);
     return s;
   }
 };
@@ -93,7 +101,11 @@ struct json_data_contract<EmissionSource>
       json_variant_null<"fuel_rate", OptTRealFieldSched, jvtl_TRealFieldSched>,
       json_variant_null<"upstream_fuel_rate",
                         OptTRealFieldSched,
-                        jvtl_TRealFieldSched>>;
+                        jvtl_TRealFieldSched>,
+      json_variant_null<"diesel_generator_link", OptSingleId, jvtl_SingleId>,
+      json_variant_null<"fuel_oil_generator_link", OptSingleId, jvtl_SingleId>,
+      json_variant_null<"coal_generator_link", OptSingleId, jvtl_SingleId>,
+      json_variant_null<"firewood_generator_link", OptSingleId, jvtl_SingleId>>;
 
   static auto to_json_data(EmissionSource const& s)
   {
@@ -110,7 +122,11 @@ struct json_data_contract<EmissionSource>
                               s.rate,
                               s.upstream_rate,
                               s.fuel_rate,
-                              s.upstream_fuel_rate));
+                              s.upstream_fuel_rate,
+                              s.diesel_generator_link,
+                              s.fuel_oil_generator_link,
+                              s.coal_generator_link,
+                              s.firewood_generator_link));
   }
 };
 

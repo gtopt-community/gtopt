@@ -12,6 +12,8 @@ import pytest
 
 from gtopt_check_solvers._solver_tests import (
     BUILTIN_TESTS,
+    _parse_lp_solver_names,
+    parse_solver_versions,
     SolverTestReport,
     SolverTestResult,
     _parse_cpp_check_output,
@@ -641,3 +643,21 @@ class TestProbeAvailableSolvers:
             mock_run.return_value = MagicMock(stdout="", stderr="", returncode=0)
             list_available_solvers("/fake/gtopt")
         assert mock_run.call_args.kwargs["timeout"] >= 300
+
+
+class TestListingParsers:
+    def test_nlp_section_is_not_an_lp_solver(self):
+        text = (
+            "Available LP solvers:\n  highs\n  cplex\n\nPlugin details:\n"
+            "  highs: /x\nAvailable NLP solvers (kind nlp):\n  ipopt\n"
+        )
+        assert _parse_lp_solver_names(text) == ["highs", "cplex"]
+        assert _parse_lp_solver_names("  clp\n  cbc\n") == ["clp", "cbc"]
+
+    def test_versions(self):
+        text = (
+            "    highs      runtime 1.16.1, compiled 1.16.1 (match), /x\n"
+            "    cplex      runtime unknown, compiled 22.1.1 (static)\n"
+            "[log]     clp: runtime 1.17.10, compiled 1.17.10\n"
+        )
+        assert parse_solver_versions(text) == {"highs": "1.16.1", "cplex": "22.1.1"}

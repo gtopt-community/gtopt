@@ -1,6 +1,6 @@
 # Network reduction: how accurate is the corridor equivalent?
 
-> **Status**: design note. Nothing here is implemented.
+> **Status**: design note (#1017).  Nothing here is implemented.
 > **Scope**: `scripts/gtopt_reduce_network` Pass C (`aggregate_lines`,
 > [network_reduction_proposal.md](network_reduction_proposal.md) §4 Pass C
 > and §5.2) and how a reduced dispatch maps back to the full network.

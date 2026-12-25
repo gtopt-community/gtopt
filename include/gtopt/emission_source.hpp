@@ -109,6 +109,23 @@ struct EmissionSource
 
   /// Upstream (WTT) counterpart of `fuel_rate` `[t per fuel-unit]`.
   OptTRealFieldSched upstream_fuel_rate {};
+
+  /// @name Generator-link basis (carrier fuel chains)
+  /// When set, the source's legs are the fuel draw of that link (the
+  /// diesel drawn, or the tonnes of each coal grade burnt), each with
+  /// the emission factors of its fuel / grade [t per fuel unit] for
+  /// this source's pollutant — instead of `rate` / `fuel_rate`.  With a
+  /// `Generator.fuel_schedule` only the blocks where the link is the
+  /// declared fuel emit.  Synthesized by
+  /// `System::expand_link_emission_sources()`; at most one is set.
+  /// @{
+  OptSingleId diesel_generator_link {};  ///< FK to a `DieselGeneratorLink`
+  /// FK to a `FuelOilGeneratorLink` (unit burning fuel oil N°6).
+  OptSingleId fuel_oil_generator_link {};
+  OptSingleId coal_generator_link {};  ///< FK to a `CoalGeneratorLink`
+  /// FK to a `FirewoodGeneratorLink` (biomass plant on firewood).
+  OptSingleId firewood_generator_link {};
+  /// @}
 };
 
 }  // namespace gtopt

@@ -34,21 +34,49 @@ buys 15 120 − 4 880 k = 10 274 m³ spot, week 3 15 120 m³.
 
 ## Reference LP (scipy HiGHS, `gtopt_lng_econ.lp_ref`)
 
-Objective 16 759 385.26 USD.
+Objective 16 759 422.84 USD.
 
 | block | h | LMP b1 [USD/MWh] | ccgt [MW] | coal [MW] | diesel [MW] | gnl vol [m³] | gnl value [USD/m³] |
 |---|---|---|---|---|---|---|---|
-| 1 | 168 | 73.1257 | 300.000 | 300.000 | 0.000 | 4 880.0 | 233.7522 |
+| 1 | 168 | 73.1234 | 300.000 | 300.000 | 0.000 | 4 880.0 | 233.7445 |
 | 2 | 168 | 73.6200 | 300.000 | 300.000 | 0.000 | 0.0 | 235.4000 |
 | 3 | 168 | 73.6200 | 300.000 | 300.000 | 0.000 | 0.0 | 235.4000 |
 
 - `gnl` spot cargoes per stage: 0.0000, 1.0274, 1.5120 cargoes
-- `gnl` chain: power revenue 11 106 429.26 USD + gas sales 0.00 USD + resale
+- `gnl` chain: power revenue 11 106 312.84 USD + gas sales 0.00 USD + resale
   net-back 0.00 USD − VOM 453 600.00 USD − flare 0.00 USD − cargo 10 257 785.26
-  USD = rent 395 044.00 USD
+  USD = rent 394 927.58 USD
 
 Plausibility (`gtopt_lng_econ.checks`): all rules hold; LMP floor -0.0639
 USD/MWh.
+
+## Marginal price and marginal emissions
+
+LMEF = accounted emissions of one more MWh at the bus (finite difference of the
+scipy cost dispatch, emissions not priced, the optimum nearest the base one);
+the dual rule is what `gtopt_marginal_units` computes from the LMPs, the
+dispatch and the tank value (`python -m gtopt_lng_econ marginal --cell <name>
+--outdir output` on a gtopt run; — = no marginal unit or a tank value that
+matches no outlet).  λ = emissions of one more m³ of LNG in the tank at the
+stage's first block.  Factors: combustion 1.268 tCO2/m³, flare 1.47134 tCO2e/m³
+(98 %; 91 %: 2.26423), regas 0.00222 tCO2e/m³ (fugitive methane), coal 0.95 and
+diesel 0.75 tCO2/MWh, GWP100 29.8.
+
+| block | bus | LMP [USD/MWh] | marginal unit | LMEF [tCO2e/MWh] | LMEF dual rule [tCO2e/MWh] | λ gnl [tCO2e/m³] |
+|---|---|---|---|---|---|---|
+| 1 | b1 | 73.1234 | ccgt | +0.3811 | — | +0.0000 |
+| 2 | b1 | 73.6200 | ccgt | +0.3811 | +0.3811 | +0.0000 |
+| 3 | b1 | 73.6200 | ccgt | +0.3811 | +0.3811 | +0.0000 |
+
+- b1: one more MWh comes from `ccgt` and emits +0.3811 tCO2e/MWh: the tank-fed
+  CCGT's own combustion + regas, its gas replaces a purchase, stays in stock or
+  leaves the system (block 1 and alike).
+- stage 1, `gnl`: one more m³ is replaces a purchase, leaves the system or stays
+  in the tank.
+- stage 2, `gnl`: one more m³ is replaces a purchase, leaves the system or stays
+  in the tank.
+- stage 3, `gnl`: one more m³ is replaces a purchase, leaves the system or stays
+  in the tank.
 
 ## Files and run
 

@@ -287,9 +287,10 @@ def _commitment(
         min_up_time=u.min_up_periods,
         min_down_time=u.min_dn_periods,
         initial_status=u.ini_uc,
-        # gtopt does not carry the remaining min-up/down time across t=0:
-        # the GAMS fixing (vCommit.fx for ord(p) <= pIniUp + pIniDw) goes to
-        # fixed_status below.
+        # The remaining min-up/down time across t=0 is the GAMS fixing
+        # (vCommit.fx for ord(p) <= pIniUp + pIniDw), emitted as
+        # fixed_status below; initial_hours >= min up / down keeps gtopt's
+        # own carry-over (Commitment.initial_hours) from adding to it.
         initial_hours=max(abs(u.ini_state), u.min_up, u.min_dn),
         initial_power=u.ini_out if u.ini_uc else 0.0,
     )

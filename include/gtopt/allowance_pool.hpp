@@ -109,6 +109,8 @@ struct AllowancePool
   OptReal efin_cost {};  ///< Penalty per unit of efin shortfall
                          ///< [$/tCO₂].  Soft-cap behaviour mirrors
                          ///< ``Reservoir.efin_cost``.
+  OptName efin_mode {};  ///< "hard" | "soft" (#1104); unset: soft
+                         ///< when efin_cost > 0, else hard
 
   OptTBRealFieldSched soft_emin {};  ///< Soft minimum banked level [tCO₂].
   OptTBRealFieldSched

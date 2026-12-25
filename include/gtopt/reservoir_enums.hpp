@@ -89,6 +89,51 @@ inline constexpr auto spill_mode_entries = std::to_array<EnumEntry<SpillMode>>({
   return std::span {spill_mode_entries};
 }
 
+// ─── SpillProfile ───────────────────────────────────────────────────────────
+
+/**
+ * @brief How a reservoir's own spill may vary over the blocks of a stage.
+ *
+ * Applies to the spill works of the reservoir (its drain, the drain of its
+ * junction, its spill waterways; the set of spill_om_cost.hpp).
+ *
+ * - `automatic` ("auto", default): `uniform` on a non-chronological stage,
+ *   `free` on a chronological one.  The blocks of a non-chronological
+ *   stage have no order in time, so a spill placed in chosen blocks has no
+ *   meaning (PLP spills one flow per stage).  A `daily_cycle` reservoir
+ *   is `free` too: its blocks are the hours of a typical day, and it may
+ *   spill at night what the day can use.  So is a reservoir whose
+ *   usable volume in the stage cannot absorb the change of its inflow
+ *   between blocks: one spill flow would have no solution.
+ * - `uniform`: one spill flow [m³/s] in every block, on every stage.
+ * - `free`: one independent spill per block.
+ *
+ * One flow per stage applies only to a reservoir with a state variable.
+ * Without one (`daily_cycle`, or `use_state_variable = false`) the level
+ * closes inside the stage and the spill is `free` under every profile.
+ *
+ * The overflow spill modes (`SpillMode`) are laws of each block: the
+ * reservoir drain stays per block under them.
+ */
+enum class SpillProfile : uint8_t
+{
+  automatic = 0,
+  uniform = 1,
+  free = 2,
+};
+
+inline constexpr auto spill_profile_entries =
+    std::to_array<EnumEntry<SpillProfile>>({
+        {.name = "auto", .value = SpillProfile::automatic},
+        {.name = "uniform", .value = SpillProfile::uniform},
+        {.name = "free", .value = SpillProfile::free},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(SpillProfile /*tag*/) noexcept
+{
+  return std::span {spill_profile_entries};
+}
+
 // ─── DischargeLimitScope ────────────────────────────────────────────────────
 
 /**
@@ -138,12 +183,16 @@ inline constexpr auto discharge_limit_scope_entries =
  *   `gen ≤ eff·pf(V0)·q + eff·pf'(V0)·q0·(V − V0)` with
  *   `V = (eini + efin) / 2`, plus the guard row `gen ≤ eff·pf_max·q`.
  *   Stored water gets the marginal head value `eff·pf'(V0)·q0`.
+ * - `stage_start`: like `iterative`, with `V0 = vini`, the volume at the
+ *   start of the stage in the current pass (PLP's `Rendim`,
+ *   `plp-rendim.f`, evaluated at `VolIni`).
  */
 enum class ProductionFactorMode : uint8_t
 {
   fixed = 0,
   iterative = 1,
   taylor = 2,
+  stage_start = 3,
 };
 
 inline constexpr auto production_factor_mode_entries =
@@ -151,6 +200,7 @@ inline constexpr auto production_factor_mode_entries =
         {.name = "fixed", .value = ProductionFactorMode::fixed},
         {.name = "iterative", .value = ProductionFactorMode::iterative},
         {.name = "taylor", .value = ProductionFactorMode::taylor},
+        {.name = "stage_start", .value = ProductionFactorMode::stage_start},
     });
 
 [[nodiscard]] constexpr auto enum_entries(ProductionFactorMode /*tag*/) noexcept
@@ -188,6 +238,37 @@ inline constexpr auto storage_ecost_mode_entries =
 [[nodiscard]] constexpr auto enum_entries(StorageEcostMode /*tag*/) noexcept
 {
   return std::span {storage_ecost_mode_entries};
+}
+
+// ─── ResetDebitMode ─────────────────────────────────────────────────────────
+
+/**
+ * @brief How a VolumeRight's `reset_debit_right` state is counted in the
+ *        reset row `reset_debit`.
+ *
+ * - `spent` (0, default): the debit right is an UP-COUNTER of early
+ *   spending g (reset to 0); the row is `eini + g = provision`.
+ * - `remaining` (1): the debit right is a REMAINING allowance
+ *   a = A − g (reset to A, its `emax`); the row is
+ *   `eini − a = provision − A`, the same feasible set as `spent` under
+ *   the substitution g = A − a.  The remaining form has the reservoir
+ *   sign (more state = more future value) in SDDP cuts.
+ */
+enum class ResetDebitMode : uint8_t
+{
+  spent = 0,  ///< debit state = early spending (up-counter, legacy)
+  remaining = 1,  ///< debit state = remaining allowance A − spending
+};
+
+inline constexpr auto reset_debit_mode_entries =
+    std::to_array<EnumEntry<ResetDebitMode>>({
+        {.name = "spent", .value = ResetDebitMode::spent},
+        {.name = "remaining", .value = ResetDebitMode::remaining},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(ResetDebitMode /*tag*/) noexcept
+{
+  return std::span {reset_debit_mode_entries};
 }
 
 }  // namespace gtopt

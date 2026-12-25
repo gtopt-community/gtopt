@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
 """Parallel map over the (scene, phase) partitions of a streaming check.
 
-The streaming checks (negative-dual attribution, loss eps exposure,
+The streaming checks (negative-dual attribution, loss thermal cost exposure,
 battery simultaneity) read one (scene, phase) partition at a time and
 fold it into a running state.  :func:`map_chunks` cuts the ordered
 partition keys into contiguous chunks, runs ``fn(chunk, *args)`` for

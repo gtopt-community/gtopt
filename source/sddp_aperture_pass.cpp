@@ -13,9 +13,12 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <exception>
 #include <format>
 #include <future>
 #include <map>
+#include <memory>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -28,6 +31,7 @@
 #include <gtopt/logging.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/sddp_aperture.hpp>
+#include <gtopt/sddp_backward_seed.hpp>
 #include <gtopt/sddp_forward_crossover.hpp>
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/sddp_pool.hpp>
@@ -245,6 +249,13 @@ auto SDDPMethod::install_aperture_backward_cut(
   const auto ceps = m_options_.cut_coeff_eps;
   const auto scale_obj = planning_lp().options().scale_objective();
 
+  // Test seam: discard the aperture-built cut (bcut path).
+  if (expected_cut.has_value() && m_aperture_expected_cut_filter_
+      && !m_aperture_expected_cut_filter_(scene_index, phase_index))
+  {
+    expected_cut.reset();
+  }
+
   // Try the aperture-built cut first when available.  If the post-cut
   // resolve leaves src_li non-optimal, back it out and fall through to
   // the bcut path.  `expected_cut` is consumed on the success path.
@@ -393,7 +404,24 @@ auto SDDPMethod::install_aperture_backward_cut(
   // pass) needs the refresh.
   double Z = target_state.forward_full_obj_physical;
   bool interior = target_state.forward_interior;
+  // A forward draw (`forward_sampling_mode = resampled | apertures`) left
+  // another realization's data on LP_t, and the cached cut data are the
+  // forward solve AT that realization: a cut of its value function, not
+  // valid on this scene's own α.  The bcut then needs the re-solve at the
+  // scene's own data below; without one (`backward_resolve_target =
+  // false`, or a re-solve that is not optimal) the cell gets no cut this
+  // iteration — the rule of `backward_pass_single_phase` (#1112 /
+  // #1113).
+  const bool foreign_draw =
+      target_state.sampled_scene.value_or(scene_index) != scene_index
+      || target_state.sampled_aperture_scenario.has_value();
+  bool bcut_resolved = false;
   if (m_options_.backward_resolve_target) {
+    // Re-solve at the scene's own data, as under the persistent forward
+    // pass, so the bcut bounds the column the aperture cut would have.
+    if (foreign_draw) {
+      apply_sampled_realization(scene_index, phase_index, scene_index);
+    }
     auto& tgt_sys = planning_lp().system(scene_index, phase_index);
     tgt_sys.ensure_lp_built();
     auto& tgt_li = tgt_sys.linear_interface();
@@ -404,9 +432,15 @@ auto SDDPMethod::install_aperture_backward_cut(
     const auto t_tgt_resolve = Clock::now();
     const auto r = tgt_li.resolve(opts);
     dt_resolve += elapsed_s(t_tgt_resolve);
-    if (r.has_value() && tgt_li.is_optimal()) {
+    const bool filter_ok = !m_backward_target_resolve_filter_
+        || m_backward_target_resolve_filter_(
+            scene_index, phase_index, scene_index);
+    if (r.has_value() && tgt_li.is_optimal() && filter_ok
+        && std::isfinite(tgt_li.get_obj_value()))
+    {
       Z = tgt_li.get_obj_value();
       interior = is_interior_solve(opts);
+      bcut_resolved = true;
       const auto sol_phys = tgt_li.get_col_sol();
       const auto rc = tgt_li.get_col_cost_raw();
       capture_state_variable_values(scene_index, phase_index, sol_phys, rc);
@@ -424,6 +458,17 @@ auto SDDPMethod::install_aperture_backward_cut(
                    uid_of(phase_index)),
           tgt_li.get_status());
     }
+  }
+  if (foreign_draw && !bcut_resolved) {
+    m_foreign_cuts_dropped_.fetch_add(1, std::memory_order_relaxed);
+    SPDLOG_DEBUG(
+        "{}: no bcut — the forward solution is at a drawn realization and "
+        "no re-solve at the scene's own data succeeded",
+        sddp_log("Aperture",
+                 gtopt::uid_of(iteration_index),
+                 uid_of(scene_index),
+                 uid_of(phase_index)));
+    return 0;
   }
 
   const auto t_build = Clock::now();
@@ -491,7 +536,9 @@ auto SDDPMethod::install_aperture_backward_cut(
 
 auto SDDPMethod::make_aperture_failure_hooks(SceneIndex scene_index,
                                              PhaseIndex phase_index,
-                                             IterationIndex iteration_index)
+                                             IterationIndex iteration_index,
+                                             double& barrier_ref_s,
+                                             int& warm_timeouts)
     -> ApertureFailureHooks
 {
   // Rescue mode, per-iteration counters and the failure callback: the
@@ -500,7 +547,14 @@ auto SDDPMethod::make_aperture_failure_hooks(SceneIndex scene_index,
   // phase, aperture).  Runs inside the chunk tasks (thread-safe writer).
   return ApertureFailureHooks {
       .rescue = m_options_.aperture_rescue,
+      .timeout_retry = m_options_.aperture_timeout_retry,
       .stats = m_aperture_failure_stats_.get(),
+      .barrier_factor = m_options_.aperture_timeout_barrier_factor,
+      .timeout_floor = m_options_.aperture_timeout_floor,
+      .barrier_ref_s = &barrier_ref_s,
+      .barrier_after_timeouts = m_options_.aperture_barrier_after_timeouts,
+      .barrier_reset = m_options_.aperture_barrier_reset,
+      .warm_timeouts = &warm_timeouts,
       .on_failure =
           [this, scene_index, phase_index, iteration_index](
               LinearInterface& clone,
@@ -530,16 +584,26 @@ auto SDDPMethod::make_aperture_failure_hooks(SceneIndex scene_index,
         if (past_cap) {
           return;
         }
+        // `aperture_failure_dump` decides, as for every failure: a
+        // time-out the elastic retry gave a cut has no_valid_cut = false,
+        // so it is dumped under `all` and `timed_out` (only time-outs)
+        // but not under `no_cut`; it is written as solved at the
+        // time-out, kind `timed_out`, the retry's outcome in the
+        // sidecar.  The writer refuses every dump in confidential mode.
         if (repeat_dump
-            || m_dump_writer_->wants_aperture_dump(ev.no_valid_cut)) {
+            || m_dump_writer_->wants_aperture_dump(ev.no_valid_cut,
+                                                   ev.timed_out))
+        {
           (void)m_dump_writer_->dump_aperture_failure(
               clone,
               ApertureFailureRecord {
-                  .kind = std::string {ev.kind},
+                  .kind = ev.timed_out ? std::string {"timed_out"}
+                                       : std::string {ev.kind},
                   .solver = std::string {clone.solver_name()},
                   .status = ev.status,
                   .solve_s = ev.solve_s,
                   .limit_s = ev.limit_s,
+                  .effective_limit_s = ev.effective_limit_s,
                   .iteration = static_cast<int>(gtopt::uid_of(iteration_index)),
                   .scene = static_cast<int>(uid_of(scene_index)),
                   .phase = static_cast<int>(uid_of(phase_index)),
@@ -548,6 +612,9 @@ auto SDDPMethod::make_aperture_failure_hooks(SceneIndex scene_index,
                   .fcut_failure = ev.fcut_failure
                       ? std::string {to_string(*ev.fcut_failure)}
                       : std::string {},
+                  .elastic_retry = std::string {ev.elastic_retry},
+                  .elastic_retry_s = ev.elastic_retry_s,
+                  .elastic_retry_solves = ev.elastic_retry_solves,
                   .solver_options = ev.solver_options != nullptr
                       ? *ev.solver_options
                       : SolverOptions {},
@@ -644,9 +711,15 @@ auto SDDPMethod::make_aperture_submit_fn(PhaseIndex phase_index,
       }
       SPDLOG_WARN("SDDP Aperture: pool submit failed, running synchronously");
     }
-    // Fallback: run synchronously
+    // Fallback: run synchronously.  A task exception goes into the
+    // future, like a pooled task's, so the caller still submits and
+    // joins every other chunk before it propagates.
     std::promise<ApertureChunkResult> p;
-    p.set_value(task());
+    try {
+      p.set_value(task());
+    } catch (...) {
+      p.set_exception(std::current_exception());
+    }
     return p.get_future();
   };
 }
@@ -664,6 +737,92 @@ namespace
   const double discount =
       phase.stages().empty() ? 1.0 : phase.stages().front().discount_factor();
   return elastic_penalty * discount;
+}
+
+/// Seed / capture pointers of one cell's backward chain start
+/// (`backward_seed_source`, `sddp_backward_seed.hpp`).
+struct BackwardChainSeed
+{
+  /// Keeps the seed's basis alive (unpacked from its `BasisSlot` under
+  /// `basis_storage = compressed`, the resident one otherwise).
+  std::shared_ptr<const Basis> seed_hold {};
+  /// Seed of the chain's first solve (nullptr: cold start).
+  const Basis* seed {nullptr};
+  /// Where the chain's first-aperture basis is captured (nullptr: none).
+  Basis* capture {nullptr};
+  /// Where the chain's LAST optimal basis is captured for the next
+  /// forward solve (backward_to_forward / full_cross): a scratch basis
+  /// the caller owns, stored into `PhaseStateInfo::backward_basis` by
+  /// `finish_backward_chain_seed` when the chain captured one.
+  Basis* last {nullptr};
+};
+
+/// Resolve the seed of a cell's backward chain start, applying the
+/// backward warm guard (`backward_warm_fallback_ratio`).
+/// @p captured receives the first-aperture basis when the plan captures.
+[[nodiscard]] BackwardChainSeed resolve_backward_chain_seed(
+    const SDDPOptions& options,
+    PhaseStateInfo& state,
+    Basis& captured,
+    Basis& last_basis)
+{
+  const bool vertex_mode =
+      options.aperture_solve_mode != ApertureSolveMode::reduced_cost;
+  const auto plan = backward_seed_plan(options.backward_seed_source,
+                                       options.basis_cross_mode,
+                                       options.aperture_seed_basis,
+                                       vertex_mode);
+  if (plan.free_previous) {
+    // Reclaim: the forward basis is the seed now (one basis per cell).
+    state.aperture_warm_basis.clear();
+  }
+  BackwardChainSeed out;
+  out.seed_hold = select_backward_seed(
+      plan,
+      state.forward_basis,
+      state.aperture_warm_basis,
+      forward_warm_guard_allows_seed(state.backward_warm_guard));
+  out.seed = out.seed_hold.get();
+  out.capture = plan.capture_first ? &captured : nullptr;
+  out.last = vertex_mode
+          && (options.basis_cross_mode == BasisCrossMode::backward_to_forward
+              || options.basis_cross_mode == BasisCrossMode::full_cross)
+      ? &last_basis
+      : nullptr;
+  return out;
+}
+
+/// After the cell's apertures: keep the captured first-aperture basis and
+/// record the chain start in the backward warm guard.  Returns true when
+/// the guard armed a cold start for the cell's next iteration.
+bool finish_backward_chain_seed(const SDDPOptions& options,
+                                PhaseStateInfo& state,
+                                const BackwardChainSeed& chain,
+                                Basis& captured,
+                                Basis& last_basis,
+                                const ApertureChainStartTiming& timing)
+{
+  const auto pack = options.basis_pack_options();
+  // The first-aperture basis is often the forward basis itself (same LP,
+  // same vertex): share that payload instead of a second copy.
+  if (chain.capture != nullptr && !captured.empty()) {
+    state.aperture_warm_basis.store(
+        std::move(captured), pack, &state.forward_basis);
+  }
+  // Only a captured last basis replaces the previous one (as the direct
+  // write through `last` did before).
+  if (chain.last != nullptr && !last_basis.empty()) {
+    state.backward_basis.store(
+        std::move(last_basis), pack, &state.forward_basis);
+  }
+  if (!timing.solved) {
+    return false;
+  }
+  return backward_warm_guard_note(state.backward_warm_guard,
+                                  timing.warm,
+                                  timing.solve_s,
+                                  options.backward_warm_fallback_ratio,
+                                  state.forward_warm_guard.cold_solve_s);
 }
 }  // namespace
 
@@ -707,6 +866,17 @@ int SDDPMethod::commit_pending_aperture_fcuts(
   // passes `only_scene` and installs on that scene alone.
   const bool share = m_options_.aperture_fcut_sharing && !only_scene;
   const auto ceps = m_options_.cut_coeff_eps;
+  // A cut of scene s bounds the states feasible for s's aperture LP; it
+  // holds for scene d only when d's aperture LP has the same feasible set
+  // (same group of the start-up exchangeability check).
+  const auto& fcut_groups = m_options_.aperture_fcut_share_groups;
+  const auto same_fcut_group = [&fcut_groups](SceneIndex a, SceneIndex b)
+  {
+    return a == b || fcut_groups.empty()
+        || (std::cmp_less(to_size(a), fcut_groups.size())
+            && std::cmp_less(to_size(b), fcut_groups.size())
+            && fcut_groups[to_size(a)] == fcut_groups[to_size(b)]);
+  };
 
   // Per-destination (scene, phase s-1, iteration) counter → unique row
   // metadata for the eager duplicate-label detector, even when cuts from
@@ -750,7 +920,9 @@ int SDDPMethod::commit_pending_aperture_fcuts(
       // already: the commit only shares it.
       if (share) {
         for (const auto dest : iota_range<SceneIndex>(0, num_scenes)) {
-          if (!(p.origin_installed && dest == p.scene_index)) {
+          if (!(p.origin_installed && dest == p.scene_index)
+              && same_fcut_group(p.scene_index, dest))
+          {
             install(dest, p);
           }
         }
@@ -992,7 +1164,7 @@ auto SDDPMethod::backward_pass_aperture_phase_reforward(
     // the caller.
     if (should_stop()) {
       return std::unexpected(Error {
-          .code = ErrorCode::SolverError,
+          .code = ErrorCode::Cancelled,
           .message = std::format("{}: cancelled at phase {}",
                                  sddp_log("Aperture",
                                           gtopt::uid_of(iteration_index),
@@ -1273,7 +1445,13 @@ auto SDDPMethod::backward_pass_aperture_phase_step(
   // `Phase::apertures`, then `build_effective_apertures` resolves each
   // surviving UID against the (possibly whitelisted) aperture pool.
   // `aperture_solve_order` then orders the picked UIDs for the warm chain
-  // (default `given`: the list as written).
+  // (default `reverse`: driest → wettest).  Both walk the phase's wetness
+  // index (`PlanningLP::install_aperture_wet_orders`, `aperture_order =
+  // auto`; identity for `given`): the warm chain is a MONOTONE sweep of
+  // the wetness order, so consecutive apertures differ by the smallest
+  // inflow step and each dual-simplex re-solve starts from a nearby
+  // basis.  `partition_apertures` cuts this list into CONTIGUOUS chunks,
+  // so a parallel split keeps every chunk a warm chain along the index.
   // `Phase::aperture_probabilities` (when given) follows its entries
   // through the selection and the order.
   const auto selected_phase_list =
@@ -1282,45 +1460,28 @@ auto SDDPMethod::backward_pass_aperture_phase_step(
                                   m_options_.num_apertures,
                                   m_options_.aperture_selection_mode,
                                   m_options_.aperture_solve_order,
-                                  aperture_defs);
+                                  aperture_defs,
+                                  m_options_.aperture_quantile,
+                                  plp.aperture_wet_order(),
+                                  plp.aperture_wet_energy());
   const auto& selected_phase_apertures = selected_phase_list.uids;
 
-  // First-aperture basis seed.  Two sources:
-  //  * When basis_cross_mode reuses the forward basis in the backward pass
-  //    (forward_to_backward / full_cross), seed the first aperture from this
-  //    cell's `forward_basis` and DO NOT capture — the forward pass owns the
-  //    basis, so we store one fewer basis per (scene, phase) cell and free any
-  //    stale `aperture_warm_basis`.
-  //  * Otherwise the legacy `aperture_seed_basis` cross-iteration seed: seed
-  //    from and capture back into this cell's own `aperture_warm_basis`.
-  // Only meaningful with a vertex (basis-capable) aperture mode — every
-  // mode except reduced_cost (dual_shared/screened included).
-  auto& warm_basis_slot = phase_states[phase_index].aperture_warm_basis;
-  const bool vertex_mode =
-      m_options_.aperture_solve_mode != ApertureSolveMode::reduced_cost;
-  const bool reuse_forward = vertex_mode
-      && (m_options_.basis_cross_mode == BasisCrossMode::forward_to_backward
-          || m_options_.basis_cross_mode == BasisCrossMode::full_cross);
-  const bool seed_on = vertex_mode && m_options_.aperture_seed_basis;
+  // First-aperture basis seed (`backward_seed_source`,
+  // sddp_backward_seed.hpp): the cell's forward basis of this iteration
+  // (forward_to_backward / full_cross under `auto`; not captured again, the
+  // forward pass owns it, and a stale `aperture_warm_basis` is freed), or
+  // the previous iteration's first-aperture basis (`aperture_seed_basis`
+  // under `auto`; captured back into `aperture_warm_basis`), unless the
+  // backward warm guard sends the cell to a cold start.  Only with a vertex
+  // (basis-capable) aperture mode — every mode except reduced_cost.
+  // Backward → forward: the chain's last optimal basis already prices this
+  // iteration's cuts on α — the seed for next iteration's forward solve of
+  // this cell (see SDDPForwardPass).
   Basis captured_basis;
-  const Basis* seed_ptr = nullptr;
-  Basis* capture_ptr = nullptr;
-  // Backward → forward: the aperture chain's last optimal basis already
-  // prices this iteration's cuts on α — the seed for next iteration's
-  // forward solve of this cell (see SDDPForwardPass).
-  Basis* const last_basis_ptr = vertex_mode
-          && (m_options_.basis_cross_mode == BasisCrossMode::backward_to_forward
-              || m_options_.basis_cross_mode == BasisCrossMode::full_cross)
-      ? &phase_states[phase_index].backward_basis
-      : nullptr;
-  if (reuse_forward) {
-    const auto& fb = phase_states[phase_index].forward_basis;
-    seed_ptr = fb.empty() ? nullptr : &fb;
-    warm_basis_slot.clear();  // reclaim — forward_basis is the seed now
-  } else if (seed_on) {
-    seed_ptr = warm_basis_slot.empty() ? nullptr : &warm_basis_slot;
-    capture_ptr = &captured_basis;
-  }
+  Basis last_basis;
+  const auto chain_seed = resolve_backward_chain_seed(
+      m_options_, phase_states[phase_index], captured_basis, last_basis);
+  ApertureChainStartTiming chain_start;
 
   // collect elastic feasibility cuts for proven-infeasible
   // apertures: staged below and committed at the iteration boundary
@@ -1341,6 +1502,8 @@ auto SDDPMethod::backward_pass_aperture_phase_step(
       .elastic_base_cost = m_options_.elastic_base_cost,
       .elastic_second_pass =
           elastic_second_pass_algorithm(m_options_.elastic_second_pass),
+      .tolerance_roundoff_factor = m_options_.forward_roundoff_factor,
+      .tolerance_factor = m_options_.forward_tolerance_factor,
   };
   ApertureDropCutPolicy drop_cut {
       .weighting = m_options_.aperture_drop_weighting,
@@ -1351,17 +1514,32 @@ auto SDDPMethod::backward_pass_aperture_phase_step(
       // `wettest`: wetness ranks come from the phase's list as written
       // (wettest → driest), never from the solve order above.
       .wetness_order = plp.apertures(),
+      .wet_order = plp.aperture_wet_order(),
       .elastic_value_penalty =
           aperture_fcut_penalty(plp, m_options_.elastic_penalty),
       .elastic_energy_alpha = m_options_.elastic_energy_alpha,
       .elastic_base_cost = m_options_.elastic_base_cost,
       .elastic_second_pass =
           elastic_second_pass_algorithm(m_options_.elastic_second_pass),
+      .target_alpha_pinned = target_future_cost_pinned(
+          scene_index,
+          phase_index,
+          clone_sys,
+          ap_sys != nullptr ? SystemKind::aperture : SystemKind::forward),
   };
 
-  const auto failure_hooks =
-      make_aperture_failure_hooks(scene_index, phase_index, iteration_index);
+  const auto failure_hooks = make_aperture_failure_hooks(
+      scene_index,
+      phase_index,
+      iteration_index,
+      phase_states[phase_index].aperture_barrier_ref_s,
+      phase_states[phase_index].aperture_warm_timeouts);
 
+  // `risk_measure = cvar` (experimental): nested mean-CVaR weights.
+  const NestedCvarSpec nested_cvar_spec {
+      .alpha = m_options_.cvar_alpha,
+      .weight = m_options_.cvar_weight,
+  };
   auto expected_cut = solve_apertures_for_phase(
       scene_index,
       phase_index,
@@ -1382,7 +1560,7 @@ auto SDDPMethod::backward_pass_aperture_phase_step(
       make_aperture_submit_fn(phase_index, iteration_index, call.exec_pool),
       call.aperture_timeout,
       m_options_.save_aperture_lp,
-      m_aperture_cache_,
+      aperture_data_cache(),
       iteration_index,
       m_options_.cut_coeff_eps,
       aperture_lp_debug,
@@ -1391,10 +1569,10 @@ auto SDDPMethod::backward_pass_aperture_phase_step(
       call.slot_release_pool,
       aperture_cut_links,
       m_options_.aperture_solve_mode,
-      seed_ptr,
-      capture_ptr,
+      chain_seed.seed,
+      chain_seed.capture,
       m_options_.aperture_screen_count,
-      last_basis_ptr,
+      chain_seed.last,
       &m_aperture_drops_,
       want_fcuts ? &fcuts : nullptr,
       m_options_.aperture_warm_presolve,
@@ -1402,12 +1580,23 @@ auto SDDPMethod::backward_pass_aperture_phase_step(
       &failure_hooks,
       m_options_.dependent_hydrology_mode != DependentHydrologyMode::off,
       m_options_.aperture_dedup ? &m_aperture_dedup_ : nullptr,
-      selected_phase_list.probabilities);
+      selected_phase_list.probabilities,
+      m_options_.risk_averse() ? &nested_cvar_spec : nullptr,
+      &chain_start);
 
-  if (capture_ptr != nullptr && !captured_basis.empty()) {
-    warm_basis_slot = std::move(captured_basis);
+  if (finish_backward_chain_seed(m_options_,
+                                 phase_states[phase_index],
+                                 chain_seed,
+                                 captured_basis,
+                                 last_basis,
+                                 chain_start))
+  {
+    m_backward_warm_guard_trips_.fetch_add(1, std::memory_order_relaxed);
   }
 
+  // NUMERICAL_ACCEPT apertures (iteration summary counter).
+  m_aperture_numerical_accepts_.fetch_add(fcuts.numerical_accepts,
+                                          std::memory_order_relaxed);
   // `aperture_fcut_cell_cut = lower_bound` returns the
   // probability-preserving optimality cut next to the feasibility cuts:
   // both are installed.  Without it (nullopt) the L-shaped rule holds.
@@ -1423,7 +1612,12 @@ auto SDDPMethod::backward_pass_aperture_phase_step(
   // No optimality cut (and no Benders fallback cut) for this cell in
   // this iteration when it contributes feasibility cuts only (L-shaped
   // rule) or `aperture_drop_weighting` could form no valid expected cut.
-  if (!fcuts_only && !drop_cut.skipped()) {
+  // Nor when the target's α is still pinned at 0 without a proof that
+  // the future cost is >= 0: the apertures valued the future at 0, so
+  // the cut could over-estimate (its feasibility cuts stay valid).
+  if (!fcuts_only && !drop_cut.skipped() && drop_cut.target_alpha_pinned) {
+    note_pinned_alpha_cut_skip(iteration_index, scene_index, phase_index);
+  } else if (!fcuts_only && !drop_cut.skipped()) {
     const auto& target_state = phase_states[phase_index];
     cuts_added += install_aperture_backward_cut(scene_index,
                                                 src_phase_index,
@@ -1585,7 +1779,7 @@ auto SDDPMethod::backward_pass_with_apertures(SceneIndex scene_index,
     {
       if (should_stop()) {
         return std::unexpected(Error {
-            .code = ErrorCode::SolverError,
+            .code = ErrorCode::Cancelled,
             .message = std::format("{}: cancelled at phase {}",
                                    sddp_log("Aperture",
                                             gtopt::uid_of(iteration_index),
@@ -1623,7 +1817,7 @@ auto SDDPMethod::backward_pass_with_apertures(SceneIndex scene_index,
   {
     if (should_stop()) {
       return std::unexpected(Error {
-          .code = ErrorCode::SolverError,
+          .code = ErrorCode::Cancelled,
           .message = std::format("{}: cancelled at phase {}",
                                  sddp_log("Aperture",
                                           gtopt::uid_of(iteration_index),
@@ -1723,37 +1917,19 @@ auto SDDPMethod::backward_pass_with_apertures(SceneIndex scene_index,
                                     m_options_.num_apertures,
                                     m_options_.aperture_selection_mode,
                                     m_options_.aperture_solve_order,
-                                    effective_defs);
+                                    effective_defs,
+                                    m_options_.aperture_quantile,
+                                    plp.aperture_wet_order(),
+                                    plp.aperture_wet_energy());
     const auto& selected_phase_apertures_async = selected_phase_list_async.uids;
 
-    // First-aperture basis seed (same rationale as the sync path in
-    // `backward_pass_aperture_phase_impl`): reuse the forward basis under
-    // forward_to_backward / full_cross (no capture, saves one basis/cell),
-    // else the legacy per-cell aperture_warm_basis seed+capture.
-    auto& warm_basis_slot = phase_states[phase_index].aperture_warm_basis;
-    const bool vertex_mode =
-        m_options_.aperture_solve_mode != ApertureSolveMode::reduced_cost;
-    const bool reuse_forward = vertex_mode
-        && (m_options_.basis_cross_mode == BasisCrossMode::forward_to_backward
-            || m_options_.basis_cross_mode == BasisCrossMode::full_cross);
-    const bool seed_on = vertex_mode && m_options_.aperture_seed_basis;
+    // First-aperture basis seed (same rule as the sync path in
+    // `backward_pass_aperture_phase_impl`, `backward_seed_source`).
     Basis captured_basis;
-    const Basis* seed_ptr = nullptr;
-    Basis* capture_ptr = nullptr;
-    Basis* const last_basis_ptr = vertex_mode
-            && (m_options_.basis_cross_mode
-                    == BasisCrossMode::backward_to_forward
-                || m_options_.basis_cross_mode == BasisCrossMode::full_cross)
-        ? &phase_states[phase_index].backward_basis
-        : nullptr;
-    if (reuse_forward) {
-      const auto& fb = phase_states[phase_index].forward_basis;
-      seed_ptr = fb.empty() ? nullptr : &fb;
-      warm_basis_slot.clear();
-    } else if (seed_on) {
-      seed_ptr = warm_basis_slot.empty() ? nullptr : &warm_basis_slot;
-      capture_ptr = &captured_basis;
-    }
+    Basis last_basis;
+    const auto chain_seed = resolve_backward_chain_seed(
+        m_options_, phase_states[phase_index], captured_basis, last_basis);
+    ApertureChainStartTiming chain_start;
 
     const bool want_fcuts = m_options_.aperture_infeasibility
         == ApertureInfeasibilityMode::feasibility_cut;
@@ -1768,6 +1944,8 @@ auto SDDPMethod::backward_pass_with_apertures(SceneIndex scene_index,
         .elastic_base_cost = m_options_.elastic_base_cost,
         .elastic_second_pass =
             elastic_second_pass_algorithm(m_options_.elastic_second_pass),
+        .tolerance_roundoff_factor = m_options_.forward_roundoff_factor,
+        .tolerance_factor = m_options_.forward_tolerance_factor,
     };
     ApertureDropCutPolicy drop_cut {
         .weighting = m_options_.aperture_drop_weighting,
@@ -1776,16 +1954,31 @@ auto SDDPMethod::backward_pass_with_apertures(SceneIndex scene_index,
             == ApertureFcutCellCut::lower_bound,
         .failure_value = m_options_.aperture_failure_value,
         .wetness_order = plp.apertures(),
+        .wet_order = plp.aperture_wet_order(),
         .elastic_value_penalty =
             aperture_fcut_penalty(plp, m_options_.elastic_penalty),
         .elastic_energy_alpha = m_options_.elastic_energy_alpha,
         .elastic_base_cost = m_options_.elastic_base_cost,
         .elastic_second_pass =
             elastic_second_pass_algorithm(m_options_.elastic_second_pass),
+        .target_alpha_pinned = target_future_cost_pinned(
+            scene_index,
+            phase_index,
+            clone_sys,
+            ap_sys != nullptr ? SystemKind::aperture : SystemKind::forward),
     };
 
-    const auto failure_hooks =
-        make_aperture_failure_hooks(scene_index, phase_index, iteration_index);
+    const auto failure_hooks = make_aperture_failure_hooks(
+        scene_index,
+        phase_index,
+        iteration_index,
+        phase_states[phase_index].aperture_barrier_ref_s,
+        phase_states[phase_index].aperture_warm_timeouts);
+    // `risk_measure = cvar` (experimental): nested mean-CVaR weights.
+    const NestedCvarSpec nested_cvar_spec {
+        .alpha = m_options_.cvar_alpha,
+        .weight = m_options_.cvar_weight,
+    };
     auto expected_cut = solve_apertures_for_phase(
         scene_index,
         phase_index,
@@ -1808,7 +2001,7 @@ auto SDDPMethod::backward_pass_with_apertures(SceneIndex scene_index,
         // disable it on this, the default (cut_sharing = none), path.
         m_options_.aperture_timeout,
         m_options_.save_aperture_lp,
-        m_aperture_cache_,
+        aperture_data_cache(),
         iteration_index,
         m_options_.cut_coeff_eps,
         aperture_lp_debug,
@@ -1817,10 +2010,10 @@ auto SDDPMethod::backward_pass_with_apertures(SceneIndex scene_index,
         exec_pool,
         aperture_cut_links,
         m_options_.aperture_solve_mode,
-        seed_ptr,
-        capture_ptr,
+        chain_seed.seed,
+        chain_seed.capture,
         m_options_.aperture_screen_count,
-        last_basis_ptr,
+        chain_seed.last,
         &m_aperture_drops_,
         want_fcuts ? &fcuts : nullptr,
         m_options_.aperture_warm_presolve,
@@ -1828,12 +2021,22 @@ auto SDDPMethod::backward_pass_with_apertures(SceneIndex scene_index,
         &failure_hooks,
         m_options_.dependent_hydrology_mode != DependentHydrologyMode::off,
         m_options_.aperture_dedup ? &m_aperture_dedup_ : nullptr,
-        selected_phase_list_async.probabilities);
+        selected_phase_list_async.probabilities,
+        m_options_.risk_averse() ? &nested_cvar_spec : nullptr,
+        &chain_start);
 
-    if (capture_ptr != nullptr && !captured_basis.empty()) {
-      warm_basis_slot = std::move(captured_basis);
+    if (finish_backward_chain_seed(m_options_,
+                                   phase_states[phase_index],
+                                   chain_seed,
+                                   captured_basis,
+                                   last_basis,
+                                   chain_start))
+    {
+      m_backward_warm_guard_trips_.fetch_add(1, std::memory_order_relaxed);
     }
 
+    m_aperture_numerical_accepts_.fetch_add(fcuts.numerical_accepts,
+                                            std::memory_order_relaxed);
     // `aperture_fcut_cell_cut = lower_bound`: the probability-preserving
     // optimality cut next to the feasibility cuts; both are installed.
     const bool fcuts_only = !fcuts.cuts.empty() && !expected_cut.has_value();
@@ -1843,7 +2046,11 @@ auto SDDPMethod::backward_pass_with_apertures(SceneIndex scene_index,
     }
     // Feasibility cuts only (L-shaped rule) or no valid expected cut
     // (`aperture_drop_weighting`): no optimality cut, no Benders fallback.
-    if (!fcuts_only && !drop_cut.skipped()) {
+    // A target α still pinned without a proof: no cut either (see the
+    // synchronized step).
+    if (!fcuts_only && !drop_cut.skipped() && drop_cut.target_alpha_pinned) {
+      note_pinned_alpha_cut_skip(iteration_index, scene_index, phase_index);
+    } else if (!fcuts_only && !drop_cut.skipped()) {
       if (!expected_cut.has_value()) {
         infeasible_phases.push_back(uid_of(phase_index));
       }

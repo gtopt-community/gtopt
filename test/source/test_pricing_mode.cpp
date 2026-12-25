@@ -356,7 +356,7 @@ TEST_CASE("pricing.csv row format")  // NOLINT
              "1,2,relaxed,relaxed,0,1,4,0,0,\n");
   }
 
-  SUBCASE("the reason is quoted by Arrow and reads back unchanged")
+  SUBCASE("the reason is quoted and reads back unchanged")
   {
     CsvTable table {pricing_csv_columns()};
     table.add_row(pricing_csv_cells(1, 2, ok));
@@ -364,8 +364,9 @@ TEST_CASE("pricing.csv row format")  // NOLINT
     const auto csv = table.to_csv();
     REQUIRE(csv.has_value());
     CHECK(csv->starts_with("scene,phase,pricing_mode,"));
-    CHECK(csv->contains(
-        R"(1,1,"fast_start","fixed",1,0,0,0,-1,"LP ""x"" failed, sorry)"));
+    // Arrow quotes every text cell of the column, a build without Arrow only
+    // the cells that need it.
+    CHECK(csv->contains(R"(,1,0,0,0,-1,"LP ""x"" failed, sorry)"));
 
     const auto back = read_csv_strings(*csv);
     REQUIRE(back.has_value());

@@ -97,8 +97,8 @@ struct Line
   /// `model_options.line_impedance_units = "pu"` a line without voltage
   /// has R / X in p.u. on the system base
   /// (`model_options.ac_check_base_mva`, default 100 MVA), which the
-  /// losses, `angle_max_deg` and `phase_shift_deg` also use
-  ///.
+  /// losses, the LinDistFlow voltage drop, `angle_max_deg` and
+  /// `phase_shift_deg` also use (internal #968).
   OptTRealFieldSched voltage {};
   OptTRealFieldSched resistance {};  ///< Series resistance [Ω].
                                      ///< Use p.u. when voltage is omitted.
@@ -110,7 +110,7 @@ struct Line
   /// = φ), unless `model_options.tiny_reactance_mode = "dc"` (legacy:
   /// such lines are DC links).
   OptTRealFieldSched reactance {};
-  OptTBRealFieldSched lossfactor {};  ///< Lumped loss factor [p.u.]
+  OptTBRealFieldSched lossfactor {};  ///< Loss factor per block [p.u.]
                                       ///< per-(stage, block).
   OptBool use_line_losses {};  ///< @deprecated Use `line_losses_mode` instead.
                                ///< Kept for backward compatibility:
@@ -263,14 +263,16 @@ struct Line
                                  ///< scalar (broadcasts), a 2-D nested
                                  ///< array, or a file-backed schedule.
 
-  /// Small positive cost per MWh of dissipated loss, breaks LP-relax
-  /// bidirectional-flow degeneracy.
+  /// Loss thermal cost [USD/MWh of losses]: the cost of the heat the
+  /// losses dissipate (``c_th``).  It also prevents fictitious losses
+  /// under negative LMPs (the literature's "loss penalty") and breaks
+  /// the LP-relax bidirectional-flow degeneracy.
   ///
   /// In ``piecewise`` / ``bidirectional`` modes the LP has a per-direction
   /// loss column (``loss_p`` / ``loss_n``).  For any required net flow
   /// ``f = fp − fn ≥ 0`` the convex PWL of the loss curve is strictly
   /// minimised at ``fn = 0`` (single-direction dispatch).  Adding a tiny
-  /// positive cost ``ε`` on the loss columns makes the LP STRICTLY pick
+  /// positive cost ``c_th`` on the loss columns makes the LP STRICTLY pick
   /// that single-direction optimum, eliminating LP-degeneracy phantom
   /// bidirectional flow without SOS1, MIP, or binaries.
   ///
@@ -279,40 +281,40 @@ struct Line
   /// discount) — small next to energy prices yet large enough to break
   /// the degeneracy robustly and to guard against mild negative-LMP
   /// loss arbitrage.  Unset falls back to the global
-  /// ``model_options.loss_cost_eps`` (itself defaulting to 0.1 $/MWh);
-  /// an explicit ``0`` disables ε on this line.  Per-line override beats
+  /// ``model_options.loss_thermal_cost`` (itself defaulting to 0.1 $/MWh);
+  /// an explicit ``0`` disables c_th on this line.  Per-line override beats
   /// the global default.  Inert for ``none``,
   /// ``linear`` and ``piecewise_direct`` — those have no loss column.
   ///
-  /// SIZING for negative-price exposure: ε lands on the LOSS columns
-  /// in every mode — in ``tangent_signed_flow`` the abs-flow proxy
-  /// ``v`` carries only the ``loss_flow_abs_cost`` degeneracy pin
-  /// (activated when ε > 0) — so its incidence is loss-scaled: overhead
-  /// ≈ ε·2λ per marginal MWh (λ = R·fmax/V², a few %), NOT a flow
+  /// SIZING for negative-price exposure: c_th lands on the LOSS columns
+  /// in every mode (no line has an abs-flow proxy ``v`` by default) —
+  /// so its incidence is loss-scaled: overhead
+  /// ≈ c_th·2λ per marginal MWh (λ = R·fmax/V², a few %), NOT a flow
   /// toll.  Loss dumping earns |π_a + π_b|/2 per MWh whenever the
   /// bus-dual pair-sum goes negative (KVL congestion or curtailment
   /// produce this with all-positive costs), hence
-  ///   ε ≥ ½·|worst credible pair-sum| (+ margin)
+  ///   c_th ≥ ½·|worst credible pair-sum| (+ margin)
   /// closes the arbitrage on the guarded line — typical per-line
   /// values 1–20 $/MWh cost only centavos of LMP distortion.  Set it
   /// per line on flagged corridors and RE-RUN: the sink migrates to
   /// the next unguarded lossy line, iterate until no new flags.
-  /// ``linear`` / ``piecewise_direct`` cannot be ε-guarded (no loss
+  /// ``linear`` / ``piecewise_direct`` cannot be guarded by c_th (no loss
   /// column).  The exact fix remains the SOS2 λ-form
   /// (``loss_use_sos2`` + ``loss_secant_segments ≥ 2``).  See
   /// ``test_line_losses_negative_lmp_kvl.cpp``.
-  OptReal loss_cost_eps {};
+  OptReal loss_thermal_cost {};
 
-  /// Per-MWh degeneracy pin [$/MWh, real cost units] on this line's
-  /// ``tangent_signed_flow`` abs-flow proxy columns ``v_l``
-  /// (``Σ v_l ≥ |f|``).  Makes ``Σ v_l = |f|`` at the LP optimum so the
-  /// secant chord upper bound on the loss stays anchored.  It acts as a
-  /// tiny transport toll: the LMP difference across the line shifts by
-  /// at most ≈ ``loss_flow_abs_cost`` in the flow direction.  Unset →
-  /// ``model_options.loss_flow_abs_cost`` (default 0.001 $/MWh); ``0``
-  /// disables the pin; ``1e-6`` reproduces the pre-option internal
-  /// constant.  Applied only when the resolved ``loss_cost_eps > 0``.
-  /// Inert outside ``tangent_signed_flow``.
+  /// OPT-IN abs-flow proxy of ``tangent_signed_flow`` (no SOS2)
+  /// [$/MWh, real cost units].  Unset → ``model_options.loss_flow_abs_cost``;
+  /// both unset (the default) = NO proxy: no ``v`` column, abs row or
+  /// ``v`` chord, one signed flow per line and the loss capped by its
+  /// column bound ``c·F²``.  Set to any value ≥ 0: the proxy ``v_l``
+  /// (``Σ v_l ≥ |f|`` and the L-secant chord ``ℓ ≤ Σ c·w·(2l−1)·v_l``)
+  /// is built with this cost on ``Σ v_l`` (``0`` = present at zero
+  /// cost): a transport toll of at most ≈ ``loss_flow_abs_cost`` $/MWh
+  /// on the LMP difference.  ``1e-6`` reproduces the pre-option internal
+  /// constant, ``0.001`` the 2026-07..12 default.  The fictitious-loss
+  /// guard is ``loss_thermal_cost`` on the loss column either way.
   OptReal loss_flow_abs_cost {};
 
   /// Price [$/MWh] on the loss carried by this line's OVERFLOW tier,
@@ -324,7 +326,7 @@ struct Line
   /// acting as a free energy sink under negative bus prices: burning a
   /// MWh there costs ``loss_overflow_cost``, so only an incentive above
   /// it can buy fictitious loss (the in-envelope residual ``≤ R·env²/V²``
-  /// stays governed by ``loss_cost_eps`` / SOS2).  A GENUINE overload
+  /// stays governed by ``loss_thermal_cost`` / SOS2).  A GENUINE overload
   /// pays the same price on its loss above the envelope — a marginal
   /// LMP spread of ``loss_overflow_cost · 2·R·|f|/V²`` across the line —
   /// which is the minimum any pure-LP guard must charge (see the
@@ -332,7 +334,10 @@ struct Line
   /// itself defaulting to the case's effective ``demand_fail_cost`` (1000
   /// $/MWh when unset; 1000 with a warning when it is 0); ``0`` disables
   /// the guard on this line.
-  /// Inert when ``loss_envelope`` is unset or ≥ the flow cap.
+  /// Inert when ``loss_envelope`` is unset or ≥ the flow cap, and on
+  /// ``tangent_signed_flow`` lines with a finite cap and no |f| proxy
+  /// (the default: ``loss_flow_abs_cost`` unset, no SOS2): their loss
+  /// rows go on up to the cap, with no overflow tier.
   OptReal loss_overflow_cost {};
 
   /// Soft (normal) flow threshold in the B→A direction [MW].  When set
@@ -471,7 +476,10 @@ struct Line
   /// most `c·(F/K)²`) or `"secant"` (inner approximation: ⌈K/2⌉ secants
   /// per direction, overestimates by at most `c·F²/(4m²)`; exact at 0,
   /// at the nodes and at the rating) or `"centered"` (the secants lowered
-  /// by `c·w²/8`, error `±c·F²/(8m²)`).  All are `ℓ ≥` rows; ℓ is
+  /// by `c·w²/8`, error `±c·F²/(8m²)`) or `"mean_value"` (the secants
+  /// lowered by `c·w²/6`: zero mean error per piece, pieces on the signed
+  /// flow only, loss column bound `c·F²` the only upper limit).  All are
+  /// `ℓ ≥` rows; ℓ is
   /// minimized so it equals the chosen PWL.  Deprecated alias:
   /// `line_losses_lower_bound`.  K = `loss_segments` counts
   /// pieces over the whole signed range.  See `LineLossPwl`
@@ -487,6 +495,14 @@ struct Line
   /// Unset → `model_options.line_losses_tangent_points` (default
   /// `"midpoint"`).
   OptName line_losses_tangent_points {};
+
+  /// Breakpoints of the `tangent_signed_flow` secant-family pieces
+  /// (`line_losses_pwl = "secant" | "centered" | "mean_value"`):
+  /// `"uniform"` (`x_j = j·F/m`) or `"quadratic"` (`x_j = F·(j/m)²`,
+  /// narrow pieces near zero flow).  See `LineLossSecantNodes`.
+  /// Unset → `model_options.line_losses_secant_nodes` (default
+  /// `"uniform"`).
+  OptName line_losses_secant_nodes {};
 
   /// Allowed flow direction: `"both"`, `"ab"`, `"ba"` or `"auto"` (see
   /// `LineFlowDirection`, line_enums.hpp).  `"ab"` / `"ba"` declare a
@@ -625,6 +641,25 @@ struct Line
   /// bounds.  Must be > 0 when set.  Ignored on non-candidate lines.
   OptReal kvl_big_m {};
 
+  /// @name Three-phase coupling (`model_options.ldf_phase_model =
+  /// "coupled"`; ignored otherwise)
+  /// A per-phase network models each phase conductor of a section as
+  /// its own line; these fields hold the line's row of the section's
+  /// 3×3 impedance matrix `Z_abc` (the self entry stays in
+  /// `resistance` / `reactance`).  The drop row of phase φ takes, per
+  /// partner ψ, `2·Re[Z_φψ·conj(S_ψ)·e^{j(θ_ψ−θ_φ)}]/V²` with the
+  /// balanced phase angles θ_a = 0, θ_b = −120°, θ_c = +120°.
+  /// @{
+  /// Phase conductor of this line: `"a"`, `"b"` or `"c"`.
+  OptName ldf_phase {};
+  /// The other phase lines of the same section (uid or name).
+  Array<SingleId> ldf_mutual_lines {};
+  /// Mutual resistance `Re Z_φψ` [Ω at `voltage`], one per partner.
+  Array<Real> ldf_mutual_resistance {};
+  /// Mutual reactance `Im Z_φψ` [Ω at `voltage`], one per partner.
+  Array<Real> ldf_mutual_reactance {};
+  /// @}
+
   /// @name AC correction terms of the LinDistFlow rows
   /// Constants a sequential-LP loop (`gtopt2opendss slp`) feeds back
   /// from an AC power flow of the previous iterate, per (stage, block).
@@ -667,9 +702,12 @@ struct Line
   OptReal smax {};
   /// Max voltage-angle difference |θ_a − θ_b| [degrees] of the
   /// corridor (MATPOWER `ANGMAX`; a stability / ampacity-equivalent
-  /// limit, Garcia et al. 2019).  The DC model caps the flow at
-  /// V²·δ/(x·tap) [MW] in both directions (a `stability` limit part);
-  /// its dual prices parallel capacity.  Unset or ≤ 0: no limit.
+  /// limit, Garcia et al. 2019).  In the DC model
+  /// θ_a − θ_b = x_τ·f + φ (x_τ = tap·x/V²), so the flow is capped at
+  /// δ/|x_τ| − φ/x_τ [MW] A→B and δ/|x_τ| + φ/x_τ B→A, φ the phase shift
+  /// (a `security` limit part; δ/|x_τ| both ways without one); a
+  /// controllable PST gets the row |f + α/x_τ| ≤ δ/|x_τ| instead.  Its
+  /// dual prices parallel capacity.  Unset or ≤ 0: no limit.
   OptReal angle_max_deg {};
   /// @}
   /// Per-block thermal derate of the LinDistFlow MVA rating [p.u.]: the
@@ -685,6 +723,24 @@ struct Line
   /// a plain point or a tower (GeoPoint).  Empty = straight segment.
   /// Pure metadata: never read by the LP.
   Array<GeoPoint> waypoints {};
+
+  /// @name Reliability data (`model_options.reliability_mode`)
+  /// Read only by the reliability rows (`reliability_radial.hpp`); a
+  /// line without `failure_rate` is perfectly reliable.
+  /// @{
+  /// Section length [km]; `failure_rate · length` is the yearly failure
+  /// rate of the section.  Unset → 1 (per-section rates entered as
+  /// per-km rates of a 1 km section).
+  OptReal length {};
+  /// Sustained failure rate [1/(km·yr)].
+  OptTRealFieldSched failure_rate {};
+  /// Mean time to repair the section [h]: the outage of the customers
+  /// downstream of it.
+  OptTRealFieldSched repair_time {};
+  /// Time to isolate the section and re-energise its upstream
+  /// customers [h].  Unset → 0 (no switching-interruption term).
+  OptTRealFieldSched switching_time {};
+  /// @}
 
   /// True when any rating / classified limit beyond the plain flow limit
   /// is set (these lines report per-component limit duals).
@@ -761,6 +817,16 @@ struct Line
   {
     if (line_losses_tangent_points.has_value()) {
       return enum_from_name<LineLossTangentPoints>(*line_losses_tangent_points);
+    }
+    return std::nullopt;
+  }
+
+  /// Parse line_losses_secant_nodes (nullopt = inherit from global).
+  [[nodiscard]] constexpr std::optional<LineLossSecantNodes>
+  line_losses_secant_nodes_enum() const noexcept
+  {
+    if (line_losses_secant_nodes.has_value()) {
+      return enum_from_name<LineLossSecantNodes>(*line_losses_secant_nodes);
     }
     return std::nullopt;
   }

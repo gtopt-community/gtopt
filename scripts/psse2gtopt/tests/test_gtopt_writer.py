@@ -218,10 +218,10 @@ def test_negative_load_becomes_fixed_injection(zip_planning: dict) -> None:
     assert len(set(uids)) == len(uids)
 
 
-def test_planning_omits_loss_cost_eps_by_default(synthetic_planning: dict) -> None:
-    """``loss_cost_eps`` is left to gtopt's default (0.1 $/MWh): not
+def test_planning_omits_loss_thermal_cost_by_default(synthetic_planning: dict) -> None:
+    """``loss_thermal_cost`` is left to gtopt's default (0.1 $/MWh): not
     emitted in model_options nor on any line."""
-    assert '"loss_cost_eps"' not in json.dumps(synthetic_planning)
+    assert '"loss_thermal_cost"' not in json.dumps(synthetic_planning)
 
 
 def test_swing_bus_is_reference(synthetic_planning: dict) -> None:

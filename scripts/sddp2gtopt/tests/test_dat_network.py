@@ -255,11 +255,15 @@ def test_multibus_case_solves(tmp_path: Path, gtopt_bin: str) -> None:
     assert data["options"]["model_options"]["use_kirchhoff"] is True
     assert "line_array" in data["system"]
     solve = tmp_path / "solve"
+    # -q, not "-l ERROR": gtopt's -l is --lp-file (it wrote ERROR.lp.zst
+    # into the cwd, the source tree).
     subprocess.run(
-        [gtopt_bin, "-s", str(out / "out.json"), "-d", str(solve), "-l", "ERROR"],
+        [gtopt_bin, "-s", str(out / "out.json"), "-d", str(solve), "-q"],
         check=True,
         timeout=120,
+        cwd=tmp_path,
     )
+    assert not list(tmp_path.glob("*.lp*")), "gtopt wrote an LP file"
     status = json.loads((solve / "solver_status.json").read_text(encoding="utf-8"))
     assert status["status"] == "done"
 

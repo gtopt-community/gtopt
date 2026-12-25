@@ -449,8 +449,9 @@ TEST_CASE(  // NOLINT
 TEST_CASE(  // NOLINT
     "SDDP stateless - water travel time is not built under SDDP")
 {
-  // cases/water_travel_time/travel_lag_sddp.json: travel times are an
-  // hourly-UC feature, never built under SDDP (resolve_water_travel_mode),
+  // cases/water_travel_time/travel_lag_sddp.json: under SDDP travel
+  // times are built only on periodic stages (resolve_water_travel_mode);
+  // these one-hour stages are not periodic,
   // so the phases carry nothing and the run is the instantaneous
   // dispatch of travel_off: 21000 USD, reported by the first phase's
   // objective (the solution file's obj_value).

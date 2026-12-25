@@ -70,20 +70,42 @@ def certify_plp_boundary_cuts(
     name_alias: dict[str, str] | None,
     grad_scale: float,
     mode: str | None,
-    num_scenarios: int | None,
     version: str = "",
     sign_key: SecretKey | None = None,
     validate: tuple[Path, str] | None = None,
     cut_format: str = "text",
+    rewrites: list[dict[str, Any]] | None = None,
 ) -> Path:
     """Write ``<csv>.manifest.json`` (+ signature) for a plp2gtopt CSV.
+
+    ``rewrites``: the state columns rewritten by plp2gtopt (balance_cost
+    complements, :func:`plp2gtopt.planos_writer.complement_cut_states`),
+    recorded under ``source.state_rewrites``; omitted when empty, so the
+    manifest is unchanged otherwise.
 
     Returns the file the case must reference (``--cut-format``).
     """
     rsv_uid = element_uids(planning, "reservoir_array")
     states = []
+    flipped = {r["plp_column"]: r for r in rewrites or []}
     for plp_name in reservoir_names:
         name = (name_alias or {}).get(plp_name, plp_name)
+        if plp_name in flipped:
+            rec = flipped[plp_name]
+            states.append(
+                state_entry(
+                    name,
+                    "VolumeRight",
+                    rec["state"],
+                    uid=-1,
+                    source_variable=(
+                        f"PLP plane gradient of '{plp_name}' x{grad_scale:g},"
+                        f" rewritten for the complement r = {rec['A_hm3']:g}"
+                        " - g (coefficient negated, rhs += c*A)"
+                    ),
+                )
+            )
+            continue
         states.append(
             state_entry(
                 name,
@@ -93,7 +115,6 @@ def certify_plp_boundary_cuts(
                 source_variable=(
                     f"PLP plane gradient of embalse '{plp_name}' (plpplem2.dat, "
                     f"$/dam3) x{grad_scale:g} -> USD/hm3"
-                    + ("" if not num_scenarios else f", /NVarPhi={num_scenarios}")
                 ),
             )
         )
@@ -121,6 +142,7 @@ def certify_plp_boundary_cuts(
             "annual_discount_rate); PLP planes carry no discount metadata",
             "representative": "end of the PLP horizon (future cost after the "
             "last stage)",
+            **({"state_rewrites": rewrites} if rewrites else {}),
         },
         sign_key=sign_key,
         validate=validate,

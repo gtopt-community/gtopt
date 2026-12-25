@@ -501,8 +501,8 @@ TEST_CASE("builtin_defaults - DefaultRef reads the loaded file")  // NOLINT
 
   SUBCASE("std::format uses the value and the spec of the value type")
   {
-    CHECK(std::format("{:.6g}", PlanningOptionsLP::default_loss_cost_eps)
-          == std::format("{:.6g}", real_of("model", "loss-cost-eps")));
+    CHECK(std::format("{:.6g}", PlanningOptionsLP::default_loss_thermal_cost)
+          == std::format("{:.6g}", real_of("model", "loss-thermal-cost")));
     CHECK(
         std::format("{}", PlanningOptionsLP::default_use_kirchhoff)
         == std::format("{}", PlanningOptionsLP::default_use_kirchhoff.value()));

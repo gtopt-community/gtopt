@@ -38,6 +38,7 @@ from gtopt_shared.source_versions import (
     add_source_version_argument,
     apply_source_version,
 )
+from gtopt_shared.check_options import parse_args_checked
 
 logger = logging.getLogger("gasnet2gtopt")
 
@@ -55,8 +56,19 @@ def make_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="emit the prototype's DecisionVariable/UserConstraint form",
     )
-    ap.add_argument("--season", choices=["summer", "winter"], default="winter")
-    ap.add_argument("--compressor", choices=["off", "series"], default="off")
+    ap.add_argument(
+        "--season",
+        choices=["summer", "winter"],
+        default="winter",
+        help="season entry of profile / season-dict values (default: %(default)s)",
+    )
+    ap.add_argument(
+        "--compressor",
+        choices=["off", "series"],
+        default="off",
+        help="off: transmission stations become lossless regulators; series: "
+        "stations compress with their fuel model (default: %(default)s)",
+    )
     ap.add_argument("--linepack", action="store_true", help="model pipe line pack")
     ap.add_argument("--nblocks", type=int, default=24, help="hourly blocks")
     ap.add_argument(
@@ -77,7 +89,12 @@ def make_parser() -> argparse.ArgumentParser:
         default="off",
         help="fuel-gas booster stations (role=fuel_gas_booster)",
     )
-    ap.add_argument("--booster-drive", choices=["gas", "electric"], default=None)
+    ap.add_argument(
+        "--booster-drive",
+        choices=["gas", "electric"],
+        default=None,
+        help="force the booster drive (default: each station's own)",
+    )
     ap.add_argument(
         "--plant-pmin",
         action=ElementValueAction,
@@ -150,7 +167,7 @@ def resolve_plant_pmin(
 
 def main(argv: list[str] | None = None) -> int:
     """Entry point; returns the process exit code."""
-    args = make_parser().parse_args(argv)
+    args = parse_args_checked(make_parser(), argv)
     configure_logging(args, fmt="%(levelname)s %(message)s")
     desc = json.loads(args.gasnet.read_text(encoding="utf-8"))
     opts = options_from_args(args)

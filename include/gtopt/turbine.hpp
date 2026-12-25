@@ -107,9 +107,11 @@
 #pragma once
 
 #include <expected>
+#include <optional>
 #include <string>
 
 #include <gtopt/field_sched.hpp>
+#include <gtopt/flow_ramp.hpp>
 #include <gtopt/generator.hpp>
 #include <gtopt/lp_class_name.hpp>
 #include <gtopt/single_id.hpp>
@@ -256,6 +258,14 @@ struct Turbine
   /// derived; both: they must agree (relative 1e-6).
   OptReal regulation_hours {};
   /// @}
+
+  /// Ramp-rate / daily-band limits of the turbined flow [m³/s per h,
+  /// m³/s] (hydropeaking rules).  Applied to the turbine's own flow
+  /// (built-in waterway) or to its Waterway's flow (waterway-connected
+  /// turbine); a flow-connected turbine has no controllable flow and
+  /// ignores it.  Chronological stages only; `model_options.use_flow_ramp`
+  /// switches them off.  See `FlowRamp`.
+  std::optional<FlowRamp> flow_ramp {};
 
   /// Travel-time fields of the built-in outlet link.
   [[nodiscard]] constexpr WaterTravelFields water_travel() const noexcept

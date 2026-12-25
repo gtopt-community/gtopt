@@ -34,6 +34,7 @@
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/sddp_types.hpp>
+#include <gtopt/solver_options.hpp>
 
 using namespace gtopt;
 
@@ -258,7 +259,8 @@ struct SddpOutcome
 
 [[nodiscard]] auto run_sddp(std::string_view equilibration,
                             std::string_view extra_options,
-                            double scale_objective) -> SddpOutcome
+                            double scale_objective,
+                            LPAlgo algorithm) -> SddpOutcome
 {
   PlanningLP plp(
       parse_planning_json(make_case_json(
@@ -278,6 +280,17 @@ struct SddpOutcome
   opts.convergence_mode = ConvergenceMode::gap_only;
   opts.cut_sharing = CutSharingMode::none;
   opts.enable_api = false;
+  // Bounds of the training only.  The simulation runs after one more set of
+  // cuts, so its LPs may return another tied optimum of a stage, where the
+  // cuts are not tight yet (0.9 % dearer with HiGHS dual, internal #1254).
+  opts.skip_simulation_pass = true;
+  // A fixed method on one thread returns the same vertices on every run.
+  opts.forward_solver_options = SolverOptions {
+      .algorithm = algorithm,
+      .threads = 1,
+      .crossover = CrossoverMode::primal,
+  };
+  opts.backward_solver_options = opts.forward_solver_options;
 
   SDDPMethod sddp(plp, opts);
   auto results = sddp.solve();
@@ -367,13 +380,17 @@ struct SddpOutcome
 }
 
 void check_sddp_matches_single_lp(std::string_view equilibration,
-                                  std::string_view extra_options = "",
-                                  double scale_objective = 1000.0)
+                                  std::string_view extra_options,
+                                  double scale_objective,
+                                  LPAlgo algorithm)
 {
   const double ref =
       single_lp_optimum(equilibration, extra_options, scale_objective);
-  const auto out = run_sddp(equilibration, extra_options, scale_objective);
-  INFO("eq=",
+  const auto out =
+      run_sddp(equilibration, extra_options, scale_objective, algorithm);
+  INFO("algorithm=",
+       enum_name(algorithm),
+       " eq=",
        equilibration,
        " ref=",
        ref,
@@ -401,6 +418,18 @@ void check_sddp_matches_single_lp(std::string_view equilibration,
   // Cut slopes are physical water values ρ·g.
   CHECK(out.slopes_checked > 0);
   CHECK(out.max_slope_rel_err < 1e-6);
+}
+
+/// Both deterministic methods: dual simplex, and barrier + crossover (the
+/// SDDP pass default of a real run).
+void check_sddp_matches_single_lp(std::string_view equilibration,
+                                  std::string_view extra_options = "",
+                                  double scale_objective = 1000.0)
+{
+  for (const auto algorithm : {LPAlgo::dual, LPAlgo::barrier}) {
+    check_sddp_matches_single_lp(
+        equilibration, extra_options, scale_objective, algorithm);
+  }
 }
 
 }  // namespace

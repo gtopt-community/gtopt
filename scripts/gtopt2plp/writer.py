@@ -285,7 +285,7 @@ class PlpWriter:
 
         Pins ``strict_storage_emin = true`` (the hard vmin of a gtopt
         case) for the read-back solve.  plp2gtopt writes it too since
-         (it wrote ``false`` before); the pin keeps the
+        #1030 (it wrote ``false`` before); the pin keeps the
         comparison right when the read-back case is converted with the
         lax mode.
         """
@@ -311,8 +311,8 @@ class PlpWriter:
         mo = self.case.options.get("model_options") or {}
         if self.case.elements("battery_array"):
             flags += ["--battery-cost-eps", f"{mo.get('battery_cost_eps', 0.0)}"]
-        if mo.get("loss_cost_eps") is not None:
-            flags += ["--loss-cost-eps", f"{mo['loss_cost_eps']}"]
+        if mo.get("loss_thermal_cost") is not None:
+            flags += ["--loss-thermal-cost", f"{mo['loss_thermal_cost']}"]
         return flags
 
     # ── naming / numbering ─────────────────────────────────────────────
@@ -567,6 +567,13 @@ class PlpWriter:
             j = self._jref.get(f.get("junction"))
             if j is None:
                 continue  # pasada flows are handled with their turbine
+            if f.get("fcost") is not None:
+                # A priced Flow is the slack band [0, discharge] the LP
+                # draws from at fcost (#1161), not an inflow.
+                self.warn(
+                    f"flow {f.get('name')}: priced inflow slack (fcost) is not exported"
+                )
+                continue
             direction = int(f.get("direction", 1) or 1)
             q = np.nan_to_num(c.field("Flow", f, "discharge", default=0.0))
             if direction < 0:

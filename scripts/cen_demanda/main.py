@@ -46,6 +46,7 @@ from urllib.request import Request, urlopen
 from gtopt_operators.registry import endpoint_url
 from gtopt_operators.tls import raise_if_tls_failure, ssl_context
 from gtopt_shared.net import require_http_url
+from gtopt_shared.check_options import parse_args_checked
 
 SIPUB_BASE_URL = endpoint_url("cen", "sipub_v2")
 DEFAULT_ENDPOINT = "demanda_sistema_real"
@@ -276,7 +277,7 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[list[str]] = None) -> int:
     """CLI entry point.  Returns the process exit code."""
     parser = _build_parser()
-    args = parser.parse_args(argv)
+    args = parse_args_checked(parser, argv)
 
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,

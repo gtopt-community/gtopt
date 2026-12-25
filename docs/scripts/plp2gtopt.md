@@ -201,7 +201,11 @@ every hydrology once, wettest → driest, and carries the probabilities in
 `Phase.aperture_probabilities` (parallel to `Phase.apertures`) when they
 are not uniform; uniform lists keep gtopt's default weight
 (`probability_factor`) and omit the field.  The rule lives in
-`gtopt_shared.aperture_merge`, shared with `gtopt_daily`.
+`gtopt_shared.aperture_merge`, shared with `gtopt_daily`.  gtopt 1.5.0
+ranks the list again itself (`sddp_options.aperture_order = "auto"`, the
+default for every case, an index over the list); set `aperture_order =
+"given"` by hand to keep plp2gtopt's order.  plp2gtopt does not write the
+option, so its output still loads in gtopt 1.4.0.
 
 **Deshielo warning.**  A stage is a deshielo stage when `plpeta.dat`
 marks it `FDesh = T` or when a simulation of `plpidape.dat` lists one
@@ -227,11 +231,12 @@ snowmelt stages from `Stage.dependent_hydrology` (legacy base) or from
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `-M, --method METHOD` | `cascade` | `cascade` (4 levels, full topology at each), `cascade-reduced` (L1/L2 on reduced grids from `gtopt-net`), `sddp` (one phase per stage), `monolithic` (`mono` is a deprecated alias) |
+| `-M, --method METHOD` | `cascade` | `cascade` (5 LP levels: warmup, uninodal, transport, full_network_lossless, full_network — the lossless full network converges the Kirchhoff policy before line losses are priced, internal #1125; every level states `model_options.lossless`: `true` on the four relaxation levels, the case's value, default `false`, on `full_network`, since levels inherit `model_options` cumulatively), `cascade-reduced` (L1/L2 on reduced grids from `gtopt-net`), `sddp` (one phase per stage), `monolithic` (`mono` is a deprecated alias) |
 | `--cut-sharing-mode MODE` | `multicut` (SDDP / cascade) | `multicut` (PLP-faithful, one future-cost column per scene), `none`, or `markov` (experimental; needs Markov data this tool does not write) |
 | `--forward-sampling-mode MODE` | gtopt (`persistent`) | `persistent` or `resampled` |
 | `--integer-cuts-mode MODE` | gtopt (`none`) | `none` or `strengthened` (one extra MIP solve per cut; MIP solver needed) |
-| `--boundary-cuts-mode MODE` | `phi_expectation` when cut files exist | How the `plpplaem` / `plpplem` boundary cuts load: `noload`, `separated`, `combined`, `phi_expectation` |
+| `--boundary-cuts-mode MODE` | `phi_expectation` when cut files exist | How the `plpplaem` / `plpplem` boundary cuts load: `noload`, `separated`, `combined`, `phi_expectation`, `average` (per PLP iteration, the equal-weight average of the plane cuts on one α) |
+| `--boundary-cut-filter FILTER` | not set (gtopt: `none`) | FutureCost `cut_filter`: `dominated` drops the cuts dominated on the terminal-volume box (same optimum, fewer rows) |
 | `--boundary-max-iterations N` | gtopt (0 = all) | Keep only cuts of the last N PLP iterations |
 | `--cuts-govern-terminal` / `--no-...` | on | With `combined` cuts, drop the soft `efin` slack of cut-covered reservoirs so the cuts alone value the end volume |
 | `--no-boundary-cuts` | off | Write no `boundary_cuts.csv` and no `FutureCost` |
@@ -241,12 +246,12 @@ snowmelt stages from `Stage.dependent_hydrology` (legacy base) or from
 | `--no-cut-manifest` | off | Do not write the `boundary_cuts.csv` audit manifest |
 | `--terminal-volume-policy P` | `clamp` | End-of-horizon `efin` from PLP `VolFin`.  `clamp`: previous behaviour, but an `efin` above the last-stage `emax` is clamped (warning), and CFUE reservoirs without cuts that keep a hard `VolFin` are listed in a warning.  `plp`: PLP's rules — a CFUE reservoir no loaded cut covers gets no `efin` (PLP pins only non-CFUE reservoirs, `volfinem.f`), the `plpmanem` last-stage override applies with or without cuts, plus the clamp; use it for monolithic runs without cuts whose `VolFin` is unreachable (e.g. some CEN PLP cases).  `legacy`: the previous behaviour exactly |
 | `--alias-file JSON` | — | `{old_name: new_name}` renames applied to the cut-file header |
-| `--min-iterations N` | `3` | Minimum SDDP iterations before any stop test |
-| `--convergence-confidence P` | `0.99` | Confidence level of the statistical stop test; `0` disables it |
+| `--min-iterations N` | gtopt (`1`) | Minimum SDDP iterations before any stop test |
+| `--convergence-confidence P` | gtopt (`0`, off) | Confidence level of the statistical stop test; `0` disables it |
 | `--stationary-tol TOL` | gtopt | Relative gap change that counts as stationary |
 | `--stationary-window N` | gtopt (`4`) | Look-back window of the stationary test |
-| `--stationary-gap-ceiling G` | gtopt (`0.02`) | A stationary stop is refused while the relative gap is ≥ G; `1.0` disables |
 | `--solver-invariant` | off | SDDP / cascade: barrier without crossover in forward and backward solves (reproducible across memory modes, slower) |
+| `--cascade-l0-hydrology {p0,pNN,legacy}` | `p0` | `cascade` / `cascade-reduced` L0 (fast deterministic Benders: one aperture per phase, `forward_scenes = 1`).  `p0`: the wettest aperture (`head`); `pNN`: the aperture at exceedance probability NN/100 (`aperture_quantile`, `p10` = P10); `legacy`: the pre-1.5 L0 (`head`, every scene).  See [cascade, Fast deterministic L0](../methods/cascade.md#33-fast-deterministic-l0) |
 | `--cascade-l1-reduce-ratio R` / `--cascade-l2-reduce-ratio R` | `6` / `3` | `cascade-reduced`: K = max(buses // R, min buses) |
 | `--cascade-l1-min-buses N` / `--cascade-l2-min-buses N` | `4` / `8` | Floor on K |
 | `--cascade-l1-uplift-pct PCT` / `--cascade-l2-uplift-pct PCT` | `3.0` / `3.0` | Per-demand loss uplift on the reduced levels |
@@ -269,7 +274,7 @@ snowmelt stages from `Stage.dependent_hydrology` (legacy base) or from
 | `--line-losses-pwl SHAPE` | `centered` | `model_options.line_losses_pwl` under `tangent_signed_flow`: `tangent`, `secant` or `centered` (old LP: `--line-losses-pwl tangent --loss-tangents double`) |
 | `--single-tramo-segments K` | `8` | Pieces K of a lossy line with PLP `Num.Tramos = 1`, **total** like `--loss-tangents`: K = 8 (4 per direction).  Written as `loss_segments = K` under `tangent_signed_flow` and ⌈K/2⌉ under the per-direction modes (`piecewise`, `bidirectional`, `adaptive`); `1` = PLP's single secant; `piecewise_direct` always keeps 1 |
 | `--loss-secant-segments S` | gtopt | Chord segments of the loss upper bracket on \|f\|, **per direction** (`model_options.loss_secant_segments`) |
-| `--loss-cost-eps EPS` | gtopt (`0.1`) | $/MWh on the loss columns; `0` disables |
+| `--loss-thermal-cost EPS` | gtopt (`0.1`) | $/MWh on the loss columns; `0` disables |
 | `--lift-line-caps NAME[=FACTOR]` | — | Widen `Line.loss_envelope` of the named lines: `L1=FACTOR,L2` (default factor 2.0; repeatable, globs; `L1:FACTOR` deprecated) |
 | `--controllable-pst off\|on\|CSV` | on (`off` under `--legacy-profile cen`) | Mark phase-shifting transformers as controllable (`Line.phase_shift_mode = "controllable"`, angle range from the table); `off` keeps PLP's fixed reactance, and an explicit flag wins over the legacy profile.  `on` (or the bare flag): the bundled cited `plp2gtopt/data/cl_pst.csv` (S/E Cerro Navia 220 kV `CNavia220->CNavia220_Aux_D`, ±18.5° no-load nameplate, CEN Infotécnica); else a CSV with `name, phase_shift_min_deg, phase_shift_max_deg[, reactance][, source]`.  `reactance` [Ω] blank keeps PLP's X (Cerro Navia: PLP's 10 Ω; nameplate 10.9 Ω per unit, about 5.4 Ω for the two units in parallel, noted in the CSV for a sensitivity).  A table row overrides PLP's branch type: `LinDC = F` (fixed X, e.g. plp_5y) and `LinDC = T` (ideal controllable-flow branch without a KVL row, e.g. the CEN Oct-2026 PLP) both become a KVL line with the cited angle range; with `off` / `--legacy-profile cen` each keeps PLP's own mapping |
 | `--relocate-centrals default\|none\|CSV` | `default` (`none` under `--legacy-profile cen`) | Move centrals / batteries whose PLP bar is not at their physical site, with a warning per move; see [Central / battery bar relocation](#central--battery-bar-relocation---relocate-centrals) |
@@ -315,7 +320,7 @@ snowmelt stages from `Stage.dependent_hydrology` (legacy base) or from
 | `--eco-flow-vol-threshold-for CENTRAL=FRACTION` | the global value | Per-central `--eco-flow-vol-threshold` (repeatable, comma pairs, globs) |
 | `--eco-flow-fcost COST` | FlowRight fail cost | Shortfall penalty of the ecological minimum, USD/(m³/s·h) (`Waterway.fmin_fcost`): used by `soft`; with `cap` it makes the capped floor soft; ignored by `volume` (warning) |
 | `--rule-split-cost COST` | `0.1` | Tie-breaker of `split`: USD/hm³ (volume floors), USD/(m³/s·h) (flows) |
-| `--battery-cost-eps EPS` | `0.1` under `hard_first`, unset under `legacy` | `model_options.battery_cost_eps` (USD/MWh); `hard_first` also writes `loss_cost_eps = 0.1` unless `--loss-cost-eps` is given |
+| `--battery-cost-eps EPS` | `0.1` under `hard_first`, unset under `legacy` | `model_options.battery_cost_eps` (USD/MWh); `hard_first` also writes `loss_thermal_cost = 0.1` unless `--loss-thermal-cost` is given |
 | `--soft-emin-cost COST` | `0.0` | Fallback price (\$/dam³, as the file's `EmbCostoH`; written ×1000 as \$/hm³) for zero-cost `plpminembh.dat` stages (`--rules-mode legacy`); negative ignores the file |
 | `--auto-water-fail-cost` / `--no-...` | on | Derive reservoir `efin_cost` / `soft_emin_cost` and `FlowRight.fail_cost` from max(falla cost) + 1 $/MWh |
 | `--water-fail-cost $/MWh` | — | Manual anchor for the above (wins over the auto value) |
@@ -326,24 +331,30 @@ snowmelt stages from `Stage.dependent_hydrology` (legacy base) or from
 | `--spill-om-cost USD_PER_HM3` | `0.1` | `model_options.spill_om_cost`: reservoir-gate spill O&M tie-break, added on top of the `--plp-spill-costs` prices (also under `--legacy-profile cen`); `0` writes `0` (off). See [usage](../usage.md#reservoir-spill-om-cost) |
 | `--reservoir-flow-estimate` / `--no-...` | on | Reservoir extraction bounds from the hydraulic topology instead of generic defaults |
 | `--spill-destination {sink,downstream}` | `sink` (owner decision 2026-12-06) | Where reservoir spill goes: `sink` = leaves the system at cost 0 (no `spill_junction`; `VertMax > 0` reservoirs spill on their drain capped at `VertMax`, no `_ver` arc); `downstream` = legacy PLP `ser_ver` routing (`spill_junction`, CVert-priced `_ver` arc of `VertMax > 0` reservoirs) |
-| `--spill-downstream NAMES` | `PEHUENCHE,PANGUE,PILMAIQUEN,CIPRESES` | Reservoirs routed downstream even under `sink`: the small CEN head ponds whose spill is turbined downstream (owner decision 2026-12-06); `''` for none; repeatable, globs, case-insensitive, `CL_` prefix ignored.  `RALCO` stays on the sink |
-| `--spillway-capacity {source,legal,none}` | `source` | `spillway_capacity` written explicitly on every drain: `source` = PLP `VertMax` (finite, > 0), else the cited table `plp2gtopt/data/cl_spillway_capacity.csv` (name, m³/s, source URL, date), else the 6000 m³/s fallback (logged with the reservoir names); `legal` = 6000 m³/s everywhere; `none` = legacy (VertMax only, else the C++ default).  PLP's reservoir rebalse `qrb` has no upper bound (`genpdreb.f`), so PLP gives no spillway capacity |
+| `--spill-downstream NAMES` | `''` (none) | Reservoirs routed downstream (turbinable) even under `sink`.  Default none: spill leaves the generating chain, so the LP never spills below vmax for profit (owner rule 2026-12-23).  `--legacy-profile cen` selects the pre-2026-12-23 CEN head ponds `PEHUENCHE,PANGUE,PILMAIQUEN,CIPRESES`; repeatable, globs, case-insensitive, `CL_` prefix ignored |
+| `--spillway-capacity {source,default,none}` | `source` | `spillway_capacity` written explicitly on every drain: `source` = PLP `VertMax` (finite, > 0), else the cited table `plp2gtopt/data/cl_spillway_capacity.csv` (name, m³/s, source URL, date), else a 6000 m³/s filler (logged with the reservoir names; **not** a legal or physical limit: no law or regulation sets such a cap); `default` = the filler everywhere; `none` = legacy (VertMax only, else the C++ default).  PLP's reservoir rebalse `qrb` has no upper bound (`genpdreb.f`), so PLP gives no spillway capacity |
 | `--spill-mode {free,overflow,overflow_mip}` | `free` | `Reservoir.spill_mode` of every drained reservoir; the overflow modes map `plpvrebemb.dat` `VolReb` to `spill_crest` when below `emax` |
+| `--spill-profile {auto,uniform,free}` | unset | `model_options.reservoir_spill_profile`: spill over the blocks of a stage (gtopt default `auto`: one flow per non-chronological stage, as PLP) |
+| `--storage-cap-margin HM3` | `0.01` with a Laja or Maule agreement, else unset | `model_options.storage_cap_margin`: margin over the volume cap of reservoirs and water rights inside a stage, so that a full storage has one water value; `0` = the exact caps, as PLP |
 | `--pehuenche-spill-route {direct,plp}` | `direct` | PEHUENCHE spill target: `direct` = the COLBUN junction (Melado → Maule → Colbún; owner decision 2026-12-06); `plp` = PLP SerVer `CMNTronco`, which could feed the Maule Norte canal plants (BPasoNevado) that real Melado spill never reaches |
-| `--cipreses-outlet {capped,plp}` | `plp` | CIPRESES (Laguna La Invernada) non-turbine release: `plp` = the drain (parallel to the turbine, both to `B_C_Isla`); `capped` = a cost-free bottom-outlet waterway `CIPRESES_outlet` capped at the cited capacity of `plp2gtopt/data/cl_outlet_capacity.csv`, the drain becoming an overflow spillway.  Default `plp` because no public source for the Invernada bottom-outlet capacity was found (the table is empty; `capped` errors until a row exists) |
-| `--ralco-net-drawdown` / `--no-...` | off | Emit the `plpralco.dat` limits with `applies_to = net_drawdown` (PLP `qe`: turbine + spill net of inflows), so spill cannot bypass them |
+| `--cipreses-outlet {river,capped,plp}` | `river` | CIPRESES (Laguna La Invernada) non-turbine release: `river` = a cost-free controlled-release waterway `CIPRESES_outlet` (spillway gate + tunnel valve) to the river at `B_C_Isla` (PLP SerVer), capped at the sourced spillway capacity (400 m³/s, ENDESA 1955), the drain becoming an overflow spillway (spills only when full; owner decision 2026-12-23); the outlet serves the Invernada rights and the Res. 105 / irrigation-deficit rows like the turbine; `capped` = the same outlet capped at the cited capacity of `plp2gtopt/data/cl_outlet_capacity.csv` (errors until a row exists); `plp` = the drain carries the release (parallel to the turbine) |
+| `--flow-ramp NAME:KEY=VAL,...` | — | Attach a hydro `flow_ramp` (ramp_up / ramp_down [m³/s per h], daily_band / initial_flow [m³/s], soft, penalty, energy_factor) to the turbine (else waterway) NAME; repeatable.  No PLP file carries a flow ramp |
+| `--ralco-net-drawdown` / `--no-ralco-net-drawdown` | on | Emit the `plpralco.dat` limits with `applies_to = net_drawdown` (PLP `qe`: stage-average turbine + spill net of inflows), so spill cannot bypass them; `--no-...` caps only the turbine flow of each block |
 | `--disable-discharge-limit-for NAMES` | — | Skip the `plpralco.dat` discharge-limit row of these reservoirs (repeatable, globs) |
 | `--cenpmax-form {range,point-slope}` | `range` | How `plpcenpmax.dat` constants are read: `range` = PLP `FPmaxvol` intercept form on `[V_i, V_i+1)`, converted to point-slope production-factor segments (non-concave curves warn); `point-slope` = raw copy (pre-fix, under-states Pmax) |
 | `--soft-min-flows [PATH_OR_NAMES]` / `--no-soft-min-flows` | on (bundled whitelist) | Minimum-flow obligations (generator `pmin` of whitelisted centrals, waterway `fmin`) as soft `FlowRight`s (hard again under `--rules-mode hard_first`); `--pmin-as-flowright` / `--no-pmin-as-flowright` are deprecated aliases |
 | `--embed-reservoir-constraints` / `--no-...` | off | Seepage, discharge-limit and production-factor arrays inside each reservoir |
 | `--reservoir-scale-mode {plp,auto}` | `auto` | Reservoir `energy_scale` from gtopt's auto scaling or from PLP `FEscala` |
 | `--coupler-mode {tie,raw}` | `tie` | `tie`: bus couplers / corridor aux-bus ties with a placeholder reactance (`\|X\|/V²` below gtopt's tie floor, or below 1/50 of their kV-class median with `X/R < 3`) are written as gtopt's explicit zero-impedance tie (`reactance: 0`, lossless; ratings, uids and buses kept), so gtopt neither warns about them nor flags them as kV-class outliers; `raw`: PLP reactances verbatim |
+| `--pricing-nodes` / `--no-pricing-nodes` | on | CEN pricing-node metadata (no LP effect, [input data §3.0b](../input-data.md#30b-pricing-nodes-optional)): `pricing_node_key` (BARRA_TRANSF) on the buses of `gtopt_shared/data/cen_pricing_nodes.csv`, `pricing_node: false` on its auxiliary / fictitious / collector buses; every other bus stays a pricing node by default.  A case with under half of its buses in the map is left untouched |
+| `--pricing-node-map CSV` | — | pricing-node map instead of the bundled one (columns `model_bus`, `pricing_node_key`, `status`; `#` comment lines allowed) |
 | `--seepage-anchor {floor,emin}` | `floor` | Volume where the first seepage segment is anchored at `q = 0` (continuity with segment 2 kept): `floor` = the LP's end-of-stage volume floor (`emin` under the `strict_storage_emin = true` plp2gtopt writes, 0 under the lax mode), so the line is never negative where `efin` can go and gtopt reports no hidden volume floor; `emin` = `q(emin) = 0` (before 2026-12-06; `--legacy-profile cen`) |
 | `--seepage-fix {adjust,raw}` | `adjust` | `adjust`: a seepage segment whose line is negative at its own start volume `v0` gets `v0` moved up to its zero crossing (slope, constant and every other segment kept), with a WARNING per corrected segment; `raw`: keep the PLP segments |
 | `--seepage-auto-scope {on,off,convex_hull}` | `on` (owner decision 2026-12-06) | With `--seepage-mode` unset: `on` scopes `seepage_mode = segment_at_start` via `seepage_mode_reservoirs` to the reservoirs whose seepage curve is not convex, the rest keep `max_of_lines`; `convex_hull` scopes gtopt's `convex_hull` form instead (chord below, curve above; fixed rows, so SDDP cuts built at one trial volume stay valid at another; needs a gtopt with that mode); `off` = `max_of_lines` everywhere plus a WARNING per non-convex curve (see Seepage) |
+| `--seepage-hull-reservoirs LIST` | `CIPRESES` | Reservoirs whose seepage stays on gtopt's `convex_hull` form whatever `--seepage-mode` / `--legacy-profile cen` select (`none` = no exception, set by `--legacy-profile cen`). CEN CIPRESES: the PLP segment frozen at the start-of-stage volume limits the volume to 19.75 hm³ when a stage starts below 13 hm³, unless the excess seepage can leave (`--seepage-overflow`) |
 | `--seepage-overflow {sink,spill}` | `sink` | Seepage the receiving outlet cannot carry (CIPRESES filtration above Ojos de Agua's 20.1 m3/s): `sink` = a free drain on the seepage junction (the excess leaves the basin); `spill` = a cost-free waterway with the same cap to the reservoir's spill junction (CIPRESES: `B_C_Isla`), so the water stays in the basin |
 | `--seepage-mode {max_of_lines,segment_at_start}` | unset (gtopt: `max_of_lines`; non-convex curves scoped to `segment_at_start` by `--seepage-auto-scope on`) | Writes `model_options.seepage_mode`: `max_of_lines` = curve at the end-of-stage volume, no per-stage floor; `segment_at_start` = PLP's segment frozen at the start-of-stage volume.  Unset: see `--seepage-auto-scope` |
-| `--cenpmax-mode {off,discharge_limit,production_factor}` | `off` | `plpcenpmax.dat` Pmax(V) curves.  `off` (default): ignored.  In PLP, `plpcenpmax.dat` recovers both the pmax and the efficiency so that the pmax each plant sees is the one `plpmance.dat` defines (all centrals); in gtopt the plant takes the `plpmance.dat` / base pmax directly, so `plpcenpmax.dat` is not needed.  `discharge_limit` (`--legacy-profile cen`) = PLP's flow cap `q <= min(Pmax(V), PotMax) / Rendi` (`Rendim` evaluates `FPmaxvol` at the stage-start volume; intercept form, range segments, no cap below the first breakpoint) as one turbine `ReservoirDischargeLimit` per curve, turbine flow cap `PotMax / Rendi`; `production_factor` = legacy: the curve over `PotMax / Rendi` becomes the production factor, min-merged with `plpcenre.dat` |
+| `--cenpmax-mode {off,discharge_limit,production_factor}` | `off` | `plpcenpmax.dat` Pmax(V) curves.  `off` (default): ignored.  In PLP, `plpcenpmax.dat` recovers both the pmax and the efficiency so that the pmax each plant sees is the one `plpmance.dat` defines (all centrals); in gtopt the plant takes the `plpmance.dat` / base pmax directly, so `plpcenpmax.dat` is not needed.  `discharge_limit` (explicit only, not in `--legacy-profile cen`) = flow cap `q <= min(Pmax(V), PotMax) / Rendi` (intercept form, range segments, no cap below the first breakpoint) as one turbine `ReservoirDischargeLimit` per curve, turbine flow cap `PotMax / Rendi`; `production_factor` = legacy: the curve over `PotMax / Rendi` becomes the production factor, min-merged with `plpcenre.dat` |
 | `--cenpmax-check` / `--no-cenpmax-check` | off | Optional diagnostic: per central and stage, compares (a) the `plpcenpmax.dat` Pmax(V), (b) pf(V) x qmax (`plpcenre.dat` factor x `PotMax / Rendi`) and (c) the `plpmance.dat` / base pmax at the curve breakpoints, `emin`, `emax` and the initial volume; writes `<output>/cenpmax_check.csv` and, at the end of the conversion, a WARNING (plus a "cenpmax binding" count in the statistics) for every central where (a) is the binding minimum, in MW and % |
 | `--reservoir-energy-scale NAME=SCALE` | — | Per-reservoir scale overrides (repeatable, globs; `name:value` deprecated) |
 | `--auto-reservoir-energy-scale` / `--no-...` | off | Emit reservoir scales from PLP `FEscala` / `Escala` |
@@ -364,13 +375,19 @@ snowmelt stages from `Stage.dependent_hydrology` (legacy base) or from
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--expand-water-rights` / `--no-...` | off | Laja / Maule irrigation agreements from `plplajam.dat` / `plpmaulen.dat` (rights, user constraints, `laja.pampl` / `maule.pampl`) |
-| `--maule-agreements FILE` | — | JSON with the 2025 Maule agreements that run alongside the 1947 Convenio (savings / return account, deficit caps, seasonal upper-portion agreement); needs `--expand-water-rights` |
+| `--emin-step stage_end\|every_block` | `stage_end` | A `plpmanem.dat` minimum volume that rises from one stage to the next binds only at the last block of the new stage; the other blocks keep the previous minimum (PLP checks it at the end of the stage).  `every_block`: every block of the new stage (before 2026-12-21) |
+| `--expand-water-rights` / `--no-...` | off | Laja / Maule irrigation agreements from `plplajam.dat` / `plpmaulen.dat`, each written as a self-contained pair: `<tag>_water_rights.json` (its rights; a fragment the main JSON names in `system.system_files`) + `<tag>.pampl` (its rules).  The main JSON keeps only the physical system |
+| `--cascade-exclude-agreements` / `--no-cascade-exclude-agreements` | on | With a cascade method and agreements: the uninodal levels (`use_single_bus`, inherited; never the last level) get `exclude_files` with the pairs the case emits, so they solve without the agreements; the network levels keep them ([cascade §2.7](../methods/cascade.md#27-leaving-case-files-out-of-a-level)).  `--no-...` keeps the agreements on every level |
+| `--maule-agreements FILE` | — | JSON with the 2025 Maule agreements that run alongside the 1947 Convenio (savings / return account, deficit caps, seasonal upper-portion agreement); needs `--expand-water-rights`.  Without it, `maule_savings = model` uses the built-in A25 data (`gtopt_expand/templates/maule_agreements_2025.json`) |
+| `--irrigation-option maule_savings_return={hard,soft}` | — | Default `hard`; `irrigation_sign_form = balance_cost` only: the A25 savings return as hard rows plus a penalty-free balance floor (`hard`), or as a target whose shortfall is priced at the irrigation value (`soft`).  Inert under `legacy`.  See [irrigation-agreements.md §7.7](../irrigation-agreements.md) |
+| `--maule-savings-agreement {a2025,off}` | — | the 2025-2035 Acuerdo de Ahorro y Devolución JVRM–Pehuenche–Colbún, its own switch.  Unset: the `maule_savings` item decides (agreement: on, plp: off); `--legacy-profile cen` sets `off`; an explicit value always wins.  PLP comparison runs set `off` (PLP has no savings ledger) |
+| `--irrigation-sign-form {balance_cost,legacy}` | — (balance_cost under a cascade `--method`, else legacy) | Sign form of the Laja / Maule agreement states and costs.  `balance_cost`: every state a remaining balance with the sign of a reservoir and every objective term a cost: the Laja anticipado counter becomes the remaining allowance (`reset_debit_mode = remaining` on the debited right), unused rights are always forfeitable, the Maule irrigation and Res. 105 rewards become shortfall costs; their constant is written to `<artifact>_sign_form.json`, never to the LP objective, so `sddp_options.alpha_floor_mode = auto` can prove alpha >= 0.  `legacy`: the earlier form, byte for byte.  Also `[plp2gtopt] irrigation_sign_form` |
 | `--irrigation-couplings` / `--no-...` | on | Physical couplings of the agreements; `--no-...` restores the uncoupled shape |
 | `--pin-agreement-costs` / `--no-...` | on | Keep the agreement costs at their PLP values |
 | `--irrigation-model {agreement,plp,legacy}` | `agreement` | Form of every Laja / Maule mechanism whose PLP implementation differs from the agreement text: `agreement` = closest to the texts, `plp` (alias `legacy`) = PLP CEN65; `[plp2gtopt] irrigation_model` in the config; `--legacy-profile cen` selects `plp` |
 | `--irrigation-option ITEM=VALUE` | — | Override one item (repeatable, wins over the model); `[plp2gtopt] irrigation_options = ITEM=VALUE[,ITEM=VALUE]`.  Items and values: [irrigation guide §10.6](../irrigation-agreements.md#106-agreement-text-vs-plp-difference-table-and-options) |
 | `--expand-lng` / `--no-...` | on | `LngTerminal`s from `plpcnfgnl.dat` |
+| `--daily-cycle-reservoirs NAMES\|none` | `PANGUE` | Reservoirs that turbine their usable volume in less than one day: `daily_cycle: true`, no volume state between stages, spill to their own river by overflow.  `none` (set by `--legacy-profile cen`) keeps the state of every embalse, as PLP |
 | `--ror-as-reservoirs SELECTION` | disabled | Promote run-of-river centrals to daily-cycle reservoirs: `all`, `none` or names |
 | `--ror-as-reservoirs-file FILE` | bundled template | CSV `name, vmax_hm3, production_factor[, vmin_hm3, pmax_mw, enabled, description]` of eligible centrals (`vmin_hm3` = the pond's `emin`) |
 | `--ror-as-reservoirs-min-mwh X` | `0.5` | Promote only ponds whose OWN energy `E = vmax·1e6·pf/3600 ≥ X` MWh (`pf` = the whitelist factor, gtopt's definition); the cascade energy (`pf_chain` = pf + the PLP efficiency of the generating serie centrals below it, up to the first embalse) is logged next to it, never used for the threshold |
@@ -499,7 +516,11 @@ runs it):
 | `topology_override.csv` | only with `--topology-override` | network re-routing (below) |
 
 The first two are **data only**: gtopt delays water only with
-`model_options.use_water_travel_time = true` (monolithic) and builds a pond
+`model_options.use_water_travel_time = true` (off by default: the travel
+times are unvalidated, own calculations only; monolithic solves, and
+periodic stages under SDDP with `periodic_water_travel = true` as well —
+PLP load-duration stages are not periodic, so their links stay
+instantaneous under SDDP) and builds a pond
 only with `model_options.regulation_ponds = cyclic`, so with the default
 options the LP of monolithic and SDDP runs is unchanged.
 `--regulation-ponds cyclic` writes that option and converts every
@@ -726,9 +747,9 @@ apply, plant_pf, downstream_pf, basin, verdict, note`:
   P's series is its generation / pf and holds the canal water, the canal
   (an LP variable) is routed in, and P's own inflow becomes the PLP
   series × the river-only ratio of the stage month
-  (`gtopt_shared/data/hydro_network/own_inflow_ratio.csv`: Nov–Mar 0, Apr 0.25, May 0.56,
-  Jun 0.52, Jul 0.71, Aug 0.69, Sep 0.58, Oct 0.21; DGA stations via CR2;
-  about 5.3 m³/s, 167 hm³/yr, an upper bound), apertures too; the removed
+  (`gtopt_shared/data/hydro_network/own_inflow_ratio.csv`: Dec–Feb 0, Mar 0.16, Apr 0.48,
+  May 0.49, Jun 0.46, Jul 0.47, Aug 0.39, Sep 0.30, Oct 0.22, Nov 0.01; DGA stations via CR2;
+  about 3.3 m³/s, 104 hm³/yr, an upper bound), apertures too; the removed
   part is reported as `zeroed_hm3`.  `subtract_canal` treats P's series as its
   generation / pf, which already holds the canal water: own =
   max(0, PLP − min(canal, Qmax)) through the subtract rule (share and
@@ -820,16 +841,18 @@ size:
 | `--seepage-anchor` | `floor` | `emin` (first seepage segment anchored at `q(emin) = 0`) |
 | `--seepage-fix` | `adjust` | `raw` (PLP seepage segments, no `v0` correction) |
 | `--seepage-mode` | unset (gtopt `max_of_lines`) | `segment_at_start` (PLP segment selection) |
+| `--seepage-hull-reservoirs` | `CIPRESES` | `none`: CIPRESES seepage on the segment of the stage-start volume, like PLP; `CIPRESES` keeps `convex_hull` |
+| `--cipreses-outlet` | `river` | `plp` (La Invernada release through the drain, no bottom outlet) |
 | `--irrigation-model` | `agreement` | `plp` (PLP form of every Laja / Maule agreement item) |
 | `--expand-water-rights` | off | on (Laja / Maule irrigation agreements from `plplajam.dat` / `plpmaulen.dat`, as PLP runs them; `--no-expand-water-rights` keeps them off) |
 | snowmelt apertures (internal, no flag) | rebuild (stagewise-independent apertures in the `FDesh` stages) | keep: `Stage.dependent_hydrology`, `Flow.independent_hydrology`, `dependent_hydrology_mode = persistent` (PLP's snowmelt-stage apertures, reproduced for parity; a modelling flaw of the source, see [Snowmelt](#snowmelt-deshielo-dependence) and [SDDP](../methods/sddp.md#dependent-hydrology-stages)) |
 | `--controllable-pst` | `on` (cited `cl_pst.csv`) | `off` (the source `plpcnfli.dat`: `LinDC = F` fixed X, `LinDC = T` DC branch) |
 | `--rules-mode` | `hard_first` | `legacy` (soft hydro `pmin` / minimum flows priced at the water-value anchor; no screen; no cost ε). `plpminembh` floors are soft in both modes |
-| `--cenpmax-mode` | `off` | `discharge_limit` (`plpcenpmax.dat` Pmax(V) as PLP's turbine flow cap) |
+| `--production-factor-mode` | unset (gtopt: `iterative`) | `stage_start` (`plpcenre.dat` efficiency at the volume the stage starts with) |
 | `--relocate-centrals` | `default` (reviewed `plp_bar_relocation.csv.zst`, `high` rows) | `none` (PLP's bars) |
 | `--fix-battery-bus` | `cnfce` | `cenbat` (`plpcenbat.dat` `BatBar`, as `battery_writer` always did) |
 | `--fix-battery-charge` | `on` | `off` (crossed charge centrals kept) |
-| writer quirks (internal) | off | raw filtration segments (no q(vmin)=0 anchoring), PLP's capped seepage-outlet topology, LNG vent priced at `CVer` (clean default: no LNG vent) |
+| writer quirks (internal) | off | raw filtration segments (no q(vmin)=0 anchoring), PLP's capped seepage-outlet topology, LNG vent as a gas-side flare (`surplus_mode` flare at a terminal-local `<name>_gas` GasNode, `flare_cost` = `CVer`/0.6 \$/km³, `flare_capacity` = 0.6 × `VMax` km³/h) (clean default: no LNG vent) |
 
 An individual flag typed on the command line wins over the profile.  The
 log says `--legacy-profile cen: applying ...`; the state snapshot records
@@ -881,8 +904,8 @@ emits the exact gtopt equivalent in the linear p.u./year convention:
 | Source | `annual_standing_loss` in `battery_array` |
 |--------|----------------------------------|
 | `plpess.dat`, `mloss > 0` (DCMod 0/1) | converted value above (e.g. `mloss = 1` → 0.1206) |
-| `plpess.dat`, `mloss = 0` (DCMod 0/1) | **omitted** → gtopt default 0.48 p.u./yr (4 %/month) |
-| `plpcenbat.dat` (no loss field) | **omitted** → gtopt default 0.48 p.u./yr (4 %/month) |
+| `plpess.dat`, `mloss = 0` (DCMod 0/1) | **omitted** → gtopt default 0.24 p.u./yr (2 %/month) |
+| `plpcenbat.dat` (no loss field) | **omitted** → gtopt default 0.24 p.u./yr (2 %/month) |
 | `plpess.dat`, DCMod = 2 (regulation tank) | Reservoir, never a Battery (see below) |
 
 PLP writes `mloss = 0` both for "lossless" and "not specified", so a zero is
@@ -1152,7 +1175,7 @@ instead (default K = 8 (4 per direction), the same as the other lossy
 lines; `1` keeps PLP's secant, and `piecewise_direct` always
 keeps 1; see [line-loss accuracy](../methods/line-loss-accuracy.md)).  Under the default `tangent_signed_flow` mode
 (one signed flow column, K tangent rows below the quadratic, a chord row
-above it, `loss_cost_eps` against loss arbitrage), K follows
+above it, `loss_thermal_cost` against loss arbitrage), K follows
 `--loss-tangents` and the shape of the loss rows `--line-losses-pwl`.
 
 **Default: `centered` with K = 8 (4 per direction)** on every lossy
@@ -1196,7 +1219,7 @@ smallest LP.  Use it **only** for PLP-replication / LP-diff studies: with no
 loss rows, a negative bus price makes the LP send flow both ways on a line
 and burn energy as fictitious losses, which also hides negative marginal
 costs.  `tangent_signed_flow` keeps a single signed flow, so it cannot do
-that, and `loss_cost_eps` blocks the remaining loss inflation as long as it
+that, and `loss_thermal_cost` blocks the remaining loss inflation as long as it
 exceeds half the (negative) price sum of the line's two buses
 (`plp2gtopt/tests/test_integration_loss_tangents.py`).
 
@@ -1301,12 +1324,12 @@ Three steps, in this order:
      plant when they sat on `from_bar`; a plant moves with the batteries
      that charge from it and sat on `from_bar` (co-located storage).
 
-The bundled table (56 rows on the CEN 2026-10 base, MW = `plpcnfce.dat`
+The bundled table (57 rows on the CEN 2026-10 base, MW = `plpcnfce.dat`
 `PotMax`):
 
 | Confidence | Rows | MW | Applied by default |
 |---|---:|---:|---|
-| `high` | 17 | 513.1 | yes |
+| `high` | 18 | 514.5 | yes |
 | `medium` | 21 | 345.9 | no (`--relocate-min-confidence medium`) |
 | `low` | 18 | 634.7 | no |
 
@@ -1316,8 +1339,8 @@ covered by step 1), three battery / charge-plant co-locations
 bar, CNE: S/E San Sebastián; SOL_DE_VALLE_HERMOSO_FV Ancoa500 →
 ASanta110, its battery's bar, CNE: S/E El Totoral; LAS_VIOLETAS_FV
 Florida110 → SantaMarta220, its battery's bar, Infotécnica central
-2435, Padre Hurtado), and 11 `wrong_area` PMGD / small plants
-(64.6 MW).  A `wrong_area` row is `high` only when the Infotécnica unit
+2435, Padre Hurtado), and 12 `wrong_area` PMGD / small plants
+(66.0 MW).  A `wrong_area` row is `high` only when the Infotécnica unit
 match is exact and the name unique, the PLP bar is beyond the distance
 threshold of its class (70 km distribution, 60 km 66–154 kV, 100 km
 ≥ 220 kV), the target bar is within it and at most half as far, and the
@@ -1544,7 +1567,7 @@ and writes it hard:
 | `efin` | hard, unscreened | soft, `efin_cost` = VOLL x energy factor (`--soft-efin on`); `off` = hard, screened | hard (`volfinem.f`) |
 | Maule art. 8 storing slack (`invernada_embalsar`) | `CostoEmbalsar` | priced energy-equivalent (`--invernada-embalsar priced`); `hard` = closed | `qhinv` at `CostoEmbalsar` |
 | irrigation-diversion `FlowRight` (`fmin = 0`, no target) | inert `fcost` | no `fcost` | — |
-| `battery_cost_eps`, `loss_cost_eps` | unset | 0.1 USD/MWh | — |
+| `battery_cost_eps`, `loss_thermal_cost` | unset | 0.1 USD/MWh | — |
 
 vmin (`Reservoir.emin`: the plpcnfce `vmin`, overwritten per stage by
 plpmanem) is the PHYSICAL floor and binds in every mode: plp2gtopt writes
@@ -1808,18 +1831,26 @@ vertimientos fuera de la cuenca con costo cero es el defecto hasta que
 haya una razón para que no sea así").  Spilled water cannot be reused
 downstream, so the LP gains nothing by spilling below the crest to feed
 the next plant past a capped outlet (the Ralco → Pangue → Angostura
-bypass of the `plpralco.dat` limit).  The price is that real cascades
-would lose the spilled water, so the small head ponds whose spill is
-physically turbined downstream stay routed by default (owner decision
-2026-12-06, `--spill-downstream` default): Pehuenche → CMNTronco,
-Pangue → Angostura, Pilmaiquén → Rucatayo, Cipreses → Isla.  Ralco
+bypass of the `plpralco.dat` limit).  Since 2026-12-23 this holds for every
+reservoir (owner rule: spill is subtracted from the reservoir but is not
+turbinable downstream, so spilling below vmax is never profitable and no
+"only at vmax" row or energy-priced spill cost is needed; the spill keeps
+only the 0.1 USD/hm³ gate O&M).  The head ponds routed downstream until
+then (owner decision 2026-12-06: Pehuenche → CMNTronco, Pangue →
+Angostura, Pilmaiquén → Rucatayo, Cipreses → Isla) are routed only under
+`--legacy-profile cen` or an explicit `--spill-downstream`.  Ralco
 spills to the sink: routed to Pangue it would bypass its discharge cap.
+ELTORO (Lago Laja) keeps no spill at all (natural lake, no spillway).
+`gtopt_check_output` flags any large reservoir (emax >= 50 hm³) that
+spills below its effective vmax (`spill_below_vmax`; fictitious spills and
+intra-stage spill pulses are reported separately).
 `--spill-destination downstream` restores the PLP routing for all.
 Spill is finite: every drain gets an explicit `spillway_capacity`
 (`--spillway-capacity`).
 Independently, `--spill-mode overflow` makes the drain an uncontrolled
-overflow spillway (crest = `VolReb`, else `emax`) and
-`--ralco-net-drawdown` caps the net drawdown as PLP does.
+overflow spillway (crest = `VolReb`, else `emax`), and the
+`plpralco.dat` limit caps the net drawdown, spill included, as PLP does
+(`--no-ralco-net-drawdown`: turbine flow only).
 
 ---
 

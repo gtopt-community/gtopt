@@ -15,6 +15,7 @@
 #pragma once
 
 #include <chrono>
+#include <expected>
 #include <string>
 
 #include <gtopt/enum_option.hpp>
@@ -24,6 +25,22 @@
 
 namespace gtopt
 {
+
+/**
+ * @brief Install the monolithic boundary-cut future-cost function.
+ *
+ * Registers the α (future-cost) columns, loads the active `FutureCost`
+ * element's cuts as rows, folds the α-rebase constant into the objective
+ * and boxes α — the model changes `MonolithicMethod::solve` needs before
+ * the per-scene solve.  Idempotent: a second call on the same PlanningLP
+ * is a no-op (`PlanningLP::boundary_cuts_installed`), so the runner can
+ * install the cuts before a `--lp-file` dump (the written file is then
+ * the LP as solved) and `solve()` does not install them twice.
+ * A case without an active FutureCost (or `use_user_alpha`, or
+ * `boundary_cuts_mode = noload`) changes nothing.
+ */
+[[nodiscard]] auto install_monolithic_boundary_cuts(PlanningLP& planning_lp)
+    -> std::expected<void, Error>;
 
 /**
  * @class MonolithicMethod

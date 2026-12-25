@@ -15,7 +15,9 @@ Tests include:
 from pathlib import Path
 import pytest
 
+from ..base_parser import fortran_logical
 from ..line_parser import LineParser
+from ..manli_parser import ManliParser
 from .conftest import get_example_file
 
 
@@ -103,3 +105,77 @@ def test_operational_status(sample_line_parser):  # pylint: disable=redefined-ou
     for line in lines:
         assert "operational" in line
         assert isinstance(line["operational"], int)
+
+
+@pytest.mark.parametrize(
+    ("token", "expected"),
+    [
+        ("T", True),
+        ("t", True),
+        (".T.", True),
+        (".true.", True),
+        ("True", True),
+        ("F", False),
+        (".F.", False),
+        ("f", False),
+        (".false.", False),
+    ],
+)
+def test_lin_dc_fortran_logical(tmp_path: Path, token: str, expected: bool) -> None:
+    """LinDC / Operativa / Mod.Perd. follow Fortran LOGICAL list input.
+
+    ``leecnfli.f`` reads them with ``READ(line, *)``: ``.T.`` and ``t``
+    are true there, so a ``LinDC = .T.`` branch is an HVDC line in PLP
+    (``genpdlin.f`` / ``genpdang.f``: zero KVL coefficients).
+    """
+    path = tmp_path / "plpcnfli.dat"
+    path.write_text(
+        "# header\n"
+        f"    1   {token}   'M'   1000.d0\n"
+        "# Caracteristicas\n"
+        "# Nombre FMaxAB FMaxBA BarraA BarraB V R X ModPerd NTramos Operativa LinDC\n"
+        f"'A->B'  100.0  90.0  1  2  220.0  1.0  10.0  {token}  3  {token}  {token}\n",
+        encoding="utf-8",
+    )
+    parser = LineParser(path)
+    parser.parse()
+    assert len(parser.lines) == 1
+    line = parser.lines[0]
+    assert line["hvdc"] is expected
+    assert line["operational"] == int(expected)
+    assert line["mod_perdidas"] is expected
+    assert parser.loss_modeling_enabled is expected
+
+
+@pytest.mark.parametrize(
+    ("token", "expected"),
+    [
+        ("T", True),
+        ("t", True),
+        (".T.", True),
+        (".TRUE.", True),
+        ("'T'", True),
+        ("T\r", True),
+        ("F", False),
+        (".f.", False),
+        ("'F'", False),
+        ("", False),
+    ],
+)
+def test_fortran_logical(token: str, expected: bool) -> None:
+    """The shared reader of every PLP LOGICAL field (plpcnfli, plpmanli,
+    plpcnfce Hid_Indep / EmbCFUE)."""
+    assert fortran_logical(token) is expected
+
+
+def test_manli_operativa_fortran_logical(tmp_path: Path) -> None:
+    """plpmanli.dat Operativa: ``.T.`` / ``t`` are in service."""
+    path = tmp_path / "plpmanli.dat"
+    path.write_text(
+        "# header\n 1\n'A->B'\n 3\n"
+        " 001  50.0  50.0  .T.\n 002  0.0  0.0  .F.\n 003  60.0  60.0  t\n",
+        encoding="utf-8",
+    )
+    parser = ManliParser(path)
+    parser.parse()
+    assert parser.manlis[0]["operational"].tolist() == [1, 0, 1]

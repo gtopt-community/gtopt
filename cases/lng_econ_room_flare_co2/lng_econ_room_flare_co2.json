@@ -124,7 +124,18 @@
             "heat_rate": 0.3
           }
         ],
-        "delivery_cost": 214.0
+        "delivery_cost": 214.0,
+        "gas_node": "gnl_gas",
+        "regas_factor": 0.6,
+        "flare_capacity": 600.0
+      }
+    ],
+    "gas_node_array": [
+      {
+        "uid": 1,
+        "name": "gnl_gas",
+        "pmin": 30,
+        "pmax": 70
       }
     ],
     "emission_array": [

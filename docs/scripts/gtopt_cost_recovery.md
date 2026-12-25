@@ -34,6 +34,12 @@ Each positional argument is a gtopt output directory written with
 `--planning` names another one.  Several directories are reported side
 by side.
 
+In an SDDP / cascade run every scene builds its own capacity.  Installed
+MW, capex and fixed O&M are then the probability-weighted means over the
+scenes, like the revenues.  With existing capacity the margin of the new
+part is prorated with these mean MW, an approximation when the scenes
+build differently.
+
 ## Options
 
 | Option | Meaning |

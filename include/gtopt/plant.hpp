@@ -9,14 +9,18 @@
  * A `Plant` groups two or more `Generator` configuration variants of the
  * same physical machine (e.g. combined-cycle plant with `_ConfTGA`,
  * `_ConfTGB`, `_ConfTV` configs, or a fuel-band family with `_GN_A`,
- * `_GN_B`, `_DIE`).  Emits up to three kinds of native LP rows:
+ * `_GN_B`, `_DIE`), or the units of one hydro plant that share a
+ * plant-level ramp limit.  Emits up to five kinds of native LP rows:
  *
- *   1. ``plant_cap_<name>``    — Σ generation ≤ pmax  (per stage × block)
- *   2. ``plant_commit_<name>`` — Σ commit_coeff·status ≤ n_units
- *   3. ``plant_uniq_<name>``   — Σ status ≤ 1
+ *   1. ``plant_cap_<name>``       — Σ generation ≤ pmax  (per stage × block)
+ *   2. ``plant_commit_<name>``    — Σ commit_coeff·status ≤ n_units
+ *   3. ``plant_uniq_<name>``      — Σ status ≤ 1
+ *   4. ``plant_ramp_up_<name>``   — Σ p[b] − Σ p[b−1] ≤ ramp_up·Δ_b
+ *   5. ``plant_ramp_down_<name>`` — Σ p[b−1] − Σ p[b] ≤ ramp_down·Δ_b
  *
  * Rows 2 and 3 are per commitment period: one per block under per-block
- * status, one per `commitment_period` window otherwise.
+ * status, one per `commitment_period` window otherwise.  Rows 4 and 5
+ * exist only on chronological stages (see `ramp_up`).
  *
  * Replaces the synthesized ``PlantCap_<stem>`` UserConstraints emitted
  * by `plexos2gtopt` and the per-plant ``<plant>_Uniq`` MIP exclusion
@@ -100,6 +104,24 @@ struct Plant
   /// Defaults to off (``std::nullopt`` / ``false``) — opt in by
   /// setting ``true`` per Plant entry.
   OptBool uniq_mutex {};
+
+  /// Plant-level ramp-up limit [MW/h] on the SUM of the member
+  /// generators' generation, per (stage, block).  On a chronological
+  /// stage the LP emits one ``plant_ramp_up_<name>`` row per block:
+  /// ``Σ p[b] − Σ p[b−1] ≤ ramp_up[b] · Δ_b`` (Δ_b = the block's real
+  /// duration [h]).  The previous value of the first block of a stage
+  /// is the last block of the previous stage when both are in the same
+  /// LP (phase); at the horizon start it is ``Σ initial_generation`` of
+  /// the members when at least one sets it (no first-block row
+  /// otherwise); at the first stage of a later phase there is no row
+  /// (generation is no state variable).  Independent of any member
+  /// `Commitment` ramp (which limits one unit while online); a single
+  /// member is allowed.  Unset → no row.
+  OptTBRealFieldSched ramp_up {};
+
+  /// Plant-level ramp-down limit [MW/h]: ``Σ p[b−1] − Σ p[b] ≤
+  /// ramp_down[b] · Δ_b``; same block / boundary rules as `ramp_up`.
+  OptTBRealFieldSched ramp_down {};
 };
 
 }  // namespace gtopt

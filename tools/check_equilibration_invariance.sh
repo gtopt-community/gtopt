@@ -178,8 +178,13 @@ for eq in "${eq_list[@]}"; do
       cmd+=(--set "${kv}")
     done
     echo "== ${name}: ${cmd[*]}"
-    if ! (ulimit -c unlimited && cd "${out}" && "${cmd[@]}" >"${out}/run.log" 2>&1)
-    then
+    # Core dumps on when the hard limit allows it; a host (or wrapper)
+    # that pinned the hard limit to 0 must not stop the run: `ulimit -c
+    # unlimited &&` failed there and gtopt never started.
+    if ! (
+      ulimit -c unlimited 2>/dev/null || true
+      cd "${out}" && "${cmd[@]}" >"${out}/run.log" 2>&1
+    ); then
       echo "error: gtopt failed for ${name} (log: ${out}/run.log)" >&2
       tail -n 20 "${out}/run.log" >&2 || true
       exit 2

@@ -86,7 +86,7 @@ the same toolchain as gtopt.
 | OpenBLAS / LAPACK | - | `openblas`, `lapack` | 0.3.32 |
 | HiGHS | 1.16.1 | feature `highs`, override 1.16.1 | 1.14.0 (**below pin**: build 1.16.1 from source) |
 | COIN-OR CLP/CBC | - | feature `coin` | CBC 2.10.13, CLP 1.17.11 |
-| spdlog 1.17, daw_json_link 3.31, strong_type 15, xxHash 0.8.3 | CPM commit pins | (CPM, unchanged) | (CPM) |
+| spdlog 1.17, daw_json_link 3.31, strong_type 16, xxHash 0.8.4 | CPM commit pins | (CPM, unchanged) | (CPM) |
 | doctest | CPM | `doctest` | 2.4.12 |
 | jemalloc | optional | - | - (`GTOPT_USE_JEMALLOC=OFF`; mimalloc is the Windows candidate) |
 | CPLEX / Gurobi / MindOpt | vendor | - | vendor Windows DLLs (MSVC ABI, C API) |
@@ -313,7 +313,13 @@ download).  Gurobi / MindOpt follow the same pattern later.
 `.github/workflows/windows.yml` (manual only, `workflow_dispatch`):
 MSYS2 UCRT64 on `windows-2025`, HiGHS only, builds the library,
 standalone and unit tests, runs the `ieee_4b_ori` smoke and the fast
-ctest tier.  It lives on the dev branch only and is not pushed to the
+ctest tier.  HiGHS is the gtopt fork of `tools/highs_pin.sh`, built from
+source with HiPO and MSYS2's OpenBLAS (cached by fork tag, commit, GCC
+and OpenBLAS; checked on every run, `highs.exe --solver hipo` must log
+"Running HiPO"); the zip bundles `libhighs.dll`, `highs_extras.dll` and
+`libopenblas.dll`, and its smoke checks the `gtopt --version` HiGHS line
+and a `barrier_solver=hipo` solve (internal #1118).  MSYS2's own
+`mingw-w64-ucrt-x86_64-highs` (upstream, no HiPO) is not used.  It lives on the dev branch only and is not pushed to the
 public repository until M3; dev CI is off.  The pinned variant switches
 to the `windows-mingw-vcpkg` preset once the vcpkg baseline is
 committed.

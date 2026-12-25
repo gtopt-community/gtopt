@@ -176,6 +176,20 @@ def effective_line_losses_pwl(gtopt_mode: str | None, pwl: str | None) -> str | 
     return pwl
 
 
+def effective_secant_nodes(
+    gtopt_mode: str | None, pwl: str | None, nodes: str | None = None
+) -> str | None:
+    """``model_options.line_losses_secant_nodes`` the case gets, or ``None``.
+
+    ``mean_value`` pairs with ``quadratic`` nodes (the P2L layout) unless
+    ``nodes`` says otherwise; ``tangent`` and the other modes read no nodes.
+    """
+    shape = effective_line_losses_pwl(gtopt_mode, pwl)
+    if shape is None or shape == "tangent":
+        return None
+    return nodes or ("quadratic" if shape == "mean_value" else None)
+
+
 def _mode_text(gtopt_mode: str | None, pwl: str | None) -> str:
     mode = gtopt_mode or _DEFAULT_GTOPT_MODE
     shape = effective_line_losses_pwl(gtopt_mode, pwl)
@@ -250,6 +264,7 @@ __all__ = [
     "PlexosLossModel",
     "compare_note",
     "effective_line_losses_pwl",
+    "effective_secant_nodes",
     "log_loss_model",
     "loss_model_record",
     "plexos_loss_model",

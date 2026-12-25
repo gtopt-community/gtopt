@@ -48,6 +48,8 @@ struct json_data_contract<Converter>
                                               ///< integer u (MIP)
       json_bool_null<"exclusive_charge_discharge",
                      OptBool>,  ///< u_charge + u_discharge ≤ 1
+      json_bool_null<"mode_binary", OptBool>,  ///< One per-block
+                                               ///< exclusivity binary
       json_number_null<"energy_power_ratio", OptReal>>;
 
   constexpr static auto to_json_data(Converter const& converter)
@@ -72,6 +74,7 @@ struct json_data_contract<Converter>
                                  converter.fixed_om_cost,
                                  converter.commitment,
                                  converter.exclusive_charge_discharge,
+                                 converter.mode_binary,
                                  converter.energy_power_ratio);
   }
 };

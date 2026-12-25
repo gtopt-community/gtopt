@@ -68,6 +68,7 @@ from gtopt_shared.case_credential import (
     utc_now,
     write_credential,
 )
+from gtopt_shared.check_options import parse_args_checked
 
 #: Exit codes (same as ``gtopt-cuts``): 0 ok, 1 not trusted / mismatch,
 #: 2 unusable input.
@@ -1365,7 +1366,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     sub = parser.add_subparsers(dest="command", required=True)
     add_case_subcommands(sub)
-    args = parser.parse_args(argv)
+    args = parse_args_checked(parser, argv)
     return int(args.func(args))
 
 

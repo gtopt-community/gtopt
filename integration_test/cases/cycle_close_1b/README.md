@@ -3,7 +3,7 @@
 One bus, two 24 h stages of four 6 h blocks.  Battery `BAT` starts the
 horizon with `eini = 50` MWh, keeps the default daily cycle (no state
 variable: every stage closes on itself) and the default standing loss
-(`model_options.battery_annual_standing_loss` = 0.48 p.u./year), but
+(`model_options.battery_annual_standing_loss` = 0.24 p.u./year), but
 cannot charge in stage 1 (`pmax_charge = 0` on its four blocks).
 
 - `cycle_close_1b.json` — default `equal` close: `efin == eini` cannot

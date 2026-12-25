@@ -34,6 +34,7 @@
 
 #if GTOPT_PLATFORM_POSIX
 #  include <sys/stat.h>
+#  include <unistd.h>
 #endif
 #ifdef __linux__
 #  include <fcntl.h>
@@ -116,6 +117,8 @@ std::string_view to_string(PluginLoadStage s) noexcept
       return "abi_mismatch";
     case PluginLoadStage::build_tag:
       return "build_tag";
+    case PluginLoadStage::trust:
+      return "trust";
   }
   return "?";
 }
@@ -127,6 +130,7 @@ std::string default_plugin_refusal(std::string_view label,
 {
   switch (stage) {
     case PluginLoadStage::insecure_location:
+    case PluginLoadStage::trust:
     case PluginLoadStage::abi_mismatch:
       return std::format("{} {} {}: {}",
                          label,
@@ -193,6 +197,147 @@ std::string sealed_listing_problem(const std::filesystem::path& path)
     return {};
   }
   return sealed::running_listing_problem(path);
+}
+
+std::string trust_problem(const std::filesystem::path& path)
+{
+  if (plugin_trust_mode_from_env() == PluginTrustMode::strict) {
+#if GTOPT_PLATFORM_POSIX
+    const auto euid = static_cast<unsigned>(::geteuid());
+#else
+    const unsigned euid = 0;  // Windows: owner / DACL rule instead
+#endif
+    if (auto why = plugin_ownership_problem(path, euid); !why.empty()) {
+      return std::format("plugin trust 'strict': {}", why);
+    }
+  }
+  if (const auto* allow = plugin_allowlist_from_env(); allow != nullptr) {
+    if (!allow->has_value()) {
+      return allow->error();
+    }
+    const auto d = check_plugin_allowlist(path, sha256_file(path), **allow);
+    if (d.verdict == IntegrityVerdict::refuse) {
+      return d.message;
+    }
+  }
+  if (const auto hook = plugin_admission_hook(); hook != nullptr) {
+    if (auto admitted = hook(path); !admitted) {
+      return std::move(admitted.error());
+    }
+  }
+  return {};
+}
+
+std::string origin_dependency_problem(const std::filesystem::path& dep)
+{
+  if (const auto why = insecure_plugin_location(dep); !why.empty()) {
+    return std::string {why};
+  }
+  if (plugin_trust_mode_from_env() == PluginTrustMode::strict) {
+#if GTOPT_PLATFORM_POSIX
+    const auto euid = static_cast<unsigned>(::geteuid());
+#else
+    const unsigned euid = 0;  // Windows: owner / DACL rule instead
+#endif
+    if (auto why = plugin_ownership_problem(dep, euid); !why.empty()) {
+      return std::format("plugin trust 'strict': {}", why);
+    }
+  }
+  return {};
+}
+
+VendorLibraryTrust running_vendor_library_trust()
+{
+#if GTOPT_PLATFORM_POSIX
+  const auto euid = static_cast<unsigned>(::geteuid());
+#else
+  const unsigned euid = 0;  // Windows: owner / DACL rule instead
+#endif
+  VendorLibraryTrust trust {
+      .strict = plugin_trust_mode_from_env() == PluginTrustMode::strict,
+      .sealed = sealed::active(),
+      .trusted = nullptr,
+      .euid = euid,
+  };
+  if (trust.sealed) {
+    if (const auto& files = sealed::running_trusted_files(); files) {
+      trust.trusted = &*files;
+    }
+  }
+  return trust;
+}
+
+std::expected<std::filesystem::path, std::string> vendor_library_dir(
+    std::string_view env_name,
+    std::string_view env_value,
+    const std::filesystem::path& sdk_dir,
+    std::string_view file_name,
+    const VendorLibraryTrust& trust)
+{
+  if (!trust.strict && !trust.sealed) {
+    return env_value.empty() ? sdk_dir : std::filesystem::path {env_value};
+  }
+  const std::string_view mode =
+      trust.sealed ? "sealed gtopt" : "plugin trust 'strict'";
+  if (sdk_dir.empty()) {
+    return std::unexpected(std::format(
+        "{}: the directory of the vendor library the plugin loaded is "
+        "unknown, so ${} cannot be checked ({} not loaded)",
+        mode,
+        env_name,
+        file_name));
+  }
+  std::error_code ec;
+  auto trusted_dir = std::filesystem::weakly_canonical(sdk_dir, ec);
+  if (ec) {
+    trusted_dir = sdk_dir.lexically_normal();
+  }
+  if (!env_value.empty()) {
+    const std::filesystem::path env_dir {env_value};
+    auto dir = std::filesystem::weakly_canonical(env_dir, ec);
+    if (ec) {
+      dir = env_dir.lexically_normal();
+    }
+    if (dir != trusted_dir) {
+      return std::unexpected(std::format(
+          "{}: ${}={} is outside the trusted location {} (the directory "
+          "of the vendor library the plugin loaded); {} is not loaded from "
+          "there -- unset ${} or point it at {}",
+          mode,
+          env_name,
+          env_value,
+          trusted_dir.string(),
+          file_name,
+          env_name,
+          trusted_dir.string()));
+    }
+  }
+  const auto lib = trusted_dir / file_name;
+  if (!std::filesystem::exists(lib, ec)) {
+    return trusted_dir;  // nothing the SDK could load from there
+  }
+  if (trust.sealed) {
+    if (trust.trusted == nullptr) {
+      return std::unexpected(
+          std::format("{}: {} (${}) is not loaded: no trusted install manifest",
+                      mode,
+                      lib.string(),
+                      env_name));
+    }
+    if (auto why = sealed::listing_problem(lib, *trust.trusted, trust.euid);
+        !why.empty())
+    {
+      return std::unexpected(
+          std::format("{}: {} (${}): {}", mode, lib.string(), env_name, why));
+    }
+  }
+  if (trust.strict) {
+    if (auto why = plugin_ownership_problem(lib, trust.euid); !why.empty()) {
+      return std::unexpected(
+          std::format("{}: {} (${}): {}", mode, lib.string(), env_name, why));
+    }
+  }
+  return trusted_dir;
 }
 
 BuildIdCheck check_build_id(const std::filesystem::path& path,
@@ -310,6 +455,18 @@ std::expected<void*, OpenError> open(const std::filesystem::path& path,
       for (const auto& dep :
            origin_dependencies(elf->needed, elf->runpath, real.parent_path()))
       {
+        // The preload runs the library's constructors: admit it on the
+        // plugin's own terms first (#1214), refusing the plugin otherwise.
+        if (auto why = origin_dependency_problem(dep); !why.empty()) {
+          std::ignore = platform::close_fd(fd);
+          return std::unexpected(OpenError {
+              .sealed = false,
+              .detail = std::format("refusing $ORIGIN dependency {} of {}: {}",
+                                    dep.string(),
+                                    path.string(),
+                                    why),
+          });
+        }
         if (platform::dynlib_open(dep, platform::dynlib_now_local) == nullptr) {
           SPDLOG_WARN("plugin {}: cannot preload {} ($ORIGIN): {}",
                       path.string(),

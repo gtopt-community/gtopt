@@ -11,19 +11,24 @@
  */
 
 #include <algorithm>
+#include <charconv>
 #include <cstddef>
+#include <deque>
 #include <expected>
 #include <filesystem>
 #include <format>
 #include <functional>
 #include <limits>
+#include <map>
 #include <optional>
+#include <ranges>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <utility>
 #include <vector>
 
-#include <daw/daw_read_file.h>
 #include <daw/json/daw_json_link.h>
 #include <gtopt/compressed_text_file.hpp>
 #include <gtopt/confidential_mode.hpp>
@@ -38,6 +43,7 @@
 #include <gtopt/path_sandbox.hpp>
 #include <gtopt/run_manifest.hpp>
 #include <gtopt/sealed_file.hpp>
+#include <gtopt/system_arrays.hpp>
 #include <gtopt/utf8_names.hpp>
 #include <sodium.h>
 #include <spdlog/stopwatch.h>
@@ -226,21 +232,71 @@ namespace
   }
 }
 
+/// `--merge-rule by-uid`: the origin of each element of the merged
+/// System, from the merger's (array path, uid, file) records.  Elements
+/// without a uid have no record and stay without origin.
+void record_merged_origins(System& sys,
+                           const std::vector<MergeOrigin>& elements)
+{
+  constexpr std::string_view prefix {"system."};
+  std::map<std::pair<std::string, Uid>, std::string> by_uid;
+  for (const auto& e : elements) {
+    if (!e.path.starts_with(prefix)) {
+      continue;
+    }
+    Uid uid {unknown_uid};
+    const char* const first = e.uid.data();
+    const char* const last = first + e.uid.size();
+    const auto [ptr, ec] = std::from_chars(first, last, uid);
+    if (ec != std::errc {} || ptr != last) {
+      continue;
+    }
+    by_uid.try_emplace(std::pair {e.path.substr(prefix.size()), uid}, e.file);
+  }
+  if (by_uid.empty()) {
+    return;
+  }
+  for_each_system_array(
+      sys,
+      [&](std::string_view key, const auto& array)
+      {
+        for (const auto& element : array) {
+          const auto [uid, name] = element_identity(element);
+          if (uid == unknown_uid) {
+            continue;
+          }
+          const auto it = by_uid.find(std::pair {std::string {key}, uid});
+          if (it != by_uid.end()) {
+            sys.element_origins.add(key, uid, name, it->second);
+          }
+        }
+      });
+}
+
+/// A `gtopt_state.json` with an origin table: its elements get back the
+/// case files they came from (instead of the snapshot's own name).
+void restore_planning_origins(Planning& plan)
+{
+  if (plan.element_origins.has_value()) {
+    restore_element_origins(plan.system, *plan.element_origins);
+    plan.element_origins.reset();
+  }
+}
+
 }  // namespace
 
 std::expected<std::string, std::string> read_json_input_text(
     const std::filesystem::path& path,
     const std::optional<std::uint64_t> max_bytes)
 {
-  if (is_compressed_text_file(path)) {
-    return read_text_file(path, max_bytes);
-  }
-  // A plain file is read as it always was; the cap only applies to the
-  // decompressed content (a plain file's size is checked by
-  // check_planning_file_sizes before the read).
-  auto text = daw::read_file(path.string());
+  // Plain and compressed files go through the same capped reader: the
+  // cap is the decompressed size of a `.gz` / `.zst` file and the size of
+  // a plain one (#1214: a plain `system_file` / user-constraint
+  // JSON used to bypass max_input_file_size).
+  auto text = read_text_file(path, max_bytes);
   if (!text) {
-    return std::unexpected(std::format("cannot read '{}'", path.string()));
+    return std::unexpected(
+        std::format("cannot read '{}': {}", path.string(), text.error()));
   }
   return std::move(*text);
 }
@@ -296,13 +352,75 @@ std::expected<Planning, std::string> parse_planning_files(
   CaseMerger merger;
   std::vector<std::filesystem::path> sealed_files;
 
-  for (const auto& planning_file : planning_files) {
+  // The files to read, in merge order.  A file's `system.system_files`
+  // fragments are read right after it (pushed at the front), as if they
+  // followed it on the command line.
+  struct PendingFile
+  {
+    std::string name;
+    /// Directory of the file that named it (system_files), else empty.
+    std::filesystem::path beside {};
+  };
+  std::deque<PendingFile> pending;
+  for (const auto& f : planning_files) {
+    pending.push_back(PendingFile {.name = f});
+  }
+  // Absolute paths already read (true: read as a system_files fragment).
+  // A fragment named twice, or also given on the command line, would merge
+  // its elements twice.  (A plain file repeated on the command line keeps
+  // its historical behaviour.)
+  std::map<std::filesystem::path, bool> read_paths;
+
+  // The fragments @p plan names, queued right after @p fpath.
+  const auto queue_system_files =
+      [&](const Planning& plan, const std::filesystem::path& fpath)
+  {
+    const auto& names = plan.system.system_files;
+    const auto dir = std::filesystem::absolute(fpath).parent_path();
+    for (const auto& name : std::views::reverse(names)) {
+      pending.push_front(PendingFile {.name = name, .beside = dir});
+    }
+  };
+
+  while (!pending.empty()) {
+    const auto item = std::move(pending.front());
+    pending.pop_front();
+    const auto& planning_file = item.name;
     try {
-      const auto fpath = locate_planning_file(
-          planning_file, input_directory, /*verbose=*/true);
+      auto fpath = std::filesystem::path {};
+      if (!item.beside.empty()
+          && std::filesystem::path {planning_file}.is_relative())
+      {
+        // a fragment is looked up next to the file that names it first
+        fpath = locate_planning_file((item.beside / planning_file).string(),
+                                     std::nullopt,
+                                     /*verbose=*/false);
+      }
+      if (fpath.empty() || !std::filesystem::exists(fpath)) {
+        fpath = locate_planning_file(
+            planning_file, input_directory, /*verbose=*/true);
+      }
       if (!std::filesystem::exists(fpath)) {
+        if (!item.beside.empty()) {
+          return std::unexpected(std::format(
+              "system_files entry '{}' (named in a file of '{}') does not "
+              "exist",
+              planning_file,
+              item.beside.string()));
+        }
         return std::unexpected(
             std::format("Input file '{}' does not exist", fpath.string()));
+      }
+      const bool is_fragment = !item.beside.empty();
+      const auto [seen, first_read] = read_paths.try_emplace(
+          std::filesystem::weakly_canonical(fpath), is_fragment);
+      if (!first_read && (is_fragment || seen->second)) {
+        return std::unexpected(std::format(
+            "planning file '{}' is read twice (named again{}): each file "
+            "may enter the case once — drop the repeat from the command "
+            "line or from system_files",
+            fpath.string(),
+            is_fragment ? " by a system_files list" : " on the command line"));
       }
 
       if (auto ok = sandbox_check(fpath, SandboxAccess::read); !ok) {
@@ -318,6 +436,9 @@ std::expected<Planning, std::string> parse_planning_files(
         if (!sealed) {
           return std::unexpected(std::move(sealed.error()));
         }
+        record_element_origins(sealed->system, fpath.filename().string());
+        restore_planning_origins(*sealed);
+        queue_system_files(*sealed, fpath);
         my_planning.merge(std::move(*sealed));
         continue;
       }
@@ -369,6 +490,11 @@ std::expected<Planning, std::string> parse_planning_files(
       try {
         auto plan = daw::json::from_json<Planning>(json_document(canonical),
                                                    StrictParsePolicy);
+        // Every element of this file remembers it (cascade level
+        // exclude_files / only_files).
+        record_element_origins(plan.system, fpath.filename().string());
+        restore_planning_origins(plan);
+        queue_system_files(plan, fpath);
         my_planning.merge(std::move(plan));
         // A plaintext planning file may name the decrypt key of the
         // sealed planning files listed after it (lowest precedence).
@@ -406,8 +532,11 @@ std::expected<Planning, std::string> parse_planning_files(
     auto merged = merger.merged_text();
     try {
       // merged into a default Planning, as the legacy path does per file
-      my_planning.merge(daw::json::from_json<Planning>(json_document(merged),
-                                                       StrictParsePolicy));
+      auto plan = daw::json::from_json<Planning>(json_document(merged),
+                                                 StrictParsePolicy);
+      record_merged_origins(plan.system, merger.elements());
+      restore_planning_origins(plan);
+      my_planning.merge(std::move(plan));
       ConfidentialMode::instance().offer_options(
           my_planning.options.integrity_options);
     } catch (const daw::json::json_exception& jex) {
@@ -420,9 +549,23 @@ std::expected<Planning, std::string> parse_planning_files(
       if (!sealed) {
         return std::unexpected(std::move(sealed.error()));
       }
+      record_element_origins(sealed->system, fpath.filename().string());
+      restore_planning_origins(*sealed);
       my_planning.merge(std::move(*sealed));
     }
+    if (!my_planning.system.system_files.empty()) {
+      return std::unexpected(std::format(
+          "system.system_files ({}) is not supported with --merge-rule "
+          "by-uid: list the fragment files on the command line instead",
+          std::ranges::to<std::string>(std::views::join_with(
+              my_planning.system.system_files, std::string_view {", "}))));
+    }
   }
+
+  // The fragments are merged: the case holds no pending `system_files`
+  // (a re-serialised planning — planning.json, a level dump — must not
+  // read them again on top of their merged elements).
+  my_planning.system.system_files.clear();
 
   SPDLOG_INFO("  Parse all input files time {:.3f}s", sw.elapsed().count());
   return my_planning;

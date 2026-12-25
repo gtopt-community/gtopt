@@ -325,6 +325,25 @@ struct FlowRight
   /// cap) still applies on top.  Re-evaluated as data per SDDP aperture
   /// and per sampled forward realization (see `inflow_bound_rule.hpp`).
   std::optional<RightBoundRule> fmin_rule {};
+
+  /// Hydrology-dependent cap (opt-in), the upper-bound twin of
+  /// ``fmin_rule``.  A `RightBoundRule` with ``axis = "inflow"``: the
+  /// per-block cap becomes ``min(fmax, clamp(constant_i + slope_i · Q,
+  /// floor, cap))`` with ``Q`` the SAME-STAGE natural inflow.  The
+  /// element's own ``fmax`` (capacity) always stays a bound, so the rule
+  /// can only lower it (``combine`` is refused); in a month without a
+  /// segment the own ``fmax`` applies.  Re-evaluated as data per SDDP
+  /// aperture and per sampled forward realization.  Example: the Maule
+  /// irrigation deficit ``max(QRiego − QHoyaInter, 0)`` of each
+  /// hydrology (PLP GetQsMaule, genpdmaule.f:597-634).
+  std::optional<RightBoundRule> fmax_rule {};
+
+  /// Operation-table outputs (`table.output`, see OperationTable) that
+  /// replace the bounds of the flow, set before every solve from the
+  /// stage-start state and the stage's own inflow.  Not combinable with
+  /// `bound_rule` / `fmin_rule` / `fmax_rule`, `fcost` or `uvalue`.
+  OptName fmin_table {};
+  OptName fmax_table {};
 };
 
 }  // namespace gtopt

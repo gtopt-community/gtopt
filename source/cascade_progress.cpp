@@ -130,9 +130,10 @@ auto describe_fingerprint_change(const CascadeLevelFingerprint& before,
   add("convergence_tol", before.convergence_tol, now.convergence_tol);
   add("stationary_tol", before.stationary_tol, now.stationary_tol);
   add("stationary_window", before.stationary_window, now.stationary_window);
-  add("stationary_gap_ceiling",
-      before.stationary_gap_ceiling,
-      now.stationary_gap_ceiling);
+  add("stationary_lb_tol", before.stationary_lb_tol, now.stationary_lb_tol);
+  add("stationary_stop_with_fcuts",
+      before.stationary_stop_with_fcuts,
+      now.stationary_stop_with_fcuts);
   add("simulation_mode", before.simulation_mode, now.simulation_mode);
   return out;
 }
@@ -167,7 +168,8 @@ using cascade_progress_detail::ProgressLevelFile;
                   .convergence_tol = f.convergence_tol,
                   .stationary_tol = f.stationary_tol,
                   .stationary_window = f.stationary_window,
-                  .stationary_gap_ceiling = f.stationary_gap_ceiling,
+                  .stationary_lb_tol = f.stationary_lb_tol,
+                  .stationary_stop_with_fcuts = f.stationary_stop_with_fcuts,
                   .simulation_mode = f.simulation_mode,
               };
             }),
@@ -208,7 +210,11 @@ using cascade_progress_detail::ProgressLevelFile;
               .convergence_tol = o.convergence_tol.value_or(-1.0),
               .stationary_tol = o.stationary_tol.value_or(-1.0),
               .stationary_window = o.stationary_window.value_or(-1),
-              .stationary_gap_ceiling = o.stationary_gap_ceiling.value_or(-1.0),
+              .stationary_lb_tol = o.stationary_lb_tol.value_or(-1.0),
+              // A checkpoint from before the option: its level stopped
+              // under the stricter rule, so it is not re-entered.
+              .stationary_stop_with_fcuts =
+                  o.stationary_stop_with_fcuts.value_or(true),
               .simulation_mode = o.simulation_mode.value_or(false),
           };
         });

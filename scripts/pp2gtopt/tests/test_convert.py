@@ -15,6 +15,7 @@ import pytest
 import pp2gtopt.convert as _convert_mod
 from pp2gtopt.convert import (
     _build_demands,
+    _default_cascade_options,
     _build_ext_grid_gen,
     _build_physical_lines,
     _build_transformers,
@@ -55,7 +56,7 @@ class TestOhmToPu:
 
 class TestLineTmax:
     def test_infinite_input_is_unrated(self):
-        #: no placeholder number, the caller omits tmax
+        # no placeholder number, the caller omits tmax
         assert _line_tmax(float("inf"), 132.0) is None
 
     def test_from_ppc_unrated_marker_is_unrated(self):
@@ -518,6 +519,32 @@ class TestConvertSolverType:
         assert levels[1]["model_options"]["use_line_losses"] is False
         assert levels[2]["model_options"]["use_line_losses"] is True
 
+    def test_every_level_states_lossless(self, ieee30b_json):
+        """Levels inherit model_options cumulatively: each states lossless.
+
+        The two relaxations are lossless; the final level follows the
+        case (false here), so their lossless never reaches it.
+        """
+        levels = ieee30b_json["options"]["cascade_options"]["level_array"]
+        assert [lv["model_options"]["lossless"] for lv in levels] == [
+            True,
+            True,
+            False,
+        ]
+
+    @pytest.mark.parametrize("case_lossless", [False, True])
+    def test_final_level_follows_case_lossless(self, case_lossless):
+        levels = _default_cascade_options(True, lossless=case_lossless)["level_array"]
+        assert [lv["model_options"]["lossless"] for lv in levels] == [
+            True,
+            True,
+            case_lossless,
+        ]
+        assert (
+            _default_cascade_options()["level_array"][-1]["model_options"]["lossless"]
+            is False
+        )
+
     def test_cascade_levels_inherit_cuts(self, ieee30b_json):
         """Transitions on level 2 and 3 inherit Benders cuts."""
         levels = ieee30b_json["options"]["cascade_options"]["level_array"]
@@ -770,7 +797,7 @@ class TestMatpowerFidelity:
         assert "cascade_options" not in data["options"]
 
 
-def test_convert_omits_loss_cost_eps_by_default(ieee30b_json):
-    """``loss_cost_eps`` is left to gtopt's default (0.1 $/MWh): not
+def test_convert_omits_loss_thermal_cost_by_default(ieee30b_json):
+    """``loss_thermal_cost`` is left to gtopt's default (0.1 $/MWh): not
     emitted in model_options nor on any line."""
-    assert '"loss_cost_eps"' not in json.dumps(ieee30b_json)
+    assert '"loss_thermal_cost"' not in json.dumps(ieee30b_json)

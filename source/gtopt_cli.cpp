@@ -17,6 +17,8 @@
 #include <filesystem>
 #include <format>
 #include <iterator>
+#include <memory>
+#include <optional>
 #include <ostream>
 #include <set>
 #include <string>
@@ -41,8 +43,10 @@
 #include <gtopt/logging.hpp>
 #include <gtopt/main_options.hpp>
 #include <gtopt/merge_by_uid.hpp>
+#include <gtopt/mps_reader.hpp>
 #include <gtopt/names_registry.hpp>
 #include <gtopt/nlp_registry.hpp>
+#include <gtopt/option_registry.hpp>
 #include <gtopt/path_sandbox.hpp>
 #include <gtopt/platform/process.hpp>
 #include <gtopt/plugin_check_default.hpp>
@@ -57,18 +61,13 @@
 #include <gtopt/unit_registry.hpp>
 #include <spdlog/cfg/argv.h>
 #include <spdlog/cfg/env.h>
+#include <spdlog/sinks/stdout_color_sinks.h>
 
 namespace gtopt
 {
 
 void print_cli_help(std::ostream& out, const cli::options_description& desc)
 {
-  out << "GTOpt " << build_info().version_string()
-      << " - Generation, Transmission and storage Optimization\n"
-         "Optimization and analysis of power-system generation, "
-         "transmission and storage\n"
-         "(expansion planning, hydrothermal scheduling, unit "
-         "commitment and dispatch).\n\n";
   out << desc << '\n';
   out << R"(Examples
 ========
@@ -239,8 +238,14 @@ void print_plugin_details(std::ostream& out, const SolverRegistry& registry)
             : std::format(
                   "{}; this binary {}", rep.build_tag_check.status, host_tag));
     for (const auto& lib : rep.solvers) {
-      out << std::format(
-          "    {:<10} {}\n", lib.solver, describe_solver_library(lib));
+      if (!lib.library_description.empty()) {
+        out << std::format(
+            "    {:<10} {}\n", lib.solver, lib.library_description);
+        out << std::format("    {:<10} {}\n", "", describe_solver_library(lib));
+      } else {
+        out << std::format(
+            "    {:<10} {}\n", lib.solver, describe_solver_library(lib));
+      }
     }
   }
   print_refused_plugins(out, registry.load_errors());
@@ -259,7 +264,66 @@ void print_plugin_details(std::ostream& out, const SolverRegistry& registry)
   }
 }
 
+/// While alive, the default logger writes to stderr only, at warn level
+/// (trace with `--verbose`; off when logging is off); the previous
+/// default logger is restored on exit (in-process callers, the tests).
+class VersionLogScope
+{
+public:
+  explicit VersionLogScope(bool verbose)
+      : m_previous_(spdlog::default_logger())
+  {
+    const auto current =
+        m_previous_ ? m_previous_->level() : spdlog::level::info;
+    const auto level =
+        verbose ? spdlog::level::trace : std::max(current, spdlog::level::warn);
+    auto sink = std::make_shared<spdlog::sinks::stderr_color_sink_mt>();
+    sink->set_formatter(make_log_formatter("gtopt: [%l] %v"));
+    const auto logger = std::make_shared<spdlog::logger>(
+        "gtopt_version", spdlog::sink_ptr {std::move(sink)});
+    logger->set_level(level);
+    logger->flush_on(spdlog::level::trace);
+    install_default_logger(logger);
+  }
+
+  VersionLogScope(const VersionLogScope&) = delete;
+  VersionLogScope(VersionLogScope&&) = delete;
+  VersionLogScope& operator=(const VersionLogScope&) = delete;
+  VersionLogScope& operator=(VersionLogScope&&) = delete;
+
+  ~VersionLogScope()
+  {
+    if (m_previous_) {
+      install_default_logger(m_previous_);
+    }
+  }
+
+private:
+  std::shared_ptr<spdlog::logger> m_previous_;
+};
+
 }  // namespace
+
+std::string describe_solver_libraries(const SolverRegistry& registry)
+{
+  std::string out = "LP solver libraries:\n";
+  bool any = false;
+  for (const auto& rep : registry.plugin_reports()) {
+    if (!std::ranges::contains(k_version_solver_plugins, rep.plugin_name)) {
+      continue;
+    }
+    for (const auto& lib : rep.solvers) {
+      out +=
+          std::format("  {:<10} {}\n", lib.solver, solver_library_summary(lib));
+      any = true;
+    }
+  }
+  if (!any) {
+    out += "  none loaded (gtopt --solvers shows why)\n";
+  }
+  out += "  (run `gtopt --solvers` for all solver libraries)\n";
+  return out;
+}
 
 int print_linear_solvers(std::ostream& out)
 {
@@ -396,6 +460,70 @@ int run_check_solvers_command(std::string_view solver,
   return report.passed() ? 0 : 1;
 }
 
+int run_solve_mps_command(const std::filesystem::path& file,
+                          std::string_view solver,
+                          const SolverOptions& options,
+                          std::ostream& out,
+                          std::ostream& err)
+{
+  auto& registry = SolverRegistry::instance();
+  registry.load_all_plugins();
+  if (const auto strict = registry.strict_trust_failure(); !strict.empty()) {
+    err << "ERROR: " << strict << '\n';
+    return exit_code::usage;
+  }
+  std::string name {solver};
+  if (name.empty()) {
+    try {
+      name = registry.default_solver();
+    } catch (const std::exception& e) {
+      err << "ERROR: " << e.what() << '\n';
+      return exit_code::usage;
+    }
+  }
+  if (!registry.has_solver(name)) {
+    err << std::format("ERROR: solver '{}' not available\n", name);
+    return exit_code::usage;
+  }
+  const auto model = read_mps(file);
+  if (!model) {
+    err << "ERROR: " << model.error() << '\n';
+    return exit_code::input_error;
+  }
+  // A MIP on an LP-only solver is a bad --solver choice for this file:
+  // a usage error (2), refused before any solve — not a solver failure.
+  if (model->is_mip() && !registry.supports_mip(name)) {
+    err << std::format(
+        "ERROR: solver '{}' is LP-only and cannot solve the MIP {} ({} "
+        "integer column(s)); pick a MIP solver with --solver\n",
+        name,
+        file.string(),
+        model->int_cols.size());
+    return exit_code::usage;
+  }
+  out << std::format("file: {}\n", file.string());
+  out << std::format("problem: {} {} rows={} cols={} nnz={} integers={}\n",
+                     model->name.empty() ? "-" : model->name,
+                     model->is_mip() ? "MIP" : "LP",
+                     model->nrows(),
+                     model->ncols(),
+                     model->matind.size(),
+                     model->int_cols.size());
+  const auto result = solve_mps(*model, name, options);
+  if (!result) {
+    err << "ERROR: " << result.error() << '\n';
+    return exit_code::solver_failure;
+  }
+  out << std::format("solver: {}\n", result->solver);
+  out << std::format("status: {}\n", result->status);
+  if (result->objective) {
+    out << std::format("objective: {:.17g}\n", *result->objective);
+  }
+  out << std::format("solve_seconds: {:.3f}\n", result->solve_seconds);
+  return result->status == "optimal" ? exit_code::success
+                                     : exit_code::non_optimal;
+}
+
 int print_naming_dialects(std::string_view filter,
                           std::ostream& out,
                           std::ostream& err)
@@ -506,6 +634,47 @@ int print_json_schema(std::string_view name, std::ostream& out)
 namespace
 {
 
+/// Install the path sandbox of `--sandbox-root` / `$GTOPT_SANDBOX_ROOT`
+/// (with `--sandbox-read-root`, `--sandbox-no-symlinks`).  Returns the
+/// exit code on a usage error, nullopt when installed or not requested.
+/// Called before the first case file is read: by the run, and by the
+/// one-shot commands that read case files (`--solve-mps`, `--dump-case`;
+/// #1214 H9: they used to run before the sandbox existed).
+[[nodiscard]] std::optional<int> install_cli_sandbox(
+    const cli::variables_map& vm, std::ostream& err)
+{
+  auto sandbox_cfg = path_sandbox_config_from_env();
+  if (const auto root = get_opt<std::string>(vm, "sandbox-root")) {
+    if (!sandbox_cfg) {
+      sandbox_cfg = PathSandboxConfig {};
+    }
+    sandbox_cfg->root = *root;
+  }
+  if (sandbox_cfg) {
+    if (vm.contains("sandbox-read-root")) {
+      for (const auto& rr :
+           vm["sandbox-read-root"].as<std::vector<std::string>>())
+      {
+        sandbox_cfg->read_roots.emplace_back(rr);
+      }
+    }
+    if (vm.contains("sandbox-no-symlinks")) {
+      sandbox_cfg->no_symlinks = true;
+    }
+    if (auto ok = install_path_sandbox(*sandbox_cfg); !ok) {
+      err << "ERROR: " << ok.error() << '\n';
+      return exit_code::usage;
+    }
+  } else if (vm.contains("sandbox-read-root")
+             || vm.contains("sandbox-no-symlinks"))
+  {
+    err << "ERROR: --sandbox-read-root / --sandbox-no-symlinks need "
+           "--sandbox-root (or $GTOPT_SANDBOX_ROOT)\n";
+    return exit_code::usage;
+  }
+  return std::nullopt;
+}
+
 /// Apply the spdlog level/pattern implied by the CLI flags.
 void configure_cli_logging(const cli::variables_map& vm,
                            const std::vector<std::string>& args,
@@ -580,6 +749,18 @@ int print_builtin_defaults(std::ostream& out, std::ostream& err)
     out << " (" << default_type_name(spec.type) << ")\n"
         << spec.key << " = " << d->text(i) << '\n';
   }
+  return 0;
+}
+
+/// `--options-registry-json`: the option registry (#1103) as JSON.
+int print_option_registry(std::ostream& out, std::ostream& err)
+{
+  const auto& d = try_builtin_defaults();
+  if (!d) {
+    err << "ERROR: " << d.error() << '\n';
+    return 2;
+  }
+  out << option_registry_to_json(make_option_registry(*d)) << '\n';
   return 0;
 }
 
@@ -709,11 +890,31 @@ int print_builtin_defaults(std::ostream& out, std::ostream& err)
         << effective_security_checks().describe() << '\n'
         << describe_kappa_mode() << '\n'
         << describe_defaults_file() << '\n';
+    // The solver libraries this gtopt runs with (HiGHS: fork, githash,
+    // HiPO; #1120).  After the fixed lines: `head -1` and the
+    // lines above stay where scripts read them.
+    // Cheap and side-effect free: only the open-source plugins are
+    // opened, without the validation probe; no backend, solver
+    // environment or licence check (commercial plugins: --solvers).
+    auto& registry = SolverRegistry::instance();
+    {
+      // Plugin-load diagnostics are not part of the `--version` answer:
+      // stdout carries only the lines above and the library block.  The
+      // INFO lines of the load are dropped (`--verbose` keeps them) and
+      // a warning or error (a refused plugin) goes to stderr.
+      const VersionLogScope log_scope {vm.contains("verbose")};
+      registry.load_plugins_unprobed(k_version_solver_plugins);
+    }
+    out << describe_solver_libraries(registry);
     return 0;
   }
 
   if (vm.contains("show-defaults")) {
     return print_builtin_defaults(out, err);
+  }
+
+  if (vm.contains("options-registry-json")) {
+    return print_option_registry(out, err);
   }
 
   if (vm.contains("solvers")) {
@@ -732,6 +933,30 @@ int print_builtin_defaults(std::ostream& out, std::ostream& err)
         err);
   }
 
+  if (vm.contains("solve-mps")) {
+    if (const auto rc = install_cli_sandbox(vm, err)) {
+      return *rc;
+    }
+    SolverOptions mps_opts;
+    try {
+      if (const auto algo = get_opt<std::string>(vm, "algorithm")) {
+        mps_opts.algorithm = parse_lp_algorithm(*algo);
+      }
+    } catch (const std::exception& e) {
+      err << "ERROR: " << e.what() << '\n';
+      return exit_code::usage;
+    }
+    mps_opts.threads = get_opt<int>(vm, "threads").value_or(0);
+    mps_opts.mip_gap = get_opt<double>(vm, "mip-gap");
+    mps_opts.time_limit = get_opt<double>(vm, "time-limit");
+    return run_solve_mps_command(
+        get_opt<std::string>(vm, "solve-mps").value_or(""),
+        get_opt<std::string>(vm, "solver").value_or(""),
+        mps_opts,
+        out,
+        err);
+  }
+
   if (vm.contains("list-dialects")) {
     return print_naming_dialects(
         get_opt<std::string>(vm, "list-dialects").value_or(""), out, err);
@@ -743,6 +968,9 @@ int print_builtin_defaults(std::ostream& out, std::ostream& err)
   }
 
   if (vm.contains("dump-case")) {
+    if (const auto rc = install_cli_sandbox(vm, err)) {
+      return *rc;
+    }
     std::vector<std::string> files;
     if (vm.contains("system-file")) {
       files = vm["system-file"].as<std::vector<std::string>>();
@@ -797,34 +1025,8 @@ int print_builtin_defaults(std::ostream& out, std::ostream& err)
   split_config_defaults(main_opts, load_gtopt_config_from(config_path));
 
   // Path sandbox: before any case file is opened, log files included.
-  auto sandbox_cfg = path_sandbox_config_from_env();
-  if (const auto root = get_opt<std::string>(vm, "sandbox-root")) {
-    if (!sandbox_cfg) {
-      sandbox_cfg = PathSandboxConfig {};
-    }
-    sandbox_cfg->root = *root;
-  }
-  if (sandbox_cfg) {
-    if (vm.contains("sandbox-read-root")) {
-      for (const auto& rr :
-           vm["sandbox-read-root"].as<std::vector<std::string>>())
-      {
-        sandbox_cfg->read_roots.emplace_back(rr);
-      }
-    }
-    if (vm.contains("sandbox-no-symlinks")) {
-      sandbox_cfg->no_symlinks = true;
-    }
-    if (auto ok = install_path_sandbox(*sandbox_cfg); !ok) {
-      err << "ERROR: " << ok.error() << '\n';
-      return exit_code::usage;
-    }
-  } else if (vm.contains("sandbox-read-root")
-             || vm.contains("sandbox-no-symlinks"))
-  {
-    err << "ERROR: --sandbox-read-root / --sandbox-no-symlinks need "
-           "--sandbox-root (or $GTOPT_SANDBOX_ROOT)\n";
-    return exit_code::usage;
+  if (const auto rc = install_cli_sandbox(vm, err)) {
+    return *rc;
   }
 
   const auto quiet = get_opt<bool>(vm, "quiet").value_or(false);

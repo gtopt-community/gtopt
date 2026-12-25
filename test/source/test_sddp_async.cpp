@@ -81,6 +81,52 @@ TEST_CASE("SceneIterationTracker - report and query")  // NOLINT
     CHECK(bounds[2].lower_bound == doctest::Approx(82.0));
   }
 
+  SUBCASE("forward values travel with their own iteration")
+  {
+    // A scene that runs ahead reports iteration 1 before the others finish
+    // iteration 0: the aggregation of iteration 0 must still see the
+    // forward values of iteration 0 (never the scene's live state).
+    tracker.report_complete(first_scene_index(),
+                            IterationIndex {0},
+                            100.0,
+                            80.0,
+                            true,
+                            SceneForwardValues {
+                                .agreement_rewards = 7.0,
+                                .terminal_future_cost = 11.0,
+                                .master_interior = true,
+                            });
+    tracker.report_complete(first_scene_index(),
+                            IterationIndex {1},
+                            90.0,
+                            85.0,
+                            true,
+                            SceneForwardValues {
+                                .agreement_rewards = 3.0,
+                                .terminal_future_cost = 5.0,
+                                .master_interior = false,
+                            });
+    tracker.report_complete(
+        SceneIndex {1}, IterationIndex {0}, 110.0, 85.0, true);
+    tracker.report_complete(
+        SceneIndex {2}, IterationIndex {0}, 105.0, 82.0, true);
+
+    const auto b0 = tracker.bounds_for_iteration(IterationIndex {0});
+    REQUIRE(b0.size() == 3);
+    CHECK(b0[0].forward.agreement_rewards == doctest::Approx(7.0));
+    CHECK(b0[0].forward.terminal_future_cost == doctest::Approx(11.0));
+    CHECK(b0[0].forward.master_interior);
+    // Default (not given) = zero values, not interior.
+    CHECK(b0[1].forward.agreement_rewards == doctest::Approx(0.0));
+    CHECK_FALSE(b0[1].forward.master_interior);
+
+    const auto b1 = tracker.bounds_for_iteration(IterationIndex {1});
+    REQUIRE(b1.size() == 3);
+    CHECK(b1[0].forward.agreement_rewards == doctest::Approx(3.0));
+    CHECK(b1[0].forward.terminal_future_cost == doctest::Approx(5.0));
+    CHECK_FALSE(b1[0].forward.master_interior);
+  }
+
   SUBCASE("scene_iterations returns per-scene snapshot")
   {
     tracker.report_complete(
@@ -579,6 +625,36 @@ TEST_CASE(  // NOLINT
     // After the solve no scene is left simulating.
     CHECK_FALSE(sddp.scene_in_simulation(first_scene_index()));
     std::filesystem::remove_all(out);
+  }
+}
+
+TEST_CASE("SDDPMethod async - upper_bound_net mirrors the sync path")  // NOLINT
+{
+  // Regression: the async aggregation set `upper_bound` but never
+  // `agreement_rewards` / `upper_bound_net`, so every async iteration
+  // reported UB_net = 0 (solver_status.json `upper_bound_net`).  The
+  // sync `compute_iteration_bounds` sets UB_net = UB - rewards.
+  auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
+  PlanningLP planning_lp(std::move(planning));
+
+  SDDPOptions opts;
+  opts.max_iterations = 6;
+  opts.convergence_tol = 1e-4;
+  opts.cut_sharing = CutSharingMode::none;
+  opts.max_async_spread = 2;
+
+  SDDPMethod sddp(planning_lp, opts);
+  auto results = sddp.solve();
+  REQUIRE(results.has_value());
+  REQUIRE_FALSE(results->empty());
+
+  for (const auto& r : *results) {
+    REQUIRE(r.scene_iterations.size() == 2);  // async aggregation
+    CHECK(r.upper_bound > 0.0);
+    // The fixture has no water-right rewards.
+    CHECK(r.agreement_rewards == doctest::Approx(0.0));
+    CHECK(r.upper_bound_net
+          == doctest::Approx(r.upper_bound - r.agreement_rewards));
   }
 }
 

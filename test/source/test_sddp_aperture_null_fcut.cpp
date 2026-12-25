@@ -21,8 +21,10 @@
  *
  * Coverage:
  *  1. trial at vmin (x̂ = 0), need y ≥ δ: the fcut is null (degenerate),
- *     the value cut α + p·x ≥ L + p·δ is returned (slope p, value p·δ
- *     + L), no feasibility cut; valid (≤ L at every feasible state).
+ *     the value cut of the PRICED elastic solve is returned (operating
+ *     cost 30 kept), no feasibility cut; valid (≤ 30 at every feasible
+ *     state).  1b. δ = 1e-12, within the tolerance floor: the aperture
+ *     is `numerically_feasible` and valued at its true cost.
  *  2. no α column / no floor L: no value cut (unchanged behaviour).
  *  3. non-degenerate case unchanged: the fcut y ≥ 70 is built, no value
  *     cut.
@@ -142,17 +144,21 @@ struct NullFcutAperture
 }  // namespace null_fcut_test
 
 TEST_CASE(  // NOLINT
-    "aperture null fcut - trial at vmin: value cut from the fcut duals, no "
-    "fcut")
+    "aperture null fcut - trial at vmin: value cut from the priced elastic "
+    "solve, no fcut")
 {
   namespace t = null_fcut_test;
   // Need y ≥ δ with the trial at the lower edge x̂ = 0: the elastic
   // repair is δ, its separation p·δ = 5e-3 is below the cut eps 1e-2, so
-  // no feasibility cut can be built (null cut).  The same Phase-1 solve
-  // has V₁ = p·δ and dV₁/dx̂ = −p.
+  // no feasibility cut can be built (null cut).  The aperture is valued
+  // by the PRICED elastic solve (original objective kept): its operating
+  // cost is g = 30 at every feasible state, so the cut gives α ≥ 30 at
+  // the trial (plus the priced repair), never the floor L + V₁ of the
+  // Phase-1 clone (≤ 7.005 here).
   constexpr double delta = 1e-3;
   constexpr double p = 5.0;
   constexpr double eps = 1e-2;
+  constexpr double cost = 30.0;  // min g at every feasible state
   for (const double floor : {0.0, 7.0}) {
     CAPTURE(floor);
     t::NullFcutAperture fx {/*inflow=*/80.0 - delta, /*trial=*/0.0};
@@ -171,22 +177,59 @@ TEST_CASE(  // NOLINT
     // No feasibility cut is installed.
     REQUIRE_FALSE(built.has_value());
     CHECK(built.error() == ApertureFcutFailure::degenerate);
-    // The value cut α + p·x ≥ L + p·δ.
     REQUIRE(out.null_value_cut.has_value());
+    // Tolerance factors 0: never classified numerically feasible.
+    CHECK_FALSE(out.numerically_feasible);
     const SparseRow cut = out.null_value_cut.value_or(SparseRow {});
     CHECK(cut.get_coeff(t::nf_alpha) == doctest::Approx(1.0));
-    CHECK(cut.get_coeff(t::nf_source) == doctest::Approx(p));
-    CHECK(cut.lowb == doctest::Approx(floor + (p * delta)));
     CHECK(cut.uppb >= LinearProblem::DblMax);
-    // At the trial: α ≥ L + V₁.
-    CHECK(t::nf_implied_alpha(cut, 0.0)
-          == doctest::Approx(floor + (p * delta)));
-    // Valid: ≤ L at every feasible state (x ≥ δ), tight at x = δ.
+    // At the trial: the operating cost, at least.
+    CHECK(t::nf_implied_alpha(cut, 0.0) >= cost - 1e-6);
+    // Valid: ≤ the true cost-to-go (30) at every feasible state x ≥ δ.
     for (const double x : {delta, 1.0, 70.0, 200.0}) {
       CAPTURE(x);
-      CHECK(t::nf_implied_alpha(cut, x) <= floor + 1e-9);
+      CHECK(t::nf_implied_alpha(cut, x) <= cost + 1e-6);
     }
-    CHECK(t::nf_implied_alpha(cut, delta) == doctest::Approx(floor));
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "aperture null fcut - numerically feasible aperture valued at its true "
+    "cost (NUMERICAL_ACCEPT)")
+{
+  namespace t = null_fcut_test;
+  // Tiny box mismatch: the trial x̂ = 0 is 1e-12 short of the feasible
+  // set y ≥ δ.  The repair V is within the tolerance floor
+  // k·feasible_eps, so the aperture is feasible to tolerance: it must
+  // enter the expected cut at its operating cost (30), not at the α
+  // floor L (+ V₁ ≈ 0) of the Phase-1 clone.
+  constexpr double delta = 1e-12;
+  constexpr double floor = 0.0;
+  constexpr double cost = 30.0;
+  t::NullFcutAperture fx {/*inflow=*/80.0 - delta, /*trial=*/0.0};
+  ApertureFcutRelaxOut out;
+  const auto built =
+      try_build_aperture_feasibility_cut(fx.li,
+                                         fx.links,
+                                         5.0,
+                                         SolverOptions {},
+                                         1e-2,
+                                         ApertureFcutRelax {
+                                             .alpha_col = t::nf_alpha,
+                                             .value_floor = floor,
+                                             .tolerance_factor = 10.0,
+                                             .feasible_eps = 1e-6,
+                                         },
+                                         &out);
+  REQUIRE_FALSE(built.has_value());  // null fcut, never a real one
+  REQUIRE(out.null_value_cut.has_value());
+  CHECK(out.numerically_feasible);
+  const SparseRow cut = out.null_value_cut.value_or(SparseRow {});
+  CHECK(t::nf_implied_alpha(cut, 0.0) == doctest::Approx(cost).epsilon(1e-6));
+  CHECK(t::nf_implied_alpha(cut, 0.0) > floor + 1.0);
+  for (const double x : {1.0, 70.0, 200.0}) {
+    CAPTURE(x);
+    CHECK(t::nf_implied_alpha(cut, x) <= cost + 1e-6);
   }
 }
 
@@ -253,6 +296,7 @@ TEST_CASE(  // NOLINT
   CHECK(fcut.lowb / pi == doctest::Approx(70.0));
   CHECK(fcut.get_coeff(t::nf_alpha) == 0.0);
   CHECK_FALSE(out.null_value_cut.has_value());
+  CHECK_FALSE(out.numerically_feasible);  // a real fcut, truly infeasible
 }
 
 TEST_CASE(  // NOLINT

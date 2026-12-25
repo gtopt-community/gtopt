@@ -6,6 +6,3446 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-25
+
+GTOpt 1.5.0 strengthens the numerical core, power-system security and
+the solver toolchain around them.  The sparse LU moves to the standalone
+gtopt-lu library and gains threshold pivoting, block-triangular ordering
+and equilibration.  Every release now ships the pinned gtopt HiGHS fork
+(`gtopt-1.16.1-dse.8`) with HiPO, and `gtopt --version` / `gtopt --solvers`
+report the exact build of each solver library.  Corrective N-1 redispatch
+with a 15-minute NTSyCS window and demand-side spinning reserves join a
+central options catalogue with `--check-options` and run-config
+signatures.  New converters cover AMEBA, Brazilian hydro systems and
+five IEEE DataPort energy, reserve and expansion datasets, and the
+fuel-carrier family adds diesel, fuel oil, coal and thermal fuels.
+The default cascade of `plp2gtopt` and `gtopt_daily` adds a lossless
+full-network level before re-enabling line losses.
+
+**Some 1.4.0 inputs need an edit**; see "Upgrading from 1.4.0" below.
+
+### Upgrading from 1.4.0
+
+An input that still sets a renamed or removed key stops at load ("Could
+not find member"), except where the table says it is ignored.
+
+| Where | 1.4.0 | 1.5.0 |
+|-------|-------|-------|
+| `model_options`, `Line` | `loss_cost_eps` | renamed `loss_thermal_cost`, same default (0.1 USD/MWh); converters: `--loss-thermal-cost` |
+| `sddp_options` (also per cascade level) | `stationary_gap_ceiling` | removed: delete it |
+| `sddp_options` | `state_variable_lookup_mode` | removed: delete it |
+| `sddp_options` | `simulation_state_mode` | ignored: the simulation pass is always free |
+| `LngTerminal` | `spillway_cost`, `spillway_capacity` | `flare_cost` (\$/km³ of gas) and `flare_capacity` (km³/h) with `surplus_mode: "flare"` and a `gas_node`; the units change, so convert the values |
+| `LngTerminal.surplus_mode` | unset: outlet inferred from the data | unset means `hard`: name the outlet |
+| storages: `efin_cost: 0` | meant a hard end target | input error: write `efin_mode: "hard"`, or drop the key |
+| Python tools | Python 3.8 or newer | Python 3.11 or newer |
+| `transition.inherit_cuts_lb_failed` | `error` | removed: `warn` (default) or `purge` |
+| `UserConstraint` | `penalty: 0` meant a hard row | input error: write `penalty_mode: "hard"`, or drop the key |
+| `ReserveZone` `urcost`, `drcost`; `reserve_shortage_cost` | negative values accepted | rejected |
+
+Results can also change without an edit: the CHANGELOG entries below name
+each default that moved.
+
+### Highlights
+
+- **Builtin LU stability layer (`gtopt-lu`).**  Threshold pivoting,
+  BTF + minimum-degree ordering, exact power-of-two equilibration and
+  condition-number estimates let the builtin LU factor raw LP bases and
+  AC Newton Jacobians without failing on the first tiny pivot.
+- **Pinned HiGHS fork with HiPO everywhere.**  Linux tarballs, the
+  Windows zip, sealed packages, `install.sh` and CI all build the same
+  pinned `gtopt-community/HiGHS-dse` commit with HiPO; a MIP interrupt
+  now reaches HiGHS's inner LP solves in ~0.3 s instead of ~39 s, and
+  `solver_options.dse_carry_over` can keep DSE weights across added cut
+  rows (~25 % median warm-re-solve CPU saving on the dep86 dump).
+- **Corrective N-1 security and reserves.**  `contingency_mode =
+  "corrective"` models post-outage generation and load redispatch with
+  per-contingency DC angles, optional 15-minute NTSyCS Art. 5-30 window,
+  generator contingencies, nodal `ps` / `pe` security prices and
+  demand-side spinning reserves (`ReserveProvision.demand`).
+- **Options catalogue, `--check-options` and run signatures.**  Every
+  option of gtopt and its Python tools is extracted from the code into a
+  checked catalogue, validated without solving by `--check-options`,
+  fuzzed by `tools/fuzz_options.py`, and summarized by RFC 8785
+  `model` / `result` / `config` SHA-256 signatures in `gtopt_manifest.json`.
+- **Fuel carriers.**  Diesel, fuel oil, coal and thermal-fuel supply
+  chains (supplies, cargo arrivals, routes, tanks/stockpiles, blends,
+  heat demand and `Generator.fuel_schedule`) join gas and LNG on the
+  shared carrier model.
+- **SDDP forward sampling from apertures.**  Opt-in
+  `forward_sampling_mode = "apertures"` draws forward states from the
+  phase's aperture list so persistent paths cannot stall the lower bound
+  at a solver tie-break vertex (#1112).
+- **Laja and Maule irrigation agreements.**  `plp2gtopt` follows the inflow
+  of each hydrology and PLP's between-stage values; the Maule offtakes are
+  hard by default (`maule_offtake_slack = none`), and
+  `agreement_requirements = error` stops the conversion instead of warning.
+  Reservoirs that empty in less than a day (PANGUE) run on a daily cycle
+  without a state variable.
+- **New converters and benchmarks.**  `ameba2gtopt`, `almeida2gtopt`
+  (`8pp1-dq41`), `pdftables2gtopt` (`lng_trailer_pgds33`), five IEEE
+  DataPort reserve / expansion datasets (`79ag-as92`, `rekw-2362`,
+  `fcqy-6y53`, `1pp0-9032`, `sfpe-q376`), `gtopt --solve-mps` and the
+  `gtopt_check_solvers --corpus` matrix.
+
+### Added
+
+- **`install.sh --all`**: downloads, builds and installs every repository of
+  the project from source, in order: gtopt-lu, HiGHS-dse, gtopt with its
+  Python tools, gtopt-dynamics and gtopt-cases.  `--with-dynamics` and
+  `--with-cases` add only that part.
+- **`gtopt_daily build --service-dates FILE`**: earlier service dates of
+  batteries and generators than the PLP's (CSV `class,name,date,source`).
+- **`solver_options.mip_root_diving`** (`auto`, `off`, `early`, `late`;
+  gtopt HiGHS fork `dse.8`): dive in the LP at the root node of a MIP for
+  a first solution, before the root cuts or after the other heuristics.
+  `auto` (the default) leaves the choice to the fork.
+- **cuOpt LPs use the HiGHS crossover by default** when the loaded cuOpt
+  has `crossover_backend` and gtopt's libhighs provides it; MIPs and older
+  libraries keep cuOpt's own.  `crossover_backend = native` in `cuopt.cfg`
+  (or `GTOPT_CUOPT_CROSSOVER_BACKEND=native`) restores it.
+- **`solver_options.basis_lu`** (`auto`, `native`, `gtlu`): the sparse LU
+  of the HiGHS simplex basis.  `auto` (the default) is gtopt-lu for an LP
+  where the HiGHS fork was built with it, 8 to 18 % fewer cycles per solve
+  on SDDP, hydrothermal and unit commitment LPs, and the LU of HiGHS for a
+  MIP and for the retries of an LP that failed; `native` is the LU of HiGHS always.
+
+- **`model_options.storage_cap_margin`** (hm³, default 0): lets the volume of
+  a reservoir or water right pass its cap a little inside a stage, so that a
+  full storage has one water value and its SDDP cuts keep the right sign.
+  `plp2gtopt` writes 0.01 hm³ in cases with a Laja or Maule agreement
+  (`--storage-cap-margin`; 0 = exact caps).
+- **`plp2gtopt` writes `sddp_options.fcut_inward_margin = 10`** (10 solver
+  tolerances, 1e-5 hm³) in SDDP and cascade cases with a Laja or Maule
+  agreement: a chain of feasibility cuts no longer drops a hydrology for an
+  excess of 1e-7 relative.
+
+- **Rights granted from a lake volume keep their slope in the SDDP cuts**
+  (`VolumeRight.start_set_volume`, `start_set_slope`; irrigation option
+  `grant_volume_slope`, `cut` in the `agreement` model, `none` = PLP): without
+  it the lake was undervalued before the January and December grants and the
+  cut was not valid at larger volumes.
+- **`maule_offtake_slack = none`** (default of the `agreement` model): the
+  Maule offtakes have no priced deficit.  The shares are exact, and Melado, fed only by its own river, takes
+  the least of its share, its canal and the river inflow of each hydrology.
+  COLBUN out of service in an irrigation stage gives a warning (move the
+  maintenance from March to April, or split it by unit); the offtakes stay hard.
+- **`agreement_requirements`** (`warning` default, `error`): with `error`, case
+  data that the Maule agreement cannot work with stops the conversion and no
+  case is written (`--irrigation-option agreement_requirements=error`).
+- **Irrigation options** `maule_offtake_slack = all` (a canal without water no
+  longer cancels the Resolution 105 delivery of the others)
+  and `maule_reserve_electric` (`once_a_year` in the `agreement` model,
+  `each_entry` = PLP).
+
+- **The `agreement` irrigation model follows the inflow of each hydrology**
+  in the Maule irrigation deficit and its cap, the Laja net requirement and
+  the demand of the first irrigators, as PLP does (`maule_deficit_inflow`,
+  `maule_irrigation_cap_inflow`, `laja_qdefm_inflow`, `laja_primary_target`;
+  `mean` = the former mean of the hydrologies).
+
+- **`margen_piso` option of the Maule agreement** (hm³, default 0.01;
+  `--set ampl.conv_maule.margen_piso=0` for the exact floor): a small margin over the 129 hm³ floor
+  of Laguna del Maule that makes the water value of an empty lake unique.
+
+- **Operation tables** (`operation_table_array`): numbers computed at the
+  start of each (scenario, stage) from reservoir volumes, seepage, inflows,
+  balances of rights and values of the previous stage.  They set bounds of
+  flow rights (`fmin_table`, `fmax_table`), stage-start balances of volume
+  rights (`start_set_if`, `start_set`, `start_add`) and right-hand sides of
+  user constraints (`operation_table('table').output`), and follow each
+  sampled inflow and aperture.  gtopt and `gtopt_check_json` check them;
+  igtopt, the naming dialects and `gtopt_daily` know them.  See
+  [input data §3.46](docs/input-data.md#346-operation-table).
+- **Laja and Maule agreements with PLP's between-stage values**
+  (`operation_tables = tables`, default of `--irrigation-model plp` with
+  SDDP): regime, reserve rights, compensation, La Invernada class and
+  economies, and Laja rights come from operation tables.
+
+- **PAMPL run-time options `ampl.<module>.<param>`** (`gtopt`,
+  `gtopt_expand`): a `.pampl` file may start with `module NAME;` (its
+  params are stored as `NAME.<param>`, bare names resolve to the module
+  first) and declare options as AMPL params with a default,
+  `param p [>= a] [<= b] [binary|integer] default v ["doc"];`.  Values
+  come from the default < `options.ampl` (planning JSON, module -> param
+  -> number) < `--set ampl.NAME.p=v` < a cascade level's `ampl` map (that
+  level only; it rebuilds the level).  The global values are applied
+  before parsing, so they also reach folded uses (penalties, derived
+  params, rhs lists); a level override of a folded param is an error
+  naming the use.  An unknown key is an error with the nearest declared
+  options (a warning for a module the level's file filter dropped), a
+  fixed (`=`) param or a value outside the declared domain is an error.
+  One INFO line per option (value, source); the effective value, default
+  and source are on the param in `gtopt_state.json`.
+  `gtopt --list-ampl-options` lists the declared options without
+  building an LP.  `gtopt_expand` writes `module conv_laja;` /
+  `module conv_maule;` under `irrigation_sign_form = balance_cost`
+  (legacy output unchanged).  A case without `module` and `options.ampl`
+  builds the same LP as before.
+
+- **Cascade levels without some case files** (`gtopt`, `plp2gtopt`):
+  a level's `exclude_files` / `only_files` (basename or glob) leaves
+  out, or keeps only, the named case files (JSON fragments listed in
+  `system.system_files` and `.pampl` files).  `plp2gtopt` writes each
+  irrigation agreement as a self-contained pair
+  (`<tag>_water_rights.json` + `<tag>.pampl`) and gives every uninodal
+  level (`use_single_bus`, inherited; never the last level) an
+  `exclude_files` with those pairs, so the uninodal levels solve
+  without the agreements (`--no-cascade-exclude-agreements` keeps them
+  everywhere).  The Python tools follow `system_files`.
+
+- **VolumeRight `reset_debit_mode`** (`"spent"` default | `"remaining"`):
+  state convention of the `reset_debit_right` in the `reset_debit` row.
+  `spent` keeps the up-counter row `eini + g = provision` (LP unchanged);
+  `remaining` takes the debit as a remaining allowance a = A − g (A = the
+  debit right's `emax`) and emits `eini − a = provision − A`, the same
+  feasible set with the reservoir sign in SDDP cuts (Laja
+  `laja_vol_gasto_anticipado`, PLP IVGAF).  An unknown value is a parse
+  error; the mode without `reset_debit_right`, or `remaining` with a debit
+  right that has no `emax`, is a validation error.
+  Same row name and `reset_debit_dual` in both modes.
+- **Irrigation agreements r3** (`gtopt_expand`, `plp2gtopt`; agreement
+  text first, PLP where the text is silent):
+  - `--maule-savings-agreement a2025|off`: own switch for the 2025-2035
+    Acuerdo de Ahorro y Devolución JVRM–Pehuenche–Colbún.  Unset, the
+    `maule_savings` item decides (agreement on, plp off);
+    `--legacy-profile cen` sets `off`; an explicit value wins.  Without
+    `--maule-agreements` the built-in data
+    (`gtopt_expand/templates/maule_agreements_2025.json`) apply.
+  - A25 §4.b: in a deficit with Laguna del Maule above 800 hm³ on 1 Sep
+    the caps follow the Convenio Riego–Endesa curve
+    (`deficit_caps.above_trigger = convenio`, default; `res105` = before).
+  - A25 §6 on in the built-in data: Colbún ≥ 422.3 m.s.n.m. (956.44 hm³)
+    on 1 Oct net of the savings, hard under `hard_first`.
+    `colbun_level.elevation_volume_curve` (cubic, CEN IPLP `Vol_COLBUN`)
+    fills `volume_422_3` when it is not given; it also drives the
+    Pehuenche 1.6 gate.
+  - Fallback unserved-irrigation costs (configs without them) follow the
+    CEN PLP November 2026 plpmaulen.dat: 600 / 400 USD/(m³/s·h) (Maule /
+    Res. 105), not 1000.
+  - `invernada_relaxation = elastic | plp` (agreement default
+    `elastic`): 1947 art. 8 always on; La Invernada's spill counts as
+    release; the storing slack is priced VOLL × energy factor; releasing
+    more than the inflow is free.  `plp` keeps RelaxInvern and the
+    CostoEmbalsar / CostoNoEmbalsar steering costs.
+  - `laja_electric_cost = none | plp` (agreement default `none`): drops
+    PLP CQVar(IQDE) (1150 USD/(m³/s·h) × 1.5 = 479 167 USD/hm³ in
+    Dec–Jan), not an agreement term (2017 Acuerdo Art. 3 c);
+    `laja_electric_cost_usd_hm3 = X` sets an explicit uniform cost.
+  - `maule_irrigation_cap_inflow = mean | hydrology`: QDefRiego of the
+    `maule_deficit_tope` cap per scenario / aperture (needs
+    `FlowRight.fmax_rule`).
+  - `maule_zone_thresholds`: agreement default `curve2025` (upper /
+    intermediate boundary 670 hm³, JVRM Memoria 2025-26; extraordinary
+    reserve from the PLP data); `plp` under the plp model.
+
+- **`FlowRight.fmax_rule`**: hydrology-dependent cap, the twin of
+  `fmin_rule` (`axis = "inflow"`): the block cap is `min(fmax, clamp(a +
+  k·Q, floor, cap))` with `Q` the same-stage inflow of `flows`,
+  re-evaluated as data per scenario, SDDP aperture and sampled forward
+  realization (`apply_inflow_bound_rules`).  The own `fmax` always stays
+  a bound; `combine` is refused.  Used by the Maule irrigation cap of
+  each hydrology, `max(QRiego − QHoyaInter, 0)` (PLP GetQsMaule).
+
+- **`monolithic_options.mip_start.reuse_verify_solution`** (default
+  `true`): when the final integer solution is the verified start, the
+  verify LP's primal and duals are published without solving the final
+  fixed-integer LP, if no floor of the unserved guard carries a multiplier.
+- **`sddp_options.aperture_timeout_floor`** (default 2 s; per cascade level
+  too): shortest adaptive warm aperture time-out, a fixed 2 s before.
+- **`sddp_options.aperture_barrier_after_timeouts`** (N, default 0 = off;
+  per cascade level too): a (scene, phase) cell with N warm aperture
+  solves stopped by their time limit solves the rest of its apertures
+  directly with barrier + crossover instead of trying the dual simplex
+  first.  `aperture_barrier_reset` (default true) gives it one dual
+  try per backward pass and clears the count when that is optimal.
+
+- **`plexos2gtopt --reserve-requirement-cost off|plexos`** (default
+  `off`): the objective coefficient of the PLEXOS CPF requirement
+  variables (CEN PCP: 10 $/MW) is no longer carried onto the native
+  `ReserveZone` requirement; the provision is still priced.  `plexos`,
+  set by `--legacy-profile cen`, keeps it.
+  **`--reserve-contingency-cost off|plexos`** (default `off`) does the
+  same for the largest-contingency variables (`MaxLoad_SEN` 1000 \$/MW,
+  `MaxInjection_SEN` 0.01 \$/MW); their bounds stay.
+- **`ReserveZone` with planes: `*requirement_sol` and `*contingency_sol`
+  are computed from the planes and the candidates.**  They used to print
+  LP columns that are bounded only from below, so without a cost they
+  could show more than the requirement.  The LP is unchanged.
+
+- **`gtopt-daily build --layout months`** (the default stays `splice`):
+  the PCP week, the rest of the first month in weeks (`--month-weeks 4`),
+  an elastic week of 4 to 10 days that ends on a month boundary
+  (`--elastic-days`) and then the calendar months, one phase and one
+  typical-day stage each.  `--weekly-months N` splits the first N
+  months in four weekly stages inside their phase.  `--first-month-phase one`
+  does the same with the weeks after the PCP week.  The week after the PCP week keeps the PCP
+  inflow (`--known-inflow-weeks 1`) and the PLP hydrologies after it are
+  conditioned on it (`--inflow-condition ar1`), so the inflows no longer
+  jump from the PCP level to every historical year in one stage.  `--month-blocks pet` (default) uses 12 contiguous blocks (4
+  in the solar hours, 4 from sunset to the end of the evening peak, 4 in
+  the rest of the night) with cuts per month derived from the PET 2027
+  load blocks (`python -m gtopt_daily.pet_cuts`), `sscc_cne` uses `--month-grid` (default `sscc_cne12`, 12 blocks) and, from
+  month 23 of the PLP base on (`--month-tail-after`),
+  `--month-tail-grid` (default `sscc_cne`, 9 blocks), `plp` the 5 PLP blocks as they are.  Solar, wind and
+  demand get their hour-of-day shape (`--month-shapes hourly`): solar
+  from the sun of each date, wind smoothed, demand from CEN's hourly
+  profiles in the PLP workbook, with PLP's energy per unit kept.
+  `--month-days workday_holiday` gives
+  the weeks, the bridge and the first 12 months a working day and a
+  holiday (8 + 5 blocks) linked by a cycle group.
+  `gtopt-daily coarsen` puts the week on the blocks of such a case.
+
+- **`plexos2gtopt --battery-self-discharge lithium|plexos`** and
+  **`gtopt-daily build --battery-self-discharge lithium|pcp`** (default
+  `lithium`): a PLEXOS battery without a `Self Discharge Rate` takes
+  gtopt's lithium default (2 %/month) instead of an explicit 0, which left
+  every operating battery of the CEN PCP lossless.  A shipped rate, 0
+  included, and the 0 of pumped storage are kept.  A battery that a hard
+  row holds at a state of charge the loss does not allow keeps 0 in those
+  stages, with a WARNING naming the battery and the hours (CEN PCP
+  2026-11-03 / 11-09: `BAT_ANDES_2A_FV`).  The daily build also removes
+  the zeros of PCP cases converted earlier and reports how many.
+  `--legacy-profile cen` selects `plexos` / `pcp`.
+  `plexos2gtopt --default-storage-loss` now covers reservoirs only.
+
+- **Cascade `transition.demand_loss_estimate`** (`none` default |
+  `previous_level`) and **`transition.demand_loss_scale`** (default 1):
+  a level solved without line losses serves an analytic estimate of
+  them.  The previous level's line flows give `R/V²·f²` per line
+  (`lossfactor·|f|` without resistance), and one factor per (stage,
+  block), expected loss over expected served demand, is added to the
+  `lossfactor` of every demand of the level; battery-charge and pump
+  loads get none.  No loss variable, no second flow column.  Ignored
+  with a warning on a level whose lines model losses; never passed to
+  the next level; restored on `--hot-start`.  The factors are logged and
+  written to `demand_loss_estimate_<level>.csv`.  Unset or `none`: the
+  LP is unchanged.  See `docs/methods/cascade.md` §3.4.
+- **`Reservoir.no_spill_reason`** (string, unset by default): states
+  that the reservoir has NO spill route on purpose and why.  Metadata
+  only, the LP is byte-identical with or without it.  `gtopt-net
+  hydro-check` (`reservoir_spill`) then reports an info
+  `no_spill_by_design` with the reason instead of the `no_spill`
+  warning.  `plp2gtopt` and `plexos2gtopt` set it for the CEN reservoirs
+  of `gtopt_shared/data/hydro_network/no_spill_by_design.csv`: ELTORO
+  (Lago Laja, a natural lake that cannot fill, modelled without spillway
+  or rebalse).  The same table now drives the never-drain lists of both
+  converters (`_DRAIN_KILLED_RESERVOIRS`, `DEFAULT_NEVER_DRAIN`), so the
+  topology is unchanged.
+- **`Commitment.prohibited_zones`** (rough-running / forbidden operating
+  zones, `[{"lower": L, "upper": U}]` MW, at most 15): the committed
+  output never lies strictly inside `(L, U)`.  A technical minimum cannot
+  express a gap inside `[pmin, pmax]`; the zones are a disjunction with
+  one band binary per allowed band and block: `Σ_k y_k = u`,
+  `Σ_k L_k·y_k ≤ p ≤ Σ_k U_k·y_k` (Lee & Breipohl 1993; PLEXOS Rough
+  Running Point / Range).  The up / down reserve headroom of the unit's
+  `ReserveProvision`s stays inside the selected band
+  (`p + Σ r_up ≤ Σ U_k·y_k`, `p − Σ r_dn ≥ Σ L_k·y_k`).  Integer
+  commitments only (chronological stage, not relaxed, energy-block,
+  `method = monolithic`, e.g. the PCP week); under SDDP / cascade or on
+  a relaxed / non-chronological stage the zones are not emitted (INFO),
+  no relaxed form.  `model_options.use_prohibited_zones` (default true)
+  switches them off.  `plexos2gtopt --prohibited-zones all|model|off`
+  (default `all`; `--legacy-profile cen` = `model`) reads the PLEXOS
+  Rough Running Point / Range per band (CEN PCP: ANTUCO_U1 60.4–79.9 MW,
+  ANTUCO_U2 60.4–69.9 MW, PANGUE_U1/U2 21–80 MW).  plp2gtopt: PLP has
+  no prohibited zones.
+- **P2L line-loss pieces** (`tangent_signed_flow`; unset = unchanged
+  LP): `line_losses_pwl = mean_value` lowers the secant pieces by
+  `c·w²/6`, the least-squares (mean-value) line of `c·f²` per piece
+  (zero mean error; error in `[−c·w²/6, +c·w²/12]`, so it falls below
+  `c·f²` near the nodes), and always stamps them on the signed flow as a
+  `±f` row pair (one-way: `s·f`): no |f| proxy, abs rows, chord, SOS2
+  λ ladder or overflow columns on any line (`loss_secant_segments` /
+  `loss_use_sos2` ignored with a warning), so the loss column
+  bound `c·F²` is the only upper limit of the loss.  New
+  `line_losses_secant_nodes = uniform | quadratic` (model_options and
+  per-line `Line.line_losses_secant_nodes`) places the secant-family
+  nodes at `x_j = F·(j/m)²`, narrow pieces near zero flow (kept uniform
+  under an L > 1 chord of `secant` / `centered`).  `mean_value` +
+  `quadratic` is the P2L layout: with K = 16 the PWL error aggregated
+  over typical flow densities is below 0.1 % of `c·f²`, while
+  `centered` + uniform keeps a `+c·w²/24` bias per piece.
+  `--set model_options.line_losses_pwl=mean_value --set
+  model_options.line_losses_secant_nodes=quadratic`.
+- **Water travel times on periodic stages, also under SDDP / cascade**
+  (`model_options.periodic_water_travel`, default `false`; read with
+  `use_water_travel_time = true`, also `false` by default).  **Off by
+  default because the travel times are unvalidated**: they come from our
+  own calculations only.  With both options on, the delay of every
+  routed link (Waterway, Turbine outlet, Reservoir spill, FlowRight)
+  wraps around the period of a periodic stage (`Stage.periodic`, default
+  `period_hours` set; block sampling): the arrival of block b is the
+  release `τ` real hours earlier modulo the period (lag: time-overlap
+  weights over copies of the period; buffer: the Nash cascade in its
+  periodic steady state).  Mass-conserving per period, no in-transit
+  state variable, so SDDP / cascade cuts keep their dimension; `τ ≥`
+  period is folded (one warning per link).  Load-duration stages of
+  SDDP / cascade keep instantaneous links (one INFO line).  With the
+  option unset every LP is unchanged.  Cases:
+  `cases/water_travel_time/travel_periodic_*` and
+  `cases/water_travel_orero/orero_periodic*`.
+- **Hydro outflow ramp / daily band (`Waterway.flow_ramp`,
+  `Turbine.flow_ramp`)**: environmental hydropeaking limits on a hydro
+  flow column — `ramp_up` / `ramp_down` [m³/s per h] between consecutive
+  blocks, `daily_band` [m³/s] (max − min per 24 h day, two auxiliary
+  columns per day), `initial_flow` before the horizon; the first block
+  wraps on a periodic stage and links the previous stage of the same LP.
+  Hard by default; `penalty` / `soft` price the slacks (default
+  VOLL × energy factor, the energy value of the water).  Chronological
+  stages only (one INFO line otherwise).  Switch:
+  `model_options.use_flow_ramp` (default `true`; `false` keeps the data,
+  builds no row).  Converters: `plp2gtopt` / `plexos2gtopt --flow-ramp
+  NAME:key=val,...`.  The PCP `RALCOramp_max_e*` rows stay user
+  constraints: they are daily energy budgets, not ramps.  Cases:
+  `cases/hydro_flow_ramp` (e2e `flow_ramp_*`).
+
+- **`solver_options.mip_polish_crossover`** (`none` | `auto` |
+  `primal` | `dual`; unset = unchanged, always cross over): crossover of
+  the cold barrier fixed-integer LP — the post-MIP polish / dual-recovery
+  LP and the fixed LP of a verified MIP start whose MIP
+  `mip_start.skip_proven` skips.  `none` publishes the barrier's interior
+  optimum and duals without crossover (and clears
+  `force_barrier_crossover` for that solve); it applies to a barrier
+  picked by `mip_polish_algorithm` / its size rule, to a caller
+  `algorithm: barrier`, and to the CPLEX `CPXPROB_FIXEDMILP` barrier pass.
+  The fixed LP still reports optimal on CPLEX and HiGHS, with duals and
+  reduced costs.  The run log says `barrier no crossover` when it
+  applied.  Motivation: on the CEN weekly UC (CPLEX, 18 threads, 1.38 M
+  rows) the cold fixed LP of the `skip_proven` path took 185-438 s, of
+  which barrier ~30 s and the rest crossover.  `--set
+  solver_options.mip_polish_crossover=none`.
+
+- **`gtopt-daily uc --uc-seed-lossless`** (default off): the MIP start
+  of the lossy UC week is seeded with the commitment statuses of the
+  lossless solution (`monolithic_options.mip_start.seed_solution_file` =
+  `uc_<tag>/seed_from_lossless.csv`; the LP relaxation and its bound are
+  kept).  With `--uc-losses both` the lossless run goes first; with
+  `--uc-losses lossy` the seed comes from an existing
+  `uc_<tag>/results_lossless` or from `--uc-seed PATH` (seed CSV or
+  lossless results directory).  Every integer commitment is seeded per
+  commitment cell by its commitment uid, configuration commitments
+  (`Commitment.members`) included; only relaxed ones are listed as not
+  seeded in `uc_info.json`.
+- **Commitment-keyed MIP-start seed**
+  (`monolithic_options.mip_start.seed_solution_file`): the seed CSV also
+  takes rows `commitment_uid,block_uid,u` (alone or mixed with
+  `generator_uid,block_uid,u` rows in one file, empty cell = the other
+  key).  A commitment row seeds that commitment's own integer status, for
+  a configuration commitment its y (never the continuous member shares),
+  and wins over a generator row.  Seeded values never override a fixed
+  status bound (`fixed_status`, `initial_hours` carry-over, must-run),
+  also for generator rows; generator rows no longer touch member shares.
+  Unknown uids and non-integer commitments are counted in one warning;
+  the log reports `MIP-start seed: loaded N statuses (G by generator, C
+  by commitment), overrode K targets`.
+- **`solver_options.hipo_engine`** (`auto`, `v1`, `adaptive`; gtopt HiGHS
+  fork): the HiPO engine of a `barrier_solver: hipo` solve.  `auto` (the
+  default) is `adaptive`, which converges where the HiPO of HiGHS 1.16.1
+  (`v1`) stalls and leaves the solve to the serial IPX: 312 s vs 745 s on
+  the relaxation of a 168 h unit-commitment week.  The gtopt log and the
+  HiGHS log both name the engine.
+- **Cut coefficients filtered after scaling**
+  (`lp_matrix_options.cut_coeff_raw_rel_eps`, default `1e-9`, `0` = off).
+  Every cut install (loaded boundary / hot-start cuts, generated SDDP
+  optimality and feasibility cuts, shared cuts; SDDP and monolithic) now
+  also drops a term whose SCALED coefficient `|a·col_scale|` is below
+  that fraction of the row's largest scaled coefficient, moving the
+  row's finite side by the term's worst case over the column box (the
+  cut stays valid).  The physical filters saw the unscaled row only: on
+  the CEN daily UC week (monolithic, 15 loaded boundary cuts) the 55
+  gas-tank terms (1e-7..1e-4 USD/unit) landed at 7e-15..7e-11 of the
+  row maximum in the LP under the 1e6 α scale, a 1.4e14 cut-row range
+  invisible to the coefficient analysis.  The decision is taken on the
+  physical row in `filter_cut_row`, so the replay record is the
+  installed row.
+- **LP coefficient analysis with the cut rows**: after the boundary
+  cuts are installed the log adds `LP coefficient analysis with boundary
+  cuts` (LP-raw range of the cut rows and the global range including
+  them; the flatten-time line never saw cut rows) and `cut coefficient
+  filter (boundary cuts)` (terms dropped per rule and the worst rhs
+  relaxation in USD).
+- **Configuration commitment: one status for several generators**
+  (`Commitment.members`).  The fuel or contract variants of one physical
+  unit (PLEXOS `NEHUENCO_1_TG_DIE` / `_GNL_A` / `_GNL_B`) share ONE
+  integer status y: each member k gets a continuous share u_k with
+  Σ u_k = y and its own band `pmin_k·u_k ≤ p_k ≤ pmax_k·u_k` (member
+  `pmin`, never `Generator.pmin`).  Start / shutdown / no-load costs, min
+  up / down, starts, ramps and the initial state act on y and on the
+  configuration output Σ p_k, so a fuel switch while on is no start and
+  two variants are never on together.  The members stay `Commitment`
+  status elements (`"<name>:<generator>"`, or the member `name`), so
+  reserves, inertia, plant exclusivity rows and user constraints read
+  u_k unchanged.  `startup_cost_mode = "member"` adds the member start
+  s_k = u_k·v (`s_k ≥ u_k + v − 1`, `s_k ≤ u_k`, `s_k ≤ v`), priced with
+  the member `startup_cost` and read in PAMPL as the member's
+  `commitment("<member>").startup` (a start in that fuel); default
+  `"configuration"`.  A single-generator commitment builds the
+  same LP as before (byte-identical on 11 UC / reserve cases; level-2
+  fingerprint goldens added for `uc_small` and `reserve_sscc_wear`).
+  New e2e case `cases/uc_configuration` (CCGT with a diesel and an LNG
+  variant that switches fuel while on, one start-up).
+- **plexos2gtopt: one configuration commitment per thermal unit
+  (`--uc-fuel-variants merge|keep`, default `merge`).**  The fuel /
+  contract variants of a unit (same name stem without `_DIE`, `_GN_A`,
+  `_GNL`, `_CA_GNL`, ... and same bus) become one `Commitment.members`
+  configuration: one integer status, a share per variant with its own
+  pmin; start-up cost per variant on its member start
+  (`--uc-config-startup member`, default) or the minimum over the
+  variants (`min`); shut-down cost = min, min up / down = max; implied
+  Σ status ≤ 1 exclusivity rows are dropped; `.startup` / `.shutdown`
+  references of members are rewritten onto the configuration's start /
+  stop (a start of only some variants stays on the member start, a
+  fuel-specific row); pinned variants keep their own commitment.
+  `keep` reproduces the old output byte for byte.  CEN PCP 2026-11-09:
+  316 integer commitments → 224 (53 configurations of 145 variants,
+  19 start / stop rows rewritten, 1 fuel-specific).
+- **Battery: single charge/discharge mode binary** (`Battery.mode_binary`,
+  `Converter.mode_binary`, global `model_options.battery_mode_binary`;
+  default off, LP unchanged).  One integer `z` per battery and block with
+  `p_discharge ≤ Pd·z` and `p_charge ≤ Pc·(1 − z)` (`Converter/mode`,
+  rows `mode_discharge` / `mode_charge`): exact exclusivity at half the
+  integers of `commitment` (two binaries + `u_charge + u_discharge ≤ 1`),
+  which stays unchanged and is still required with `pmin_charge` /
+  `pmin_discharge` floors.  Integer only where commitments are integer
+  (relaxed in continuous / SDDP phases, omitted under `skip_commitment`),
+  no-op under one signed flow.  Outputs `Converter/mode_sol` and, from the
+  post-MIP fixed-integer LP, `mode_discharge_dual` / `mode_charge_dual`
+  (nonzero = price conditional on the fixed mode).  Validation rejects it
+  with `commitment`, a mode Commitment, a positive floor or
+  `exclusive_charge_discharge = false`.  Case
+  `cases/bat_negative_price/mode_binary`.
+- **plexos2gtopt: minimum-technical commitment rule (`--uc-trivial
+  drop|keep`, default `drop`).**  A unit with a minimum technical gets an
+  integer commitment (overrides the `--uc-relax` cost-free / linear
+  relaxation); a unit with no minimum and no cost or dynamics gets no
+  commitment and is declared available: forced-OFF pins with capacity
+  become `pmax = 0`, `commitment(...).status` in user constraints becomes
+  the per-block availability on the row `rhs`.  `keep` reproduces the old
+  output byte for byte.  CEN PCP 2026-11-09: 1102 commitments → 321
+  (320 integer).  Batteries never carry integer variables under `drop`:
+  `Battery.commitment` and `pmin_charge` / `pmin_discharge` are removed.
+- **plexos2gtopt: `--commitment-pmin-table` + `--uc-small-pmin-mw`** fill
+  the machine minimum of inertia / SSCC units PLEXOS gives no Min Stable
+  Level (minimums < 2 MW stay 0); the table is built from the CEN
+  Infotécnica API by `python -m plexos2gtopt.infotecnica_pmin`
+  (11.1.7 first, turbine Qmin estimate as last resort, cached, generic
+  User-Agent).  `--commitment-pmin-documented` (default the shipped
+  `data/commitment_pmin_documented.csv`) takes priority: minimums
+  documented and accepted by the CEN, each citing its Infotécnica
+  document.  `--commitment-pmin-technologies` (default `hydro,thermal`, by
+  `Generator.type`; `all` includes solar / wind) selects the units filled.
+- **gtopt-daily: working-day / holiday week** (`build --week2-blocks
+  workday_holiday`, `coarsen --week-mode workday_holiday`; defaults
+  unchanged).  The week becomes two circular typical days in one phase:
+  Monday-Friday on 12 chronological blocks (`--workday-grid`, default
+  `sscc_cne12`) and Saturday-Sunday on 9 blocks from 23:00
+  (`--holiday-grid`, default `sscc_cne`).  Each stage carries
+  `period_hours = 24`, `cycle_group` (one per week) and `cycle_weight`
+  5 / 2, so gtopt chains the battery cycle over the 5 + 2 days and closes
+  the week.  New named grids `sscc_cne` / `sscc_cne12` in `--uc-grid`.
+  Daily budgets become one budget per day type in `coarsen`.
+- **gtopt-daily: day types from the hourly demand, Chilean holidays.**
+  `--day-types demand` (default of `workday_holiday`) types each day by
+  two-means on its hourly demand profile (deterministic seeds, the
+  lower-energy cluster is the holiday type; calendar fallback when there
+  is no hourly demand or no weekly pattern) and reports the days where it
+  disagrees with the calendar.  `--day-types calendar` uses Monday-Friday
+  minus the Chilean public holidays (new `gtopt_shared.cl_holidays` and
+  `gtopt_shared/data/cl_holidays.csv.zst`, 2024-2035, from the laws;
+  `--no-holidays`, `--holiday`).  `workday_holiday` cases set
+  `model_options.periodic_storage = true` (a case value is kept).
+- **SDDP `sddp_options.shared_root_phase = auto`: solve a deterministic
+  first phase once.**  When every scene starts from the same phase 0
+  (same data, same initial state; e.g. the daily case's hourly week before
+  the tree opens to the hydrologies), a start-up check compares the
+  scenes' phase-0 LPs (bounds, right-hand sides, coefficients, costs up to
+  the probability ratio, future-cost columns under `multicut`, which
+  agree for any scene probabilities under the M4 pricing).  If they
+  are the same LP and `cut_sharing_mode` is `multicut` or `one_phi`, each
+  training forward pass solves phase 0 in the first scene only; the other
+  scenes adopt its solution (trial states, opex, objective, future cost,
+  scaled by the probability ratio) and run phases 1..T-1.  Otherwise a
+  warning says why and the run is the `off` run.  A phase-0 feasibility
+  cut or a phase-0 row-count mismatch between scenes switches it off for
+  the rest of the solve.  The simulation pass solves every scene.
+  Works with any `forward_sampling_mode` (phase 0 is never re-drawn).
+  Per cascade level: `cascade_options.level_array.N.sddp_options.
+  shared_root_phase`.
+  Default `off` (byte-identical).  See `docs/methods/sddp.md` §4.6.1.
+
+- **SDDP: seed of the first backward aperture solve**
+  (`sddp_options.backward_seed_source`, default `auto`).  `auto` now
+  seeds the first solve of each backward aperture chain from the cell's
+  forward basis unless `aperture_seed_basis` asks for the previous
+  first-aperture basis, when the forward solve is a vertex (the default;
+  `auto` never changes the forward crossover policy); before, `basis_cross_mode = off` (the CPLEX
+  default) solved every chain start with barrier, in every iteration
+  (`none` keeps that).  Guatemala `sddp_plp_2025-2026`: a several times
+  faster backward pass from iteration 2 on, identical bounds; HiGHS
+  (`full_cross`) is unchanged.  The later apertures of a (scene, phase)
+  chain already re-solve warm off the resident basis; the chain's first
+  solve now picks its seed explicitly: `forward` (the cell's forward basis
+  of this iteration, whatever `basis_cross_mode` is — the forward pass
+  captures it and crosses over, without seeding itself), `previous` (the
+  previous iteration's first-aperture basis; iteration 1 solves barrier +
+  primal crossover) or `none`.  A seeded start is a dual simplex with the
+  warm-start sibling; cut rows appended since the capture enter slack
+  basic; the bases live per cell and survive a `low_memory_mode =
+  compress` reload; every chain of `chunked` / `per_aperture` is seeded.
+  New **`sddp_options.backward_warm_fallback_ratio`** (default 0 = off):
+  the forward guard's rule for the chain starts — two seeded starts in a
+  row slower than that factor times the cell's cold one (or its cold
+  forward solve) make the next one cold.  The `aperture chains` summary
+  line now reports the wall seconds of the seeded / cold chain starts.
+  Pure helpers in `sddp_backward_seed.hpp`.
+- **`ReserveProvision.allow_negative_cost`** (bool, default false): an
+  opt-in that accepts a signed `urcost` / `drcost` (per-block schedules
+  included).  Needed by operator formulations that put an
+  expected-activation credit in the provision cost (CEN PCP down
+  reserve, negative for a thermal unit).  A side with a cost must then
+  carry `urmax` / `drmax`; validation and the LP builder refuse a
+  negative cost without a finite explicit cap.  Every use is reported
+  loudly (multi-line WARN block at validation and after the build with
+  the count and the most negative value, a one-line WARN at the end of
+  the run); an unused opt-in logs an INFO note.  Without the flag a
+  negative cost is still refused, and the message now names the opt-in.
+- **plexos2gtopt `--reserve-pricing {availability,cen}`**:
+  `availability` (default, clean) keeps the availability cost per MW·h
+  held, up and down, ≥ 0, with no expected-activation term, the
+  convention for planning and SDDP studies; `cen` (also set by
+  `--legacy-profile cen`) writes the CEN minute GM-DPRO Nº05-2026 costs
+  `Offer+ + (CPU+CV+CC)·γ+` and `(PCO−CV+CC+Offer−)·γ−` per hour, with γ
+  from `Activation_Factors.csv` / `SSCC_Activation_BESS.csv`, CO / PCO
+  from the bundle water values and `allow_negative_cost` on the
+  provisions it makes negative.  `--reserve-cen-charge-cost` sets `CC`.
+- **`solver_options.mip_speed_profile`** (bool, unset = off): every MIP
+  solve of the HiGHS backend runs with the option set measured fastest on
+  the CEN PCP unit-commitment MIP, written right before the MIP `run()`
+  and restored right after it (continuous LP solves never see it):
+  `ipm_cleanup_simplex_strategy = 4` and
+  `ipm_cleanup_near_optimal_max_primal_infeasibility = 1e3` (primal
+  clean-up of an imprecise crossover),
+  `carry_over_dse_weights_when_adding_rows` / `_deleting_rows` /
+  `_setting_identical_basis` = true
+  (DSE weights kept across the cut rounds).  Each option is probed once
+  per process and skipped silently when the loaded libhighs lacks it, so
+  upstream HiGHS runs unchanged.  The root LP stays
+  `mip_lp_algorithm` / `barrier_solver` (`barrier` + `hipo` for the full
+  week MIP; dual simplex for small ones).
+- **`transition_integrality = selective`** (model option and per
+  `Commitment`; default stays `auto`): startup / shutdown columns are
+  built continuous and, once the whole (scene, phase) LP is assembled,
+  made binary only for the units whose v / w enter a ramp, start-up tier,
+  power-based, min-starts or user / PAMPL row or carry a negative cost.
+  The other units' v / w are integral through the logic row except for
+  v = w ties, which the exact model reaches by lowering both to 0 (same
+  or lower cost), so the MIP keeps the `auto` optimum; the output writes
+  such ties as 0 / 0 (it used to round ½ to 1 / 1 under `continuous`).
+  CEN PCP 12 h: 3,984 instead of 10,344 binaries, HiGHS 1,200 s instead
+  of 3,038 s at the same 0.5 % gap.  CLI: `--set
+  model_options.transition_integrality=selective`.
+- **`gtopt-daily build --sddp-uc relaxed`: relaxed unit commitment in the
+  SDDP.**  The SDDP phase LPs keep the PCP week's commitments as their LP
+  relaxation (u, v, w in [0, 1]: `Commitment.pmin` · u and start-up costs
+  reach the water values, still no integer variables).  Default `skip`
+  keeps the SDDP without UC.
+- **`gtopt-daily coarsen`: week blocks for the SDDP stage.**  Derives
+  from the hourly daily case a second case whose week is a typical day of
+  12 blocks of 2 h (`--week-mode days` keeps the 7 days); the hourly case
+  stays for the week MIP.
+- `GasCompressor.vom_cost`: maintenance per MWh of shaft work [$/MWh].
+- **`solver_options.algorithm = "automatic"`.**  Explicitly selects the
+  solver's own automatic LP method: CPLEX `LPMethod 0` (the concurrent
+  race of dual simplex, barrier and primal on several threads), HiGHS
+  `solver = choose` (simplex), Gurobi / MindOpt `Method = -1`, cuOpt
+  CONCURRENT; CLP / CBC and SCIP run their default (one INFO note).  An
+  unset algorithm still means the backend default (barrier for CPLEX):
+  before this no setting, not even a `.prm` `LPMethod 0`, reached CPLEX
+  automatic.  CLI `--set solver_options.algorithm=automatic` (or `4`).
+- **SDDP: adaptive time-out of the warm aperture solves**
+  (`sddp_options.aperture_timeout_barrier_factor` k, default 0 = off;
+  per level `cascade_options.level_array.N.sddp_options.…`).  With
+  k > 0 a warm aperture solve gets min(`aperture_timeout`, max(2 s,
+  k x T_ref)), T_ref = the cell's cold barrier + crossover time
+  (measured on the cell's first chain start, refreshed by every barrier
+  aperture solve).  A stalled warm dual simplex (CEN: 22.4 s vs 3.2 s
+  barrier + crossover) reaches its time-out rescue after about
+  k x 3.2 s instead of 30 s.  One INFO line per backward pass with the
+  min / median / max effective limit; failure sidecars carry
+  `effective_limit_s`.
+- **gtopt-daily: the weekly UC MIP from the SDDP cuts in one command**
+  (`gtopt-daily uc CASE --sddp-results DIR [--uc-hydrology N] [--run]`; default hydrology = the last of the case, closest to the PCP data).
+  Builds the PCP week as one monolithic UC MIP from the finished SDDP
+  cascade: phase 0 only (`run_gtopt._stage.make_mip_case`), one
+  hydrology at probability 1, every scene's phase-0 cuts as boundary
+  (`FutureCost.mode = combined`, `cut_filter = dominated`), fixed
+  battery programs deactivated, no battery / line binaries, and the
+  solver defaults of the validated daily run (CPLEX, MIP start, barrier,
+  relaxation without crossover, no vertex polish, 1 % gap, 1e-6
+  tolerances, 18 threads) written to the case and to
+  `uc_<tag>/gtopt_args.txt`; `--uc-losses lossy|lossless|both`, `--run`
+  solves it.  `cut_scale` is read from the cut manifest: none for cuts
+  at unit probability, `1/p` for older probability-folded files (the 18
+  of the hand runs on 18 equiprobable scenes).  Every step has an option
+  (`--uc-*`), so the hand settings stay reachable; replaces four ad-hoc
+  scripts.  `gtopt_cuts.splice.folded_scene_factors` is the shared
+  probability-folding rule.
+- **`lp_matrix_options.basis_storage`** (`memory` | `compressed`;
+  `disk` packs like `compressed`): how SDDP keeps each cell's saved
+  forward / backward / first-aperture simplex bases between iterations.
+  `compressed` stores two bits per status packed with `memory_codec` and
+  an XXH3-64 checksum (`memory_checksum`), unpacked for the solve it
+  seeds; a first-aperture or backward basis equal to the forward basis
+  shares its payload.  Default `compressed` under `low_memory =
+  compress`, else `memory`.
+- **`model_options.lossless`** (bool; unset = on when the line losses are
+  forced off, i.e. `--no-line-losses`).  The run without losses now also
+  switches off every conversion loss that a negative price can use as a
+  sink: batteries and the other storages, pumps against their turbine,
+  opposite carrier converters / processes, fuel routes, gas compressors
+  and LinDistFlow reactive segments.  Each charge / discharge or pump /
+  turbine pair is ONE signed flow, never split: reserves, commitments,
+  cycle limits, expandable ratings and user constraints that name one side
+  are rewritten on it (lower limits and ramps on one side are relaxed by
+  the opposite rating), and cycling costs (>= 0) become an envelope
+  `z >= |p|` that enters no balance.  Standing loss, water losses, LNG
+  boil-off and generator / demand `lossfactor` stay; `Waterway.lossfactor`
+  now also stays under `--no-line-losses`.  `false` keeps the old scope
+  (lines only).  Not covered: processes with several inputs, outputs or
+  modes, and loops of three or more conversions.  Pairs on two buses,
+  several units on one arc and a converter against a process keep two
+  columns at equal rates.  The turbine of a pump runs
+  `production_factor_mode = taylor` as `iterative` (`fixed` on two
+  columns).  See the formulation, "Lossless verification run".
+- **`gtopt-daily build --open-line NAME`** takes a line out of service in
+  every stage (repeatable).
+- **Risk-averse SDDP: nested mean-CVaR (experimental)**.
+  `model_options.risk_measure = "cvar"` now also runs under
+  `method = "sddp"` / `"cascade"`: every backward cell weights its
+  aperture cuts by the maximiser of ρ = (1 − λ)·E + λ·CVaR_α
+  (`cvar_weight`, `cvar_alpha`) at the trial point, a valid supporting
+  cut of the nested (time-consistent) risk-adjusted cost-to-go (Shapiro
+  2011; Philpott & de Matos 2012).  The per-cell LPs keep their
+  expected-cost objective; `expected` (default) or `cvar_weight = 0`
+  leave every cut unchanged.  Cells with failed apertures keep the
+  risk-neutral cut (valid for ρ, looser).  The LB is the risk-adjusted
+  value and the forward UB the simulated expected cost (not a bound): the
+  gap and the statistical test no longer stop such a run, which stops on
+  LB stationarity or `max_iterations`; `solver_status.json` gets a
+  `"risk_measure"` block and a null `gap`.  Validation accepts only
+  `cvar` with `risk_rank_by = "cost"` there, set once at the top level,
+  rejects `FutureCost.use_user_alpha`, and warns for boundary cuts from a
+  file.  Without apertures the measure has no effect (warned).  No inner
+  approximation, so no upper bound of the risk-adjusted objective.  The
+  monolithic end-of-horizon form is unchanged.  See
+  [SDDP §4.17](docs/methods/sddp.md#417-risk-averse-sddp-nested-mean-cvar)
+  and formulation §4.5.
+- **`lng_terminal("X").diversion` in the static PAMPL catalogue** (#1067):
+  the rerouted cargo share of `surplus_mode = "reroute"` (a stage
+  column the terminal has registered since the reroute model) is now in
+  the attribute catalogue and in docs/user-constraints.md §3 (161
+  attributes).  The LNG attributes match the flare model: `flare` and
+  `regas` (gas side), no `drain` / `spill`.
+- **Fast deterministic cascade L0: quantile aperture and one scene**
+  (#1049).  `sddp_options.aperture_quantile` (also per cascade level)
+  keeps, with `num_apertures = N`, the N per-phase apertures nearest an
+  exceedance probability of the wettest-first `Phase.apertures` list,
+  weighted by `Phase.aperture_probabilities` (`0.10` = P10; replaces
+  `aperture_selection_mode`).  `cascade_options.level_array[i].
+  sddp_options.forward_scenes = 1` solves the level on ONE scene (the
+  one holding the selected aperture's source scenario) with its forward
+  pass on the selected apertures, so forward and backward see the same
+  inflows and L0 is a deterministic Benders (LB = UB at convergence);
+  the next level installs its inherited cuts on every scene.
+  `plp2gtopt` / `gtopt_daily --cascade-l0-hydrology {p0,pNN,legacy}`
+  writes it (default `p0`: the wettest aperture, one scene; `legacy` =
+  the previous L0 on every scene).  See docs/methods/cascade.md §3.3.
+- **Five IEEE DataPort energy, reserve and expansion datasets and their
+  converters** (all CC BY 4.0, with per-solver goldens and e2e tests):
+  - `ercsv2gtopt` (`10.21227/79ag-as92`): energy and spinning-reserve
+    dispatch tables → `cases/er_3b_reserve` and `cases/er_ieee300_reserve`;
+  - `pbcep2gtopt` (`10.21227/rekw-2362`): power-based generation
+    expansion planning workbook → `cases/pbcep_ieee118` and
+    `cases/pbcep_nl2040`;
+  - `sc3002gtopt` (`10.21227/fcqy-6y53`): 300-bus energy/reserve case →
+    `cases/fcqy300_reserve` (with corrective N-1 contingencies);
+  - `ccucpdf2gtopt` (`10.21227/1pp0-9032`): lossy clustered unit
+    commitment from PDF tables → `cases/ccuc_losses_ieee118` and
+    `cases/ccuc_losses_rts`, and `cases/ccuc_losses_rts_negative_price`
+    (the RTS data as an LP with surplus at −20 USD/MWh: fictitious line
+    losses with each loss model);
+  - `dcfreq2gtopt` (`10.21227/sfpe-q376`): AI data-center microgrid
+    frequency / inertia reserve → `cases/dc_freq_reserve_abilene` and
+    `cases/dc_freq_reserve_calgary`.
+- **`almeida2gtopt`: Brazilian hydro test systems to monthly SDDP**
+  (IEEE DataPort `8pp1-dq41`, K. Almeida's *Hydro Plant Data*, CC BY 4.0;
+  SSE2, SSP4, SUL7, SSE15, SSE23).  Builds 12-stage monthly hydrothermal
+  planning cases with one scene per historical hydrological year, SDDP
+  apertures, head-dependent production (`ReservoirProductionFactor`) and
+  secant thermal cost segments; `--legacy-profile almeida` reproduces the
+  two-stage structure of Cicconet & Almeida (IJEPES 2019).  Includes
+  `cases/bra_hydro_sse2` and `cases/bra_hydro_ssp4` with an independent
+  scipy/HiGHS extensive-form reference (`golden_sddp.json`).
+- **`ameba2gtopt`: AMEBA (SPEC) expansion packages to gtopt** (element
+  CSVs, time series and `Time_config`), with `ameba2gtopt compare`
+  checking a gtopt run against AMEBA's investment, generation and price
+  outputs ([docs/scripts/ameba2gtopt.md](docs/scripts/ameba2gtopt.md)).
+- **`pdftables2gtopt` and the `lng_trailer_pgds33` case** (IEEE DataPort
+  `zda8-j670`): LNG trailer deliveries extracted from PDF tables into a
+  power-gas restoration case with mobile LNG supply.
+- **Diesel, coal and thermal-fuel carriers** on the shared carrier model:
+  - diesel: `DieselNode` / `DieselTank` / `DieselRoute` / `DieselSupply`
+    / `DieselDemand` / `DieselGeneratorLink`;
+  - coal: `CoalNode` / `CoalGrade` / `CoalStockpile` / `CoalRoute` /
+    `CoalSupply` / `CoalDemand` / `CoalGeneratorLink` (blend, sulfur and
+    heating value);
+  - thermal fuels: `Firewood`, `Lpg` and `Kerosene` nodes, supplies and
+    demands, `ThermalDemand` (useful heat), `ElasticDemand`, `FuelPeriod`
+    and `Generator.fuel_schedule`;
+  - shared templates (`CarrierSupplyLP` cargo arrivals / berth queue /
+    delay / cancellation, `CarrierFailDemandLP`, `CarrierLinkLP`),
+    `energy_equivalent_factor` on tanks and stockpiles, link emission
+    sources (`EmissionSource`) and `PlanningCheckRegistry` reference and
+    fuel-schedule checks.  See docs/input-data.md.
+- **SDDP `forward_sampling_mode = "apertures"`** (#1112; also
+  `plp2gtopt --forward-sampling-mode apertures`).  At each phase boundary
+  the forward pass draws an aperture from the phase's effective aperture
+  list (with its weights) and pins that scenario's data, so the forward
+  pass samples the process the aperture backward bound certifies instead
+  of stalling below the optimum when a forward LP has several optimal
+  vertices.  Default stays `persistent`.
+- **`gtopt --solve-mps FILE`**: reads a free-format MPS file (`.mps`,
+  `.mps.gz`, `.mps.zst`) and solves it once through the `--solver`
+  plugin, honouring `--algorithm`, `--threads`, `--mip-gap` and
+  `--time-limit` when given.
+- **`gtopt_check_solvers --corpus`**: runs the small-case solver corpus
+  (`test/fixtures/solver_corpus/`) across solver plugins and prints a
+  case-by-case PASS / FAIL / XFAIL / XPASS / SKIP matrix, including MIP
+  interrupt-latency reproducers ([docs/solver-corpus.md](docs/solver-corpus.md)).
+- **Opt-in sparse LU Matrix Market dump** (`sparse_lu_dump`,
+  `GTOPT_LU_DUMP_SEQ=1`) writing the raw and scaled matrices and their
+  row / column scales through the shared file layer.
+- **AC check `ac_check_lu_threshold_fallback` option** (default `true`;
+  also `ldf_ac_check`): a failed static-order builtin-LU factorization
+  re-pivots the Jacobian with threshold pivoting before falling back to
+  the dense LU.
+- **Fuel oil N°6 carrier (experimental)**: `Carrier::FuelOil` and the
+  six `fuel_oil_*_array` elements (node, heated tank, route, supply with
+  ship arrivals, demand, generator link), the diesel family on its own
+  carrier (an internal design note §0); LP wiring completed in
+  7e4bbad1d7 (element registry, `System::merge`, link emissions); e2e
+  case `cases/fuel_oil_chain`.  Experimental: inputs and outputs may
+  still change.
+- **HiGHS options file applied to every solve** (`solvers/highs.opts`
+  next to `param_file`, or a `param_file` named `highs*`): HiGHS
+  options-file format, LP and MIP, after the per-solve reset and before
+  the typed fields (which win), e.g. the fork's
+  `simplex_lu_backend = gtlu_basis`.  Options the linked HiGHS lacks are
+  skipped with a warning.  Before, only `highs_warmstart.opts` existed,
+  for warm re-solves only.
+- **`solver_options.scaling = auto_equilibrated_with_cuts`** (code `4`,
+  opt-in): the `auto_equilibrated` mode without its cut-row condition, so
+  a monolithic LP carrying boundary / hot-start cut rows still runs
+  without the solver's own scaling where the backend gains from it.
+  cuOpt PDLP on the CEN PCP week 2026-05-17 with boundary cuts: optimal in
+  24 s with Curtis-Reid scaling off, still at a 1e-3 relative gap after
+  1300 s with it on.  The default stays `auto_equilibrated` until HiGHS
+  simplex is measured on such LPs.
+- **`solver_options.mip_polish_algorithm`** (`default` | `primal` |
+  `dual` | `barrier`, CPLEX): LP method of the fixed-integer polish /
+  dual-recovery LP.  Unset = automatic: cold barrier + crossover with
+  presolve from 500 000 rows (`mip_polish_barrier_min_rows`), warm simplex
+  off the incumbent basis below.  PCP week 2025-10-05 (1.16 M rows, 6
+  threads): the warm pass took 686 s, the same fixed LP by barrier 47 s;
+  24 h slice (211 k rows): warm 8.4 s, barrier 22.6 s; 12 h slice
+  (104 k rows): warm 0.9 s, barrier 5.2 s.  Dual-degenerate LMPs may land
+  on another optimal vertex (24 h slice: 35 of 6024 bus-blocks, at most
+  3.6 USD/MWh).  `default` keeps the
+  former warm primal at every size.  The fixed pass now also writes its
+  CPLEX trace into the cell's solver log, and the monolithic run logs its
+  wall time.
+- **plexos2gtopt `--battery-schedules {free,fixed}`** (default `free`):
+  the operator's fixed battery programs (a single battery charge or
+  discharge term with an hourly Data-File RHS, PLEXOS `GEN_BAT_*` /
+  `LOAD_BAT_*`) are no longer formulated; the optimisation decides the
+  battery.  A fixed program forces a charge or a discharge whatever the
+  price, and under `model_options.lossless` it made the CEN PCP week
+  infeasible (BAT_ARENA: the stored energy left its range without the
+  conversion losses).  `fixed` (set by `--legacy-profile cen`) keeps them.
+- **`solver_options.dse_carry_over`** (bool, unset = fork default off):
+  the gtopt HiGHS fork (gtopt-community/HiGHS-dse) can carry the dual
+  steepest-edge weights of the resident basis across added rows / columns
+  and identical-basis sets on warm dual re-solves instead of recomputing
+  them (`carry_over_dse_weights_when_adding_rows` / `_adding_cols` /
+  `_when_setting_identical_basis`, all "experimental, default off" in the
+  fork).  One gtopt flag maps to all three; written on every apply before
+  the `highs_warmstart.opts` sibling, reset to the fork default under
+  `reset_native_params`.  The SDDP cut loop (add cut rows, warm dual
+  re-solve) and the forward-pass coordinated seed are the target pattern:
+  measured on the dep86 LP dump with the gtopt warm path, ~25 % median
+  warm-re-solve CPU across seeds (an internal design note).
+  Upstream HiGHS and every other backend ignore the flag (probe-guarded;
+  CPLEX keeps DSE weights natively).
+- **Corrective N-1 redispatch and demand-side spinning reserves**
+  (`contingency_mode = "corrective"`): per-contingency sparse DC angle
+  copies (`contingency_copy = "angles"`) with post-outage generation and
+  load redispatch bounded by scheduled `ReserveProvision` offers,
+  generator contingencies (`Contingency.generators`,
+  `contingency_auto = generators | all` in `report` and `corrective`),
+  nodal security / energy prices (`security_prices_*.csv`: `ps`, `pe`),
+  and per-unit redispatch (`redispatch_*.csv`).  With
+  `contingency_corrective_minutes > 0` (NTSyCS Art. 5-30, e.g. 15 min),
+  immediate (`t = 0+`) post-outage flows must satisfy the STE rating and
+  recourse is capped by `Commitment` ramp rates × τ/60 back to
+  `contingency_post_rating` (default `lte`).  `ReserveProvision.demand`
+  adds active-power up/down reserve offers from dispatchable demands
+  (`r_up <= load`, `r_dn + load <= lmax`).  `sc3002gtopt` emits demand
+  provisions and supports `--contingency-mode corrective
+  --contingency-auto all` (891 contingencies on IEEE 300, including the
+  series-compensated branch).
+- **`GasPipe.bidirectional`** (#1157, docs/gas-network.md
+  "Flow direction").  `true` on a `weymouth_mode: none` pipe makes its
+  flow one signed column in [−fmax, fmax], so a pipe fed from either end
+  needs no manual reverse arc; `false` makes a `linearized` pipe
+  one-way; `true` with `radial` is rejected (a free-sign tangent model
+  needs a direction binary).  Unset keeps the LP of 1.4.0 (one-way
+  `none` / `radial`, signed `linearized`).  `validate_planning` warns
+  about one-way `none` pipes without a reverse arc in a gas network
+  with a loop or more than one fed node.  New e2e case
+  `cases/gas_pipe_bidirectional` (hand value 9 000 USD).
+- **Builtin sparse LU stability layer** (docs/planning-options.md,
+  "Threshold pivoting" and following).  Each part is an option of
+  `sparse_lu::Options` (the library defaults that change the LU of
+  1.4.0 are listed under Changed):
+  - `pivoting = threshold`: threshold partial pivoting (Gilbert–Peierls
+    left-looking, KLU / UMFPACK rule, `threshold_u` default 0.1), so the
+    builtin LU factors matrices without a pivot order from the caller
+    (an LP basis in natural order: "singular at column 0" before);
+    refactors keep the pivots on the static kernel.
+  - `ordering = natural | btf | btf_md | btf_amd` (default `btf_amd`):
+    block triangular form (maximum transversal + Tarjan) and a minimum-
+    degree order inside the blocks (exact for `btf_md`, approximate for
+    `btf_amd`).  On cuOpt crossover bases of the PCP 1-day LP
+    (m = 146,796) it factors in ~0.03 s with growth ~1 and fill close
+    to KLU's.
+  - `threshold_fallback`: a failed static-order factor re-pivots with
+    threshold pivoting instead of failing; **on in the AC check and
+    `ldf_ac_check`**, where a failed sparse Newton factor now re-pivots
+    before the dense-LU fallback (`ac_check_lu_threshold_fallback =
+    false` goes straight to the dense LU, as in 1.4.0 and earlier).
+  - `threshold_retry_partial` (default on): a threshold factor failing
+    with `tiny_pivot` or `growth` at u < 1 is retried once with u = 1.
+  - `scaling = max`: power-of-two row / column equilibration (exact).
+  - `NumericStats::last_pivot_ratio` (free), `Numeric::condest()` (Hager–
+    Higham 1-norm condition estimate, on demand).
+  - `Status::invalid_value`: a NaN / Inf in the matrix values is reported
+    as such (was `tiny_pivot`).
+- **`gtopt --version` and `gtopt --solvers` name the build of each
+  solver library** (#1120).  `--version` ends with an
+  "LP solver libraries:" block for the open-source plugins (HiGHS,
+  CLP/CBC), opened without the validation probe: no backend, solver
+  environment or licence check, and the commercial plugins are never
+  opened (`--solvers` lists them all); the plugin-load log lines stay
+  off stdout (warnings and errors go to stderr), e.g.
+  `highs      HiGHS 1.16.1 (gtopt-community/HiGHS-dse gtopt-1.16.1-dse.3, githash e74aa38ac, HiPO)`
+  and `clp        CLP 1.17.10`; `--solvers` prints the same description
+  above each plugin's version / identity line, and the run log has it at
+  plugin load.  The HiGHS plugin reports the `highsGithash()` of the
+  libhighs it loaded, names the fork when that githash is the pinned
+  commit (or the fork tag) and says whether HiPO is built in; a library
+  with the fork's DSE options at another commit reads "not the pinned
+  ...".  New optional plugin entry point `gtopt_solver_library_detail`
+  (bounded, versioned POD like `gtopt_solver_build_info`; informative,
+  never a reason to refuse a plugin; no `k_solver_abi_version` bump).
+  In `--solvers`, plugins without it show
+  "<solver> <version> [build-id ...]", and a library without a runtime
+  version query (libCbc, a static CPLEX) reads "runtime not reported"
+  (was "runtime unknown").  The
+  release smoke test checks the `--version` HiGHS line.
+- **Options catalogue** (`tools/options_catalog.py`): every option of
+  gtopt (CLI, planning-JSON `options` and its sub-blocks = `--set` keys,
+  `.gtopt.conf`, environment), run_gtopt and the converters (argparse,
+  `.gtopt.conf` sections, environment) and every enum value set with its
+  aliases, extracted from the code into `docs/options-catalog.json.zst`
+  and `docs/reference/options-catalog.md`: type, values, default and
+  where it comes from (`gtopt-defaults.conf` or a hard-coded literal),
+  source file:line, the docs that mention it.  The docs are only
+  cross-checked: undocumented options, documented options that do not
+  exist and doc/code default conflicts are listed.  A pytest fails when
+  the committed catalogue is stale.  The schema (with empty `effect`,
+  `secure_mode` and `class` fields) is the seed of the option registry.
+  Each `solver_options` field also carries its option x solver-plugin
+  map (`solver_plugins`: mapped / not-mapped per plugin), so "the effect
+  depends on the solver" is visible (e.g. `scaling` is not mapped by the
+  Gurobi, MindOpt, SCIP and cuOpt plugins).
+- **`--check-options`** on gtopt, run_gtopt and every converter
+  (including `ercsv2gtopt`, `pbcep2gtopt`, `sc3002gtopt`, `ccucpdf2gtopt`,
+  `dcfreq2gtopt` and `almeida2gtopt`): resolve and validate the options
+  from every source, print them as JSON and exit 0, or exit non-zero
+  naming the bad option; nothing is built, solved or written.  Python
+  tools share `gtopt_shared.check_options`.
+- **Run-configuration signatures** in `gtopt_manifest.json`
+  (#1103): `model_signature` (RFC 8785 SHA-256 of the `model`
+  options), `result_signature` (`model` + `numerical` options plus the
+  defaults SHA-256; invariant to cosmetic options such as output format,
+  compression, rounding, directories, logging, pools and I/O threads) and
+  `config_signature` (every option plus the defaults SHA-256).  The
+  classification of every `PlanningOptions` JSON path lives in
+  `include/gtopt/option_class.hpp` and is coverage-tested.
+- **Options fuzz** (`tools/fuzz_options.py`): type-aware values,
+  duplicates and source conflicts (CLI, planning JSON, `--set`, env,
+  `.gtopt.conf`) for every catalogued option; the contract is rc 0 or a
+  clean error naming the option, never a crash, hang or traceback.
+  Seeded corpus, budget, parallel, secure mode (strict loader + path
+  sandbox), failure dirs with `repro.sh`.  Pytest smoke + slow run; the
+  nightly runs it in full (`--skip-optfuzz`).
+- **Option-effect check** (`tools/verify_option_effects.py`): each
+  option value vs the default on small cases (LP digest, objective in
+  USD, output tables, solver status), classified EFFECT-OK / NO-EFFECT /
+  WRONG-EFFECT / NOT-TESTABLE-SMALL / REJECTED into the catalogue.
+
+- **`model_options.skip_commitment`** (default `false`): the
+  Commitment elements build nothing (no u / v / w columns, no commitment
+  rows, not even `Commitment.pmin` as a floor); only `Generator.pmin`
+  applies, as if the units had no commitment.  For LP / SDDP levels
+  ahead of a unit-commitment MIP: gtopt-daily writes it on every LP
+  cascade level, writes its week MIP level inactive, and
+  `gtopt-daily run --stage all` (the default) runs the SDDP stage and
+  then the week as a monolithic MIP with the boundary cuts.
+- **`solver_options.integrality_tolerance`** (#1167; unset = solver
+  default): the MIP integrality tolerance (CPLEX `EPINT`, HiGHS
+  `mip_feasibility_tolerance`, Gurobi `IntFeasTol`; other plugins ignore
+  it).  A big-M row leaks `M ·` tolerance: with a `LineCommitment` or a
+  disjunctive candidate-line KVL (`M = 2 · theta_max`) a closed line at
+  `u = 1 − 1e-5` broke Kirchhoff by 2.56 MW; set 1e-9 for switching and
+  transmission-expansion MIPs checked by a power flow.  CPLEX's fixed-LP
+  dual pass now re-solves at the rounded integers when the incumbent is
+  off the lattice (the portable fixed pass already pinned rounded
+  values).
+
+### Changed
+
+- **`gtopt-daily build`: the uninodal cascade levels (`warmup`,
+  `uninodal`) solve without the irrigation agreements**, as in plp2gtopt.
+  The daily case had the agreements inside its main JSON, so every level
+  used them.  They are now in their own files
+  (`laja_water_rights.json` + `laja.pampl`, ...) and those levels list them
+  in `exclude_files`; the network levels keep them.
+  `--no-cascade-exclude-agreements` restores the old levels.  A base case
+  with the agreements in its main JSON gives a warning: convert it again.
+- **PANGUE runs on a daily cycle in PLP conversions** (plp2gtopt
+  `--daily-cycle-reservoirs`, default `PANGUE`): it turbines its usable
+  volume (14.4 hm3) in less than one day, so it has no volume state between
+  stages, its spill is free by block (`spill_profile` auto) and goes to its
+  own river (ANGOSTURA) by overflow (`spill_mode = overflow`: never more
+  than the inflow), like every cyclic reservoir.  With one
+  spill flow per stage, a block with the reservoir full had a water value
+  down to -12,844 USD/hm3, and the cuts inherited it.  Reservoirs with a
+  volume state keep one spill flow per stage.  `none` (and
+  `--legacy-profile cen`) keeps the state of every embalse, as PLP.
+  The same option, default and `cen` value are in **plexos2gtopt** (the
+  level closes over the PCP week; the PLEXOS `Vert_` arc to ANGOSTURA is
+  the only spill) and in **`gtopt-daily build`** (circular over the PCP
+  week, daily cycle after it, also with a base case converted before this
+  rule).
+- **One spill flow per stage only for a reservoir with a state variable**:
+  without one (`daily_cycle`, or `use_state_variable = false`) the spill is
+  free by block under every `spill_profile`.
+
+- **`barrier_solver = auto` is HiPO in the monolithic method** (HiGHS):
+  parallel, and faster than the serial IPX on every monolithic LP measured.
+  SDDP and cascade keep IPX.  `barrier_solver = ipx` restores it.
+- **`gtopt-net reduce` follows lines that are expanded over time**: with
+  `--reduced-tag` the equivalent corridors get their reactance, resistance
+  and capacity per stage (they kept the fully expanded value from stage 1),
+  and schedules written as lists in the JSON are read.  Without the option a
+  warning names the case; a list schedule that cannot be read is an error.
+
+- **plexos2gtopt: `--auxiliary-ucs eliminate` (default)**: helper decision
+  variables of the PLEXOS constraints are projected out, rows that the
+  ratings already satisfy are dropped, and the "no limit" hours of an
+  hourly limit take the row's own size.  Same optimum with fewer rows;
+  `keep` writes them as in PLEXOS (`--legacy-profile cen`).
+- **plexos2gtopt: gas future values in MWh.**  The end-of-horizon value
+  of a gas tank is now a shortage `gas_short_<tank>` [MWh] at its fuel cost
+  [$/MWh], with the row `gas_short + k * efin >= k * V_usable` (`k` in MWh
+  per volume unit).  The former `alpha_gas_<tank>`
+  (money) had `g` in the row, and equilibration then gave the last block's
+  tank volume bounds and a right-hand side about 200 times those of the
+  other blocks (1.5e6 in a one-week PCP).  Same optimum.
+
+- **gtopt-lu 0.4.0**: faster factorisations and solves of simplex bases and
+  of the AC power flow's Jacobian.  From 0.3.0: its review fixes (sparse
+  and transposed solves on block factors, refinement residuals, pivots
+  judged relative to their row and column, NaN / duplicate entries refused,
+  failed allocations) and a new matching module for the structural rank
+  and the block order.
+
+- **cuOpt `crossover_backend = highs` uses gtopt's own HiGHS**: the plugin
+  passes `crossover_highs_library` (new key of `cuopt.cfg`, an absolute
+  path; default: the libhighs of gtopt's HiGHS plugin).  It used to look for
+  the symbols among the global ones, where a plugin's library never is, and
+  warned that the crossover was missing.
+
+- **Rights ledgers keep their initial balance at the first stage**
+  (`VolumeRight.reset_at_start`): a horizon that starts in `reset_month`
+  used to discard `eini` and re-provision the ledger.  It now keeps `eini`
+  when given, as PLP; `reset_at_start: true` (plp2gtopt / gtopt_expand:
+  `--irrigation-option first_stage_reset=provision`) restores the reset.
+
+- **One reservoir spill flow per non-chronological stage**
+  (`Reservoir.spill_profile`, `model_options.reservoir_spill_profile`,
+  plp2gtopt `--spill-profile`; default `auto`): the blocks of such a
+  stage have no order in time, so the spill no longer picks blocks.
+  Chronological stages, `daily_cycle` reservoirs (regulation tanks),
+  regulation ponds and reservoirs too small to absorb the change of
+  their inflow between blocks
+  stay free by block; `free` restores the previous LP.
+
+- **`output_plan` defaults to `rebuild` under `low_memory = compress`**
+  (`lp_matrix_options.output_plan` unset; an explicit `capture` still
+  captures, `off` + dropped collections still captures by default, also
+  under `release_backends`, which runs `off` as `compress` with an
+  uncompressed snapshot).  A
+  captured cell keeps every element type its plan cannot replay
+  (generators, lines, demands, batteries, reservoirs, ... whose output
+  reads the solution) resident until write-out: on the CEN 3-year half
+  case (540 cells, under `output_plan_max_cells = 1024`) that was
+  ~12 MB per cell, a +8313 MiB build delta against +5871 MiB on the
+  1080-cell case that the cap had already switched to `rebuild`.  The
+  "Resident after LP build" line now also reports the bytes and cells of
+  the unplanned types a capture keeps live (counted once per plan).
+
+- **`loss_flow_abs_cost` is opt-in; no |f| proxy by default (any
+  `loss_secant_segments`).**  The option has no default value any more
+  (was 0.001 $/MWh; the `[model] loss-flow-abs-cost` defaults-file
+  entry is gone).  Unset (the default): no `tangent_signed_flow` line
+  builds the abs-flow proxy `v` (`line_flow_abs_*` columns, the abs rows
+  `Σ v ≥ ±f`, the `v` chord), for L = 1 and L > 1 alike: one signed flow
+  per line, the loss capped by its column bound `c·F²`.  Projected on
+  `(f, ℓ)` the proxy never cut anything for any L (its chord at `v = w`
+  is `c·F²`); the pin only added a toll of 0.001 $/MWh per MWh of |f|.
+  An L > 1 request without `loss_use_sos2` now builds the single-piece LP
+  (one-time note).  Set to any value ≥ 0 (per line or in
+  `model_options`; `0` = proxy at zero cost) it rebuilds the former
+  proxy with that cost on `Σ v`, no longer gated on `loss_thermal_cost
+  > 0`; `1e-6` reproduces the pre-option LP.  `PlanningOptionsLP::
+  loss_flow_abs_cost()` returns `OptReal`.  Per (line, block) of an L-secant
+  `tangent_signed_flow` line this removes L `v` columns (+
+  the overflow `u` columns past a decoupled envelope), 2 abs rows and 1
+  chord row.  Note: past a decoupled envelope with a finite cap such a
+  line has no priced overflow tier any more (as L = 1 since 2026-12-21);
+  `loss_thermal_cost` on `ℓ` is the guard.  Goldens of cases with
+  `loss_secant_segments > 1` change by the removed toll.  No converter
+  writes the option (plp2gtopt / plexos2gtopt guard tests).
+
+- **`gtopt_expand laja`: new irrigation option `laja_districts = all |
+  plp`.**  PLP's reader drops every `plplajam.dat` retiro with a blank
+  injection (`leelajam.f:290`; RIEGZACO and RieTucapel in the CEN data),
+  although the LP builder supports it (`genpdlajam.f:111`).  The default
+  `all` keeps the three districts and warns that PLP drops them; `plp`
+  (`--irrigation-model plp`, `--legacy-profile cen`) drops them.
+
+- **`gtopt_expand maule`: new irrigation option `maule_reward_mode =
+  deficit_capped | plp`.**  PLP rewards served Maule irrigation at
+  `ValorRiegoMaule` (1100) and charges it to the `qdrah` account at
+  `CostoRiegoNSMaule` (1000), so any release earned 100 \$/(m³/s·h)
+  (≈ 27.8 k\$/hm³) whether irrigation needed it or not; on the CEN 3-year
+  case the 179 hm³ ordinary-reserve irrigation account was drained in
+  April with no deficit and LMAULE water spilled at Los Cóndores.  The
+  default `deficit_capped` caps each Maule reward (`ValorRiegoMaule`,
+  `ValorRiego105`) at the cost of its account, so a release above
+  `max(QDefRiego − qinv, 0)` earns nothing and the sanity check no
+  longer flags the rewards as phantom; `plp` (`--legacy-profile cen`)
+  keeps 1100.  The Res. 105 offtake deficit price follows the capped
+  reward (`res105_shortfall = net`: 2000 instead of 2100).
+
+- **A MIP that fails keeps its verified start**: when a MIP solve ended in a
+  solver error without any solution, gtopt dropped the start it had already
+  verified and wrote no solution.  It now writes that start (integers fixed,
+  LP duals), as `limit_polished` in `solution.csv`, never as optimal; the
+  message gives its gap to the LP relaxation.
+- **HiGHS is now the gtopt fork `gtopt-1.16.1-dse.8`**, in
+  releases, `install.sh` and CI.  Adaptive HiPO engine (the one of 1.16.1
+  stalled on a weekly unit commitment with losses); crossover from HiPO's
+  point when it ends close to optimal (a weekly relaxation that ran out of
+  3600 s finishes in about 610 s); primal simplex clean-up after an
+  imprecise crossover, without perturbed bounds; no dual simplex stall on
+  infeasible LPs with very large rays; the user's scaling and bounded exact
+  dual steepest-edge weights inside the MIP; gtopt-lu 0.4.0 and the fix of a
+  wrong MIP optimum with `basis_lu = gtlu`; fixes of upstream HiGHS after
+  1.16.1.  To build from source, run
+  `bash tools/build_highs_hipo.sh --fork pinned` and configure again.
+- **`plexos2gtopt` writes P2L line losses by default** (`gtopt_daily`
+  copies them): `line_losses_pwl = mean_value` with
+  `line_losses_secant_nodes = quadratic`.  On a weekly network UC the loss
+  error was −0.06 % against +11.5 % with `centered`; the solve is slower.
+  `--line-losses-pwl centered` restores the previous `cen` profile shape;
+  `--legacy-profile cen` uses `tangent`.  gtopt's own default is unchanged.
+
+- **`gtopt-daily build --phase0-inflows` defaults to `pcp`** (was `plp`, the
+  scenario mean of the PLP inflows): the PCP week uses the PCP inflows, as
+  the operator's solution does.  The hydro network is the PLP
+  one over the whole horizon; `gtopt_daily/data/pcp_inflow_map.csv` sums the
+  PCP inflows of a reach and splits them among its PLP flows where the two
+  models name or lump a river differently, so the water of the reach is
+  kept.  A PCP inflow without a base flow is now reported.
+- **The SDDP stationary stop no longer waits for an iteration without
+  aperture feasibility cuts.**  With UB and LB stationary, an iteration
+  whose backward pass built aperture fcuts used to go on (`criterion met
+  but not converged — 0 dropped, 6 aperture fcut(s) in this backward
+  pass; continuing`); it now stops and logs the number of cuts (WARNING
+  above 5 % of the aperture solves).  Runs with infeasible apertures may
+  do fewer iterations.  Dropped apertures beyond
+  `aperture_drop_tolerance` still block the stop, and the gap,
+  statistical and stateless criteria keep counting the cuts.  New option
+  `stationary_stop_with_fcuts` (default `true`; global, cascade-wide and
+  per cascade level); `false` restores the previous rule.  The count of
+  the last iteration is `aperture_summary.fcuts_last_iteration` in the
+  solver status and the column `aperture_fcuts_last_iteration` of
+  `cascade_levels.csv`.
+- **Signed-flow lines carry one flow variable and one overload column.**
+  The overload band (`tmax_normal_*` + `overload_penalty`) of
+  `tangent_signed_flow` and lossless lines is one `overload` column with
+  two rows, `o >= f - tmax_normal_ab` and `o >= -f - tmax_normal_ba`,
+  instead of an `overloadp` / `overloadn` pair: same optimum, one column
+  less per line-block.  `overloadp_sol` / `overloadn_sol` are still
+  written, split by the sign of the flow.
+- **`tangent_signed_flow` has no |f| proxy column unless
+  `loss_secant_segments > 1` is set** (it survived on lines with
+  `loss_envelope` below `tmax`, one-way overflow and unlimited lines).
+  Past the envelope the loss rows go on up to `tmax`, the loss is
+  bounded by `R·tmax²/V²` and `loss_overflow_cost` is no longer charged
+  there; `loss_thermal_cost` is the guard against fictitious losses.  An
+  unlimited line still pays `loss_overflow_cost` on its loss above
+  `R·loss_envelope²/V²`.
+
+- **`plp2gtopt`: the `plpralco.dat` limit caps the net drawdown by
+  default** (`--ralco-net-drawdown` is now on): turbine + spill net of
+  inflows, stage average, as PLP's `genpdralco.f`.  Before, only the
+  turbine flow of each block was capped, so the LP could spill past the
+  limit.  Regenerate converted cases to pick it up; results of PLP cases
+  with Ralco can change.  `--no-ralco-net-drawdown` restores the
+  turbine-only cap.
+- **Battery reserves no longer carry an expected deployment by default**
+  (behaviour change of the converters): `plexos2gtopt
+  --bess-energy-usage` has a new value `off`, now the default (was
+  `file`), and `gtopt-daily build --bess-energy-usage off|pcp` (default
+  `off`) drops the coefficients an older PCP case carries and reports how
+  many.  `ur/dr_energy_usage` and `Battery.reserve_energy_usage_*` are not
+  written, so a reserve moves neither the state of charge nor the bus
+  balance.  What it needs is the energy held by
+  `Battery.reserve_sustain_hours` (unchanged).  `file` / `static` stay for
+  comparison with PLEXOS (`--legacy-profile cen`); the C++ fields stay as
+  a study option.
+
+- **Default battery self-discharge 4 → 2 %/month** (behaviour change):
+  `model_options.battery_annual_standing_loss` = 0.24 p.u./year (was
+  0.48).  It is now the lithium-ion cell alone (Battery University
+  BU-802b: 1–2 %/month; Wikipedia: 2–3 %/month); the ≈ 3 %/month of the
+  protection circuit of small packs and the auxiliary consumption of a
+  plant are not included.  Luo et al. (2015) and IRENA (2017) are cited in
+  `docs/input-data.md`.  Old value: `--set
+  model_options.battery_annual_standing_loss=0.48`.
+
+- **`loss_cost_eps` renamed to `loss_thermal_cost`** (JSON
+  `model_options.loss_thermal_cost` and `Line.loss_thermal_cost`; CLI
+  `--loss-thermal-cost` in plp2gtopt, plexos2gtopt and the other
+  converters; check `loss_thermal_cost_exposure` in gtopt_check_output).
+  It is the loss thermal cost, USD/MWh of losses: the cost of the heat
+  the losses dissipate, which also prevents fictitious losses under
+  negative LMPs (the literature calls this objective term a "loss
+  penalty").  The old name read as a numerical epsilon.  No alias: the
+  old key is rejected like any unknown key, so cases must rename
+  `loss_cost_eps` to `loss_thermal_cost` (every case in this repository
+  is renamed).  Default unchanged (0.1 USD/MWh).
+- **`tangent_signed_flow`: no |f| proxy on single-piece lines.**  On a
+  two-sided line with one chord piece (`loss_secant_segments = 1`), no
+  overflow tier, a finite flow cap and an envelope that covers it, the
+  LP no longer emits the abs-flow proxy `v` (`flow_abs` column), its two
+  `|f|` rows and the chord row: the secant rows go on `±f` (a row pair
+  per piece), the tangent rows already sit on `f`.  `v` (with its
+  `loss_flow_abs_cost` pin) was there to prevent fictitious losses; that
+  job is done by the loss thermal cost on the loss column
+  (`loss_thermal_cost`), so `v` was redundant there.  Projected on (f, ℓ) the feasible set is
+  unchanged (the chord only restated the loss column bound); the
+  objective drops by the pin's toll, `loss_flow_abs_cost` (0.001
+  USD/MWh) per MWh of |f|.  The LP loses 1 column and 3 rows per
+  (line, block).  On 48 h slices of the CEN weekly UC (CPLEX) crossover
+  went from 26.2 s to 8.3 s.  `loss_flow_abs_cost` now applies only
+  where `v` remains (`loss_secant_segments > 1`, overflow / unlimited
+  tiers).
+- **gtopt-daily: phase 0 is one stage by default** (`build
+  --phase0-stages`, default now `week`, was `day`).  The PCP week is one
+  `uc_week_<D>` stage of 168 hourly blocks, as in the PCP itself.  The
+  day layout split the PCP weekly fuel budget (`Fuel.max_offtake` /
+  `min_offtake`) into seven equal daily budgets, so fuel could not move
+  between days; weekly start caps were cut per day as well.
+  `--phase0-stages day` keeps the old one-stage-per-day layout.
+- **MIP start: elastic repair moves rounded per commitment unit**
+  (`mip_start.dive.repair_by_unit`, default `true`).  The elastic repair
+  LP moves a unit's status, startup and shutdown cells by fractions
+  (u +0.15, +0.11, +0.05 over three hours, with fractional shutdowns);
+  rounding each cell on its own set a status and a shutdown of the same
+  hour to 1, the propagation dive undid part of the repair and a second
+  round (elastic LP + verify, about 5 min on a 168 h UC week, HiGHS) was
+  needed.  The status is now rounded per unit and startup / shutdown are
+  derived from it.  `repair_by_unit = false` restores the per-cell
+  rounding.
+- **MIP start: an unclear verify LP is repaired, not re-solved with
+  crossover** (`mip_start.dive.verify_unclear_retry`, default `false`).
+  A no-crossover barrier verify of the fixed-integer LP that ends neither
+  optimal nor proven infeasible now counts as not feasible and the
+  candidate goes to the next elastic repair round.  On the daily weekly
+  UC (CPLEX, 48 h UC grid) the barrier diverged on the infeasible fixed
+  LP after repair round 1 and the crossover retry ran a primal phase I
+  for more than 95 min.  `verify_unclear_retry = true` restores the one
+  re-solve with barrier + primal crossover.
+- **PAMPL: element parameters are coefficients of a product.**  An
+  element attribute that is a registered parameter, not an LP variable
+  (`operating_map('m').ratio_2`, `generator('g').heat_rate`,
+  `generator('g').gcost`, ...), may multiply a variable in a user
+  constraint: `param * var`, `var * param`, `param * param * var`.  It
+  is read per scenario / stage / block like a bare parameter term.  The
+  parser records a product of single element references
+  (`ConstraintTerm::element_param_factors`) and the LP build classifies
+  them; only `var * var` stays non-linear, now rejected at LP build
+  (`user_constraint '<name>': non-linear product: ...`, naming both
+  references).  Products of two variable-bearing sums are still parse
+  errors.  `gtopt_check_pampl` treats such attributes as coefficients
+  too.  Fixes the vsk7 `map_indexed` case
+  (`ratio_2 * carrier_process('ads').capainst`).
+- **MIP start: optional vertex polish of the verified start**
+  (`mip_start.dive.polish_vertex`, default `false`).  `true`: the verified
+  barrier start is re-solved once by a warm dual simplex from the
+  relaxation basis, and the optimal vertex is injected complete with
+  `check_feasibility`, so the backend runs no fixed-integer LP of its own.
+  On the daily weekly UC (CPLEX) the default `solve_fixed` injection made
+  CPLEX re-solve the fixed LP single-threaded for hours and then discard
+  the start; `check_feasibility` with the barrier point was rejected at
+  once (primal infeasibility ~3e-2).  The log line of the injected start
+  reports `vertex=`.
+  `mip_start.dive.polish_algorithm` (`dual` default | `primal` |
+  `barrier` | `default`) picks that LP: `barrier` = cold parallel barrier
+  with forced crossover (the warm dual simplex took 4 980 s, one thread,
+  on the same week).
+- **MIP start: the fixed-integer verify LP solves by barrier without
+  crossover** (new `mip_start.dive.verify_crossover`, default `false`).
+  The verify needs only the status, the objective and the primal.  On the
+  daily weekly UC (CPLEX, ~950 k rows, ~70 k binaries) the barrier was fast
+  but the forced primal crossover ended with primal infeasibility ~900 and
+  a devex cleanup of more than 50 min.  A no-crossover result that is
+  neither optimal nor proven infeasible is re-solved once with barrier +
+  primal crossover.  Applies to the dive verify, the repair sub-MIP's
+  fixed-LP check and the `unserved_guard` verify; `verify_crossover = true`
+  restores the forced crossover.
+- **MIP start: the elastic repair LP under `elastic_algorithm = barrier`
+  (the default) also skips crossover** (new
+  `mip_start.dive.elastic_crossover`, default `false`).  The repair reads
+  only the column values (which integer cells move).  A non-optimal
+  no-crossover result is re-solved once with barrier + primal crossover;
+  `elastic_crossover = true` restores the forced crossover.  The warm
+  `primal` / `dual` choices are unchanged.
+
+- **SDDP: a timed-out backward aperture goes to the elastic filter
+  instead of being dropped** (`sddp_options.aperture_timeout_retry`,
+  new, **default `elastic`**; CLI `--aperture-timeout-retry`; per level
+  `--set cascade_options.level_array.N.sddp_options.aperture_timeout_retry=none`).
+  Owner request after a production run (gtopt_daily cascade, CPLEX, full
+  network with losses) dropped 14 of 18 apertures of a phase (77.8 % of
+  the aperture weight).  The aperture's real-cost elastic clone
+  (original objective, state slacks priced at the elastic energy value)
+  is solved cold with barrier + crossover, presolve on, in a fresh
+  `aperture_timeout` window: zero slack gives the aperture's value cut
+  (the clone with zero slacks is the aperture LP), positive slack gives
+  a valid under-estimating value cut (a relaxation; apertures already
+  on the staged feasibility-cut route take that route), and only a
+  failed elastic solve is
+  dropped (`timed_out_after_elastic`, counted separately).
+  `aperture_timeout_retry = none` keeps the previous drop.  Saving a
+  time-out LP stays under `aperture_failure_dump`: `no_cut` (default)
+  only when the aperture is left without a cut, `all` also the resolved
+  ones, and the new value **`timed_out`** every time-out (resolved or
+  not) and nothing else, so the dump cap is not used up by apertures a
+  feasibility cut fixes (kind `timed_out`, new sidecar fields
+  `elastic_retry` and `elastic_retry_s`); confidential mode refuses
+  every dump.
+
+- **SDDP elastic clones relax only energy states; installed capacity is
+  priced at its own investment cost** (owner decisions 2026-12-19).  The
+  `capainst` slack of every capacity owner (generator, line, battery,
+  converter, demand, ...) costs the expansion cost of one MW as the LP
+  books it in the stage — `(annual_capcost + fixed_om_cost) / 8760` ×
+  probability × discount × stage duration — a direct money price
+  (× col_scale / scale_objective), never VOLL × an energy factor, under
+  both elastic cost models.  A `capainst` without investment cost is not
+  a decision and is not relaxed.  The states without
+  an energy meaning — `capacost`, DecisionVariable user states, the
+  FlowLP AR inflow lag, `attr_prev` cross-phase links, EmissionZone and
+  AllowancePool — are no longer relaxed with slacks: they stay fixed at
+  the trial in every elastic clone (no fcut coefficient on them).  A
+  phase infeasible only through such a state is not repaired by the
+  elastic filter (forward: the scene is infeasible for the iteration;
+  apertures: `aperture_failure_value`).
+- **SDDP `cut_sharing_mode = one_phi` is never refused by a failed
+  exchangeability check; it warns and shares the cuts across all
+  scenes** (owner decision, #1006).  Using `one_phi` is the user's
+  choice, and PLP makes the same approximation.  The input validation,
+  the start-up input-group check and the
+  volume-dependent coefficient check (`ReservoirProductionFactor`, hydro
+  `OperatingMap`, multi-segment `ReservoirSeepage` /
+  `ReservoirDischargeLimit`) now log a WARNING.  The warning names the
+  failing check or the elements and says that the shared cuts are an
+  approximation (PLP-like). The run then goes on with one_phi sharing.
+  The costly start-up LP comparison never runs under `one_phi`:
+  `exchangeability_check = full / sample` is ignored with a warning and
+  `both` keeps only its input check (the user must know what they do).
+  `plp2gtopt`, `sddp2gtopt` and `gtopt_daily` keep a requested
+  `one_phi` (warning) instead of falling back to `exchangeable` /
+  `multicut`.  With `aperture_fcut_sharing = true` under `one_phi`, the
+  feasibility cuts follow the optimality cuts to every scene, with a
+  warning when the scenes are not proven to share the aperture LPs.
+  `exchangeable` is unchanged.  `one_phi` without backward apertures is
+  still refused.
+
+- **SDDP: CPLEX defaults to `basis_cross_mode = full_cross`, like HiGHS.**
+  An unset `sddp_options.basis_cross_mode` now resolves to `full_cross`
+  on CPLEX too (`solver_defaults_to_full_cross`; other backends keep
+  `off`, an explicit value always wins).  The backward chain start is
+  already seeded from the forward basis under any mode
+  (`backward_seed_source = auto`), so the mode now only decides the
+  forward solve: a warm dual simplex off the backward basis
+  (`forward_param_profile = warm`) instead of a cold barrier + crossover.
+  On a national 2-year case (3 iterations, same binary) the forward
+  solver time went down and the bounds were unchanged within solver
+  tolerance.  `--set sddp_options.basis_cross_mode=off` restores the
+  previous CPLEX behaviour.
+- **SDDP stationary stop: new default `stationary_bound = ub_lb`** with
+  the new option `stationary_lb_tol` (default `0.02`; global, cascade
+  and per level).  The current UB must have stopped moving
+  (`|ΔUB| < stationary_tol` over the window) and the LB be only
+  moderately stationary (`ΔLB < max(stationary_tol,
+  stationary_lb_tol)`): a flat UB with an LB still creeping up slowly
+  stops.  The UB tested is the last iteration's, because the saved
+  policy, cuts and outputs are the last iteration's: a flat best UB of a
+  past iteration with a current UB drifting away no longer stops the run
+  (it did under the former default `ub_best_lb`, still selectable).
+- **MIP start: the unserved-energy guard re-runs the start pipeline only
+  when its floors may be the cause** (new
+  `mip_start.unserved_guard.rerun_unguarded`, default `false`).  When no
+  start serving the relaxation's load is found, the guarded candidate is
+  first checked without the floors.  If it is feasible, it is injected as a
+  verified start; it may shed load.  If it is infeasible and a dive
+  without the floors reproduces the guarded first dive, it is injected for
+  backend repair, with no rerun.  On the CEN PCP day 2026-11-09 the rerun
+  repeated the same dive, all three repair rounds and the sub-MIP, failing
+  on the same rows, and took 268 s.  `rerun_unguarded = true` restores the
+  unconditional rerun.  `MipStartReport::guard_rerun` records it.
+- **cascade: LB above UB is a warning, never a stop or an invalid
+  result.**  `transition.inherit_cuts_lb_failed = "error"` (abort the
+  cascade) is removed; `warn` (default) and `purge` remain.  The
+  inherited-bound banner is a WARNING instead of an ERROR, and the
+  level note and summary no longer call the gap "NOT a valid
+  convergence certificate": they report that LB ended above UB.  A
+  level stops by its own rule (UB best no longer improving) whatever
+  the sign of its gap, and its output is always written.
+- **Default `solver_options.scaling` is now `auto_equilibrated`** (new
+  `SolverScaling` value, code `3`; also what an unset `scaling` means).
+  Resolved per LP solve by `LinearInterface`
+  (`include/gtopt/solver_scaling_policy.hpp`): the solver's own scaling
+  is switched off (`none`) only when gtopt equilibrated the LP, the method
+  is monolithic, the LP has no cut rows and the backend reports a measured
+  gain (`SolverBackend::skip_scaling_when_equilibrated`, plugin ABI 26):
+  HiGHS dual / primal / default simplex (`simplex_scale_strategy = 0`;
+  CEN PCP 24 h 248 -> 88 s, Santiago VAD 1.75x, same objectives) and
+  cuOpt PDLP (`pdlp_hyper_enable_curtis_reid_scaling = false`, now wired
+  in the cuOpt plugin; PCP 24 h / 110 h converge only with it off).
+  SDDP / cascade passes, HiGHS barrier, CPLEX, Gurobi, MindOpt, CLP /
+  CBC, SCIP and cuOpt's other methods keep the solver default.  An
+  algorithm-fallback retry of an LP the auto mode set to `none` runs with
+  `automatic`.  `--set solver_options.scaling=automatic` restores the
+  previous behaviour.
+- "0 always means 0" (internal #1104): a bare `UserConstraint.penalty: 0`
+  (PAMPL `penalty 0`) is an input error instead of a hard row; write
+  `penalty_mode: "soft"` with `penalty: 0` for a free slack, or
+  `penalty_mode: "hard"`.  `hard` and `soft` are reserved PAMPL words.
+- Same rule for the storage end target: `efin_mode` (`hard` | `soft`) on
+  Reservoir, Battery, LngTerminal, ThermalStorage, HydrogenStorage,
+  AmmoniaStorage, CommodityStorage, AllowancePool, VolumeRight, DieselTank,
+  FuelOilTank and CoalStockpile; a bare
+  `efin_cost: 0` is an input error (it used to make `efin` hard);
+  `efin_mode: "soft"` with `efin_cost: 0` is a free slack.  plp2gtopt and
+  the AEMO ISP converter no longer write a 0 water value as `efin_cost`.
+
+- **`opendss2gtopt-atd`: the LP stage runs dual simplex.**  The LP
+  relaxation and the all-built feasibility LP of every feeder get
+  `solver_options.algorithm = "dual"`, and with CPLEX a
+  `solvers/cplex.prm` with `CPXPARAM_Preprocessing_Dual 1` (presolve on
+  the dual; gtopt writes no such key).  atd1_f1 LP (CPLEX 22.1, 4
+  threads, 3 runs): 2,454 ticks / 2.1-2.6 s vs 4,447 / 3.5-3.9 s with
+  the default barrier + crossover (dual alone 3,016 / 3.2-3.6 s); same
+  objective, 2,135,239.53 USD/year.  HiGHS keeps dual simplex without
+  dualizing (`simplex_dualize_strategy = 1` doubles its time).  The MIP
+  stage is unchanged.
+- `gtopt --options-registry-json`: the option registry as JSON (section,
+  key, JSON path, type, class `cosmetic` / `numerical` / `model` /
+  `security`, default, range, enum choices, unit, doc), first layer of
+  the central option registry (internal #1103).
+- `UserConstraint.penalty_mode` (`hard` | `soft`) and the PAMPL clauses
+  `penalty soft <value>` / `penalty hard` (internal #1104).
+- **Coupled three-phase LinDistFlow** (`model_options.ldf_phase_model =
+  "coupled"`, default `"balanced"` keeps the LP unchanged; internal #1158).
+  On a per-phase network the drop row of each phase line adds the
+  partner phases' flows through the mutual impedance,
+  `2·Re[Z_φψ·conj(S_ψ)·e^{j(θ_ψ−θ_φ)}]/V²` (balanced-voltage
+  approximation, Gan & Low 2014 / Arnold et al. 2016), and the loop
+  rows the imaginary part.  New optional `Line` fields `ldf_phase`,
+  `ldf_mutual_lines`, `ldf_mutual_resistance`, `ldf_mutual_reactance`
+  (validated by `line_ldf_phase_coupling`).  `opendss2gtopt
+  --phase-model coupled` writes them from the line codes.  Case
+  `eulv116_ldf3ph` (IEEE European LV feeder, checked against OpenDSS at
+  2e-3 p.u.; closed form 7e-4 p.u. at the peak against 2.0e-2 for the
+  decoupled model).  Design: an internal design note.
+- **Distribution reliability indices** (`model_options.reliability_mode =
+  "radial_flow"`, internal #1145; input-data §3.42, formulation §5.6 bis
+  "Reliability indices").  New Line fields `length` [km], `failure_rate`
+  [1/(km·yr)], `repair_time` / `switching_time` [h], Demand `customers`,
+  and the `ReliabilityZone` element: EENS [MWh/yr], SAIDI [h/(cust·yr)]
+  and SAIFI [int./(cust·yr)] of the radial topology the LP chooses
+  (Jooshaki et al., IEEE TSG 2020), valued by `eens_cost` and a linear or
+  five-zone reward–penalty incentive (IEEE Access 2020).
+  `reliability_upstream_form = feeder_label` (default) or `first_branch`
+  (the paper's path form); `ldf_radiality_form` defaults to `st_scf` under
+  this mode.  Parallel circuits of one bus pair are rejected.
+- **`low_memory = compress` packs every per-cell resident by default
+  (SDDP memory).**  Unset `lp_matrix_options.aperture_resident_storage`,
+  `solution_cache_storage` and the new `basis_storage` resolve to
+  `compressed` under the resolved `low_memory = compress` (`memory` under
+  `off`, unchanged); an explicit value, `memory` included, always wins.
+  On CEN these were left unpacked: aperture state ~0.8 MB, solution cache
+  ~1.2 MB and the three warm-start bases ~175 KB per (scene, phase) cell,
+  about 2.3 GB on a 3-year (1080 cells) and 17 GB on a 23-year (8280
+  cells) run.  Bounds, cuts and output are bit-identical.
+- **Packed aperture state drops the element objects too.**  Under
+  `aperture_resident_storage = compressed | disk` only the index maps of
+  the aperture-updatable types were packed; the `FlowLP` / profile objects
+  stayed resident (CEN 3y: 895 flows x 824 B x 1080 cells = 760 MiB
+  "live" next to 8.7 MiB packed).  They are now dropped with the maps and
+  rebuilt from the `System` input for each aperture visit, sampled
+  realization or write-out, then dropped again; `memory` keeps them live.
+- **`sddp_options.aperture_directory` is loaded once per process**
+  (`ApertureDataCache::shared`): the validation (aperture wetness), the
+  aperture ordering, the SDDP backward pass and every cascade level share
+  one instance, reloaded only when the directory's files change.  An
+  element's values sit on a (scenarios x (stage, block)) grid shared by
+  every element with the same keys, one value per cell (8 B; 4 B when
+  every value of the element is exactly a float; a presence bitmap only
+  for missing cells; sparse elements keep sorted keys), looked up by
+  binary search and returned bit for bit; on CEN (59.8 M entries) that is
+  ~0.48 GB (doubles) instead of ~1.2 GB as keys + values, or 0.9-1.5 GB
+  three times before.
+- **`GTOPT_LOG_LP_MEMORY=1` prints a per-item resident breakdown**
+  (compressed LP, solution cache, clamp bounds, scales, label store,
+  aperture state, flat-LP side arrays, cut replay journal, element
+  collections, state-variable registry, LP fingerprints, saved bases,
+  aperture data; MB and KB per cell, largest first, plus the eight
+  largest element classes and the cells holding a live solver backend)
+  after the LP build (also in the runner, before the solve) and after
+  SDDP iteration 1, besides the existing post-forward line.  The "Memory after LP build" line names the actual
+  snapshot codec (zstd by default) instead of a fixed "lz4".
+- **The SDDP simulation pass is free again: `simulation_state_mode` is
+  removed.**  1.4.0's default `simulation_state_mode = training` re-ran a
+  simulation whose upper bound departed from a converged training with its
+  end states fixed to the last training trajectory.  A departure is a
+  structural difference between the trained and the simulated policy, and
+  the re-run did not always work: after a sampled forward pass
+  (`forward_sampling_mode = apertures`) the fixed end volumes were
+  unreachable with the scene's own inflows and the pinned phases were
+  infeasible (PSR Brazil GEP south 2036: 94 of 110).  The simulation pass
+  re-optimises its states, as before 1.4.0; `simulation_ub_check` (default
+  `warn_and_unconverge`) still reports a departing simulated upper bound.
+  The key is still parsed so 1.4 inputs load, and ignored with a
+  validation warning.  Runs whose 1.4 simulation was re-run now write the
+  free simulation (and report `simulation_ub_mismatch`).
+- **Power-based UC: a start or a stop stays within the unit's ramp.**
+  Under `uc_formulation = "power_based"`, a unit with `ramp_up` /
+  `ramp_down` but no `startup_ramp` / `shutdown_ramp` now starts and stops
+  through at most `pmin + ramp·Δ` (was `pmax`).  The old default let a
+  25 MW/h unit shut down from 60 MW straight to 0 (`uc_power_based` with
+  hard demand did exactly that).  Units without a ramp limit, trajectory
+  units and explicit `startup_ramp` / `shutdown_ramp` are unchanged; the
+  energy-block formulation is unchanged.
+- **`aperture_selection_mode = "strata"`: aperture subsets with the
+  water of the whole list** (owner request).  `num_apertures = N` keeps
+  the N points of each phase's wetness order at cumulative water
+  Σ p·E = j/(N−1) of the list's water — the wettest and the driest
+  included, nested (3 ⊂ 5 ⊂ 9 ⊂ 17 ⊂ all) — each weighted by the
+  probability of its range, so every subset carries the whole
+  probability.  `strata_probability` cuts the points on the cumulative
+  probability instead.  The weights then move (minimally, never below
+  zero) until the expected inflow energy of the N equals that of the
+  whole list, from below or above, so the backward pass of a reduced
+  cascade level trains on the water of the full hydrology: never drier,
+  as close as it can be (the wettest and the driest points bracket it).
+  One aperture is the wettest with the whole probability.  On the CEN
+  daily case (18 apertures) stride with equal weights was up to 3.6 %
+  drier; strata matches the water in every phase.
+- **SDDP apertures follow a wetness index gtopt builds itself**
+  (`sddp_options.aperture_order`, owner request): `num_apertures`
+  (`head` / `tail` / `stride` / `aperture_quantile`), the backward solve
+  order and `aperture_failure_value = wettest` read each phase's apertures
+  wettest → driest.  Under the new default `aperture_order = "auto"` gtopt
+  ranks every phase's own `Phase.apertures` list by the per-phase inflow
+  energy of each aperture (the `aperture_order_check` measure; equal
+  energies by ascending uid) and keeps the ranking as a per-phase
+  permutation index (`PhaseLP::aperture_wet_order`); the list, its
+  weights and the aperture data are never reordered or copied.  A phase it
+  cannot rank, or without a list of its own, keeps its order; one INFO
+  line per LP build names how many phases were re-ranked.
+  An inflow the `aperture_directory` has no file for (it keeps the
+  forward value in every aperture, e.g. the gas allotments of a daily
+  case) counts for no aperture of a phase that reads the directory,
+  instead of leaving the whole phase unranked.
+  `auto` is the default for every case, old and new: `plp2gtopt` and
+  `sddp2gtopt` keep writing their per-phase lists and do not write the
+  option (their output still loads in 1.4.0), so gtopt ranks those lists
+  too, with its own energy measure.  Set `aperture_order = "given"` by
+  hand to keep a list's order as written.  Under `auto` the `aperture_order_check`
+  per-phase warning is only issued for `given` cases and phases without
+  a list; the "could not verify" warning stays.  **Behaviour change** for
+  cases whose lists are not wettest-first by gtopt's measure (e.g.
+  `cases/bra_hydro_sse2`, `bra_hydro_ssp4`, `emin_ramp_hydro_thermal`,
+  `hydro_thermal_eflow`, and converted PLP / PSR cases where the
+  converter's energy ranks differently): the backward warm chain now walks them in
+  wetness order (same aperture set and expected cut; on degenerate LPs
+  cut coefficients may differ in the last digits).
+- **`aperture_selection_mode = stride` now rounds**: an explicit
+  `stride` (alias `spread` / `interleave`) spreads the N picks over the
+  M ordered apertures at positions `round(i·(M−1)/(N−1))` (half up), the
+  wettest and the driest always included (N = 1: the middle entry
+  `M / 2`; N ≥ M: all).  Before, it truncated the interior positions
+  (`i·(M−1)/(N−1)`), so an explicit `stride` may move an interior pick
+  by one position.  `head` / `tail` are unchanged.
+- **`aperture_selection_mode` defaults to `strata`** (owner decision for
+  1.5.0), for plain SDDP (was `head`, the N wettest) and for every
+  cascade level: a `num_apertures` with no selection rule set by hand —
+  on the level, in `cascade_options.sddp_options` or in the global
+  `sddp_options` (`aperture_selection_mode` or `aperture_quantile`) —
+  now keeps nested quantile points never drier than the whole hydrology
+  (below) instead of the N wettest.  An SDDP or cascade case with
+  `num_apertures` and no explicit mode therefore changes its aperture
+  set and weights; set `aperture_selection_mode = "head"` for the old
+  plain-SDDP choice.  An explicitly set global rule is still inherited
+  by the levels; an unset one is not.  `cascade_options.sddp_options.aperture_selection_mode`
+  / `aperture_quantile`, silently ignored before, are now each level's
+  default.  Converted PLP cascades write their levels' modes and are
+  unchanged.  The picked entries keep their
+  own weights (`Phase.aperture_probabilities`, else `probability_factor`),
+  renormalised over the picks, as before.
+- **Backward warm chain along the wetness index**: `aperture_solve_order`
+  `given` / `reverse` (default) are monotone sweeps of the index, so each
+  dual-simplex re-solve after a chunk's first starts from the basis of the
+  neighbouring hydrology; `aperture_chunk_mode = chunked` cuts the ordered
+  list into contiguous chunks, each its own warm chain (expected effect:
+  fewer simplex iterations per aperture; not measured).  The cascade
+  `forward_scenes = 1` scene pick reads the same index.
+- **Validation warns about candidate lines under the plain KVL.**  With
+  Kirchhoff on and `model_options.candidate_line_kvl_disjunctive` unset
+  (default `false`), `validate_planning` now warns once when the system has
+  candidate lines (expandable `expcap`/`expmod`, no installed capacity
+  in some stage), naming up to five of them: an unbuilt candidate keeps
+  the KVL equality with zero flow, ties its end-bus angles and blocks
+  any existing circuit in parallel with it (in the García-Cerezo
+  IEEE-118 expansion case the MIP incumbent served no load).  The fix
+  is `candidate_line_kvl_disjunctive = true`; an explicit `false` keeps
+  the plain equality without the warning.  Nothing in the model changes.  The `resolve_candidate_kirchhoff_mode` docs no longer claim
+  the option is on by default.
+- **Dependency bumps** (#1052): xxHash 0.8.3 → 0.8.4 (NEON preferred
+  over SVE on aarch64, faster small streaming updates; no API change),
+  strong_type 15 → 16 (const-iterator `strong::range` fix, MSVC EBO,
+  `saturating_arithmetic` for C++26; nothing gtopt uses changed) and
+  doctest 2.5.0 → 2.5.3 (tests only), all pinned by commit.
+  daw_json_link stays at 3.31.0 until its parser audit (cached quoted
+  numbers, #766).  BUILDING.md states the libzstd floor for
+  CVE-2026-124851 (≥ 1.6.0 or a distro build with the patch).
+- **Docs: `model_import` input validation** (#1068): the README lists the
+  checks merged before it was written — the `class_name` regex before it
+  reaches OMC, the `--model-name` regex and the output-directory
+  confinement, dangling edges dropped as `dangling_edge` decisions, and
+  the fixture format.  (gtopt-dynamics documents the `gtopt_stab` option
+  validation and root budget in its solvers-dae pages.)
+- **Default `plp2gtopt` / `gtopt_daily` cascade is now 5 LP levels**
+  (#1125).  A `full_network_lossless` level (full network,
+  Kirchhoff and line losses off) runs before `full_network` re-enables
+  line losses; iteration budgets, the per-phase aperture list and cut
+  inheritance apply across both levels.
+- **`plp2gtopt --method cascade-reduced` defaults to no load uplift**
+  (`--cascade-l1-uplift-pct` / `--cascade-l2-uplift-pct` default `0`,
+  selecting the reducer's `loss_mode = off` instead of a 3 % lossfactor;
+  #1107).  A positive uplift made the reduced levels costlier
+  than the full network, so they were not a relaxation and the inherited
+  cuts over-tightened the finer level.  Pass a positive percentage to
+  keep the old behaviour.
+- **LNG terminal: gas-side flare v2, boil-off handling cost
+  (experimental; breaking for LNG inputs, no compatibility shims).**
+  Inputs and outputs of the LNG surplus outlets may still change.
+  - The flare (`surplus_mode: "flare"`) is a column of the terminal's
+    `gas_node` in km³ of gas, no longer a tank drain:
+    `LngTerminal.spillway_cost` / `spillway_capacity` are removed (an
+    input that sets them is rejected) and replaced by `flare_cost`
+    [\$/km³, default 1.1/0.6 = 1.1 \$/m³ LNG] and `flare_capacity`
+    [km³/h, default 12 = 20 m³ LNG/h, the boil-off / upset scale; was
+    1 000 m³ LNG/h].  Flare mode now requires `gas_node`.  Output
+    `LngTerminal/flare_sol` [km³/h] replaces `drain_sol`; the
+    user-constraint attribute is `lng_terminal(...).flare` (`drain` /
+    `spill` are errors).  plp2gtopt's legacy vent writes a
+    terminal-local `<name>_gas` node with `flare_cost = CVer / 0.6`;
+    gasnet2gtopt reads a tank `spillway_cost` [\$/m³ LNG] as the flare
+    at `spillway_cost / regas_factor`.
+  - `surplus_mode` unset means `hard`: an outlet is no longer inferred
+    from `diversion_*` / flare data (that data with another mode is a
+    validation error).  Reroute needs `diversion_value` (the net-back)
+    and `diversion_value >= diversion_cost`; `diversion_cost` defaults
+    to 0 (was 3.21 \$/m³).
+  - The send-out row (built when `sendout_max` / `sendout_min` is set)
+    is the vaporizer capacity on the plants' draw plus the gas-node
+    send-out, also without linked plants; its dual is the regas rent.
+    New `regas_fuel_share` α (default 0): linked plants draw
+    heat_rate / (1 − α), the node receives (1 − α) · `regas_factor`.
+  - New outputs `LngTerminal/regas_co2_sol`, `regas_ch4_sol`,
+    `regas_co2e_sol` (vaporizer fuel and terminal fugitive methane,
+    `regas_fugitive_factor` default 0.000124 tCH4/km³); reported in the
+    cost objective, counted under `objective_mode = emissions` like the
+    flare.
+  - **Changes results:** `LngTerminal.boil_off_handling_cost`
+    [\$/m³ LNG lost], default `flare_cost · regas_factor` = 1.1 \$/m³,
+    is charged on every m³ lost to `annual_standing_loss` (money only,
+    0 in the emissions objective; `0` restores the free boil-off).  Any
+    LNG case with boil-off changes its objective by BOG volume × the
+    cost, and tank values carry it.  Under `objective_mode = emissions`
+    every LNG terminal with regasification now counts the default
+    fugitive methane.
+  - `gtopt_marginal_units`: LNG tank-fed rates read the new schema
+    (gas-side flare per km³, reroute net cost `diversion_cost −
+    diversion_value`) and `--lng-regas-own-use` / `--lng-regas-rate`
+    default to the terminal's `regas_fuel_share` / `regas_*_factor`
+    (were 0); a tank value of 0 reads λ = 0.
+  - `python -m gtopt_lng_econ marginal` prints the CMg / LMEF / λ of
+    every `cases/lng_econ_*` case (finite-difference LMEF of the scipy
+    reference against the `gtopt_marginal_units` dual rule;
+    `--cell C --outdir OUT` checks a gtopt run); the case READMEs carry
+    the table (docs/methods/lng-economics.md).
+  Goldens refreshed: `lng_flare_2s`, `lng_bog_flare_2w`,
+  `lng_bog_room_2w`, `lng_bog_divert_2w`, `lng_diversion_2s`,
+  `lng_spot_1b`.  Docs: docs/elements/gas.md, docs/methods/lng-economics.md.
+- gtopt-lu is now fetched from its public repository, release 0.2.0
+  (https://github.com/gtopt-community/gtopt-lu); a public checkout builds
+  without access to the development repository. 0.2.0 also fixes the
+  LAPACK cross-check linking MKL with lld.
+- SDDP: the "forward seeds are ignored" note (#1108) is INFO for
+  `basis_cross_mode = full_cross` (the default HiGHS configuration, whose
+  backward seeds still work) and stays a WARN for `warm` /
+  `backward_to_forward`.
+- **SDDP warm forward pass by default**: `sddp_options.forward_param_profile`
+  now defaults to `warm` (was `main`).  Under a basis reuse mode that
+  seeds the forward pass (`basis_cross_mode` warm / backward_to_forward /
+  full_cross — the HiGHS default is `full_cross`) the first forward solve
+  of each (scene, phase) stays cold (barrier + crossover) and every later
+  one is a dual simplex off the saved basis (cut rows appended since
+  enter basic).  Before, the seeds were installed but the barrier forward
+  never read them (internal #1108 warning on every HiGHS SDDP run).
+  Guatemala `sddp_plp_2025-2026`, HiGHS 1.16.1-dse.3, iterations 2-4:
+  forward solver time -65 %, identical lower bounds.
+  CPLEX's default stays `basis_cross_mode = off` (no forward seeds).
+  New **`sddp_options.forward_warm_fallback_ratio`** (default 2.0, 0 =
+  off): a cell whose warm forward solves are twice in a row slower than
+  that factor times its last cold solve solves its next forward cold.
+  `forward_param_profile = main` restores the cold forward pass.
+- **The sparse LU is the library gtopt-lu** (namespace `gtlu`, licence
+  **MIT OR Apache-2.0**, its own repository, history kept), consumed
+  through CPM pinned to a commit (`-DGTOPT_LU_SOURCE_DIR=<checkout>` for
+  a local copy).  gtopt keeps `<gtopt/sparse_lu.hpp>` as an adapter
+  (`gtopt::sparse_lu::X` is `gtlu::X`), the KLU / SuperLU plugins and
+  their loader (closed-by-default search path, sealed and integrity
+  checks), handed to gtopt-lu through `gtlu::set_external_backend_probe`,
+  and the `GTOPT_SPARSE_LU_*` options (`GTOPT_SPARSE_LU_EIGEN` sets
+  gtopt-lu's `GTLU_EIGEN`).  The strict index types (`Idx`, `Count`,
+  `MaybeIdx`, `IndexVector`, `ISpan`) moved with it and are the same
+  types under their gtopt names.  `sparse_lu::available_backends()`
+  returns by value.  The numerical LU tests and
+  `tools/get_lu_test_matrices.sh` (now `GTLU_TEST_MATRICES_DIR`) moved to
+  gtopt-lu; gtopt keeps the adapter, plugin and AC power flow tests and
+  runs gtopt-lu's own suite at the pinned commit (`GTOPT_TEST_GTLU`,
+  default on with gtopt's tests; ctest label `gtlu`), so a repin that
+  breaks it fails gtopt's CI.  `sparse_lu::SymbolicCache` holds the
+  gtopt-lu cache instead of deriving from it (a derived cache reached
+  as `gtlu::SymbolicCache&` skipped the plugin probe); it is no longer
+  convertible to the gtopt-lu type.  The installed `gtoptConfig.cmake`
+  finds Threads and links it to the imported `gtopt-lu::gtlu`.
+- **The builtin sparse LU of the pinned gtopt-lu differs from 1.4.0's**,
+  so results can change where a pivot was marginal:
+  - every builtin pivot test has an always-on roundoff floor: a pivot
+    with |d| <= 1e3·eps·s (s the magnitude the test reads) fails, in
+    `absolute` mode too and whatever `pivot_tolerance`; `absolute` with
+    `ac_check_lu_growth_limit = 0` no longer reproduces the old builtin;
+  - the default `ordering` of threshold pivoting and of the fallback is
+    `btf_amd` (approximate minimum degree inside the BTF blocks);
+  - `threshold_retry_partial` is on by default (see Added);
+  - in the AC check and `ldf_ac_check` a static-order failure re-pivots
+    (`ac_check_lu_threshold_fallback`, default true) instead of going
+    straight to the dense LU.
+  `GTOPT_LU_DUMP_MAX` now counts files, as documented (a dump is four
+  files, one in sequence mode without scales; a dump that would pass the
+  cap is skipped whole), and the AC check's dump labels name the
+  scenario and stage (`acpf_s<s>_t<t>_b<b>_isl<k>_n<buses>`): blocks of
+  parallel scenarios / stages overwrote each other's files.
+- **The sealed package refuses a HiGHS that is not the pinned fork**
+  (`tools/package_sealed_release.sh`, `tools/sealed_package.py
+  highs-check`): the packaged libhighs must report the githash of the
+  fork commit in `tools/highs_pin.sh`, as `release.yml` checks, and a
+  HiGHS without HiPO (`libhighs_extras.so`) is now an error, not a
+  warning, unless `--allow-no-hipo` (#1118, #1120).
+- **HiGHS is now the gtopt fork `gtopt-1.16.1-dse.3`**
+  ([gtopt-community/HiGHS-dse](https://github.com/gtopt-community/HiGHS-dse),
+  MIT like upstream; commit `e74aa38ac4f9`), built with HiPO, in every
+  release tarball, sealed package, `install.sh` build and CI job
+  (#1118, #1120).  It is upstream HiGHS 1.16.1 plus DSE weight
+  carry-over (dual steepest-edge weights kept when rows are added; off by
+  default) and the MIP user interrupt forwarded to the inner LP solves:
+  a user interrupt during a HiGHS MIP now takes effect in 0.3 s instead
+  of 39 s.  The pin lives in `tools/highs_pin.sh` (`install.sh` carries
+  a tested copy); every clone is checked against the commit, the CI
+  cache keys name it, `build_highs_hipo.sh --check DIR --fork pinned`
+  verifies a prefix (HConfig.h githash), the release smoke test checks
+  the packaged `libhighs.so.1`, and the SBOM names the fork
+  (`HiGHS-dse`, with upstream ERGO-Code HiGHS 1.16.1 as its ancestor).
+  `install.sh` no longer takes a distribution `libhighs-dev`.  Rebuild
+  gtopt against the fork: it is not ABI-compatible with upstream HiGHS
+  headers.
+- **The Windows zip ships the HiGHS fork with HiPO** (#1118,
+  #1120).  `.github/workflows/windows.yml` no longer installs MSYS2's
+  upstream `mingw-w64-ucrt-x86_64-highs` (no HiPO): it builds the pinned
+  fork of `tools/highs_pin.sh` from source under MSYS2 UCRT64 (shared,
+  Release, `-DHIPO=ON`, MSYS2's OpenBLAS), cached by fork tag, commit and
+  toolchain and checked on every run (cache hit or not).  The zip
+  carries `libhighs.dll`, `highs_extras.dll` (HiPO extras, loaded by
+  `libhighs.dll` from its own directory) and `libopenblas.dll` next to
+  `gtopt.exe`; the package smoke test checks the `--version` HiGHS line
+  and solves with `barrier_solver=hipo`, requiring "Running HiPO".  The
+  recipe was checked with a MinGW cross build under Wine (`highs.exe
+  --solver hipo` runs HiPO, githash `e74aa38ac`).
+- `sparse_lu::Options::refine_tol` default is 4·eps (was eps): c measured
+  on the 1.5.0 bake-off; the refinement no longer tries a second step at
+  the rounding floor.
+- Docs: `expmod` / `integer_expmod` under multi-scene SDDP are
+  wait-and-see per scene (no non-anticipativity across scenes; a common
+  here-and-now plan needs the investment master), now stated in
+  `docs/input-data.md` next to the expansion fields as well as in
+  `docs/methods/sddp.md` (#1214).
+- **CLP / CBC report no kappa.**  The OSI backend returned CLP's
+  `largestDualError()` as the basis condition number (CLP's
+  `conditionNumber()` is absent from multi-factorization builds).  It is
+  a dual error, not a condition number (0 after a clean solve), so it
+  no longer reaches `solution.csv` `kappa` / `max_kappa`, the kappa logs
+  or the high-kappa warnings: with `--solver clp|cbc` kappa is always
+  unavailable, as for MindOpt, SCIP and cuOpt, whatever `kappa_mode`.
+
+### Removed
+
+- **`sddp_options.stationary_gap_ceiling`** (also the per-level
+  `cascade_options.level_array.N.sddp_options.stationary_gap_ceiling`,
+  the `sddp.stationary-gap-ceiling` default and plp2gtopt's
+  `--stationary-gap-ceiling`).  No compatibility shim: delete the key
+  from cases that set it.
+
+### Performance
+
+- **gtopt-daily: the weekly UC's final fixed-integer LP runs without
+  crossover.**  New `--uc-polish-crossover` (default `none`) writes
+  `solver_options.mip_polish_crossover`; `''` leaves it unset (barrier +
+  crossover).  On a lossy national week of 168 h the final LP is about
+  six times faster and the whole UC more than twice as fast;
+  objective within 2.1 USD, bus marginal costs within 0.03 USD/MWh.
+
+- **MIP start: skip a MIP that the relaxation bound already proves, and
+  re-solve the final fixed-integer LP warm.**  New
+  `mip_start.skip_proven` (`enabled`, default `true`; `gap_factor`,
+  default `0.5`): when the start is verified and `start_obj − relax_obj ≤
+  gap_factor · max(mip_gap · |start_obj|, mip_gap_abs)`, the MIP solve is
+  skipped, and the start's fixed-integer LP gives the solution and duals
+  (cell reported optimal).  The relaxation is the Stage-0 one, solved to
+  optimality before the unserved-guard floors.  On a weekly PCP UC the MIP
+  returned the start at the root after 1,050 s (HiGHS) / 361 s (CPLEX).
+  The MIP is kept when the gap is not set explicitly, and with SOS2 sets,
+  `root_basis_cache_file`, `dump_file`, a non-`fixed` `pricing_mode`, or
+  an unguarded start under `unserved_check`.  New
+  `mip_start.reuse_verify_basis` (default `true`): the verify LP's basis
+  (nonbasic columns moved to the bound of their verify value, for the
+  lifted floors) warm-starts that final LP by dual simplex, also after a MIP
+  whose incumbent has the start's integers (cold re-solve on a national
+  weekly UC: 142 s HiGHS).  The verify is a barrier without
+  crossover by default (`dive.verify_crossover`), which leaves no basis:
+  the basis then comes from the vertex polish (`dive.polish_vertex`) or
+  a `verify_crossover = true` verify, else the final LP is solved cold.
+  New
+  `SolverBackend::fix_mip_at_and_resolve_duals`,
+  `LinearInterface::fix_integers_at_and_resolve` / `polish_mip_at`.
+- **HiGHS: restore integrality in one call.**  `restore_integers` (after
+  the MIP-start relaxation, and in the fixed-LP bail path) called
+  `changeColIntegrality` once per column, and HiGHS scans the integrality
+  vector (`HighsLp::isMip`) on each call: quadratic, 44 s of the MIP-start
+  injection on a weekly PCP UC (115 k integers, 1.32 M columns; 99 % of the
+  samples in that scan).  Now one `changeColsIntegrality` over the sorted
+  set.
+- **HiGHS warm solves from a set basis no longer compute the exact
+  initial dual steepest edge weights.**  A basis set on a freshly
+  loaded LP (an SDDP aperture clone, a `low_memory` reload, a seeded
+  forward solve) has no DSE weights, and HiGHS computed them exactly:
+  one BTRAN per row, about 85 % of a seeded backward solve on a 36-phase
+  hydrothermal case (0.80 s per solve for ~140 dual pivots).  With
+  `dual_pricing` unset, the HiGHS plugin now asks the HiGHS-dse option
+  `dual_steepest_edge_initial_weights = 2` (Devex when no weights are
+  known) on warm (advanced-basis) solves, or Devex pricing on a HiGHS
+  without it.  Backward solves 0.80 s -> 0.09 s, forward warm pass
+  -73 %, identical bounds.  `dual_pricing = auto` restores the exact
+  weights.
+
+### Fixed
+
+- **`tools/setup_sandbox.sh`** reported the Python dependencies as installed
+  when the installation had failed (no root).  It now installs pandas,
+  pyarrow, numpy and pynacl in the user site and stops if they cannot be imported.
+- **SDDP: an accepted elastic repair moves a state only by the shortfall.**
+  The forward pass kept the phase's cost in the repair, so a reservoir worth
+  more than its slack price was moved by tens of hm³ to cover 1e-4 hm³
+  (`forward_accept_elastic`, `forward_tolerance_factor`).  Runs without an
+  accepted forward repair do not change.
+
+- **`plexos2gtopt --irrigation-source`: the per-hydrology Maule deficit reads
+  the PLEXOS inflows.**  Its `fmax_rule` kept the PLP inflow names.  With
+  `--irrigation-topology plexos`, which has no inflow for two basins, the
+  deficit uses the mean inflow again.  A rule that names an inflow the case
+  does not have is now an error.
+
+- **`mip_start.relax.solver_options`: every field survives a merge.**  When
+  the block already existed (a case file, an earlier `--set`), a second one
+  lost its `algorithm`, `crossover`, `presolve`, `threads`, `log_level` and
+  `max_fallbacks`; `max_fallbacks = 0` was ignored, for example.
+- **MIP start: the barrier LPs of the dive start cold**, as documented
+  (`dive.polish_algorithm = barrier`, the verify, and the re-solves with
+  crossover).  CPLEX skipped presolve and barrier and crossed over from the
+  previous interior point on the full model, which is much slower.
+- **`gtopt_usage`: starts, shutdowns and mileage of typical periods** are
+  multiplied by the periods the stage represents (`Stage.period_hours`); they
+  were counted once.  New subcommand `counter`: running hours, starts, energy
+  and equivalent cycles of every unit, with optional initial values.
+
+- **`gtopt_daily build` with the PCP base: battery power after the week.**
+  Batteries present in both models kept the PCP week's power in every later
+  month: the ones at 0 MW that week never entered service, and the ones under
+  tests stayed at part of their power.  They now take the PLP power from the
+  PLP's service date on.  Three batteries named differently in the two models
+  (Bolero, San Andres 2, Salvador 2) were counted twice.  Renewable plants
+  that run in the PCP week are no longer at 0 MW until a late PLP service
+  date.  The build report
+  lists the raised, swapped (MW / MWh), dropped and never available ones.
+- **Build without Arrow** (`GTOPT_USE_ARROW=OFF`): a hot start or a cascade
+  restart reads the cut file gtopt itself saved (a flat CSV; it was taken for
+  a text cut file and refused); LP names spilled to disk are read back.
+- **Build without Arrow: CSV files are read and written with rapidcsv 9.09**
+  (BSD-3-Clause, header-only) in place of gtopt's own parser and quoting.
+  The data is the same.  Only a cell or header name with a comma, a quote or
+  white space is quoted, so the bytes can differ from the Arrow build's, and
+  an empty text is written as an empty cell.  A line that ends in a carriage
+  return alone, and UTF-16 text, are now errors that say so.
+- **`solver_options.mip_gap = 0` and `mip_gap_abs = 0` are applied** (CPLEX,
+  HiGHS, Gurobi, MindOpt, CBC, cuOpt; SCIP already did).  A zero was
+  ignored, so a run meant to stop on `mip_gap_abs` alone kept the relative
+  gap of the solver or of its parameter file (1 % in the `cplex.prm` of
+  plexos2gtopt).
+
+- **plexos2gtopt gas tanks: the end-of-horizon gas target is at most the
+  gas the tank can receive** (`--gas-bands-as-tanks`).  The target came from
+  what the units could burn, with every configuration of a combined cycle
+  added up, so the objective carried a large constant for gas that never
+  arrives, and a relative MIP gap was looser than it looked.
+
+- **cuOpt: the barrier no longer fails for a gap it cannot reach.**  The
+  optimality tolerance derived from `scale_objective` (1e-9) was sent as
+  cuOpt's relative gap, and large LPs ended Suboptimal or in a numerical
+  error.  The gap is now at least 1e-6 and the tolerance goes to the dual
+  tolerance of cuOpt.
+- **Builds without Arrow (`GTOPT_USE_ARROW=OFF`) write their CSV tables
+  again**: the plain table writer deleted a file it had just written, then
+  crashed or reported an error, and kept a failed one.
+- **`opendss2gtopt` warns about lines without `normamps`**: OpenDSS's
+  default, 400 A, becomes their limit, and a heavily loaded feeder then
+  sheds load without a word.  `--line-rating none` drops the limits.
+- **A build without Arrow closes the input files it reads**; each JSON or
+  CSV input stayed open, so a process that loads many cases ended with
+  "Too many open files".
+- **CSV inputs without a `scenario`, `stage` or `block` column load in a
+  build without Arrow**; they were refused as empty cells.  A failed
+  `solution.csv` there now names the cause, and its directory is created.
+- **Cascades that pass cuts between levels run in a build without Arrow**:
+  the default cut seal (`cascade_cut_seal_digest = file`) now seals the CSV
+  file too; it used to stop the run.  `rows` still needs Arrow.
+
+- **A constant inside `sum{b in stage}` of a stage user constraint was
+  counted with a double weight**; it now adds once per block, like the
+  variables next to it.
+
+- **The cut sign check knows the uniform spill**: with one spill flow per
+  stage the spill cost of a full reservoir is higher by stage hours / first
+  block hours, and it is no longer reported as a wrong sign.
+
+- **`ose2gtopt --reduce-network` no longer deletes lines of the network**
+  (#999): the Kron threshold dropped corridors next to a stiff station
+  coupler and split PNCP January 2024 into 57 islands, with 1.66 TWh
+  unserved in two months.  The threshold now applies to fill-ins only, and
+  keeps a fill-in that is the only path of an island; the same case serves
+  all its demand.
+
+- **`gtopt-daily coarsen` accepts daily rows that count start-ups or
+  shut-downs** (a crew limit): they are switched off in the block case and
+  listed as `start_rows_off`, like the hourly ramps; before, the command
+  stopped with "unsupported daily budget".
+
+- **A build without Arrow writes CSV by default** (`GTOPT_USE_ARROW=OFF`).
+  `output_format` defaulted to `parquet` there too, so a run without the
+  option stopped with an error.  An explicit `parquet` is still an error.
+
+- **`skip_commitment` no longer truncates user constraints.**  A user
+  constraint with a `commitment(...)` term lost only that term on a
+  level built with `model_options.skip_commitment`, so the rest of the
+  row stayed: the PLEXOS inertia definition (an equality) pinned the
+  inertia total to its constant part and made the daily SDDP warm-up
+  infeasible against the inertia minimum.  Such a constraint is now not
+  built at all on that level, with one WARN per constraint in the run
+  summary.
+- **`ReservoirSeepage` rows without roundoff residuals** (`gtopt`): a
+  slope or constant that is only what is left of a cancellation (CEN
+  Colbún: a hull slope of 3e-18 m³/s per hm³ and a constant of 1e-15 m³/s,
+  in every block) is written as 0, in every `seepage_mode` and in
+  `update_lp`.  The floor is `1e3·eps` times the largest flow term of the
+  curve (at least 1 m³/s), so real coefficients do not change.
+
+- **`VolumeRight.bound_rule` caps the stage volume, not each block.**
+  The rule yields the volume a right may draw in the stage (PLP
+  DerRiego / DerElect, 2017 Laja Acuerdo Art. 1), but it was applied as
+  a per-block rate cap `rule / (0.0036 · T_stage)` on every extraction
+  column, so a stage could not draw its volume in the peak blocks.  Now
+  one row per stage, `Σ_b 0.0036 · Δ_b · extraction_b ≤ max(rule, 0)`
+  (`rule_cap`, dual in `VolumeRight/rule_cap_dual`), refreshed by
+  `update_lp`; the blocks keep only `fmax`.  No option (bug fix).
+
+- **`gtopt_expand maule`: the La Invernada deficit gate is kept under
+  `RelaxInvern`.**  With `invernada_rule = plp_flags` and `RelaxInvern =
+  T` both `invernada_deficit` and `invernada_sin_deficit` stayed at
+  `qmax`, so the LP chose the split.  PLP's `FInvernDesemb`
+  classification (`genpdmaule.f:896-911`) now sets their per-stage
+  `fmax` in every case; `RelaxInvern` only relaxes IQNINV.
+
+- **cuOpt on WSL2: `algorithm = barrier` runs barrier alone from 26.10**
+  (was 26.12).  It ran `concurrent`, where PDLP shares the GPU with barrier:
+  the relaxation of a weekly unit commitment took 296 s instead of 150 s, and
+  PDLP could win the repair LP of the MIP start with a loose residual.
+- **SDDP: no backward cut from a phase whose future cost is still pinned
+  at 0 when the future cost may be negative.**  A cell that gets no
+  optimality cut (all its apertures infeasible: feasibility cuts only)
+  left the phase before it with α at the bootstrap pin 0 for the rest of
+  the backward pass, and the cut built from that phase counted 0 for a
+  cost-to-go that can be negative.  The cut stayed too high for the rest
+  of the run: on the CEN case with the Laja / Maule agreements (which pay
+  per unit of irrigation) one cut was 2.5 G USD too high and the lower
+  bound ended above the upper bound.  Without the `alpha_floor_mode`
+  non-negativity proof such a cut is no longer built (counted per
+  iteration, `pinned_alpha_cuts_skipped`), and a first-phase value
+  solved with a pinned α (the first iteration of a solve or cascade
+  level) no longer enters the reported best lower bound.  Models with a
+  non-negative future cost are unchanged.
+
+- **MIP start: the elastic repair ignores the barrier's residual**
+  (`mip_start.dive.repair_move_tol`, default `1e-4`).  The repair LP runs
+  barrier without crossover, so integer cells it keeps at their candidate
+  come back a few 1e-6 off, and each was rounded to the other integer.  On
+  a 168 h UC week with cuOpt the LP moved 18 cells by 1e-2 to 2e-2 and left
+  4877 cells 1e-6 to 1e-5 off: the repair rounded 3075, 4649 and 9986
+  cells in three rounds and found no feasible start (HiGHS: 23 cells, start
+  verified in one round).  `1e-6` restores the old threshold.
+- **One definition of the option classes**: `option_class.hpp` and
+  `option_registry.hpp` defined `gtopt::OptionClass` with different values
+  (undefined behaviour in the linked binary, and a unity batch did not
+  compile).
+- **`gtopt-daily build` with irrigation agreements**
+  (`plp2gtopt --expand-water-rights`): the PLP stage numbers in their PAMPL
+  files are rewritten to the new stages (La Invernada's season rules used
+  to act on other dates), a week that crosses a month is cut on the 1st
+  (`--split-weeks`) and `--plp-results OPLP.zip` opens the ledgers at their
+  PLP balance of the day.  A base without agreements is now reported.
+- **SDDP: a negative cost-to-go is no longer clamped at 0** when every cut
+  has a state without a bound (a `VolumeRight` ledger without `emax`): the
+  floor of the future-cost column stayed at its initial 0.  With the Laja /
+  Maule agreements the irrigation revenues were lost from the cuts and the
+  lower bound ended above the upper bound.
+- **`gtopt-daily build`** carries the forced flows of the PCP that the PLP
+  hydro network does not have (`gtopt_daily/data/pcp_forced_flows.csv`): the
+  ecological flow of Ralco (27.1 m3/s, whole horizon) and, in the PCP week,
+  the irrigation water of Rucue and Colbun that does not generate.
+- **`VolumeRight.reset_month` re-provisions once per year**, at the first
+  stage of the month.  With several stages in the month (the weekly stages
+  of the CEN PLP) the annual right was granted again in every one of them:
+  about 670 hm3 of Laja irrigation right in each December week.
+- **MIP start: a feasible start no longer rejected by a stalled barrier.**
+  On the CEN 168 h UC week (CPLEX, lossy, barrier without crossover) the
+  fixed-integer verify LP ended `CPX_STAT_NUM_BEST` on a feasible start:
+  the 23 212 served-load floors of the unserved guard
+  (`unserved_guard.tolerance`, 1e-6) fixed the load at the relaxation's
+  value with no slack.  (1) The default tolerance is now 1e-3 raw units
+  (0.1 kW per column-block, at most ~23 MWh of extra shedding on the
+  week, 1e-5 of the objective).  (2) A verify LP that ends neither
+  optimal nor proven infeasible is accepted when the point it returned
+  has a measured primal infeasibility at or below
+  `mip_start.dive.verify_accept_tol` (relative to max|x| capped at 1e7, with a complementarity test; default 1e-8, `<= 0` off; feasible CEN point 3e-11, diverged infeasible one 3e-2); the new
+  `SolverBackend::solution_quality` reads it (CPLEX `CPXgetdblquality`,
+  HiGHS `HighsInfo`); no dual of such a point is published.  (3) An
+  elastic repair round that shifts no integer cell (before rounding) proves the candidate
+  feasible: it is re-verified with crossover and never followed by the
+  repair sub-MIP.  (4) "the unserved check needs the MIP (start not
+  guarded)" is decided from the start's own served load against the
+  relaxation's (`start_serves_relaxation_load`) instead of solving the
+  MIP of a start proven within the gap.
+
+- **`ReservoirProductionFactor`: the first stage of the horizon is built
+  with the factor at the reservoir's `eini`**, not the turbine's mean
+  `production_factor`.  Monolithic runs never re-linearise the curve, so a
+  low reservoir was turbined at its mean head.  Same rule as PLP's first
+  stage.  SDDP already set it before its first solve.  Later stages of a
+  monolithic run keep the mean; `production_factor_mode = fixed` keeps it
+  everywhere.
+- **`ReservoirProductionFactor` without `segments`** keeps the turbine's
+  `production_factor`; `update_lp` used to replace it by 1.0.
+
+- **plexos2gtopt: cold CTF reserve of merged fuel variants is kept.**
+  The last check on offline provisions looked only at
+  `Commitment.generator`, so with `--uc-fuel-variants merge` (the default)
+  it dropped those of the configuration members as uncommitted.
+
+- **Configuration commitment: heat-rate breakpoints follow the member
+  share.**  A `Commitment.members` generator with `heat_rate_segments`
+  kept its breakpoints at full MW whatever its share `u_k`, so a fuel mix
+  ran every fuel on its cheapest segment.  They now scale with `u_k`, as
+  those of an ordinary commitment do with `u`.
+
+- **Configuration commitment: an off member no longer offers reserve.**
+  The reserve provisions of `Commitment.members` generators kept the
+  ungated headroom `p + r <= pmax`, so a fuel variant that was off gave
+  spinning up reserve for free.  Their up, down, minimum-provision,
+  reactive and fault-level rows now use the member share `u_k`, the
+  down-reserve floor also respects the configuration `pmin`, and cold
+  (`offline`) reserve needs the whole unit off.  Results of cases that
+  combine `members` with reserves change (plexos2gtopt
+  `--uc-fuel-variants merge`, the default).
+
+- **Decision variable costs in multi-hydrology daily cases.**  The gas
+  future values (`alpha_gas_<tank>`) and the other PCP decision variables
+  had a `raw` cost, charged at face value in every hydrology while the
+  dispatch costs carry the probability: with 18 hydrologies the tank gas was
+  valued 18 times too high.  plexos2gtopt now writes the gas values with
+  `cost_type = "energy"` and gtopt-daily sets it on every PCP decision
+  variable with a cost.
+
+- **gtopt-daily `--no-commitments` with merged fuel variants.**  The
+  constraints that name a configuration member's status
+  (`Commitment.members`) are now disabled with the commitments; they used to
+  stay and stop the LP build ("unknown commitment name").
+
+- **`--lp-label-style extended` with names that differ only in special
+  characters.**  Two elements of one class such as `CC 1` and `CC-1` got
+  the same label and the LP build stopped with "repeated column name".
+  The colliding names now get `_<uid>` appended; other labels are
+  unchanged.
+- **MIP polish: a fixed-integer LP that fails without crossover is solved
+  again with crossover.**  With `mip_polish_crossover = none` a barrier that
+  stopped short of optimality made gtopt solve the whole MIP although its
+  start was already proven within the gap (CEN 168 h UC).
+
+- **Unit commitment: min up / down time carried in from before the
+  horizon is enforced.**  `Commitment.initial_hours` only priced
+  hot / warm / cold starts; nothing kept a unit online for
+  `initial_hours` < `min_up_time` on (or an offline unit off), so a unit
+  off for 1 h with a 4 h min down time could start in block 1.  Now
+  `initial_hours` is the hours already spent in `initial_status`, and the
+  status column is bounded (u = 1 / u = 0) over the first
+  `min_up_time − initial_hours` / `min_down_time − initial_hours` hours,
+  counted with real durations; a period (block, cell, commitment
+  period) starting inside the window is fixed whole.  Plain and
+  configuration commitments (on the configuration status), commitment
+  cells / breaks, linked stages of a phase, and `LineCommitment` (first
+  stage, with v / w).  Explicit data wins: `fixed_status`, `must_run`,
+  `Generator.pmin > 0`, no capacity, `pmax < Commitment.pmin` or a
+  first-block ramp from `initial_power` that cannot reach `pmin` end the
+  window at that period with a warning naming the unit and blocks (the
+  LP never becomes infeasible).  `initial_hours` unset keeps the old
+  behaviour.  plexos2gtopt now writes non-negative `initial_hours` (the
+  up hours of an ON unit, the down hours of an OFF unit; it wrote the
+  down hours negative, which the start tiers read as negative offline
+  time); a negative value is read as its magnitude with a validation
+  warning.  gtopt_daily's `initial_power` ramp fix also covers units
+  kept on by the carry-over.
+- **MIP start: the cold final fixed-integer LP is really cold.**  After a
+  skipped MIP (`skip_proven`) without a verify basis, the final
+  fixed-integer LP (`SolverBackend::fix_at_values_and_resolve`) left
+  CPLEX at its default `CPXPARAM_Advance 1`, so CPLEX crossed over
+  directly from the verify's barrier point on the unpresolved model
+  (about four times slower than a cold solve).  The cold
+  branch now calls `clear_basis()`, which CPLEX implements as
+  `ADVIND = 0` for the next solve only (restored right after it, and
+  cancelled by `set_basis`), and which drops HiGHS's resident basis (it
+  skipped presolve).  The other `clear_basis` callers (SDDP warm-forward
+  guard, aperture clones without a basis, AC-OPF SLP retry) are now cold
+  on CPLEX too, as they intended; warm re-solves are unchanged.
+- **`dive.verify_crossover = true` had no effect with a case
+  `mip_start.relax.solver_options.crossover = none`.**  The verify LP
+  inherits the relaxation options, and CPLEX's forced barrier crossover
+  (`force_barrier_crossover`) kept the inherited `SolutionType`
+  NONBASIC: no crossover, no basis, and `reuse_verify_basis` had nothing
+  to reuse.  The verify (and `elastic_crossover`) options now ask for a
+  primal crossover explicitly, and the CPLEX backend's forced crossover
+  always sets `SolutionType` AUTO.
+
+- **SDDP elastic filter: no second pass after a barrier + crossover
+  pass 1.**  `elastic_second_pass` built pass 2 from the pass-1 solver
+  options and kept `force_barrier_crossover`, so after a barrier +
+  crossover pass 1 the "dual" pass 2 was another full cold barrier +
+  crossover of the same clone (a third when it failed).  The rule now
+  lives in the elastic filter for every caller (forward elastic clone,
+  aperture value / elastic clones, accept repair, aperture time-out
+  retry): a pass 1 that is a cold barrier with crossover (`algorithm =
+  barrier` and `crossover` not `none`, or `force_barrier_crossover`,
+  and no `advanced_basis`) is the only solve; simplex, `auto` and
+  barrier-without-crossover first passes keep their second pass.  With
+  `elastic_algorithm = barrier` the forward elastic clone is now one
+  solve too.  Owner decision 2026-12-20; the aperture time-out retry no
+  longer special-cases it.
+- **gtopt-daily: the PCP week's `Commitment.fixed_status` no longer pins
+  the later weeks OFF.**  The builder (`--base pcp` and the PLP-base
+  overlay) wrote the `fixed_status` / `pmin` long files with rows for
+  the PCP-week blocks only, meaning "no row = free".  gtopt reads an
+  absent long-file row as 0 (the long format drops exact zeros), and
+  `fixed_status = 0` pins `u` to 0, so every unit with a PCP schedule
+  was pinned off on every later block wherever a commitment is built
+  (CEN daily case: "Commitment/fixed_status: 11 of 13 element(s) have
+  fewer rows than the file's 362 index keys").  Every block after the
+  week now has a row: `fixed_status = -1` (outside `[0, 1]`: no pin,
+  `u` free, the converters' existing marker) and `pmin = 0`.  The week's
+  exact zeros (pinned off) stay.  `reconcile_pmin` treats `-1` as "no
+  pin" as gtopt does (it read it as "fixed off").  The gtopt reader is
+  unchanged: one rule for absent long rows (0), which a replayed
+  zero-dropping `status` output relies on; `Commitment.fixed_status`
+  docs now say how to leave a block free in a long file.
+- **Monolithic boundary cuts: safe tiny-coefficient drop.**  The cut
+  coefficient filter settings (`cut_coeff_rel_eps`, `cut_coeff_safe_drop`)
+  were set by the SDDP method only, so a monolithic run dropped cut terms
+  below `cut_coeff_eps` plainly (no bound relaxation: the cut could cut
+  off feasible end states) and had no relative rule.  Monolithic now uses
+  the same defaults (relative 1e-9, safe drop).
+- **SDDP aperture time-out: one barrier + crossover re-solve.**  The
+  elastic retry of a timed-out aperture (`aperture_timeout_retry =
+  elastic`) also ran the `elastic_second_pass` re-solve; that pass kept
+  `force_barrier_crossover`, so it was a second cold barrier + crossover
+  of the whole clone (a third when it failed), doubling the retry and
+  letting it time out in turn.  The retry is now the single cold
+  barrier + crossover solve the design calls for (crossover ends on a
+  vertex); the dump sidecar reports `elastic_retry_solves`.  The rule
+  that sends a failed rescue which used up the aperture's window to the
+  elastic retry is now `aperture_retry_timed_out` (tested on the
+  production pattern: 27 s status 1 + 3 s rescue = 30.0 s).  Windows
+  stay at 30 s for both the aperture and the elastic retry (owner
+  decision 2026-12-20: time-outs are not raised).
+- **HiGHS: `time_limit` bounds each solve, not the life of the solver
+  object.**  HiGHS checks `time_limit` against a run clock that
+  accumulates over every `run()` of a `Highs` object, so on a reused
+  backend a per-solve limit was a budget counted from its creation.  On
+  the CEN PCP week MIP start (relaxation 1328 s, elastic LP 13073 s) every
+  later solve of the same backend with `time_limit = 14400` stopped at
+  once: the second dive pass's verify LPs were reported infeasible and
+  its elastic LP failed in 0.2 s, all "Time limit reached" without a
+  single iteration.  The plugin now restarts the run clock before each
+  solve, like CPLEX's per-call limit.
+- **MIP start: the elastic repair LP has its own time limit.**  New
+  `mip_start.dive.elastic_time_limit`: unset = max(120 s, 2 × the LP
+  relaxation solve time), capped by `time_limit`; `<= 0` restores the
+  previous behaviour (the relaxation's whole `time_limit`).  Applies to
+  the dive's elastic rounds and to the `unserved_guard` repair.  On the
+  CEN PCP week 05-17 (HiGHS, HiPO) the dive's elastic LP stalled (HiPO
+  "no progress", then a primal clean-up from the interior point) and ran
+  for 13073 s of the 14400 s budget, leaving the MIP 1 s.  An elastic LP
+  stopped by this limit is not re-solved with barrier + crossover (that
+  re-solve could take the limit a second time); other non-optimal
+  barrier exits keep the one crossover re-solve (owner decision
+  2026-12-20).
+- **SDDP: block_state user reservoirs are relaxed by the elastic clones
+  again** (owner decision 2026-12-20).  A `DecisionVariable` with
+  `block_state: true` (`UserReservoirState`) is a user storage, an
+  energy state like a native reservoir: it is registered with
+  `elastic_relax = true` (slack priced at the phase's mean energy price),
+  so a phase infeasible through it gets a feasibility cut and an
+  AMPL-text reservoir reproduces the native one under SDDP again.  The
+  coarse `state` DecisionVariables stay fixed at the trial (12-19
+  decision).
+
+- **SDDP warm aperture chains no longer warm-start from an aborted
+  solve.**  In a `warm` chunk (`per_scene`: every aperture of a cell on
+  one clone) a time-out / abandoned / non-optimal solve left its
+  aborted solver state resident and the next aperture warm-started from
+  it; the apertures after a time-out then failed in turn and were
+  reported `abandoned`.  The clone now gets the chain's last optimal
+  basis back (else a clean cold start) before the next solve.
+- **A rescue solve that hits its own time limit is reported as a
+  time-out** (`timed_out_after_rescue`), not as
+  `abandoned_after_rescue` ("not the timeout"): it was classified with
+  0 s instead of against its own window.  Like a first-solve time-out it
+  now goes to the elastic retry (`aperture_timeout_retry`), and so does
+  a rescue / cold retry that used up the aperture's window.
+- **SDDP time-limit stops near `aperture_timeout` are time-outs, not
+  `abandoned`.**  The fallback cycle of `resolve` stops with less than
+  `min_retry_time_slice_s` (1 s) left, with the status of its last
+  attempt (CPLEX status 1), so a 30 s window often ended at 28.5–29.9 s,
+  under the old fixed 95 % threshold (28.5 s): a production CEN run
+  logged 1,598 "solve abandoned after 30.0s (status 1 ..., not the
+  30.0s timeout)", whose numerics rescue then got a ~1 s window and
+  failed.  A non-optimal stop (any status but 2) now counts as a
+  time-out once it reaches the window less `aperture_timeout_slack_s`
+  = max(5 %, 2 s), at most half the window; it goes to the elastic
+  retry instead of the rescue, and is never counted as an infeasible
+  drop toward `aperture_fcut_after_drops`.
+
+- **MIP start: a stop request (SIGTERM / API stop) is never an
+  "infeasible" verdict.**  On the daily UC a SIGTERM during the
+  fixed-integer verify LP was logged as "fixed-integer LP infeasible"; the
+  pipeline then ran the elastic repair, the sub-MIP, the unverified
+  fallback and a second dive before the MIP solve saw the stop.  Every
+  MIP-start solve (relaxation, verify, elastic, sub-MIP, guard, post-MIP
+  unserved check) now checks the stop request: the pipeline returns at once
+  with no start (`MipStartReport::interrupted`), with no crossover retry and
+  no repair, and the MIP solve that follows ends on the same stop.
+
+- **SDDP state energy factors for the GasPipe line pack and VolumeRight**:
+  both states had no `energy_equivalent_factor` (their elastic slack took
+  the mean price of the other states).  New field on both (validation
+  fills it): the line pack = mean 1/heat_rate of the gas turbines
+  [MWh/km³]; a volume right = downstream hydro chain of its source
+  reservoir / its `flow_conversion_rate` [MWh/hm³] (pure ledgers stay
+  without one).  The water-in-transit factor had the wrong unit (5
+  MW/(m³/s) labelled MWh/hm³; now 5 / 0.0036 MWh/hm³, monolithic only).
+  The per-state factors price the slacks under the opt-in
+  `elastic_cost_model = energy` (default stays `penalty` until tested
+  on real cases).
+
+- **SDDP runs are reproducible bit for bit again: the warm forward guard
+  is off by default** (`sddp_options.forward_warm_fallback_ratio` 2.0 →
+  0).  The guard decides on wall seconds, so two runs of one case tripped
+  it in different iterations, solved a degenerate forward phase cold in
+  one run only and ended with another vertex, other cuts and other bounds
+  (test "SDDP full_cross with a forward infeasibility: two runs are
+  identical", HiGHS).  Setting a ratio > 0 keeps the guard, at the cost
+  of reproducibility.
+
+- **Cascade levels state `model_options.lossless` explicitly**
+  (`plp2gtopt -M cascade` / `cascade-reduced`, `gtopt-daily`,
+  `pp2gtopt`, `ose2gtopt --method cascade`,
+  `opendss2gtopt-vad-cascade`).  Levels
+  inherit `model_options` cumulatively, so a `lossless = true` on an
+  early level silently carried into the final lossy `full_network`
+  level (gtopt only warned "model_options inherited from earlier
+  levels ... lossless=true").  Now `warmup`, `uninodal`, `transport`,
+  `full_network_lossless` and the reduced levels set `lossless = true`
+  (relaxations without fictitious electrical / network losses: lines,
+  battery and storage efficiencies and standing losses, pumps,
+  converters; water losses such as seepage are never affected), and the
+  final `full_network` level (and the `gtopt-daily` week MIP level)
+  states the case's value, `false` by default.  The single-bus levels
+  were not lossless before: they kept the battery losses and cost more
+  than the transport level, so their inherited cuts put the LB above
+  the UB.  The other converters follow the same rule: `pp2gtopt`'s
+  `uninodal` / `transport`, `ose2gtopt`'s `uninodal` /
+  `reduced_transport` and the VAD `transport_lp` / `*_lossless_lp`
+  levels are lossless; `ose2gtopt`'s `reduced_flowgates` and the VAD
+  `ldf_lp` (both keep the line losses) and every final level take the
+  case's value.
+
+- **Lossless mode switches off the standing loss of batteries and of
+  every non-water storage** (owner decision 2026-12-19,
+  `model_options.lossless`, no new option).  The verification run removes
+  every loss that could create fictitious electrical or network losses:
+  the self-discharge of `Battery` (its own `annual_standing_loss` and the
+  planning-wide `battery_annual_standing_loss` default), of the
+  `CarrierStorage` family (hydrogen, ammonia, thermal, commodity, diesel,
+  fuel oil, coal) and the `LngTerminal` boil-off (with its
+  `boil_off_handling_cost`) are now 0; the battery recharge check of the
+  bound validator follows.  Water losses never change: reservoir
+  evaporation / seepage (`Reservoir.annual_standing_loss`,
+  `ReservoirSeepage`) and `Waterway.lossfactor` stay as before (cleared
+  only on the two arcs of a signed pump + turbine pair, where the
+  reversed flow would create water).  `AllowancePool` decay is a
+  regulatory rule and stays.
+
+- **Lossless mode: two opposite fuel routes are one signed flow**
+  (owner decision 2026-12-19, "single flow sin pérdidas").  A
+  `DieselRoute` / `FuelOilRoute` / `CoalRoute` that runs against an earlier
+  route of the same class between the same two nodes is folded into that
+  route's column (the `CarrierLoop` fold of the carrier conversions): the
+  earlier column runs over [−fmax_back, fmax], the later one is closed, its
+  freight is priced on the negative part (an envelope of |p| when either
+  route has freight), and its `flow` output is the negative part of the
+  signed column.  Before, the efficiency was 1 but the pair stayed two
+  columns.  Batteries need no `battery_flow_mode` change: under lossless a
+  same-bus battery is already one signed flow (ConverterLP), now pinned for
+  every battery class (charge-source rows, both commitment models,
+  `source_generator` kept as two exchanges at 100 %).
+
+- **strata: natural range weights, the subset is never drier than the
+  list and as close as possible to its energy; weights are no longer
+  moved** (owner rule 2026-12-18, `aperture_selection_mode = strata` and
+  `strata_probability`).  Each range keeps the probability it covers
+  as its weight, with no rescaling.  It is represented by its median
+  aperture, not by the quantile point, so an end range's weight no
+  longer sits on the driest (or the wettest) hydrology.  When the
+  medians are drier than the whole list, representatives move to wetter
+  apertures inside their own ranges, choosing the combination that
+  reaches the list's expected inflow energy with the least excess.  The
+  old rule put the dry range's weight (about 3.5/18 with 5 points of 18)
+  on the driest aperture and then moved weights to match the mean, which
+  made a 5-point level effectively drier than a 9-point one.  Its cuts
+  overestimated the future cost: the uninodal LB was above the transport
+  UB in the daily cascade.  The wettest and the driest are no longer
+  always included, and 3 ⊂ 5 ⊂ 9 nesting no longer holds in general.
+
+- **SDDP simulation check: LB above UB is a warning.**  When the
+  simulation upper bound falls below the last training lower bound,
+  `simulation_ub_check = warn_and_unconverge` no longer reports the run
+  as not converged (`solver_status.json` keeps `converged: true`); it
+  warns.  Owner rule 2026-12-18: LB > UB never stops a run nor marks it
+  invalid.  A simulation UB above the training UB still unconverges.
+- **SDDP stationary stop: the UB-LB gap is no longer a criterion.**
+  Owner rule 2026-12-18: the run stops when the UB stops improving and
+  the LB is moderately stationary; the goal is to minimise the UB.  The
+  stationary stop of a daily case (ΔUB 0.48 %, ΔLB 0.33 %, best UB flat)
+  was refused because its window-mean gap of 5.36 % was above
+  `stationary_gap_ceiling` (2 %), so it would have iterated to
+  `max_iterations` (about 12 hours).  A positive gap no longer blocks the
+  stop, and a negative one (LB above UB) neither, unless the opt-in
+  `stationary_gap_floor` (off by default) is set.  A non-gap guard keeps
+  an LB frozen at exactly 0 under a non-zero UB (no cut has ever bound
+  the future cost) from stopping the run.  A sampled forward pass still
+  needs `stationary_window` own UB samples.
+- **SDDP logs name the last iteration's solution.**  The
+  `max_iterations` / stop-request warnings said "returning best
+  solution"; the run returns and saves the last iteration's policy,
+  cuts and outputs, and now says so.
+
+- **Only a conclusive infeasibility proof shortens the LP fallback
+  cycle** (`LinearInterface::initial_solve` / `resolve`, every caller):
+  the early stop (at once under `confirm_infeasibility = false`, the SDDP
+  forward pass; after one confirming algorithm otherwise) counted any
+  status 2, including ambiguous verdicts — Gurobi / MindOpt
+  `INF_OR_UNBD` and cuOpt (tolerance-based PDLP detection, its
+  `UNBOUNDED_OR_INFEASIBLE` reported as infeasible).  Those now keep the
+  whole cycle; a proof from HiGHS, CPLEX, Gurobi, MindOpt, CLP / CBC or
+  SCIP still ends it (`infeasibility_verdict.hpp`).  Limits, unknown and
+  numerical-error results were never treated as proofs.
+- **SDDP concurrency / bookkeeping fixes found during the SDDP split.**
+  (1) `solve_apertures_for_phase` joins every aperture chunk task before
+  a chunk failure propagates (`FutureJoinGuard`, `work_pool.hpp`): the
+  tasks capture the function's locals by reference and a mid-collection
+  rethrow was a use-after-scope; the inline submit fallback now stores a
+  task exception in its future.  (2) The phase-synchronized backward pass
+  (cut sharing) honours stop requests at the next phase barrier and
+  treats a `Cancelled` step as a cooperative stop, like the per-scene
+  path.  (3) It counts `scenes_done` once per scene, not per (scene,
+  phase) step.  (4) `one_phi` / `exchangeable` shared cuts go through
+  the cut coefficient filter like `multicut`.  (5) The per-cell aperture
+  line reports failed apertures kept by a substitute cut as `valued`,
+  not `feasible`.  (6) Several async / cut-save / synchronized-backward
+  log lines print iteration, scene and phase uids instead of raw
+  indices.
+- **SDDP async path (`max_async_spread > 0`) stops by the synchronous
+  rule.**  One shared stop predicate (`decide_iteration_stop` /
+  `convergence_stop`, per-scene form `evaluate_scene_gap_check`) decides
+  both paths for the same options.  Before, the async path stopped a
+  scene on its own gap (and the run once every scene had) also with
+  bound stationarity on and under the nested mean-CVaR, where the sync
+  path never stops on the gap; ran the aggregate stationary / stateless
+  check only when `stationary_tol > 0` and `stationary_window > 0`; had
+  no statistical CI test; and its all-scenes-converged gate ignored
+  `aperture_drop_tolerance` (the per-scene gate now applies it to the
+  scene's own aperture solves, `ApertureDropTracker::
+  scene_solves_in_iteration`).  A negative gap (LB above UB from foreign
+  or hot-start cuts) never triggers nor blocks a stop on either path;
+  the async path now also emits the sync negative-gap warnings
+  (`finalize_iteration_result`).  Bug fix, no option.
+- **SDDP numerical infeasibility: real-cost elastic accept
+  (NUMERICAL_ACCEPT) replaces the forward cold re-solve.**  A forward
+  phase the solver declares infeasible whose elastic repair V_unit (unit
+  cut units) is within the floor `max(c·eps·|rhs|, k·feasible_eps)`
+  (c = `forward_roundoff_factor`, k = `forward_tolerance_factor`; names
+  kept, they now also govern the backward apertures) no longer gets one
+  cold re-solve at the elastic state (TOLERANCE_ACCEPT), which, declared
+  infeasible again, fell into the fcut / no-progress path and declared a
+  feasible scene infeasible.  The real-cost elastic clone
+  (`elastic_value_solve`, original costs + priced state slacks) is solved
+  once and its solution installed as the phase's
+  (`LinearInterface::install_solution`: primal, row duals, reduced costs
+  c − Aᵀy, objective without the repair); no fcut, no backtrack, no
+  algorithm retry.  A backward aperture within the same floor gets no
+  feasibility cut even when its cut would not be null: it is valued by
+  the same real-cost solve (shared helper `elastic_accept_solve`,
+  `sddp_elastic_accept.hpp`).  Logged as `NUMERICAL_ACCEPT` with V_unit,
+  floor and |rhs|; the iteration line shows
+  `numerical_accepted=<n> (forward) <m> (apertures)` (sync and async)
+  instead of `tolerance_accepted=`, also in
+  `SDDPIterationResult::{forward,aperture}_numerical_accepts`.  Test hook
+  `SDDPMethod::set_forward_infeasibility_injector`.
+- **SDDP: an aperture no feasibility cut can recover is valued by the
+  real-cost elastic cut under every `aperture_failure_value`.**  With
+  feasibility cuts active, a failed aperture that is past the soft window
+  with no cut built (null cut, repeat cap, unbuildable), or timed out /
+  abandoned / non-optimal, took the `wettest` transfer (default) or was
+  dropped; the real-cost elastic value cut fired only under
+  `aperture_failure_value = elastic`.  It is now always valued by that
+  cut (`sddp_aperture_unrecoverable`); `wettest` / `stale` /
+  `drop_weighting` remain the fill while feasibility cuts are in
+  progress, or when the elastic solve fails.
+- **SDDP null aperture feasibility cut valued at the aperture's real
+  cost.** When the elastic feasibility cut of an infeasible backward
+  aperture came out null (trial at its box edge, or a repair V that is
+  only solver roundoff), the aperture was valued by the Phase-1 cut
+  `L + V1 + g(x - x̂)`: V1 carries no operating cost, so a numerically
+  feasible aperture entered the expected cut at about the alpha floor
+  (valid, biased low, slow LB).  It is now valued by the optimality cut
+  of the priced elastic solve (`build_aperture_elastic_value_cut`:
+  original objective kept, state slacks priced at the elastic energy
+  value), which equals its true cost when V is ~0; the Phase-1 cut is
+  only a logged fallback.  Null cuts within the forward tolerance floor
+  are logged as NUMERICAL_ACCEPT.
+- **SDDP aperture backward pass: a stop request is `Cancelled`**, not
+  `SolverError` (it was logged as a failed backward pass and flagged as
+  a feasibility issue).
+- **Async SDDP iterations report `upper_bound_net`** (and
+  `agreement_rewards`); they were always 0 in solver_status.json.
+- **MIP start: the dive's repair sub-MIP gets time for its root LP.**
+  Unset `mip_start.dive.sub_mip_time_limit` now means max(120 s,
+  4 × the LP relaxation solve time) instead of a fixed 120 s.  The
+  sub-MIP's root LP is the relaxation with most integers fixed, about as
+  costly on a network UC: on a national day the
+  relaxation alone took longer than 120 s and both sub-MIPs spent nearly
+  all of their limit in the root LP, so they could never return a start.  An
+  explicit limit is kept; the log line and `MipStartReport` carry the
+  limit used and the relaxation time.
+
+- Sanitizer builds link again: `gtoptAcpfAllocCheck` (ctest
+  `gtopt_core.acpf_zero_alloc`) replaces the global `operator new` to
+  count allocations, which collided with the one the ThreadSanitizer /
+  AddressSanitizer runtime defines (duplicate symbol), so the nightly
+  TSan stage never ran.  The check is now skipped (configure status
+  message) when `USE_SANITIZER` contains Address, Memory, Thread or Leak;
+  it still runs in every other build.
+- The algorithm fallback cycle stops once a second, different algorithm
+  (presolve off) confirms that an LP is infeasible: an infeasible SDDP
+  clone took three solves (barrier, dual, primal) for one verdict, now
+  two; the confirming solve still rules out a numerical verdict.  The
+  SDDP forward pass skips the confirmation (`SolverOptions::
+  confirm_infeasibility`, internal) where its elastic tolerance accept
+  runs: a numerically zero elastic repair is accepted as feasible
+  (`TOLERANCE_ACCEPT`), a better test than a second algorithm, so a
+  proven infeasible forward phase takes one solve before the elastic
+  filter.  `forward_tolerance_factor = forward_roundoff_factor = 0`
+  restores the confirmation there.
+- The cut audit oracle's LP solves log as "SDDP cut oracle", not under the
+  forward pass's tag, and its summary line counts the sampled states with
+  an infeasible future and the rows no state could check.
+- **`gtopt-daily build --base pcp` ignored `--phase0-inflows pcp`**: the
+  PCP hourly inflows were overlaid only on the `--base plp` path; the PCP
+  week kept the PLP inflows without a warning.
+- **`saldarriaga` compressor fuel is exact.**  The fuel was only bounded
+  below, so at a negative gas value (or bus price, with an electric drive)
+  a station burned up to its rating without moving gas.  It is now the
+  maximum of 0 and its planes, with one binary per plane and block.
+- **Seeded SDDP forward solves are reproducible again.**  Under
+  `forward_param_profile = main`, a forward solve with a seed basis whose
+  method is left to the solver (and no `param_file`) now runs dual
+  simplex.  CPLEX automatic with more than one thread is the concurrent
+  optimizer, whose winner depends on the machine load in the default
+  opportunistic parallel mode: the upper bound of a synchronous run moved
+  by a few ulps from run to run once the aperture wetness index made the
+  backward seed the wettest aperture's basis.
+- **The simulation of a deterministic aperture level runs on its
+  hydrology.**  Under `forward_sampling_mode = apertures`, a phase with
+  one drawable aperture (a one-scenario Benders level such as the
+  cascade's `forward_scenes = 1` L0 with `num_apertures = 1`) trained on
+  that aperture's inflows, but the simulation pass went back to the
+  scene's own inflows, so a last level of that kind simulated another
+  model (on the CEN daily case: +21.6 % over the training UB and an
+  elastic step at phase 8).  The simulation now keeps the aperture; with
+  two or more drawable apertures it still keeps each scene's own data.
+- plexos2gtopt: a PLEXOS `Penalty Price` written as a literal 0 is a free
+  slack (`penalty_mode: soft, penalty: 0`), no longer a hard row.
+- Build: a CPM source-cache entry left without a checkout by an interrupted
+  fetch (empty index, CPM "is dirty", e.g. `target gtopt-lu::gtlu not found`)
+  is now moved aside to `<entry>.incomplete-<timestamp>` at configure, under
+  CPM's own lock, so it is fetched again (`cmake_local/CpmCacheGuard.cmake`,
+  `-DGTOPT_CPM_CACHE_GUARD=OFF` to disable).
+- **opendss2gtopt per-phase capacitors**: a 3-phase wye bank split
+  per phase kept its line-to-line kV rating, so
+  `finalize_capacitor_ratings` referred each phase unit to kV/√3 a
+  second time and wrote a third of its kvar (IEEE 13: 67 instead of
+  200 kvar per phase at bus 675).  The split now rates the phase unit
+  at kV/√3.
+- **`gtopt --solvers` can no longer hang on a solver-validation child**
+  (#1219).  Each solver plugin is probed in a forked child.  A parent
+  thread writing to the console at the moment of the fork left spdlog's
+  process-wide console lock held in the child, and the child's first log
+  line blocked on it for good: `gtopt --solvers` waited 5 days.  The
+  child now points every logger it can reach (the default, every
+  registered logger and the retired defaults) at a fresh lock-free
+  stderr sink before running any code that may log.  The parent's wait
+  stays bounded: a child that has not answered after 60 s is killed, its
+  solver is reported as "validation timed out" and `--solvers` goes on.
+  The new `GTOPT_SOLVER_PROBE_TIMEOUT` (seconds) changes that bound.
+- **A sampled SDDP forward pass no longer stops on one lucky UB sample.**
+  With `forward_sampling_mode = apertures` (two or more drawable
+  apertures) or `resampled` (two or more scenes) each iteration's UB is a
+  sample.  The stationary stop now compares the window mean of the last
+  `stationary_window` own UB samples with `stationary_gap_ceiling`, an
+  unset `stationary_ub_best_filter` is `clean` (a sample below the LB is
+  no best UB) and, under `convergence_mode = statistical`, the CI test
+  must hold too.  A persistent forward pass is unchanged.  PSR Brazil GEP
+  south 2036 had stopped on a 0.89 % sample gap with the window at
+  0.9–12.8 %.  Runs with a sampled forward pass, including cascade levels
+  with `forward_scenes` and more than one aperture, can iterate longer.
+- **`Line.tcost` paid for the reverse flow.**  On a line with one signed
+  flow column (no losses, or `tangent_signed_flow`) the cost was
+  `tcost * f`, a credit when the flow runs from `bus_b` to `bus_a`.  It is
+  now `tcost * |f|`, one envelope column and two rows per block, only where
+  `tcost > 0`.  Objectives of cases with `tcost` on such lines change.
+- **Pump load was a free sink**: the conversion row of `Pump` was
+  `rate · flow ≤ load`, so at a negative price the load took power without
+  moving water.  It is an equality now; a load with a floor, a served-energy
+  credit or a stepwise failure curve keeps the inequality.
+- **plp2gtopt cascade**: the levels without line losses (`transport`,
+  `full_network_lossless`, `reduced_*`) now set `line_losses_override`.
+  Lines with their own `use_line_losses = true` kept their losses before,
+  so the verification level was not lossless.
+- **gtopt_daily `--base pcp`**: the gas / LNG tanks of the PCP week are
+  kept (their units burned paid gas without a limit), the fuel is no
+  longer charged twice after the week (the PLP `gcost` already holds it)
+  and the weekly `Fuel.max_offtake` is split over the days instead of
+  applying to each one.  `--no-commitments` works there too.
+- **cuOpt vertex check no longer demotes valid vertices** (#1214 H8).
+  The check behind `GTOPT_CUOPT_VERTEX_CHECK=demote` (the default, run on
+  every OPTIMAL cuOpt LP with crossover) now judges feasibility at the
+  solve's own `feasible_eps` (floor 1e-7) instead of a fixed 1e-6, and a
+  robust re-solve (`engage_robust_solve`, tolerances loosened to 1e-4)
+  only warns; equality rows and fixed columns never count as interior,
+  so a basic solution whose equality residuals exceed the roundoff floor
+  (kappa(B) >~ 1e3) is a vertex again; c^T x and the row activities are
+  summed with Neumaier compensation in long double, so cancellation in a
+  large LP no longer reads as an objective mismatch.
+- **cuOpt's LP fallback reaches barrier** (#1214).  cuOpt runs
+  `default`, `dual` and `primal` all as dual simplex, so the fallback
+  cycle `default -> dual -> primal` (`max_fallbacks = 2`) re-ran the
+  method that had just failed and never tried barrier.  Backends now
+  report the method they really run (`SolverBackend::native_lp_algo`,
+  plugin ABI 25) and the cycle skips a step that would repeat it: on
+  cuOpt a failed default solve falls back to barrier, then dual simplex.
+- **AC Newton: the dense LU fallback solves the original mismatch**
+  (#1214).  A sparse solve that overflowed left its non-finite x in the
+  mismatch vector, and the dense fallback then "solved" that.  The
+  mismatch is kept for the fallback; the dense LU rejects a pivot below
+  `n * eps * max|J|` (was an absolute 1e-300), a NaN / Inf in J and a
+  non-finite solution; a refactor that failed on a NaN / Inf in J
+  (`invalid_value`) is no longer re-pivoted.
+- **HiGHS: `mip_feasibility_tolerance` no longer leaks between solves**
+  (#1214).  It was missing from the `reset_native_params` list, so an
+  `integrality_tolerance = 1e-9` of one solve stayed on every later solve
+  of the same backend; it is reset to the HiGHS default like the other
+  bundle options.
+- **Row-max equilibration of a row with a subnormal maximum** (#1214).
+  `equilibrate_row_in_place` and `apply_row_max_equilibration` multiplied
+  by `1 / max|a|`, which overflows to Inf when the row maximum is below
+  ~5.56e-309: the row became Inf / NaN and the bulk routine returned a
+  row scale of 0.  Such a row now divides directly; other rows keep the
+  reciprocal multiply, bit for bit.
+- **A carrier-linked unit with a priced Fuel is rejected.**  A diesel /
+  fuel-oil / coal / firewood generator link pays the fuel on its supplies
+  and routes; a priced `Generator.fuel` added `price · heat_rate` again on
+  the dispatch column (only a warning), and a priced `fuel_per_block` fuel
+  was not checked at all.  Both are now validation errors (a file-backed
+  `fuel_per_block` is warned).
+- **Emission single counting is per pollutant and per zone.**  A
+  generator's own CO₂ source in one zone dropped its carrier link's CO₂
+  in every zone, and any own source (a NOx-only one) or any Fuel factor
+  dropped the automatic CO₂ of an LNG tank-fed plant or a gas turbine.
+  A link / LNG / gas-turbine CO₂ source is now left out only of the zones
+  where the unit already has a CO₂ source (and, for a gas turbine, when
+  its Fuel has a CO₂ factor).
+- **A coal grade with a partial emission table no longer zeroes the
+  other pollutants.**  A `CoalGrade.emission_factors` table replaced the
+  link `fuel`'s table whole: a grade listing only SO₂ burned 0 CO₂ (no
+  carbon price, no `EmissionZone.cap` use) and a link's upstream CH₄ was
+  lost beside a grade's CO₂.  Factors are now resolved per pollutant:
+  the grade's when it lists it, else the link fuel's.  New e2e case
+  `coal_partial_emissions`.
+- The "reserve terms that build no column" UserConstraint warning now
+  follows what the LP builds: a standalone provision (no
+  `reserve_zones`) does build its columns (no false warning), and a
+  provision factor that is not > 0 in any block builds none (it was
+  reported as wired).
+- `ReserveZone.urcost` / `drcost` (and the `reserve_shortage_cost`
+  fallback) are rejected when negative: a fixed requirement was then left
+  100 % unmet on purpose, and a plane requirement (`urreq_planes`) was
+  unbounded.  Inline values fail validation, file-backed ones and the
+  fallback fail the build.
+- **Corrective window recourse (`contingency_corrective_minutes > 0`).**
+  The ramp cap used `ramp · τ/60` even in blocks shorter than τ (a
+  5-minute block moved by 15 minutes of ramp); it is now
+  `ramp · min(block hours, τ/60)`.  Only the first active Commitment of a
+  unit was read; the tightest ramp of all of them applies.  Offline
+  (cold) reserve was delivered through the online ramp with no start-up
+  limit; it is now capped by `Commitment.startup_ramp` and kept out of
+  the ramp row.
+- Corrective N-1 threw `std::out_of_range` when a bus was inactive in a
+  stage (it has no balance row); such buses now get no post-outage KCL
+  row and no `security_prices` record.
+- **`contingency_islanding = "shed"` works with a corrective window and
+  islands with surplus.**  With `contingency_corrective_minutes > 0` an
+  islanding outage was skipped like `skip` (no island balance, no `ps`);
+  it now builds the per-island post-window KCL and skips only the
+  immediate STE check of that outage (warning).  An island whose
+  must-run output exceeds its load made the LP infeasible (only a
+  deficit slack): a new `island_spill` slack absorbs it, priced at
+  `demand_fail_cost` (free under `allow_oversupply`).
+- **Corrective N-1 honours `Generator.lossfactor` / `Demand.lossfactor`.**
+  The post-outage KCL used ±1 where the base balance has `1 − lossfactor`
+  (generators) and `1 + lossfactor` (loads), and the immediate STE check
+  shifted the full `p_h` of a tripped unit instead of its injection
+  `(1 − lossfactor)·p_h`: post-outage flows, recourse and `ps` / `pe`
+  were computed on a balance inconsistent with the base one.
+- **Demand reserve and corrective N-1 use the whole served load.**
+  `ReserveProvision.demand` and the post-outage KCL of
+  `contingency_mode = "corrective"` read only the first load column: under
+  `demand_fail_rhs_shift` (column `served − lmax`) the up offer was forced
+  to 0 (infeasible with `urmin`), the down offer reached `2·lmax − served`
+  and the KCL injected a phantom `lmax`; with `fail_segments` the tranches
+  2..K were dropped; a `forced` demand offered up reserve.  Rows now use
+  `served = Σ tranches (+ lmax)`: `r_up ≤ served − floor`,
+  `r_dn ≤ lmax − served` (post-clamp `lmax`), the Option C offset on the
+  KCL right-hand side, and the redispatch report prints the served load.
+  The Option C single-tranche column also keeps the `lmin` floor.
+- **`$GTOPT_NAMING_DIALECTS_FILE` honours `--sandbox-root`.**  The
+  naming-dialects override was opened unchecked; under a path sandbox a
+  file outside it is now refused (warning, compiled-in dictionary kept).
+  Found by the secure-mode options fuzz.
+- Python tools: a `%` in a `.gtopt.conf` value raised
+  InterpolationSyntaxError; a bad-typed `[plp2gtopt]` value killed even
+  `plp2gtopt --help`, and `cenpmax_check = false` read as true (now
+  warned and defaulted, with booleans read properly);
+  `GTOPT_CHECK_WORKERS=abc` raised ValueError (now warned and ignored).
+- `run_gtopt`: an `options` block (or sub-block) that is not a JSON object
+  crashed with AttributeError.
+- Range checks with a clean exit 2: `pp2gtopt --block-hours 0`
+  (ZeroDivisionError), `cen2gtopt` `--workers 0` and `--pause inf/-1`,
+  `run_gtopt -t -1` (was written into the case).
+- `--from-state` no longer copies unknown keys of the state file onto
+  the parsed arguments; they are reported and dropped.
+- Docs: the `[run_gtopt]` `.gtopt.conf` section was documented but is
+  never read; removed from the docs.
+- **SDDP multicut + `forward_sampling_mode = "resampled"` keeps the
+  own-data cut on `varphi_s`** (#1113).  When the forward pass
+  drew another scene `r`, the cell only cut `varphi_r`, so on identical
+  scenes `varphi_s` was left uncut at its own trial state and the lower
+  bound undershot the persistent one.  A foreign draw now builds both
+  the own-data cut on `varphi_s` and the drawn cut on `varphi_r`
+  (rescaled `p_r / p_s`); other cut-sharing modes rebuild one cut at the
+  scene's own data.
+- **SDDP warns when a barrier forward pass cannot read the cross-pass
+  seed basis** (#1108).  With `forward_param_profile = "main"`
+  (the default) and a barrier `forward_solver_options.algorithm`,
+  `basis_cross_mode` seeds were installed but ignored while the summary
+  still counted them as seeded; the run now warns once at start and
+  reports them separately as "seed unused by barrier".
+- **`validate_planning` `aperture_order_check` ranks file-backed
+  inflows** (#1124).  It reads the per-scenario discharge tables
+  (`Flow/discharge.parquet` / `.csv` / `.zst`, what every converter
+  writes) once each, with the bound check's reader and path guards, and
+  ranks the apertures by per-phase inflow energy across inline and file
+  inflows together; an aperture sourced from `aperture_directory` is
+  scored from that data, as in the backward pass.  Converted cases (the
+  gtopt_upme_e12 kind) were never checked before: the check only warned
+  that it could not verify.  That warning now remains only when scoring
+  is impossible, and names the reason (missing or unreadable table,
+  refused path, an inflow or source scenario absent from its table, an
+  out-of-range index, no scenario-varying inflow).  With the check `off`
+  or no aperture sub-selection nothing is read.
+- **LP build rejects an empty stage block span** up front instead of
+  failing later, and `FlowRightLP` reads flow columns through
+  `flow_cols_at()`.
+- **`plexos2gtopt` hard-UC list (`PLEXOS-HARD`) no longer re-activates
+  an explicit `Include in ST Schedule = 0`** (#1130):
+  constraints disabled by untagged `0` rows for every applicable date
+  stay off, with a warning naming the constraint.
+- **`run_gtopt` no longer merges plugin RUNPATHs into
+  `LD_LIBRARY_PATH`** (#1114).  One plugin's directory (e.g. a
+  stale `libhighs.so.1` next to a commercial plugin) could shadow
+  another plugin's own dependency; each plugin's RUNPATH now applies
+  only when `gtopt` loads that plugin.
+- **`install.sh --from-source` source cache survives recreated tags and
+  other repository URLs** (#1119): it fetches from the requested
+  URL with `--force --tags` and keeps a separate default cache directory
+  per `--repo` URL.
+- **LinDistFlow boundary band: distribution heads can export (#1044).**
+  Under `ldf_boundary_q = "pf_band"` a boundary branch with a signed
+  flow column (lossless, `tangent_signed_flow`) had rows `Q ≤ k·P_in`,
+  `−Q ≤ k·P_in`, which force `P_in ≥ 0`: a head could never export, so
+  the MV CMg dropped to ~0 USD/MWh and local PMGD output was curtailed.
+  The band now splits the flow into import / export `p⁺`, `p⁻ ≥ 0` (new
+  `Line.bndpin` columns for a signed flow, the existing P⁺ / P⁻
+  otherwise): `−k_cap·p⁺ − k_e·p⁻ ≤ Q_in ≤ k_ind·p⁺ + k_e·p⁻`.  New
+  model options: `ldf_boundary_export_q` (`free` default: export Q
+  bounded by the MVA polygon only; `band`: the symmetric band),
+  `ldf_boundary_pf_ind` / `ldf_boundary_pf_cap` (asymmetric import band,
+  default `ldf_boundary_pf`; NTSyCS 2026 Art. 5-18 below 30 kV: 0.93 /
+  0.96) and `ldf_boundary_export_guard` (default `true`: one import /
+  export binary per rated boundary branch and block, `p⁺ ≤ R⁺·z`,
+  `p⁻ ≤ R⁻·(1 − z)`, because the band is not convex and its LP
+  relaxation can be voided by raising p⁺ and p⁻ together; a cost on
+  p⁺ + p⁻ does not fix that).  **Cases with a rated `pf_band` boundary
+  therefore become MIPs.**  An unrated boundary branch keeps the old LP
+  (warning).  `ldf_boundary_export_q = band` with
+  `ldf_boundary_export_guard = false` restores the old LP of a
+  directional-flow branch.
+- LinDistFlow AC check on several radial islands, each with its own
+  reference bus (#910): the AC power flow runs from one slack and reached
+  one island only.  `ldf_ac_check = slp` fed the other islands' NaN AC
+  terms into the LP (an `LP_VALIDATION NaN rhs` re-solve that still
+  exited 0); it now stops with an error naming the slack and a bus off its
+  island (exit code non-zero).  `report` checks the slack's island as
+  before and warns how many buses it left unchecked.  Per-island checking
+  is not implemented yet: split such a case into one case per island.
+- The N-1 contingency check no longer fails a run in `report` mode on a
+  series-compensated (negative series reactance) branch (#1129; IEEE 300
+  `l1201_120_179`).  The LODF screening does not support such a branch:
+  the blocks it is in service in are now skipped with a warning, counted
+  in the new `unscreened_blocks` column of `contingency_summary_*.csv`,
+  and the summary reports `converged = 0`.  `preventive` mode still stops
+  with an error (it cannot secure the dispatch unscreened), now pointing
+  to `report`.
+- SDDP `cut_sharing_mode = one_phi | exchangeable`: the input
+  exchangeability check (`exchangeability_check = input | both`, the
+  default) accepted scenes with equal input whose LP coefficients are
+  re-linearised at each scene's own trial state (#1006): a volume-dependent
+  `ReservoirProductionFactor` (`production_factor_mode` not `fixed`), or a
+  `ReservoirSeepage` / `ReservoirDischargeLimit` curve of two or more
+  segments.  Their LPs drift apart during the run, and shared cuts were
+  invalid (CL-BO S2_A2_150_g650: 1 428 of 20 283 shared cuts violated,
+  a spurious +54 % LB jump).  `one_phi` is now a validation error naming
+  the elements; `exchangeable` gives every scene its own group (no cut
+  shared) with a warning.
+- A monolithic MIP stopped at a time / node / solution limit with a
+  feasible incumbent keeps that incumbent (#1131).  Before, the scene
+  returned at once: the end-of-run output checks (contingency report, AC
+  check, LinDistFlow AC check, AC-OPF) were skipped and the "PARTIAL
+  output" wrote 0 files, because the write-out only accepted proven-optimal
+  cells.  Now the checks run on the incumbent, its primal is written, and
+  the run still exits 1 (manifest status `partial`).  An unpolished
+  incumbent (`mip_polish = false`, or a failed fixed LP) has no duals:
+  the dual outputs are skipped, and `solution.csv` reports the new status
+  `6` / `limit_incumbent`.  Gas SLP and the reserve-market settlement,
+  which re-solve or need duals, are skipped on such a cell.
+- **Important — rerun 1.4.0 resampled studies:** resampled forward
+  sampling in 1.4.0 put the drawn realization's cut on the driver's own
+  column (none / exchangeable / one_phi / multicut); 1.4.0 resampled
+  bounds and policies are invalid and must be rerun (#1113).
+- SDDP resampled multicut: when the own-data re-solve of a drawn cell
+  succeeded and the drawn re-solve then failed, the drawn cut on
+  `varphi_r` was built from the scene's own data; it is now dropped.  The
+  aperture-fallback cut of a drawn cell (resampled / apertures forward
+  sampling) is dropped too without a successful re-solve at the scene's
+  own data.  Dropped cuts are counted per iteration
+  (`foreign_cuts_dropped`, INFO line), and `resampled` with
+  `backward_resolve_target = false` warns at start-up (it drops about
+  (N-1)/N of the cuts).
+- SDDP warns at start-up when `resampled` (multicut) or `apertures`
+  forward sampling runs on scenes that differ in scenario data the
+  re-draw does not rewrite (`Generator.gcost`, DLR weather, line status
+  cost): the drawn realization is a hybrid.
+- `FutureCost.cuts_file = x.csv` with only `x.csv.zst` on disk loads in
+  SDDP and monolithic under `missing_cuts_file = error` (one shared
+  resolution, once per run); the manifest written for `x.csv` is found
+  for `x.csv.zst`.
+- `aperture_order_check` is silent unless an SDDP / cascade run
+  sub-selects apertures (0 < `num_apertures` < list length).
+- `gtopt --solve-mps`: a MIP given to an LP-only solver exits 2 (usage)
+  before solving, was 8; a MIP stopped at a limit reports its incumbent
+  objective.
+- MindOpt / SCIP solves stop on an outside stop request (SIGTERM; they
+  did not poll the interrupt); a stop whose solve has not returned after
+  60 s warns once, with why and how to force the exit; optional plugin
+  export `gtopt_solver_interrupt_notify` (#1115).
+- plp2gtopt `-M cascade` (the default; also `gtopt_daily`) writes 5 levels:
+  `full_network_lossless` (full network, losses off) now runs before
+  `full_network` (#1125).  `level_array` index 3 now names
+  `full_network_lossless` (`full_network` moved to index 4), and the extra
+  level adds `total_iter` to the global budget (~20-25 % more SDDP
+  iterations).  `full_network_lossless` takes `use_kirchhoff` /
+  `kirchhoff_mode` from the case (it was always Kirchhoff-on: with Kirchhoff
+  off it was tighter than `full_network` and its inherited cuts
+  over-tightened it, the #1107 class), and a lossless case
+  (`use_line_losses = false` or `line_losses_mode = none`) keeps the 4-level
+  ladder.
+- `cases/lng_trailer_pgds33`: the 4 LNG trailers are 4 fixed tanks (the
+  builder wrote 5, a duplicate at gas node 3); the assignment is derived
+  from the parsed Table 9 storage map.  `pdftables2gtopt` is now installed
+  (`pdftables2gtopt` console script), matches a damaged line / pipe /
+  compressor in either orientation and fails on one that matches no
+  element.  The case's goldens still hold the 5-tank run (to be refreshed).
+- ameba2gtopt: an empty boolean cell takes the column default (an empty
+  `connected` dropped the element, an empty `ess_intrastage_balance` turned
+  off the daily cycle); an unparseable one warns.  A thermal unit with an
+  unknown `fuel_name` or an empty fuel price, a candidate that cannot be
+  built in the selected years, and a battery with zero availability (it
+  divided by zero) now warn instead of a silent zero cost / drop.
+- almeida2gtopt: a malformed inflow row other than the last one is an
+  error (dropping it shifted every later month); a short last row is still
+  dropped with a note.
+- run_gtopt: `readelf` / `ldconfig` calls time out (30 s).  Since the plugin
+  RUNPATHs are no longer exported (#1114), a dependency without its own
+  RUNPATH (`libCbc` -> `libClp`) could fail to load: the directory of such
+  an indirect dependency is exported again, unless it would shadow another
+  plugin's RUNPATH, and an indirect dependency found nowhere is reported.
+- gtopt_check_solvers corpus: `problem`, `problem_ref` and `external.path`
+  of `meta.json` must stay inside their directory (absolute paths and `..`
+  are rejected), and an `interrupt` case that ignores its SIGTERM is killed
+  after `--kill-after` s or 600 s by default (it waited forever) and
+  reported `slow_interrupt`.
+- gtopt_energy_balance: a missing output stream is reported once in the
+  warnings instead of being read as zeros silently (fail / elastic / load /
+  eini / efin streams, which have fallbacks, stay quiet).
+- plp2gtopt: a negative `--cascade-l1-uplift-pct` /
+  `--cascade-l2-uplift-pct` is rejected (it silently meant "off").
+- **CBC reports its own version.**  The OSI plugin returned the CLP
+  version for both of its solvers, so a CBC run wrote `cbc/1.17.10` to
+  `solver_status.json` and the run log while `gtopt --solvers` listed CBC
+  2.10.12.  CBC has no runtime version query: `cbc` now reports the
+  `CBC_VERSION` the plugin was compiled with; `clp` keeps CLP's runtime
+  version.
+- **Packaging a build tree with non-redistributable plugins no longer
+  fails.**  `tools/release/package_linux.sh` removes every plugin outside
+  its allowlist (CPLEX, Gurobi, MindOpt, SCIP, the Ipopt NLP plugin), but
+  the install manifest still listed them and its refresh failed with
+  `FileNotFoundError`; the dropped files now leave the manifest and
+  `install-SHA256SUMS`, one line per file.  The release CI disables those
+  solvers, so only local packaging hit it.
+- **HiGHS's OpenBLAS no longer breaks the CLP/CBC plugin.**  HiPO's
+  CBLAS-only `libopenblas.so.0` shipped next to `libhighs` shared its
+  soname with the distribution OpenBLAS: on hosts whose LAPACK is
+  OpenBLAS's, once HiGHS was loaded the system `liblapack.so.3` of the
+  CLP/CBC plugin failed with `undefined symbol: sgetrs_N_parallel`, and
+  CLP/CBC silently vanished from `gtopt --version` / `--solvers`.  OpenBLAS
+  is now linked into `libhighs_extras.so` with hidden symbols and no
+  `libopenblas.so.0` is installed or shipped (`tools/build_highs_hipo.sh`,
+  `install.sh`, the release and sealed packages); a HiGHS prefix with the
+  old layout fails `build_highs_hipo.sh --check` and must be rebuilt into
+  a new prefix (`~/opt/highs-1.16.1-dse.3-b2`, the default of the new
+  `HIGHS_RECIPE` in `tools/highs_pin.sh`).  The release smoke test fails
+  on any "Failed to load plugin", and a new test loads every solver
+  plugin alone and in every first / last order.
+- **The installed GUI service imports again.**  `guiservice/CMakeLists.txt`
+  did not install `gtopt_shared.output_reader` and
+  `gtopt_shared.gui_security`, which the service imports at start-up:
+  an installed `gtopt_gui` waited for a service that died at import.
+- **Release packages carry every compiled-in licence**: the licence files
+  of the CPM dependencies linked into `gtopt` (spdlog, DAW JSON Link,
+  strong_type, xxHash, gtopt-lu) go to `share/doc/gtopt/third_party/` in
+  the Linux tarball and the Windows zip, and packaging fails when one is
+  missing.  The SBOM now lists dependencies fetched with `GIT_REPOSITORY`
+  (gtopt-lu).
+- Carrier generator links (diesel, fuel oil, coal, firewood): a link or
+  node out of service no longer lets the unit run on free fuel — where
+  the link is the unit's fuel it is pinned to 0 (`<Link>.nofuel` row);
+  a coal blend node out of service no longer throws `out_of_range` (the
+  other grades carry the burn).
+- Carrier links count each burn once: one link per (unit, carrier) and
+  no `LngTerminal` / `GasTurbine` draw active beside a carrier link
+  (validation errors); a priced `Generator.fuel` on a linked unit warns
+  (double fuel cost), as for LNG; the generator's own `Fuel` no longer
+  emits a pollutant its link already emits, nor at all on a multi-fuel
+  (`fuel_schedule`) unit; an explicit generator source wins over the
+  link's; a dual LNG / diesel unit keeps its LNG CO₂.
+- Validation: a link `heat_rate` must be > 0 and route `efficiency` in
+  (0, 1]; a cargo whose unloading window falls outside the active blocks
+  warns with the volume lost.
+- e2e: a case under `cases/` without goldens fails the configure unless
+  listed in `integration_test/e2e_no_golden.txt` (`fuel_oil_chain`
+  never ran: its goldens are pending).  igtopt kitchen sink and the
+  PAMPL checker cover the fuel-oil arrays.
+- **ReserveProvision cap without factor** (#1155): `urmax` /
+  `drmax` without `ur_provision_factor` / `dr_provision_factor` now
+  provides at factor 1; before, the direction was silently unwired and
+  contributed 0 to its zones.  An explicit factor 0 with a positive cap
+  still leaves the direction unbuilt, and `validate_planning` warns.  Changes the results of inputs
+  that set a cap alone (in-tree: `cases/reserve_ac_support`, whose up
+  requirement is now served instead of short).
+- **Flow with `discharge` and `fcost` is the priced band
+  `[0, discharge]`** (#1161), as documented: the column was forced to
+  `flow = discharge` whatever `fcost`.  A priced flow is a decision:
+  `--lp-reduction` never folds it, SDDP apertures move only its cap, the
+  reservoir `emin` ramp does not count it, an inflow `fmin_rule` refuses
+  it, and gtopt2plp / gtopt2sddp / gtopt2plexos no longer export it as a
+  natural inflow.  No in-tree case sets both fields.
+- **Soft thermal cap priced in both directions** (#1156): the overload
+  band (`tmax_normal_*` + `overload_penalty`) read its loaded quantity
+  from the A→B / B→A columns, so a line with ONE signed flow column
+  (lossless or unrated lossy lines under `line_losses_mode = none`,
+  `tangent_signed_flow`, `piecewise_direct`) emitted no B→A overload row
+  and B→A flow above `tmax_normal_ba` was free.  Every flow
+  representation now prices both directions; the LP of the `flowp` /
+  `flown` modes, and of any case without `overload_penalty`, is
+  unchanged.
+- **cuOpt: a false "Optimal" after a failed crossover is caught**
+  (#1097): cuOpt can end crossover on a singular basis and still report
+  OPTIMAL with the interior point.  With crossover on, every optimal LP
+  result is checked against the plugin's model (vertex, feasibility,
+  objective) and a failing one is demoted to a numerical error so the
+  fallback chain re-solves it (`GTOPT_CUOPT_VERTEX_CHECK=demote|warn|off`,
+  docs/usage.md).  The primal and reduced-cost getters no longer overrun
+  n-sized buffers when PDLP + crossover returns n + m entries.
+- **Expansion ceilings come from the accumulated offers** (#1152): with
+  no `capmax`, a stage's `capainst` ceiling was the capacity plus that
+  stage's `expcap · expmod`, so a later stage offering no build
+  (`expmod = [100, 0]`) forced the first-stage build to 0 through the
+  carry-forward row (Generator, Battery, every expandable element).  The
+  ceiling is now the capacity plus the largest offer of the stages up to
+  this one (identical for a scalar or non-decreasing `expmod`).
+- **An expandable storage starts no fuller than what is built** (#1153):
+  new row `eini_capacity` (`capainst ≥ eini`) on every start-level column
+  of the stage; a free start began full with nothing built.  An unbuilt
+  battery converter marked for expansion now uses its existing
+  `power_capacity` (0 when unset) before its first expansion stage,
+  instead of charging and discharging at `power_capmax` with nothing
+  built.
+- **Commitment data on non-chronological stages** (#1159): new
+  `model_options.uc_nonchronological_data` = `warn` (default) | `error` |
+  `ignore`.  A Commitment with ramps, start-up / shut-down data, min up /
+  down times, start tiers / counts, `commitment_period` or
+  `initial_power` on a non-chronological stage (where the per-block
+  formulation ignores them) now gets one run-level warning listing the
+  affected units, or fails validation with `error`; it was an info log
+  only.  The relaxed-UC $v = w$ ramp bypass is documented in
+  docs/unit-commitment.md §4.3.
+- cuOpt: `GTOPT_CUOPT_METHOD` and a tuning-file `method` now pin the
+  first solve attempt only; algorithm-fallback retries run their own
+  algorithm (before, every fallback re-ran PDLP).  Each retry writes its
+  own log, `<stem>.fallback<k>.log`, instead of truncating the log of the
+  failure it retried.
+- MIP start: a seed LP relaxation that ends without an optimum is reported
+  with its real outcome and the solver status (e.g. "was not solved: the
+  solver gave up (cuopt status 6 'numerical error')"), no longer always
+  as "infeasible".
+- **Reserve deployment energy now conserves energy.**  The expected
+  deployment of a battery reserve (`Battery.reserve_energy_usage_up/down`,
+  `ReserveProvision.ur/dr_energy_usage`) entered only the state of charge:
+  a down provision filled the battery with energy no bus supplied, and the
+  battery discharged it later (about 14 GWh a week in the CEN PCP daily
+  case; BAT_DEL_DESIERTO discharged 5 600 MWh without ever charging).
+  The same energy now crosses the battery's bus balance with the physical
+  sign (down = withdrawal `a·r_dn`, up = injection `a·r_up`); likewise the
+  gas an LNG-fed unit burns for its up deployment
+  (`LngTerminal.reserve_gas_usage`) is injected at the generator's bus
+  instead of vanishing from the tank.  New tests
+  (`test_reserve_energy_conservation.cpp`): every reserve term of a
+  storage balance row has a bus term, and the supplier's energy equals
+  demand plus the storage's net gain (batteries, reservoirs, LNG).
+- **`cycle_close = none` runs close as one cycle.**  The close after a
+  run of `none` stages of the same phase now returns to the start of the
+  run, not to the start of its last stage: `none … none equal` is one
+  circular cycle (the PCP week), as documented.  `gtopt_daily
+  --phase0-cycle-close week` now writes `none … none equal` and drops the
+  batteries' `eini`: a storage without a state variable has no given
+  start level, so the week starts free and ends where it started (was
+  `le` against the start of day 7).
+- A MIP that the solver proved infeasible (or unbounded), or that stopped
+  at a limit holding an incumbent, no longer runs the algorithm fallback
+  cycle: each fallback only changed the root-LP method and turned presolve
+  off, so it re-ran the whole branch and bound to the same verdict, slower
+  (two extra MIP solves per infeasible MIP with the default
+  `max_fallbacks = 2`).  LPs keep the cycle (#1115).
+- cuOpt plugin: `col_solution()` / `reduced_cost()` / `row_price()`
+  return a buffer of the current model size (zeros when there is no
+  solve, a failed solve, or rows / columns were added since the solve)
+  instead of nullptr or the shorter snapshot.  `LinearInterface` reads
+  them as `get_numcols()` / `get_numrows()` spans, so the MIP-start file
+  replay crashed with SIGSEGV (#1095).  A failed `cuOptSolve`
+  now logs cuOpt's error string.
+- cuOpt: LPs run without presolve on cuOpt < 26.12 and with PSLP from
+  26.12 on (MIPs keep cuOpt's default).  cuOpt 26.10.1's PSLP drops a row
+  that is infeasible at its implied bounds and reports the LP optimal
+  (`cases/lng_econ_room_hard_infeasible`: "Optimal" 5520000 where HiGHS
+  and CPLEX say infeasible), which would hide infeasible phases from
+  SDDP's feasibility path; PAPILO is not used because PDLP + crossover
+  crashes under it (#1082).  A non-zero `presolve` in `cuopt.cfg` /
+  `cuopt.prm` no longer undoes this policy: for an LP it is ignored
+  (warned once) whenever the policy runs presolve off (cuOpt < 26.12,
+  26.12.0 pre-releases, and a lone-barrier LP on >= 26.12, whose barrier
+  returns the vertex only without presolve); `presolve 0` and MIPs pass.
+- cuOpt: a 26.12.0 pre-release (the `26.12.0a*` nightlies, which
+  `cuOptGetVersion` reports as plain 26.12.0) is gated as 26.11: no PSLP
+  presolve and no lone-barrier vertex path.  The version is read from
+  the wheel's `VERSION` file next to the loaded library; no readable or
+  matching file means a final release.
+- cuOpt: deleting rows or columns after a solve invalidates the cached
+  solution.  `delete_rows` followed by `add_rows` of the same count
+  returned the previous duals on other rows, both from the getters and as
+  the warm start; any add or delete now makes the getters return zeros
+  until the next solve, and the cached duals are compacted with the
+  deleted rows so the warm start stays aligned.
+- cuOpt: gtopt's LP algorithm now maps as named: default and `dual` run
+  dual simplex (was concurrent), `barrier` runs cuOpt's barrier (was
+  concurrent; on a WSL2 host with cuOpt < 26.12 it stays concurrent, warned
+  once, because that barrier hangs in cuStreamSynchronize there; on cuOpt
+  >= 26.12 a lone-barrier LP runs without presolve, the only setting whose
+  result is the exact vertex), `primal` runs dual simplex with a notice (cuOpt has no
+  primal simplex).  When barrier wins the concurrent race with crossover
+  on, cuOpt returns the barrier interior point (bat_single_flow_118: 1e-6
+  relative above HiGHS / CPLEX with PSLP presolve, 4.5e-5 without; cuOpt
+  26.10.1 and upstream 26.12 alike), not the vertex that duals and cuts
+  need.  Concurrent stays available through `method` in `cuopt.prm` or
+  `GTOPT_CUOPT_METHOD`; the plugin warns once whenever barrier produced an
+  LP result with crossover requested (#1093).
+- A UserConstraint term `reserve_provision(X).up` / `.dn` whose
+  provision builds no LP column (none of its reserve zones has a
+  requirement in that direction, or the direction is not wired) counted
+  as 0 with only an INFO line, so the case could be infeasible with no
+  hint.  `validate_planning` now logs ONE warning per run (family
+  `user_constraint_reserve_terms`): the number of affected constraints,
+  the first five with their dropped terms and reasons, and the
+  constraints that lose every reserve term.  A zone requirement of 0
+  (`urreq: 0`) is enough to build the columns (#1178).
+- A LineCommitment on a non-chronological stage built nothing (no
+  status column, no capacity gating, no KVL disjunction; `fixed_status`,
+  `must_run` and the costs ignored) with no log line: the line simply
+  stayed closed.  `model_options.uc_nonchronological_data` now covers it:
+  `warn` (default) logs one warning per run with the count and the first
+  five LineCommitments, `error` rejects the case, `ignore` is silent.
+  The LP is unchanged (#1181).
+- The PlanningLP initial build no longer waits in silence while the work
+  pool's memory / CPU gates and paced growth hold its tasks back (it
+  looked like a hang for 15-45 min under load).  It logs, at INFO, one
+  "pool grew to N workers after T s" line when the first task runs,
+  a progress line about every 60 s while tasks are still queued (done /
+  running / pending, workers / ceiling, free memory, process RSS and its
+  budget, CPU load and the gates that held work back), and one final
+  line if the pool grew later.  Fast builds log nothing new (#1196).
+- The INFO note "Commitment '...': non-chronological stage N uses the
+  per-block formulation" is logged once per process instead of once per
+  rebuilt LP (11M lines in one daily run); later occurrences are counted
+  and the count is logged at 1000, 10000, ...  The run-level warning of
+  `model_options.uc_nonchronological_data` still lists every affected
+  commitment (#1200).
+- Cascade level output directories are portable (#988): the level name
+  is turned into a valid file name on every platform (characters such as
+  `" < > : | ? *`, control and non-ASCII bytes become `_`; trailing dots
+  and spaces dropped; Windows device names prefixed with `_`; empty
+  falls back to `level_<index>`; a case-insensitive clash gets
+  `_<index>`).  Such names are no longer rejected on Windows.  A level
+  named `L0 "q"` now writes to `L0 _q_/` on POSIX too (was `L0 "q"/`);
+  names that were already valid keep their directory.
+- **`--check-options` of the Python tools now rejects what the run
+  rejects**: the IEEE DataPort converters, `almeida2gtopt` and
+  `ameba2gtopt` range-check their options (`--subperiods 5`,
+  `--loss-segments 0`, `--hours 0`, `--contingency-minutes -5`,
+  `--start-month 13`, `--discount-rate -1`, `--demand-loss-allowance 1`
+  gave rc 0), and `nan` / `inf` are refused by `--scale-objective`,
+  `--demand-fail-cost` and the converters' own numeric options (rc 2
+  naming the option).  The flag is also accepted after a subcommand
+  (`ameba2gtopt convert ... --check-options` was an error in every tool
+  with subcommands), shows the `--legacy-profile` toggles and the
+  `--from-state` reload of `plp2gtopt`, `plexos2gtopt`, `almeida2gtopt`
+  and `ameba2gtopt`, and in `run_gtopt` shows the solver from
+  `$GTOPT_SOLVER` and has gtopt validate the arguments after `--`.
+- `ercsv2gtopt`: a CSV row with more fields than its header is an error
+  naming the file and line (was an `AttributeError` traceback); `--hours
+  0` is no longer ignored, a simulation `T <= 0` is an error (it wrote an
+  empty `block_array` with `count_block: -1`), and `nan` / `inf` table
+  values are refused.
+- `ameba2gtopt`: a discount rate <= -1 is an error (division by zero or
+  complex discount factors); an empty `stages.csv` or a corrupt `.zip`
+  is a clean error; Latin-1 tables keep their accents (`José` was read
+  as `Jos`) and two names that clean to the same one are an error; empty
+  or non-finite series values are refused, and the writer never emits a
+  NaN / inf into the planning JSON or the Parquet tables.
+- `almeida2gtopt`: `nan` / `inf` in the system and inflow files are
+  refused.
+- `pdftables2gtopt`: a missing or corrupt input, a failing or slow
+  `pdftotext` and unparsable tables give rc 2 with one error line
+  instead of a traceback.
+- `plexos2gtopt`: an `Include in ST Schedule = 0` tagged with the
+  active scenario keeps the constraint off even when it is in the
+  PLEXOS-HARD list (only untagged zeros counted as explicit).
+- `pbcep2gtopt`: a plant of several units commits each unit
+  (`<plant>_u<k>`) instead of all of them with one status; the reserve is
+  limited to the 5-min ramp (`--reserve-minutes`) and to two hours of
+  stored energy; `--noload-co2` prices the CO₂ of the no-load heat (off:
+  the paper charges CO₂ on the energy only).
+- `run_gtopt`: the `full` output-check tier no longer loses its extra
+  outputs when a path contains `write_out` (the gtopt arguments were
+  searched as text; `--set` keys are parsed now).
+- `scripts/pyproject.toml`: `requires-python = ">=3.11"` (was `>=3.8`,
+  below what pyarrow 26 needs).
+- **SDDP: a scene with probability 0 no longer lifts the lower bound
+  under `multicut` / `phi_expectation`.**  Its future-cost columns were
+  priced at the fallback `1/N` instead of its mass 0, so the other
+  scenes' cuts entered the LB through an LP that carries no probability
+  (p = (0, 1), terminal cost 100: LB 150 > UB 100).  A zero-mass scene now
+  prices its `varphi` / `φ_j` columns 0, as the markov pricing already
+  did; the uniform fallback stays for an all-zero probability vector.
+  E2E case `sddp_zero_prob_multicut`.
+- **SDDP `aperture_fcut_sharing` copies a feasibility cut only to scenes
+  with the same aperture LPs.**  A cut of scene s removes the states for
+  which s's aperture LP is infeasible; another scene whose data the
+  aperture does not rewrite (`Line.scenario_in_service`, scenario-domain
+  user constraints, profiles, volume-dependent coefficients) can be
+  feasible there, and the copy cut off its feasible states.  The copy now
+  stays inside a group of the exchangeability check (the `exchangeable`
+  groups, the input check, else the start-up LP check); without groups,
+  with `exchangeability_check = off` or with coefficients re-linearised at
+  each scene's trial state the option is switched off with a warning.
+- **SDDP: integer-bearing backward cells get the strengthened cut also
+  under the default `integer_cuts_mode = "none"`.**  With
+  `integer_expmod = true` or commitment binaries in a phase, the
+  pure-Benders cut read from the MIP re-solve is a flat
+  `α ≥ z_MIP(v̂)` that can overshoot the MIP value function away from
+  the trial state (LB > UB); only a warning said so.  Such cells now get
+  the LP-relaxation cut with the Lagrangian intercept (valid by weak
+  duality), with one warning per run.  `docs/methods/sddp.md` also states
+  that capacity expansion in a multi-scene SDDP run is wait-and-see per
+  scene (no non-anticipativity on `expmod`); a common plan is the
+  investment master's job.
+- **SDDP `aperture_fcut_eps` no longer charges the elastic repair twice.**
+  The rhs of an aperture feasibility cut already holds the repair of the
+  trial state, `Σ πᵢ Δᵢ = V(x̂)`; the margin of the k-th repeat added
+  `|Δ|` again on top of `k·eps·max(1, |r|)`, removing states feasible by
+  up to the whole repair distance.  The margin is now `k·eps·max(1, |r|)`
+  (PLP `FactEPS` grown with k), documented as a heuristic.
+- **SDDP aperture optimality cuts guard the intercept of interior
+  solves.**  An aperture clone solved by barrier (or the default
+  algorithm) without crossover ends above `Q_a(v̂)` by its primal-dual
+  gap; the aperture cut used that value as is, while the pure-Benders
+  cut lowers it by `interior_cut_rel_gap·max(1, |z|)`
+  (`guarded_cut_intercept`).  The aperture cuts, including the screened
+  re-solves, now use the same guard.
+- **SDDP `forward_sampling_mode = "apertures"` draws the apertures of
+  `aperture_directory`.**  An aperture whose source scenario is not a
+  simulation scenario got weight 0 in the forward draw although the
+  backward pass reads its data from the aperture cache, so such a case
+  silently kept the persistent forward pass.  The forward draw now reads
+  the cache too (a value the cache lacks keeps the scene's own data),
+  and a warning names the phases where no aperture has data to draw.
+- **SDDP refuses `use_user_alpha` with `cut_sharing_mode = one_phi` or
+  `exchangeable`.**  Both copy a cut onto the destination's built-in α,
+  which the user α makes inert: the copy found no α column and the run
+  silently shared nothing (as `none`).  Refused at start-up like
+  `multicut` / `markov`.
+- Tests: the forward-sampling cut oracle (24 SDDP solves) is in the
+  `heavy` tier and out of the build without
+  `GTOPT_BUILD_HEAVY_UNIT_TESTS`; stale comments of the resampled
+  oracle cases now describe the two-cut routing of a foreign draw.
+- E2E: the `sddp_hydro_3phase` matrix of `forward_sampling_mode` ×
+  `cut_sharing_mode` × `backward_resolve_target` (18 runs to
+  convergence against `golden_iter50.json`, label `slow`), and
+  `validate_sddp_output.py --lb-le-ub` (`add_sddp_case(... LB_LE_UB)`),
+  which fails a run whose lower bound exceeds its upper bound.
+- **`model_options.skip_commitment` is merged, counted and compared like
+  every other model option** (#1214 H7).  It was the one field
+  missing from `ModelOptions::merge()`, `has_any()` and `covers()`: a
+  cascade level's `skip_commitment: true` (from
+  `cascade_options.model_options`, `level_array[i].model_options`, `--set`
+  or a multi-file merge) was dropped, and cascade level 0 could reuse a
+  caller LP built with unit commitment.  A new test sweeps every field of
+  the JSON contract through the three methods.
+- **`LineCommitment` windows count real hours on typical-period stages**
+  (#1214).  A non-cyclic line commitment summed the block
+  weights (× repetitions) instead of `Stage.real_duration` for
+  `min_up_time`, `min_down_time`, the `max_starts` window and the start
+  tiers: with `period_hours = 168` a 4 h minimum up time was met by a
+  fraction of a real hour.  The breaker state is still not carried across
+  stages (each chronological stage restarts from `initial_status`); this
+  is now documented in `docs/elements/network.md` and validation warns
+  when a non-cyclic line commitment with time-coupled data spans several
+  chronological stages.
+- **`commitment_cross_stage` carries the start-up tiers and inactive
+  stages** (#1214).  The hot / warm / cold windows of a start
+  early in a stage now look back over the linked earlier stages (a 3 h
+  outage across midnight is a hot start, as in one stage; it was priced
+  from `initial_status` / `initial_hours`, i.e. cold for a unit that was
+  on at the horizon start), and `initial_hours` applies only when the
+  look-back reaches the last restart point.  A stage where the
+  commitment, its generator or its demand is inactive (`active = 0`) now
+  hands the next stage an OFF unit, like a stage with pmax = 0: it used
+  to restart from `initial_status`, a free start for `initial_status = 1`.
+  A chronological stage after a non-chronological one still restarts from
+  `initial_status` (documented; the #1159 validation warning says so).
+  New e2e case `uc_cross_stage_tiers`.
+- **Water travel times run on real hours, and SDDP / cascade say they
+  ignore them** (#1214).  On a typical-period stage
+  (`period_hours`) the `lag` routing placed releases on the block weights
+  (a 2 h travel time on 52 h weighted blocks barely moved the water); it
+  now uses `Stage.real_duration`, and `buffer` mode rescales its storage
+  constant to the time base of its StorageLP balance.  Stages without
+  `period_hours` are unchanged.  `use_water_travel_time` with links that
+  have `travel_time > 0` under `method = sddp` / `cascade` (where travel
+  times are never applied) is now a validation warning instead of one
+  INFO line during the LP build.
+- **A MIP kept at a limit with its incumbent (#1131) no longer re-solves
+  or leaks out-of-bound states** (#1214).  The state values it
+  hands to the next phase are clamped to the source column's bounds
+  (`get_col_sol()` clamps only optimal solves, so an `efin` a solver
+  tolerance above `emax` pinned the next `sini` outside
+  `[emin, emax]`), and the AC refinements that re-solve the cell
+  (`ldf_ac_check = slp`, `ac_check = derate`) are skipped on that cell
+  with a warning instead of running the stopped MIP again; the report
+  modes and the AC-OPF post-check still run on the incumbent.
+- **`solver_status.json` of a monolithic run always ends in a terminal
+  status** (#1214).  A run that kept a MIP incumbent (Partial,
+  #1131) or failed left the file at `"running"` unless a stop had been
+  requested; it now writes `"done"` with `converged: false` for a Partial
+  run and `"error"` for a failure (both already terminal statuses for the
+  status readers).
+- **Storage `cycle_window` and the reservoir `emin_ramp` count real hours
+  on typical-period stages** (#1214).  `cycle_window` laid its
+  window boundaries on the block weights of a `period_hours` stage (a
+  2 h window on 10 h weighted blocks closed the level after every
+  block); it now uses `Stage.real_duration`.  Under
+  `model_options.periodic_storage` the `emin_ramp = from_eini` floor grew
+  by the block weight inside a periodic stage, whose balance runs one
+  period on real steps (a hard floor the storage could not reach); it now
+  grows on real hours inside the stage and carries the n-fold stage gain
+  (`efin = s + n·(x − s)`) into the next stage.  Without `period_hours`,
+  or without `periodic_storage` for the ramp, nothing changes.
+- **An expandable battery before its power build with a must-run
+  `Commitment` is feasible** (#1214).  Before its first expansion
+  stage the converter closes the discharge generator and charge demand
+  (rating 0), but a `Commitment` gating them kept its status pinned on
+  (`must_run`, `fixed_status = 1`), so `p ≥ pmin·u` made the stage
+  infeasible.  The unbuilt converter now turns that status off too.
+- **Up-reserve activation of carrier-fuelled units pays their fuel**
+  (#1214).  With `ur_activation_factor` set and `ur_activation_cost`
+  unset, the deployed energy is priced at the generator SRMC; for a unit
+  fuelled through a diesel / fuel-oil / firewood link, a `GasTurbine` or
+  an `LngTerminal` that SRMC held no fuel, so up reserve looked almost
+  free.  The link now draws the expected deployment fuel
+  (γ · heat rate · r_up) from the fuel node or LNG tank, priced there like
+  the unit's energy (an `LngTerminal` with `reserve_gas_usage` keeps its
+  own burn; coal blends still need an explicit `ur_activation_cost`).
+  Objectives of such cases rise.
+- **Libraries a plugin loads through `$ORIGIN` pass its trust checks**
+  (#1214).  The loader preloaded them (e.g. `libhighs.so.1` next to the
+  HiGHS plugin), running their constructors, without any check; now each
+  one must pass the plugin's location rule (no world-writable file or
+  directory) and, under `--plugin-trust strict`, its ownership rule, or
+  the plugin is refused with `refusing $ORIGIN dependency ...`.
+- **`--scale-theta` is range-checked** (#1214): 0, negative, NaN and
+  infinite values are refused at parse time, like `--scale-objective`.
+- **Converters refuse NaN in the planning JSON** (#1214).
+  `gtopt_shared.json_utils.sanitize_inf` raises an error naming the path
+  of a NaN value (`generator_array[3].pmax`) instead of writing the
+  non-standard `NaN` token that gtopt rejects at load time.
+- **`tools/check_committed_json.py` caps never-compressed JSON too**
+  (#1214): signed / tool-owned JSON stays plain but is no longer exempt
+  from the 1 MiB limit (shrink it or allow-list it); `--fix` never
+  compresses it.
+
+### Security
+
+- **`resource_limits.max_input_file_size` also caps a plain Parquet table**:
+  the decoded size is computed from the file's footer before it is read.  A
+  1.9 MB file with one repeated value took 3.5 GB of memory.
+- **`crossover_highs_library` works from `cuopt.cfg` and only for an
+  operator**: the key was dropped as "not a number"; it is now read as an
+  absolute path, and refused in a parameter file that comes with a case.
+- **`gtopt_mcp` validation runs the engine in the path sandbox**: it reads
+  the allowed roots only and writes only its temporary directory.
+- A CSV compression level above the codec's range is clamped in builds
+  without Arrow (the write failed).
+- **A sealed install requires a signed install manifest by default**
+  (#1214 H11).  An unsigned or untrusted `install-manifest.json` was
+  accepted with a warning unless `GTOPT_SEALED_REQUIRE_SIGNATURE=1`; a
+  sealed gtopt now refuses every plugin unless a key of
+  `/etc/gtopt/release_keys.d` verifies it, and the refusal says what is
+  missing (the `.minisig`, or the signer's key) and names the opt-out.
+  `GTOPT_SEALED_REQUIRE_SIGNATURE=0` is that explicit opt-out (accepted
+  with a warning, e.g. a local test install); `=1` keeps the
+  requirement; an unparsable value fails closed.  **Action:** a sealed
+  install made without `--sign-key` must install the release key or set
+  `GTOPT_SEALED_REQUIRE_SIGNATURE=0`.  `tools/package_sealed_release.sh`
+  (step 7) and `tools/check_sealed_build.sh` set the opt-out where they
+  check a staged, not yet trusted tree.
+- **MindOpt's `$LIBMILP_PATH` follows the plugin dependency checks**
+  (#1214 H11).  MindOpt dlopen()s `libmindoptmilp.so` from
+  `$LIBMILP_PATH` at the first MIP solve.  Under `--plugin-trust strict`
+  or in a sealed gtopt that directory must be the one of the
+  `libmindopt.so` the verified plugin loaded, and the library must pass
+  the same checks as the plugin's other dependencies (strict: owner and
+  modes; sealed: listed in the install manifest, hashed and loaded from
+  the verified descriptor); otherwise the MindOpt backend is refused
+  with the reason.  Standard trust mode is unchanged.
+
+### Testing
+
+- **`ccuc_losses_rts` solves to optimality (`mip_gap = 1e-9`)** (was
+  0.01, then 1e-4): its goldens compare the objective to 1e-6, and
+  within any looser gap the incumbent depended on the machine (at 1e-4
+  the CPLEX golden and the release gate were 1.02e-6 apart).  All three
+  golden directories now hold the proven optimum 835,621.78 \$ (CPLEX
+  ~30 s, HiGHS ~2.2 min on the 2 test threads).  A `mip_gap` of 0 is
+  ignored by the solver plugins (solver default kept), hence 1e-9.
+- **`rm_4b_*` reserve-market cases solve to optimality
+  (`mip_gap = 1e-9`)**: on the 2 threads ctest gives each test
+  (`GTOPT_TEST_THREADS`) CPLEX stopped `rm_4b_hard*` 0.165 \$ (3e-6)
+  above the optimum at the default 1e-4 gap, while the goldens had been
+  produced without the cap, so the release gate failed their
+  `compare_solution` and sealed checks.  `output_cplex/` regenerated
+  (same objective 53 523.87 \$, another optimal vertex).
+- **Goldens for 14 e2e cases that had none** (`bat_4b_24_single`, the
+  four `bat_single_flow*`, `datacenter_shift_1b`,
+  `emission_cap_window`, `emission_objective_hydro`, `invest_fom_1c`,
+  `invest_wacc_2c`, `periodic_typical_days`, `uc_battery_modes`,
+  `uc_power_based_philipsen2019`, `uc_cross_stage_tiers`): every
+  objective is the one in the case README; their compare tests now run.
+- **`uc_power_based` serves its load (hard demand).**  At
+  `demand_fail_cost` 1000 its optimum shed 2.5 MWh in hour 2: serving them
+  costs more than 1 000 $/MWh, because `g_mid`'s start-up trajectory takes
+  5 MWh of hour 1 and pushes `g_base` below the level it needs to ramp to
+  hour 2.  The demand is now `forced`, as its README describes.
+- **`--check-options` in the options fuzz**: every parser (top level and
+  each subcommand) runs a baseline with only its required arguments that
+  must give rc 0 and the options JSON; an rc 2 for a missing subcommand
+  no longer counts as a clean rejection (`tools/fuzz_options.py`).
+- **`ameba2gtopt` public CLI end-to-end test**: converts a synthetic
+  AMEBA package, solves it with HiGHS and compares the investment,
+  generation and price summary tables (`scripts/tests/_cli_cases_convert.py`).
+- **Corrective N-1, NTSyCS 15-min window and demand-reserve tests**:
+  unit coverage of sparse angle copies, generator contingencies, ramp
+  recourse, islanding shedding, `ReserveProvision.demand` (with and
+  without `ReserveZone`) and the two-bus Ribeiro et al. (2025)
+  benchmark (`ps` / `pe` security prices).
+- **`requires-python` against the pinned dependencies** (#1214): the
+  floor of `scripts/pyproject.toml` must reach the Python floor of each
+  pinned major (`pyarrow>=26` needs 3.11), offline
+  (`gtopt_shared/tests/test_requires_python.py`).
+
 ## [1.4.0] - 2026-12-13
 
 
@@ -1643,7 +5083,7 @@ read *Changes that affect your results* before comparing with 1.3.0.
   (`plpidap2.dat`).  The aperture set and weights are unchanged, so the
   expected cut is the same up to the choice among degenerate optima.
   `reverse` is the default since it gave the shortest backward pass on
-  a 2-year national case (five iterations, CPLEX);
+  a national 2-year case (about 13 % less time);
   `aperture_solve_order = given` restores the previous order.
 
 - **`gtopt_lp_parity`: class-by-class parity report of a PLP and a gtopt
@@ -8145,7 +11585,7 @@ The detailed list of changes follows.
   documented, and is now checked end to end on a planos-free copy of the
   case (`efin_cost = anchor × lost_pf × 1e6/3600`); the boundary-cut
   overwrite is checked separately against the emitted `boundary_cuts.csv`.
-  The PLP-comparison tests (and `test_plp_gtopt_comparison.py::
+  The tests on a private national case (and `test_plp_gtopt_comparison.py::
   test_efin_cost_from_boundary_cuts`) had been silently skipped since
   2026-05 and asserted obsolete defaults: `efin_cost` is only emitted with
   `--soft-storage-bounds` (hard bounds by default since 2026-07) and

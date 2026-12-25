@@ -456,7 +456,7 @@ TEST_CASE("Maule deficit caps - 1 Sep snapshot of Laguna del Maule")  // NOLINT
     f.volume_rights =
         R"({"uid":1,"name":"maule_vol_lmaule_1sep","purpose":"irrigation",
    "eini":0,"emax":100,"fmax":0,"use_state_variable":true,
-   "reset_month":"september","bound_rule":{"reservoir":"LMAULE",
+   "reset_month":"september","reset_at_start":true,"bound_rule":{"reservoir":"LMAULE",
    "segments":[{"volume":0,"slope":0,"constant":0},
                {"volume":800,"slope":0,"constant":100}]}})";
     f.constraints = {

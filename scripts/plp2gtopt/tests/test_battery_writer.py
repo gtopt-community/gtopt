@@ -251,7 +251,7 @@ def test_mloss_to_annual_standing_loss_matches_plp_block_drain():
 
 
 def test_mloss_zero_or_absent_leaves_annual_standing_loss_unset():
-    """mloss <= 0 → None so gtopt's 4 %/month battery default applies."""
+    """mloss <= 0 → None so gtopt's 2 %/month battery default applies."""
     assert mloss_to_annual_standing_loss(0.0) is None
     assert mloss_to_annual_standing_loss(-1.0) is None
 

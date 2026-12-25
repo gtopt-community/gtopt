@@ -10,17 +10,22 @@ These helpers are composed by :func:`plp2gtopt.main.make_parser`.
 from __future__ import annotations
 
 import argparse
+import math
+import logging
 from pathlib import Path
 
 from gtopt_expand.irrigation_model import help_text as irrigation_help_text
 from gtopt_expand.irrigation_model import parse_option as parse_irrigation_option
 from gtopt_config import (
+    conf_bool,
+    conf_number,
     add_color_argument,
     add_log_level_argument,
     add_version_argument,
 )
 from gtopt_shared.cli_flags import (
     LegacyToggle,
+    _non_negative_float,
     add_aperture_chunk_mode_argument,
     add_aperture_chunk_size_argument,
     add_demand_fail_cost_argument,
@@ -28,7 +33,7 @@ from gtopt_shared.cli_flags import (
     add_legacy_profile_argument,
     add_lift_line_caps_argument,
     add_line_losses_mode_argument,
-    add_loss_cost_eps_argument,
+    add_loss_thermal_cost_argument,
     add_loss_secant_segments_argument,
     add_scale_objective_argument,
     add_spill_om_cost_argument,
@@ -40,6 +45,7 @@ from gtopt_shared.cli_flags import (
 )
 from gtopt_shared.case_credential import add_case_credential_arguments
 from gtopt_shared.case_csv import add_compress_csv_argument
+from gtopt_shared.cyclic_reservoirs import add_daily_cycle_argument
 from gtopt_shared.element_options import (
     ElementListAction,
     ElementValueAction,
@@ -90,6 +96,8 @@ DEFAULT_METHOD = "cascade"
 #: ``model_options.line_losses_mode``).
 DEFAULT_LINE_LOSSES_MODE = "tangent_signed_flow"
 
+_logger = logging.getLogger(__name__)
+
 
 # ---------------------------------------------------------------------------
 # Packaged data templates
@@ -106,6 +114,16 @@ DEFAULT_ROR_RESERVOIRS_FILE: Path = package_data_path(
 DEFAULT_PMIN_FLOWRIGHT_FILE: Path = package_data_path(
     "gtopt_expand", "templates", "pmin_as_flowright.csv"
 )
+
+#: CEN reservoirs whose spill flowed to the PLP ``ser_ver`` junction under
+#: the ``sink`` destination before 2026-12-23 (owner decision 2026-12-06):
+#: head ponds whose spilled water is turbined downstream.  Since 2026-12-23
+#: (owner rule: spill is NOT turbinable downstream, it leaves the generating
+#: chain, so spilling is never profitable below vmax) the default list is
+#: empty and this list is kept only under ``--legacy-profile cen`` (or an
+#: explicit ``--spill-downstream``).  RALCO was never here: spill routed to
+#: PANGUE would bypass Ralco's discharge cap.
+CEN_SPILL_DOWNSTREAM = "PEHUENCHE,PANGUE,PILMAIQUEN,CIPRESES"
 
 #: ``--legacy-profile`` toggle sets (``--plp-legacy`` = ``cen``): the
 #: PLP-compatibility defaults that bring gtopt closer to PLP at the cost
@@ -163,11 +181,37 @@ PLP_LEGACY_PROFILES: dict[str, tuple[LegacyToggle, ...]] = {
             ("--seepage-mode",),
         ),
         LegacyToggle(
+            "seepage_hull_reservoirs",
+            "none",
+            "CIPRESES seepage on the segment of the stage-start volume, like "
+            "every other reservoir (PLP)",
+            ("--seepage-hull-reservoirs",),
+        ),
+        LegacyToggle(
+            "cipreses_outlet",
+            "plp",
+            "La Invernada release through the drain, no bottom outlet (PLP)",
+            ("--cipreses-outlet",),
+        ),
+        LegacyToggle(
+            "daily_cycle_reservoirs",
+            "none",
+            "every embalse carries its volume between stages (PLP)",
+            ("--daily-cycle-reservoirs",),
+        ),
+        LegacyToggle(
             "irrigation_model",
             "plp",
             "PLP form of every Laja / Maule agreement item "
             "(gtopt_expand.irrigation_model)",
             ("--irrigation-model",),
+        ),
+        LegacyToggle(
+            "maule_savings_agreement",
+            "off",
+            "no 2025 Colbun savings / return agreement (PLP has none); "
+            "an explicit --maule-savings-agreement wins",
+            ("--maule-savings-agreement",),
         ),
         LegacyToggle(
             "snowmelt_apertures",
@@ -199,10 +243,10 @@ PLP_LEGACY_PROFILES: dict[str, tuple[LegacyToggle, ...]] = {
             ("--rules-mode",),
         ),
         LegacyToggle(
-            "cenpmax_mode",
-            "discharge_limit",
-            "plpcenpmax Pmax(V) as a volume-dependent turbine flow cap",
-            ("--cenpmax-mode",),
+            "production_factor_mode",
+            "stage_start",
+            "plpcenre efficiency at the stage-start volume (PLP Rendim)",
+            ("--production-factor-mode",),
         ),
         LegacyToggle(
             "relocate_centrals",
@@ -223,6 +267,14 @@ PLP_LEGACY_PROFILES: dict[str, tuple[LegacyToggle, ...]] = {
             ("--fix-battery-charge",),
         ),
         LegacyToggle(
+            "spill_downstream",
+            CEN_SPILL_DOWNSTREAM,
+            "spill of the CEN head ponds (PEHUENCHE, PANGUE, PILMAIQUEN, "
+            "CIPRESES) routed to the PLP ser_ver junction, turbinable "
+            "downstream (pre 2026-12-23 routing)",
+            ("--spill-downstream",),
+        ),
+        LegacyToggle(
             "plp_legacy",
             True,
             "raw PLP filtration segments (no q(vmin)=0 anchoring) and "
@@ -237,11 +289,16 @@ PLP_LEGACY_PROFILES: dict[str, tuple[LegacyToggle, ...]] = {
 # ---------------------------------------------------------------------------
 
 
-#: CEN reservoirs whose spill keeps flowing to the PLP ``ser_ver`` junction
-#: under the ``sink`` default (owner decision 2026-12-06): small head ponds
-#: whose spilled water is physically turbined downstream.  RALCO is NOT here:
-#: spill routed to PANGUE would bypass Ralco's discharge cap.
-CEN_SPILL_DOWNSTREAM = "PEHUENCHE,PANGUE,PILMAIQUEN,CIPRESES"
+def _cascade_l0_hydrology(text: str) -> str:
+    """``--cascade-l0-hydrology``: ``p0``, ``pNN`` (NN in 0..100) or ``legacy``."""
+    value = text.strip().lower()
+    if value == "legacy" or (
+        value.startswith("p") and value[1:].isdigit() and int(value[1:]) <= 100
+    ):
+        return value
+    raise argparse.ArgumentTypeError(
+        f"expected p0, pNN (NN in 0..100) or legacy, got {text!r}"
+    )
 
 
 def _irrigation_option(text: str) -> tuple[str, str]:
@@ -258,7 +315,14 @@ def _conf_irrigation_options(conf: dict[str, str]) -> list[tuple[str, str]] | No
     items = [part.strip() for part in raw.split(",") if part.strip()]
     if not items:
         return None
-    return [parse_irrigation_option(item) for item in items]
+    parsed = []
+    for item in items:
+        try:
+            parsed.append(parse_irrigation_option(item))
+        except ValueError as exc:
+            # a malformed conf item must not kill the parser (even --help)
+            _logger.warning("[plp2gtopt] irrigation_options: %s (ignored)", exc)
+    return parsed or None
 
 
 def _parse_time_arg(value: str) -> float:
@@ -319,7 +383,7 @@ def add_io_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -> N
         metavar="DIR",
         default=None,
         help=(
-            "directory for GTOpt output files "
+            "directory for gtopt output files "
             "(default: output, or gtopt_NAME if input is plp_NAME)"
         ),
     )
@@ -348,7 +412,7 @@ def add_io_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -> N
         default=conf.get("input_format"),
         choices=["parquet", "csv"],
         help=(
-            "input format for GTOpt to read time-series files "
+            "input format for gtopt to read time-series files "
             "(default: same as output-format)"
         ),
     )
@@ -368,7 +432,7 @@ def add_io_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -> N
         help=(
             "on-disk layout for per-element field Parquet files: 'long' "
             "(default) emits tidy [<index cols>, uid, value] tables (read "
-            "natively by GTOpt, ideal for Power BI); 'wide' emits the "
+            "natively by gtopt, ideal for Power BI); 'wide' emits the "
             "legacy one-column-per-uid (uid:N) shape (default: %(default)s)"
         ),
     )
@@ -377,7 +441,7 @@ def add_io_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -> N
         dest="compression_level",
         type=int,
         metavar="N",
-        default=int(conf.get("compression_level", "0")) or None,
+        default=conf_number(conf, "compression_level", 0, int, "plp2gtopt") or None,
         help=(
             "compression level for the codec, e.g. 1-22 for zstd "
             "(default: %(default)s; 0 or omitted = codec default)"
@@ -524,7 +588,7 @@ def add_stage_arguments(parser: argparse.ArgumentParser, _conf: dict[str, str]) 
         metavar="SPEC",
         default=None,
         help=(
-            "Map PLP stages to GTOpt phases using 1-based stage indices. "
+            "Map PLP stages to gtopt phases using 1-based stage indices. "
             "Format: comma-separated tokens where each token is a single stage N "
             "or a range N:M, and the trailing token '...' auto-expands one stage "
             "per phase until all stages are covered. "
@@ -625,7 +689,7 @@ def add_scenario_arguments(
             "'ar1' fits phi as the pooled lag-1 autocorrelation of the "
             "stage-mean residuals and sigma as the residual std-dev "
             "(see docs/formulation/sddp-ar-inflows.md).  The discharge "
-            "schedule itself is unchanged; a GTOpt build with AR-inflow "
+            "schedule itself is unchanged; a gtopt build with AR-inflow "
             "support then prices hydrological memory in the SDDP cuts "
             "(default: off)"
         ),
@@ -669,8 +733,9 @@ def add_solver_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) 
         "--method",
         dest="method",
         metavar="METHOD",
-        # Default `cascade` since 2026-05-15: the 4-level multi-fidelity
-        # ladder (warmup/uninodal/transport/full_network) is the
+        # Default `cascade` since 2026-05-15: the 5-level multi-fidelity
+        # ladder (warmup/uninodal/transport/full_network_lossless/
+        # full_network; #1125) is the
         # production-grade path on full-CEN-PLP-scale problems — plain
         # `sddp` is retained as a CLI choice for diagnostic / one-level
         # runs but no longer the default.  `--plp-legacy` still pins
@@ -690,12 +755,15 @@ def add_solver_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) 
             "planning method controlling the simulation structure: "
             "'sddp' produces one scene per scenario and one phase "
             "per stage (for Stochastic Dual Dynamic Programming); "
-            "'cascade' uses a 4-level cascade with the full topology at "
-            "every level (warmup, uninodal, transport, full_network); "
+            "'cascade' uses a 5-level cascade with the full topology at "
+            "every level (warmup, uninodal, transport, "
+            "full_network_lossless, full_network; a lossless case drops "
+            "full_network_lossless); "
             "'cascade-reduced' uses a 4-level multi-fidelity cascade where "
             "L1 and L2 are reduced grids produced by the gtopt_reduce_network "
             "package (L1: ONB/6 buses, transport-only; L2: ONB/3 buses, "
-            "Kirchhoff on, demand uplifted via per-demand lossfactor); "
+            "Kirchhoff on, lossless; --cascade-l2-uplift-pct adds a "
+            "per-demand lossfactor); "
             "'monolithic' produces a single scene with all scenarios and a "
             "single phase with all stages (for the monolithic solver; "
             "'mono' is kept as a deprecated alias for 'monolithic'). "
@@ -732,7 +800,7 @@ def add_solver_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) 
             "planning JSON's sddp_options, which this tool does not "
             "emit (see docs/formulation/sddp-markov.md). "
             "The legacy broadcast_mean/expected/accumulate/max modes were "
-            "REMOVED from GTOpt on 2026-07-08 (invalid broadcasts; see "
+            "REMOVED from gtopt on 2026-07-08 (invalid broadcasts; see "
             "docs/formulation/sddp-cut-validity.md section 7). "
             "(default: multicut for sddp/cascade)"
         ),
@@ -745,6 +813,7 @@ def add_solver_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) 
         choices=[
             "persistent",
             "resampled",
+            "apertures",
         ],
         help=(
             "SDDP forward-pass sampling mode: "
@@ -755,8 +824,11 @@ def add_solver_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) 
             "per iteration/scene/phase), so the forward UB estimates "
             "the same stagewise-resampled process the "
             "cut_sharing_mode=multicut lower bound certifies (see "
-            "docs/formulation/sddp-cut-validity.md section 8). "
-            "(default: not set; GTOpt uses persistent)"
+            "docs/formulation/sddp-cut-validity.md section 8); "
+            "'apertures' draws one aperture of the phase per phase "
+            "boundary, so the forward pass visits the states the backward "
+            "apertures reach. "
+            "(default: not set; gtopt uses persistent)"
         ),
     )
     parser.add_argument(
@@ -780,7 +852,7 @@ def add_solver_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) 
             "weak duality, never looser than the LP cut).  Requires a "
             "MIP-capable solver.  See docs/analysis/investigations/"
             "sddp/sddip_integer_expansion_2026-07.md. "
-            "(default: not set; GTOpt uses none)"
+            "(default: not set; gtopt uses none)"
         ),
     )
     parser.add_argument(
@@ -788,7 +860,7 @@ def add_solver_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) 
         dest="boundary_cuts_mode",
         metavar="MODE",
         default=None,
-        choices=["noload", "separated", "combined", "phi_expectation"],
+        choices=["noload", "separated", "combined", "phi_expectation", "average"],
         help=(
             "Controls how PLP boundary cuts (plpplaem/plpplem files) are "
             "loaded by gtopt (written as FutureCost 'mode' in "
@@ -799,8 +871,26 @@ def add_solver_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) 
             "pre-divided by NVarPhi); "
             "'phi_expectation' is PLP-literal: NVarPhi per-plane-hydrology "
             "phi_j terminal columns priced p_s/NVarPhi, cuts emitted RAW, "
-            "and the terminal E_j[FCF_j] carried in both bounds. "
+            "and the terminal E_j[FCF_j] carried in both bounds (the multicut "
+            "expectation); "
+            "'average' builds, per PLP iteration with one cut of every plane, "
+            "the equal-weight average cut (NEWAVE/DECOMP single cut) on the "
+            "single alpha. "
             "(default when planos cuts exist: phi_expectation)"
+        ),
+    )
+    parser.add_argument(
+        "--boundary-cut-filter",
+        dest="boundary_cut_filter",
+        metavar="FILTER",
+        default="dominated",
+        choices=["none", "dominated"],
+        help=(
+            "FutureCost 'cut_filter' of the boundary cuts: 'none' keeps every "
+            "cut; 'dominated' drops, after the mode's cut set is built, the "
+            "cuts dominated on the box of the terminal reservoir volumes "
+            "(same LP optimum, fewer rows; PLP's planes come unfiltered). "
+            "(default: %(default)s)"
         ),
     )
     parser.add_argument(
@@ -809,7 +899,7 @@ def add_solver_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) 
         metavar="PATH",
         default=None,
         help=(
-            "Unencrypted minisign secret key (gtopt-cuts keygen): sign the "
+            "Unencrypted minisign secret key (gtopt-case keygen): sign the "
             "boundary_cuts.csv manifest, status 'imported'). "
             "Without it the cuts are written unsigned ('uncertified') with "
             "a warning.  Never commit the key."
@@ -860,7 +950,7 @@ def add_solver_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) 
             "FutureCost 'iteration_limit'.  Bounding this "
             "limits a large tail of stale / foreign-system boundary cuts "
             "(which over-tighten the terminal alpha and drive LB > UB). "
-            "(default: not set; GTOpt uses 0 = all)"
+            "(default: not set; gtopt uses 0 = all)"
         ),
     )
     parser.add_argument(
@@ -910,7 +1000,7 @@ def add_solver_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) 
             "boundary_cuts.csv and set no FutureCost cuts_file "
             "in the gtopt JSON.  Strictly stronger than "
             "--boundary-cuts-mode=noload, which still emits the CSV "
-            "but tells GTOpt to ignore it on load."
+            "but tells gtopt to ignore it on load."
         ),
     )
     # ``--hot-start-cuts`` / ``--no-hot-start-cuts`` retired 2026-05
@@ -927,7 +1017,7 @@ def add_solver_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) 
             "Path to a JSON file containing a flat {old_name: new_name} map "
             "of state-variable renames applied when writing the "
             "boundary_cuts.csv header.  Use this to reconcile PLP "
-            "reservoir/junction names with GTOpt names without editing data "
+            "reservoir/junction names with gtopt names without editing data "
             "files.  Unknown keys are ignored; missing keys pass through "
             'unchanged.  Example: {"CANUTILLAR": "CHAPO"}.'
         ),
@@ -959,7 +1049,7 @@ def add_solver_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) 
         help=(
             "Number of iterations to look back when checking gap stationarity "
             "(secondary convergence criterion). "
-            "(default: not set; GTOpt uses 4)"
+            "(default: not set; gtopt uses 4)"
         ),
     )
     parser.add_argument(
@@ -972,7 +1062,8 @@ def add_solver_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) 
             "Minimum SDDP iterations before any convergence test fires.  "
             "Forces the solver to train at least N iterations regardless of "
             "gap / CI / stationary criteria.  "
-            "(default: emit 3 when not set; GTOpt's own default differs)"
+            "(default: not written, gtopt's sddp_options.min_iterations applies; "
+            "the cascade-reduced levels write their own)"
         ),
     )
     parser.add_argument(
@@ -988,23 +1079,7 @@ def add_solver_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) 
             "P=0.99 → z=2.576 — note higher P gives a *wider* CI, so the "
             "test fires more easily (i.e. higher P = looser, lower P = "
             "tighter).  Set to 0 to disable the CI test entirely.  "
-            "Also see --stationary-gap-ceiling for an absolute gap guard.  "
-            "(default: emit 0.99 when not set)"
-        ),
-    )
-    parser.add_argument(
-        "--stationary-gap-ceiling",
-        dest="stationary_gap_ceiling",
-        metavar="G",
-        type=float,
-        default=None,
-        help=(
-            "Signed gap ceiling (0-1) for a stationary stop: while the "
-            "relative gap (UB-LB)/|UB| is at or above G, a ΔUB-stationary "
-            "(or statistical + stationary) stop is refused and SDDP keeps "
-            "iterating; negative gaps (cut overshoot) pass.  Applies to "
-            "every cascade level.  Use 1.0 to disable the ceiling.  "
-            "(default: not emitted — gtopt's default 0.02 applies)"
+            "(default: not written, gtopt's default 0 = test disabled)"
         ),
     )
 
@@ -1053,25 +1128,28 @@ def add_solver_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) 
     parser.add_argument(
         "--cascade-l1-uplift-pct",
         dest="cascade_l1_uplift_pct",
-        type=float,
-        default=3.0,
+        type=_non_negative_float,
+        default=0.0,
         metavar="PCT",
         help=(
             "cascade-reduced L1 per-demand lossfactor value (= PCT / 100).  "
             "Same semantics as --cascade-l2-uplift-pct but applied to the "
-            "L1 (transport-only) reduced grid.  (default: 3.0)"
+            "L1 (transport-only) reduced grid; 0 = no uplift.  (default: 0.0)"
         ),
     )
     parser.add_argument(
         "--cascade-l2-uplift-pct",
         dest="cascade_l2_uplift_pct",
-        type=float,
-        default=3.0,
+        type=_non_negative_float,
+        default=0.0,
         metavar="PCT",
         help=(
             "cascade-reduced L2 per-demand lossfactor value (= PCT / 100).  "
             "Models transport losses as a lumped demand uplift instead of "
-            "explicit line losses.  (default: 3.0)"
+            "explicit line losses.  An uplifted level costs more than the "
+            "full network, so it is no relaxation of it and the optimality "
+            "cuts it passes on over-tighten the next level: keep 0 when "
+            "the levels inherit cuts (0 = no uplift, losses off).  (default: 0.0)"
         ),
     )
     parser.add_argument(
@@ -1093,6 +1171,21 @@ def add_solver_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) 
             "cascade-reduced L2 collision rule when a demand already has a "
             "scalar lossfactor: 'replace' overwrites; 'add' sums; "
             "'compound' applies (1+old)(1+new)-1.  (default: replace)"
+        ),
+    )
+    parser.add_argument(
+        "--cascade-l0-hydrology",
+        dest="cascade_l0_hydrology",
+        type=_cascade_l0_hydrology,
+        default="p0",
+        metavar="{p0,pNN,legacy}",
+        help=(
+            "cascade / cascade-reduced L0 hydrology.  L0 is a fast "
+            "deterministic Benders: one aperture per phase and one "
+            "representative scene (forward_scenes = 1).  p0 = the wettest "
+            "aperture (head); pNN = the aperture at exceedance probability "
+            "NN/100 (aperture_quantile, p10 = P10); legacy = the pre-1.5 L0 "
+            "(head, every scene).  (default: p0)"
         ),
     )
     parser.add_argument(
@@ -1171,10 +1264,17 @@ def add_model_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -
     # FALLA cost of plpcnfce.dat (the VOLL; see falla_cost_floor).
     # Explicit `--demand-fail-cost NNNN` or `demand_fail_cost = NNNN` in
     # the conf overrides it.
-    _default_dfc = conf.get("demand_fail_cost")
     add_demand_fail_cost_argument(
         parser,
-        default=float(_default_dfc) if _default_dfc is not None else None,
+        default=(
+            None
+            if math.isnan(
+                _dfc := conf_number(
+                    conf, "demand_fail_cost", math.nan, float, "plp2gtopt"
+                )
+            )
+            else _dfc
+        ),
         help_text=(
             "value of lost load in $/MWh, emitted as "
             "model_options.demand_fail_cost (prices every demand without "
@@ -1197,11 +1297,7 @@ def add_model_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -
     _default_ssb = conf.get("soft_storage_bounds")
     add_soft_storage_bounds_argument(
         parser,
-        default=(
-            _default_ssb.lower() not in ("false", "0", "no")
-            if _default_ssb is not None
-            else False
-        ),
+        default=conf_bool(conf, "soft_storage_bounds", False, "plp2gtopt"),
     )
     # Cap on the per-reservoir spillage cost (``Costo de Rebalse`` from
     # plpvrebemb.dat / ``CVert`` from plpmat.dat) used as ``efin_cost``
@@ -1213,7 +1309,6 @@ def add_model_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -
     # gap close in fewer iterations at the price of allowing slightly
     # more spillage in the LP optimum.  The cap is INCLUSIVE — costs
     # at or below it pass through unchanged.  Set to 0 to disable.
-    _default_vcc = conf.get("vert_cost_cap")
     parser.add_argument(
         "--spillway-cost-cap",
         "--vert-cost-cap",  # deprecated alias — "vert" is the PLP
@@ -1221,7 +1316,7 @@ def add_model_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -
         # outside the CEN ecosystem.
         dest="vert_cost_cap",
         type=float,
-        default=(float(_default_vcc) if _default_vcc is not None else 500.0),
+        default=conf_number(conf, "vert_cost_cap", 500.0, float, "plp2gtopt"),
         help=(
             "cap ($/hm³) for the spillway / vrebemb / CVert cost emitted as "
             "Reservoir.efin_cost / soft_emin_cost (only effective when "
@@ -1241,7 +1336,7 @@ def add_model_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -
     # associated ``fcost`` disappears from the LP, which improves scaling
     # and removes a class of spurious binding-bound duals.
     #
-    # Default flipped to False after the large-hydrothermal-case investigation
+    # Default flipped to False after the a large hydrothermal case investigation
     # (2026-04-28): the suppress-mode topology was implicated in the
     # SDDP elastic-cut degeneracy chain at LMAULE / ELTORO that produced
     # ``no recoverable feasibility cut`` failures.  PLP-faithful spillway
@@ -1252,11 +1347,7 @@ def add_model_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -
         "--drop-spillway-waterway",
         dest="drop_spillway_waterway",
         action=argparse.BooleanOptionalAction,
-        default=(
-            _default_drop_spillway.lower() not in ("false", "0", "no")
-            if _default_drop_spillway is not None
-            else False
-        ),
+        default=conf_bool(conf, "drop_spillway_waterway", False, "plp2gtopt"),
         help=(
             "suppress ``_ver`` (spillway/vert) waterway emission and "
             "rely on a junction-level drain to discharge surplus water "
@@ -1279,11 +1370,7 @@ def add_model_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -
         "--vrebemb-as-sink",
         dest="vrebemb_as_sink",
         action=argparse.BooleanOptionalAction,
-        default=(
-            _default_vas.lower() not in ("false", "0", "no")
-            if _default_vas is not None
-            else False
-        ),
+        default=conf_bool(conf, "vrebemb_as_sink", False, "plp2gtopt"),
         help=(
             "for centrals in plpvrebemb.dat, route the ``_ver`` waterway to a "
             "synthetic ``<name>_ocean`` drain and drop ``fmax``/``fcost``. "
@@ -1309,11 +1396,7 @@ def add_model_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -
         "--plp-spill-costs",
         dest="plp_spill_costs",
         action=argparse.BooleanOptionalAction,
-        default=(
-            _default_psc.lower() not in ("false", "0", "no")
-            if _default_psc is not None
-            else False
-        ),
+        default=conf_bool(conf, "plp_spill_costs", False, "plp2gtopt"),
         help=(
             "emit plpvrebemb ``Costo de Rebalse`` (fallback plpmat CVert) as "
             "the reservoir spillway/drain cost for PLP-parity studies "
@@ -1359,19 +1442,15 @@ def add_model_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -
         "--reservoir-flow-estimate",
         dest="reservoir_flow_estimate",
         action=argparse.BooleanOptionalAction,
-        default=(
-            _default_rfe.lower() not in ("false", "0", "no")
-            if _default_rfe is not None
-            else True
-        ),
+        default=conf_bool(conf, "reservoir_flow_estimate", True, "plp2gtopt"),
         help=(
             "estimate per-reservoir extraction-flow bounds (fmin/fmax) from "
-            "the hydraulic network topology instead of the generic GTOpt "
+            "the hydraulic network topology instead of the generic gtopt "
             "-9000/6000 m³/s defaults (default: %(default)s)"
         ),
     )
     add_scale_objective_argument(
-        parser, default=float(conf.get("scale_objective", "1000.0"))
+        parser, default=conf_number(conf, "scale_objective", 1000.0, float, "plp2gtopt")
     )
     add_scale_theta_argument(parser)
     # Reservoir-gate O&M tie-break (model_options.spill_om_cost); stacks
@@ -1394,7 +1473,8 @@ def add_model_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -
             "table gtopt_shared/data/hydro_network/water_travel_times.csv (names absent "
             "from the case are only logged at debug).  'none' disables "
             "it.  The fields are data only: gtopt delays water only with "
-            "model_options.use_water_travel_time = true (monolithic)."
+            "model_options.use_water_travel_time = true (default off: "
+            "unvalidated, own calculations)."
         ),
     )
     parser.add_argument(
@@ -1496,7 +1576,7 @@ def add_model_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -
             "re-route hydro plants the PLP topology leaves unconnected "
             "(opt-in, changes the network).  'default' = the packaged "
             "gtopt_shared/data/hydro_network/topology_override.csv (from "
-            "the internal topology review), or a "
+            "docs/analysis/hydro_travel_time/topology_review.csv), or a "
             "CSV path.  Row kinds: 'series' U -> D sends U's turbined "
             "flow and spill into D's intake junction and, with "
             "subtract_inflow, removes U's original inflow from D's "
@@ -1526,8 +1606,8 @@ def add_model_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -
             "'cycle_basis' = loop-flow form (one KVL per fundamental cycle, "
             "no θ, no theta-scale tuning).  Default: %(default)s — the B–θ "
             "form mirrors PLP's voltage-angle model and, despite a slightly "
-            "larger LP, has sparse per-line KVL rows instead of dense "
-            "per-cycle loop rows."
+            "larger LP, usually solves faster (sparse per-line KVL rows "
+            "vs dense per-cycle loop rows)."
         ),
     )
     parser.add_argument(
@@ -1538,7 +1618,7 @@ def add_model_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -
         default=None,
         help=(
             "model transmission line losses; pass --no-use-line-losses to "
-            "explicitly disable (omit to inherit the GTOpt default: true)"
+            "explicitly disable (omit to inherit the gtopt default: true)"
         ),
     )
     # plp2gtopt defaults to ``tangent_signed_flow`` (Coffrin-Van Hentenryck
@@ -1553,12 +1633,12 @@ def add_model_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -
     # negative bus price makes the LP burn energy in fictitious losses
     # (and hides negative CMg) — it is NOT arbitrage-safe.
     add_line_losses_mode_argument(parser, default=DEFAULT_LINE_LOSSES_MODE)
-    # ``loss_cost_eps``: UNSET by default — gtopt's built-in 0.1 $/MWh
+    # ``loss_thermal_cost``: UNSET by default — gtopt's built-in 0.1 $/MWh
     # applies (strictly breaks the PWL bidirectional-flow degeneracy and
     # the tangent_signed_flow |f|-aux slack with negligible LMP
-    # distortion).  An explicit value, including ``--loss-cost-eps 0``
-    # to disable, is emitted as ``model_options.loss_cost_eps``.
-    add_loss_cost_eps_argument(parser, dialect="plp")
+    # distortion).  An explicit value, including ``--loss-thermal-cost 0``
+    # to disable, is emitted as ``model_options.loss_thermal_cost``.
+    add_loss_thermal_cost_argument(parser, dialect="plp")
     parser.add_argument(
         "--loss-tangents",
         dest="loss_tangents",
@@ -1780,7 +1860,7 @@ def add_model_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -
             "a hard efin are HARD rows (SDDP feasibility cuts handle the dry "
             "states), each screened first over the case's hydrologies "
             "(perfect-operation water balance, rules_screen.json); "
-            "battery_cost_eps / loss_cost_eps default to 0.1 USD/MWh; "
+            "battery_cost_eps / loss_thermal_cost default to 0.1 USD/MWh; "
             "plpminembh floors stay soft (soft_emin at EmbCostoH).  "
             "'legacy': the earlier soft floors priced at the water-value "
             "anchor (default: %(default)s)"
@@ -1805,7 +1885,9 @@ def add_model_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -
         dest="rule_split_cost",
         type=float,
         metavar="COST",
-        default=float(conf.get("rule_split_cost", DEFAULT_RULE_SPLIT_COST)),
+        default=conf_number(
+            conf, "rule_split_cost", float(DEFAULT_RULE_SPLIT_COST), float, "plp2gtopt"
+        ),
         help=(
             "tie-breaker on the undeliverable remainder under "
             "--infeasible-rules split, USD/hm3 (volume floors) "
@@ -1881,7 +1963,7 @@ def add_model_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -
             "(turbine / waterway capacity of upstream reservoirs with "
             "plpmance outages, driest inflow of the rest); 'drop': ignore "
             "the file with a "
-            "warning (the behaviour before) "
+            "warning (the behaviour before internal #663) "
             "(default: %(default)s)"
         ),
     )
@@ -2004,14 +2086,15 @@ def add_model_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -
         dest="spill_downstream",
         metavar="NAMES",
         action=ElementListAction,
-        default=CEN_SPILL_DOWNSTREAM,
+        default="",
         help=(
             "reservoirs (comma list, repeatable, globs) whose spill is routed "
-            "to the PLP ser_ver junction even under --spill-destination sink; "
-            "matched case-insensitively, a CL_ prefix ignored.  Default: "
-            "the small CEN head ponds whose spill is used downstream (owner "
-            "decision 2026-12-06): %(default)s.  RALCO stays on the sink (its "
-            "discharge cap would be bypassed).  Pass '' for none."
+            "to the PLP ser_ver junction (turbinable downstream) even under "
+            "--spill-destination sink; matched case-insensitively, a CL_ "
+            "prefix ignored.  Default: none -- spill leaves the generating "
+            "chain, so the LP never spills below vmax for profit (owner rule "
+            "2026-12-23).  --legacy-profile cen selects the pre-2026-12-23 "
+            f"CEN head ponds {CEN_SPILL_DOWNSTREAM}."
         ),
     )
     parser.add_argument(
@@ -2029,16 +2112,45 @@ def add_model_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -
         ),
     )
     parser.add_argument(
+        "--spill-profile",
+        dest="spill_profile",
+        choices=("auto", "uniform", "free"),
+        default=None,
+        help=(
+            "options.model_options.reservoir_spill_profile, the reservoir "
+            "spill over the blocks of a stage: 'auto' (one flow per "
+            "non-chronological stage in a reservoir with a volume state; "
+            "free by block on chronological stages and in "
+            "--daily-cycle-reservoirs), 'uniform' (one flow on every stage) "
+            "or 'free'.  Unset: not written (the gtopt default, auto)"
+        ),
+    )
+    parser.add_argument(
+        "--storage-cap-margin",
+        dest="storage_cap_margin",
+        type=float,
+        default=None,
+        metavar="HM3",
+        help=(
+            "options.model_options.storage_cap_margin [hm3], the margin over "
+            "the volume cap of reservoirs and water rights inside a stage, so "
+            "that a full storage has one water value.  Unset: 0.01 in cases "
+            "with a Laja or Maule irrigation agreement, else not written "
+            "(gtopt default 0); 0 = the exact caps, as PLP"
+        ),
+    )
+    parser.add_argument(
         "--spillway-capacity",
         dest="spillway_capacity",
-        choices=("source", "legal", "none"),
+        choices=("source", "default", "none"),
         default="source",
         help=(
             "spillway_capacity written on every reservoir spill drain: "
             "'source' (default) = PLP VertMax when finite and > 0, else the "
             "cited table plp2gtopt/data/cl_spillway_capacity.csv, else the "
-            "6000 m3/s fallback (logged); 'legal' = 6000 m3/s for every "
-            "drain; 'none' = only VertMax, else the C++ default (legacy). "
+            "6000 m3/s filler (logged; not a legal or physical limit); "
+            "'default' = that filler for every drain; "
+            "'none' = only VertMax, else the C++ default (legacy). "
             "PLP's reservoir rebalse qrb has no upper bound (genpdreb.f). "
             "(default: %(default)s)"
         ),
@@ -2058,26 +2170,53 @@ def add_model_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -
     parser.add_argument(
         "--cipreses-outlet",
         dest="cipreses_outlet",
-        choices=("capped", "plp"),
-        default="plp",
+        choices=("river", "capped", "plp"),
+        default="river",
         help=(
-            "CIPRESES (Laguna La Invernada) non-turbine release: 'plp' "
-            "(default; no cited bottom-outlet capacity yet) = the drain; "
-            "'capped' = a cost-free bottom-outlet waterway capped at the cited "
-            "capacity of plp2gtopt/data/cl_outlet_capacity.csv, the drain "
-            "becomes an overflow spillway. (default: %(default)s)"
+            "CIPRESES (Laguna La Invernada) non-turbine release: 'river' "
+            "(default) = a cost-free controlled-release waterway to the "
+            "river (PLP SerVer, B_C_Isla), capped at the sourced spillway "
+            "capacity (CIPRESES 400 m3/s), and the drain becomes an overflow "
+            "spillway (spills only when full); 'capped' = the same outlet "
+            "capped at the cited capacity of "
+            "plp2gtopt/data/cl_outlet_capacity.csv; 'plp' = the drain "
+            "carries the release. (default: %(default)s)"
         ),
+    )
+    add_daily_cycle_argument(
+        parser,
+        "reservoirs that turbine their usable volume in less than one "
+        "day: written with daily_cycle = true and no state between "
+        "stages (no eini / efin), and their spill goes to their own "
+        "river (PLP ser_ver) by overflow; 'none' keeps the volume state of every "
+        "embalse, as PLP. (default: %(default)s)",
     )
     parser.add_argument(
         "--ralco-net-drawdown",
         dest="ralco_net_drawdown",
         action=argparse.BooleanOptionalAction,
-        default=False,
+        default=True,
         help=(
             "emit the plpralco discharge limits with applies_to = "
             "net_drawdown (cap the stage-average net storage drawdown — "
-            "turbine + spill net of inflows — as PLP's genpdralco.f) instead "
-            "of the turbine flow only (default: %(default)s)"
+            "turbine + spill net of inflows — as PLP's genpdralco.f, so "
+            "spill cannot bypass the limit); --no-ralco-net-drawdown caps "
+            "the turbine flow of each block only (default: %(default)s)"
+        ),
+    )
+    parser.add_argument(
+        "--flow-ramp",
+        dest="flow_ramp",
+        metavar="NAME:KEY=VAL,...",
+        action="append",
+        default=None,
+        help=(
+            "attach a hydro flow ramp (Turbine/Waterway flow_ramp) to the "
+            "turbine (or waterway) NAME, e.g. "
+            "'RALCO:ramp_up=40,ramp_down=25,daily_band=120'.  Keys: ramp_up, "
+            "ramp_down [m3/s per h], daily_band, initial_flow [m3/s], soft, "
+            "penalty [$/(m3/s h)], energy_factor [MW per m3/s].  Repeatable; "
+            "applied on chronological stages only (default: none)"
         ),
     )
     parser.add_argument(
@@ -2092,8 +2231,8 @@ def add_model_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -
             "ReservoirDischargeLimit constraint should NOT be emitted. "
             "Example: 'RALCO,RAPEL'. The discharge-limit row is currently a "
             "hard inequality with no slack; for cases where PLP relies on "
-            "the soft `vrbp/vrbn` slacks on this row (which GTOpt does not "
-            "yet model) the GTOpt LP can become spuriously infeasible at "
+            "the soft `vrbp/vrbn` slacks on this row (which gtopt does not "
+            "yet model) the gtopt LP can become spuriously infeasible at "
             "iter-0 of the SDDP cascade. Use this flag to skip the row for "
             "the offending reservoirs. (default: emit all)"
         ),
@@ -2235,6 +2374,31 @@ def add_reservoir_battery_arguments(
         ),
     )
     parser.add_argument(
+        "--pricing-nodes",
+        dest="pricing_nodes",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "write the CEN pricing-node metadata (pure metadata, no LP "
+            "effect): pricing_node_key (BARRA_TRANSF) on the buses the map "
+            "names, pricing_node false on its auxiliary / fictitious / "
+            "collector buses; every other bus stays a pricing node by "
+            "default (default: enabled)"
+        ),
+    )
+    parser.add_argument(
+        "--pricing-node-map",
+        dest="pricing_node_map",
+        type=str,
+        default=None,
+        metavar="CSV",
+        help=(
+            "pricing-node map CSV (model_bus, pricing_node_key, status, "
+            "...) instead of the bundled gtopt_shared/data/"
+            "cen_pricing_nodes.csv"
+        ),
+    )
+    parser.add_argument(
         "--coupler-mode",
         dest="coupler_mode",
         choices=["tie", "raw"],
@@ -2294,10 +2458,25 @@ def add_reservoir_battery_arguments(
         ),
     )
     parser.add_argument(
+        "--production-factor-mode",
+        dest="production_factor_mode",
+        choices=["fixed", "iterative", "taylor", "stage_start"],
+        default=conf.get("production_factor_mode"),
+        help=(
+            "model_options.production_factor_mode: volume the plpcenre.dat "
+            "efficiency is evaluated at. 'iterative' (gtopt default): mean "
+            "of the start and end volumes of the last solve. 'stage_start': "
+            "PLP form, the volume the stage starts with (--legacy-profile "
+            "cen). 'taylor': plane in the volume, with head value. 'fixed': "
+            "the plant's constant efficiency. Unset: not written. "
+            "(default: %(default)s)"
+        ),
+    )
+    parser.add_argument(
         "--cenpmax-check",
         dest="cenpmax_check",
         action=argparse.BooleanOptionalAction,
-        default=bool(conf.get("cenpmax_check", False)),
+        default=conf_bool(conf, "cenpmax_check", False, "plp2gtopt"),
         help=(
             "optional diagnostic (off by default): compare each "
             "plpcenpmax.dat curve Pmax(V) with pf(V) * qmax (plpcenre "
@@ -2321,8 +2500,7 @@ def add_reservoir_battery_arguments(
             "is the one plpmance.dat defines; in gtopt the plant takes the "
             "plpmance / base pmax directly, so plpcenpmax is not needed.  "
             "'discharge_limit' "
-            "(--legacy-profile cen; PLP's Rendim caps the turbine flow at "
-            "min(Pmax(V), pmax) / Rendi at the stage-start volume): one "
+            "(explicit only): turbine flow cap min(Pmax(V), pmax) / Rendi, one "
             "turbine ReservoirDischargeLimit per curve.  "
             "'production_factor' (legacy): the curve over PotMax / Rendi "
             "becomes the production factor, min-merged with plpcenre. "
@@ -2346,6 +2524,20 @@ def add_reservoir_battery_arguments(
             "a gtopt with that mode). An explicit --seepage-mode and "
             "--legacy-profile cen win. "
             "(default: %(default)s)"
+        ),
+    )
+    parser.add_argument(
+        "--seepage-hull-reservoirs",
+        dest="seepage_hull_reservoirs",
+        default=conf.get("seepage_hull_reservoirs", "CIPRESES"),
+        help=(
+            "Comma list of reservoirs whose seepage stays on gtopt's "
+            "convex_hull form whatever --seepage-mode / --legacy-profile "
+            "cen select ('none' = no exception, set by --legacy-profile "
+            "cen).  CEN CIPRESES: the PLP segment frozen at the "
+            "start-of-stage volume limits the volume to 19.75 hm3 when a "
+            "stage starts below 13 hm3, unless the excess seepage can leave "
+            "(--seepage-overflow). (default: %(default)s)"
         ),
     )
     parser.add_argument(
@@ -2394,7 +2586,7 @@ def add_reservoir_battery_arguments(
             "Example: --reservoir-energy-scale RAPEL=500,COLBUN=15000. "
             "These explicit values override auto-calculated scales. "
             "Emitted as variable_scales entries in the options section. "
-            "(default: not set — GTOpt auto-scales from emax)"
+            "(default: not set — gtopt auto-scales from emax)"
         ),
     )
     parser.add_argument(
@@ -2405,7 +2597,7 @@ def add_reservoir_battery_arguments(
         help=(
             "Emit reservoir energy_scale as variable_scales entries computed "
             "from PLP FEscala / Escala fields. "
-            "OFF by default — GTOpt auto-scales reservoirs from emax. "
+            "OFF by default — gtopt auto-scales reservoirs from emax. "
             "(default: %(default)s)"
         ),
     )
@@ -2424,7 +2616,7 @@ def add_reservoir_battery_arguments(
             "Example: --battery-energy-scale BESS1=0.01,BESS2=100. "
             "These explicit values override auto-calculated scales. "
             "Emitted as variable_scales entries in the options section. "
-            "(default: not set — GTOpt auto-scales from emax)"
+            "(default: not set — gtopt auto-scales from emax)"
         ),
     )
     parser.add_argument(
@@ -2434,7 +2626,7 @@ def add_reservoir_battery_arguments(
         default=False,
         help=(
             "Emit battery energy_scale=0.01 as variable_scales entries. "
-            "OFF by default — GTOpt auto-scales from emax. "
+            "OFF by default — gtopt auto-scales from emax. "
             "(default: %(default)s)"
         ),
     )
@@ -2795,7 +2987,7 @@ def add_general_arguments(
         dest="discount_rate",
         type=float,
         metavar="RATE",
-        default=float(conf.get("discount_rate", "0.0")),
+        default=conf_number(conf, "discount_rate", 0.0, float, "plp2gtopt"),
         help="annual discount rate, e.g. 0.10 for 10%% (default: %(default)s)",
     )
     parser.add_argument(
@@ -2850,18 +3042,32 @@ def add_general_arguments(
         ),
     )
     parser.add_argument(
+        "--emin-step",
+        dest="emin_step",
+        choices=("stage_end", "every_block"),
+        default="stage_end",
+        help=(
+            "how a plpmanem.dat minimum volume that steps UP between two "
+            "stages enters Reservoir.emin: stage_end = only the last block "
+            "of the new stage gets the higher minimum, the other blocks "
+            "keep the previous one (PLP checks the minimum at the end of "
+            "the stage); every_block = every block of the new stage "
+            "(the converter before 2026-12-21).  (default: %(default)s)"
+        ),
+    )
+    parser.add_argument(
         "--expand-water-rights",
         dest="expand_water_rights",
         action=argparse.BooleanOptionalAction,
         default=False,
         help=(
             "run the gtopt_expand laja|maule Stage-2 transforms from "
-            "plplajam.dat / plpmaulen.dat (opt-in).  When set, the "
-            "resulting FlowRight / VolumeRight / UserConstraint entities "
-            "are merged into planning.json, companion laja.pampl / "
-            "maule.pampl files are written next to it, and per-agreement "
-            "system fragments (laja_water_rights.json / "
-            "maule_water_rights.json) are emitted for the manifest.  "
+            "plplajam.dat / plpmaulen.dat (opt-in).  When set, each "
+            "agreement is written as a self-contained file pair next to "
+            "planning.json: <tag>_water_rights.json (its FlowRight / "
+            "VolumeRight elements, a system fragment the main JSON names "
+            "in system.system_files) and <tag>.pampl (its rules); the "
+            "main JSON keeps only the physical system.  "
             "Parser-side *_dat.json intermediates are NOT written to "
             "disk (never shipped).  Fully independent of --expand-lng "
             "and --ror-as-reservoirs; the latter is complementary "
@@ -2869,6 +3075,23 @@ def add_general_arguments(
             "its richer embalse template variant.  A no-op when the PLP "
             "case has no plplajam.dat / plpmaulen.dat. (default: "
             "%(default)s)"
+        ),
+    )
+    parser.add_argument(
+        "--cascade-exclude-agreements",
+        dest="cascade_exclude_agreements",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "with --method cascade / cascade-reduced and "
+            "--expand-water-rights: give the uninodal cascade levels "
+            "(use_single_bus, e.g. warm-up and uninodal; never the last "
+            "level) an exclude_files list with the agreement file pairs "
+            "the case emits (laja_water_rights.json, laja.pampl, "
+            "maule_water_rights.json, maule.pampl), so they solve without "
+            "the irrigation agreements; the network levels keep them.  "
+            "--no-cascade-exclude-agreements keeps the agreements on every "
+            "level.  (default: %(default)s)"
         ),
     )
     parser.add_argument(
@@ -2884,6 +3107,22 @@ def add_general_arguments(
             "agreement).  Needs --expand-water-rights.  Off when not "
             "given.  Format: docs/irrigation/analysis/"
             "maule_savings_2025_design.md section 6"
+        ),
+    )
+    parser.add_argument(
+        "--maule-savings-agreement",
+        dest="maule_savings_agreement",
+        choices=("a2025", "off"),
+        default=None,
+        help=(
+            "2025-2035 Acuerdo de Ahorro y Devolucion JVRM - Pehuenche - "
+            "Colbun (savings account, return, s4.b deficit caps, Volumen "
+            "Pehuenche): a2025 | off.  Unset: the irrigation_model item "
+            "maule_savings decides (agreement: on, plp: off); "
+            "--legacy-profile cen sets off.  An explicit value always "
+            "wins.  With a2025 and no --maule-agreements file the "
+            "built-in agreement data are used "
+            "(gtopt_expand/templates/maule_agreements_2025.json)"
         ),
     )
     parser.add_argument(
@@ -2927,6 +3166,23 @@ def add_general_arguments(
             "it).  Also read from [plp2gtopt] irrigation_model.  Per-item "
             "overrides: --irrigation-option.  Difference table: "
             "docs/irrigation-agreements.md section 10.6"
+        ),
+    )
+    parser.add_argument(
+        "--irrigation-sign-form",
+        dest="irrigation_sign_form",
+        choices=("balance_cost", "legacy"),
+        default=conf.get("irrigation_sign_form"),
+        help=(
+            "sign form of the Laja / Maule agreement states and costs: "
+            "'balance_cost' (every state a remaining balance with the sign "
+            "of a reservoir, every objective term a cost: the Laja "
+            "anticipado counter becomes the remaining allowance, unused "
+            "rights are always forfeitable, the Maule irrigation rewards "
+            "become shortfall costs whose constant is written to "
+            "<artifact>_sign_form.json) or 'legacy' (the earlier form).  "
+            "Unset: balance_cost when --method is a cascade, else legacy.  "
+            "Also read from [plp2gtopt] irrigation_sign_form"
         ),
     )
     parser.add_argument(

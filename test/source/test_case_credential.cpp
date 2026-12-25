@@ -22,6 +22,7 @@
 #include <gtopt/case_credential.hpp>
 #include <gtopt/gtopt_main.hpp>
 #include <gtopt/lp_fingerprint.hpp>
+#include <gtopt/path_sandbox.hpp>
 #include <gtopt/run_manifest.hpp>
 #include <gtopt/security_checks.hpp>
 #include <gtopt/sha256.hpp>
@@ -808,6 +809,107 @@ TEST_CASE("case credential: security tier resolver")  // NOLINT
                                       std::string {"/from/env"});
     CHECK(resolve_trust_dir("") == "/from/env");
   }
+}
+
+TEST_CASE("case credential: reads are confined, regular and capped")  // NOLINT
+{
+  const auto c = cc_make_case("cred_reads");
+  const auto verify = [&](const fs::path& cred)
+  {
+    return verify_credential(
+        cred, {c.json}, {}, "2026-12-23T00:00:00Z", TableCheck::hash, {});
+  };
+
+  SUBCASE("control: the case's own credential is read")
+  {
+    CHECK(verify(c.cred).credential.has_value());
+  }
+#ifndef _WIN32
+  SUBCASE("a device is refused before it is read")
+  {
+    const auto r = verify("/dev/zero");
+    CHECK_FALSE(r.credential.has_value());
+    CHECK(r.has_credential);  // refused, not "hand-written case"
+    CHECK(cc_has(r.problems, "not a regular file"));
+  }
+  SUBCASE("a device as signature or as certified table is refused")
+  {
+    fs::create_symlink("/dev/zero", c.cred.string() + ".minisig");
+    fs::remove(c.table);
+    fs::create_symlink("/dev/zero", c.table);
+    const auto r = verify(c.cred);
+    CHECK(cc_has(r.problems, "credential signature: "));
+    CHECK(cc_has(r.problems, "certified file: "));
+  }
+#endif
+  SUBCASE("over the size cap")
+  {
+    // A sparse file one byte over the limit.
+    const auto big = c.dir / "big.cred.json";
+    cc_write(big, "{}");
+    fs::resize_file(big, credential_max_bytes + 1);
+    CHECK(cc_has(verify(big).problems, "larger than the"));
+  }
+  SUBCASE("outside the sandbox")
+  {
+    const auto other = cc_make_case("cred_reads_outside");
+    const auto installed =
+        install_path_sandbox(PathSandboxConfig {.root = c.dir});
+    REQUIRE(installed.has_value());
+    const auto outside = verify(other.cred);
+    const auto inside = verify(c.cred);
+    clear_path_sandbox();
+    CHECK_FALSE(outside.credential.has_value());
+    CHECK(cc_has(outside.problems, "case credential: "));
+    CHECK(inside.credential.has_value());
+  }
+}
+
+TEST_CASE("case credential: a case cannot bring its own trust dir")  // NOLINT
+{
+  // The case ships a public key, signs its credential with it and names the
+  // key directory in its own JSON.
+  const auto c = cc_make_case("cred_own_trust");
+  const auto keys = cc_trust(c.dir);
+  std::string json {cc_case_json};
+  const std::string head = R"("options": {)";
+  json.insert(
+      json.find(head) + head.size(),
+      std::format(R"("integrity_options": {{"case_trust_dir": "{}"}}, )",
+                  keys.trust.generic_string()));
+  cc_write(c.json, json);
+  cc_write(c.cred,
+           cc_credential(
+               c.dir,
+               {
+                   {.role = "planning_json", .path = "case.json"},
+                   {.role = "input_table", .path = "input/Demand/lmax.csv"},
+               },
+               {}));
+  cc_sign(c.cred, keys.key);
+  const auto empty = c.dir / "operator_keys";
+  fs::create_directories(empty);
+  ::chmod(empty.c_str(), 0755);
+
+  const auto run = [&](const fs::path& operator_dir)
+  {
+    const test::config::ScopedEnv env(std::string {trust_dir_env}.c_str(),
+                                      operator_dir.string());
+    return gtopt_main(MainOptions {
+        .planning_files = {c.json.string()},
+        .input_verify = "strict",
+        .set_options = {"output_directory=" + (c.dir / "out").string()},
+    });
+  };
+  // Operator trusts no key: refused, exit code 2.
+  const auto refused = run(empty);
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().contains("no trusted case key"));
+  CHECK(classify_error_exit_code(refused.error()) == 2);
+  // The same case passes once the operator trusts the key.
+  const auto accepted = run(keys.trust);
+  REQUIRE_MESSAGE(accepted.has_value(), accepted.error_or(""));
+  CHECK(*accepted == 0);
 }
 
 TEST_CASE("case credential: gtopt_main end to end")  // NOLINT

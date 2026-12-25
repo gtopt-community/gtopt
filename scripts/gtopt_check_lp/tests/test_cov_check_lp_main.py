@@ -149,20 +149,14 @@ def test_check_lp_ai_exception(
     out_file = tmp_path / "report.txt"
     if quiet:
         monkeypatch.setattr(m, "run_iis", lambda *_a, **_k: (False, "x", "y"))
-        rc = m.check_lp(
-            lp,
-            solver="cplex",
-            quiet=True,
-            output_file=out_file,
-            ai=m.AiOptions(enabled=True),
-        )
+        rc = m.check_lp(lp, solver="cplex", quiet=True, output_file=out_file)
         assert rc == 0
         assert "AI diagnostics failed: ai down" in capsys.readouterr().err
         assert out_file.exists()
     else:
         _no_solvers(monkeypatch)
         with pytest.raises(RuntimeError, match="ai down"):
-            m.check_lp(lp, solver="auto", ai=m.AiOptions(enabled=True))
+            m.check_lp(lp, solver="auto")
 
 
 # ---------------------------------------------------------------------------

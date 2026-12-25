@@ -17,7 +17,8 @@ System32.  Without this step a build tree cannot load any plugin
 Wine).
 
 Include mode: ``gtopt_windows_runtime_dlls(DESTINATIONS <target>...
-PLUGIN_TARGETS <target>...)`` adds one ALL target
+PLUGIN_TARGETS <target>... [SEARCH_DIRS <dir>...] [EXTRA_LIBRARIES
+<dll>...])`` adds one ALL target
 ``gtopt_windows_runtime_dlls_<target>`` per executable that runs this
 file in script mode after it and the plugins are built.
 
@@ -25,12 +26,16 @@ Script mode (``cmake -P``): resolves the imports with
 ``file(GET_RUNTIME_DEPENDENCIES)`` (PE, objdump) over ``EXECUTABLES``
 and every ``*.dll`` in ``PLUGIN_DIRS``, searching ``SEARCH_DIRS``;
 copies each resolved DLL that is not a system one to every directory of
-``DEST_DIRS`` (only when it changed).
+``DEST_DIRS`` (only when it changed).  ``EXTRA_LIBRARIES`` are DLLs that
+nothing imports but that a library loads at run time from its own
+directory (HiGHS's ``highs_extras.dll`` = HiPO, loaded by
+``libhighs.dll``): copied too, and their own imports (OpenBLAS, the
+Fortran runtime) resolved like the others.
 #]=======================================================================]
 
 if(CMAKE_SCRIPT_MODE_FILE)
   # The lists arrive '|'-separated (a ';' would split the -D argument).
-  foreach(_v EXECUTABLES PLUGIN_DIRS SEARCH_DIRS DEST_DIRS)
+  foreach(_v EXECUTABLES PLUGIN_DIRS SEARCH_DIRS DEST_DIRS EXTRA_LIBRARIES)
     string(REPLACE "|" ";" ${_v} "${${_v}}")
     list(REMOVE_DUPLICATES ${_v})
   endforeach()
@@ -48,8 +53,8 @@ if(CMAKE_SCRIPT_MODE_FILE)
   # which misses mixed-case files (libCbc-3.dll) on a case-sensitive file
   # system (a cross build).  Unresolved names are therefore looked up
   # case-insensitively here and fed back in until nothing new turns up.
-  set(_resolved "")
-  set(_scan ${_libs})
+  set(_resolved ${EXTRA_LIBRARIES})
+  set(_scan ${_libs} ${EXTRA_LIBRARIES})
   set(_exes ${EXECUTABLES})
   while(_exes OR _scan)
     file(GET_RUNTIME_DEPENDENCIES
@@ -118,9 +123,11 @@ set(GTOPT_WINDOWS_RUNTIME_DLLS_SCRIPT "${CMAKE_CURRENT_LIST_FILE}")
 
 # gtopt_windows_runtime_dlls(DESTINATIONS <exe target>...
 #                            PLUGIN_TARGETS <module target>...
-#                            [SEARCH_DIRS <dir>...])
+#                            [SEARCH_DIRS <dir>...]
+#                            [EXTRA_LIBRARIES <dll>...])
 function(gtopt_windows_runtime_dlls)
-  cmake_parse_arguments(ARG "" "" "DESTINATIONS;PLUGIN_TARGETS;SEARCH_DIRS"
+  cmake_parse_arguments(ARG "" ""
+                        "DESTINATIONS;PLUGIN_TARGETS;SEARCH_DIRS;EXTRA_LIBRARIES"
                         ${ARGN})
   if(NOT WIN32)
     return()
@@ -152,6 +159,7 @@ function(gtopt_windows_runtime_dlls)
   list(REMOVE_DUPLICATES _plugin_dirs)
   string(REPLACE ";" "|" _plugin_dirs "${_plugin_dirs}")
   string(REPLACE ";" "|" _search "${_search}")
+  string(REPLACE ";" "|" _extra "${ARG_EXTRA_LIBRARIES}")
   # One target per executable (gtopt_windows_runtime_dlls_<target>), so
   # building gtopt.exe alone does not drag in the tests.
   foreach(_t IN LISTS ARG_DESTINATIONS)
@@ -164,6 +172,7 @@ function(gtopt_windows_runtime_dlls)
         "-DPLUGIN_DIRS=${_plugin_dirs}"
         "-DSEARCH_DIRS=${_search}"
         "-DDEST_DIRS=$<TARGET_FILE_DIR:${_t}>"
+        "-DEXTRA_LIBRARIES=${_extra}"
         "-DOBJDUMP=${CMAKE_OBJDUMP}"
         -P "${GTOPT_WINDOWS_RUNTIME_DLLS_SCRIPT}"
       DEPENDS ${_t} ${_plugins}

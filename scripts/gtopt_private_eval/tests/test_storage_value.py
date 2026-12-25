@@ -79,7 +79,7 @@ def _lng_case(rdir: Path) -> Path:
             "LngTerminal/energy_dual": _rows({1: -5.0, 2: 975.0, 3: 975.0}),
             "LngTerminal/energy_sol": _rows({1: 20000.0, 2: 5600.0, 3: 0.0}),
             "LngTerminal/delivery_sol": [(1, 1, 1, 1, 40000.0 / 720.0)],
-            "LngTerminal/drain_sol": [(1, 1, 1, 1, 5600.0 / 720.0)],
+            "LngTerminal/flare_sol": [(1, 1, 1, 1, 0.6 * 5600.0 / 720.0)],
             "LngTerminal/spot_sol": [(1, 3, 1, 1, 1.0)],
         },
         obj=5248000.0,

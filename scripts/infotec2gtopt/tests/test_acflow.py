@@ -13,6 +13,7 @@ from infotec2gtopt._acflow import (
     _low_buses,
     _bank,
     band_svcs,
+    close_opened,
     open_named,
     target_svcs,
     _low_voltage_solution,
@@ -294,3 +295,15 @@ def test_open_named_takes_lines_out() -> None:
     net.line.at[0, "name"] = "A - B 110KV C1"
     assert open_named(net, ["A - B 110KV C1", "missing"]) == ["A - B 110KV C1"]
     assert not bool(net.line.at[0, "in_service"])
+
+
+def test_close_opened_restores_only_the_opened_transformers() -> None:
+    net = pp.create_empty_network()
+    hv, lv = pp.create_bus(net, 220), pp.create_bus(net, 66)
+    for name in ("T1", "T2", "T3"):
+        pp.create_transformer(net, hv, lv, "63 MVA 110/20 kV", name=name)
+    net.trafo.in_service = False
+    close_opened(net, ["T1", "T3"])
+    assert net.trafo.in_service.tolist() == [True, False, True]
+    close_opened(net, [])
+    assert net.trafo.in_service.tolist() == [True, False, True]

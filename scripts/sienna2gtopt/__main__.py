@@ -29,6 +29,7 @@ from gtopt_shared.source_versions import (
     add_source_version_argument,
     apply_source_version,
 )
+from gtopt_shared.check_options import parse_args_checked
 from sienna2gtopt import VARIANTS
 from sienna2gtopt._battery_degeneracy import VALID_SUBCASES
 from sienna2gtopt._bundle import (
@@ -106,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
     # Only the variants with reservoirs (cascading_hydro) consume it.
     add_spill_om_cost_argument(parser)
     add_log_level_argument(parser)
-    args = parser.parse_args(argv)
+    args = parse_args_checked(parser, argv)
     configure_logging(args, fmt="%(levelname)s %(message)s")
 
     builder = VARIANTS[args.variant]

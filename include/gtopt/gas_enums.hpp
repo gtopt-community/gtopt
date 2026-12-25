@@ -35,7 +35,8 @@ namespace gtopt
  *   approximation (exact on radial networks).
  * - `linearized`: signed flow, one equality per block linearised at a
  *   reference flow f₀ (meshed networks; refined by the gas SLP).
- * - `none`: capacity-only arc a → b, no pressure coupling.
+ * - `none`: capacity-only arc a → b, no pressure coupling (signed,
+ *   a ↔ b, with ``GasPipe.bidirectional``).
  */
 enum class GasWeymouthMode : uint8_t
 {

@@ -22,57 +22,22 @@ The legacy ``write_hot_start_cuts_csv`` ("hot-start planos") path was
 also retired in 2026-05 — those cuts are gtopt's own format and now
 travel via the typed Parquet writer / loader (``cuts_input_file``).
 
-Probability-factor scaling (NVarPhi)
-------------------------------------
+Probability (2026-12-19)
+------------------------
 
-PLP and gtopt put the scenario probability in *different* places inside the
-LP:
-
-* **PLP** solves ONE LP containing all scenarios at once.  The α-column
-  (called ``varphi``) carries an LP objective coefficient
-  ``(ScalePhi/ScaleObj) / NVarPhi`` — i.e. the ``1/NVarPhi`` factor IS the
-  per-scenario probability weight.  The cut RHS ``LDPhiPrv`` is the **total**
-  expected future cost (raw ``$``, NOT divided by ``NVarPhi``) and the
-  gradient ``GradX_i`` is the total marginal water value across scenarios.
-
-* **gtopt** solves ONE LP **per scene**.  The α-column there has objective
-  coefficient ``1.0`` (raw ``$``).  Expected cost across scenes =
-  ``Σ_s α_s``, so each per-scene LP must contribute its OWN per-scene share
-  of the future cost.
-
-If we wrote ``LDPhiPrv`` and ``GradX_i`` verbatim, every per-scene LP would
-load the *total* expected future cost as its α floor — inflating the LB by
-``NVarPhi×`` (observed 16× on the full CEN PLP case, 2026-05-13).
-
-**Fix**: at write time, divide both ``rhs`` and every gradient coefficient
-by ``num_scenarios``.  Pass ``num_scenarios`` = ``len(scenario_array)`` from
-the caller.  When ``num_scenarios`` is ``None`` or ``1`` no scaling is
-applied (back-compat / single-scenario cases).
-
-**Equal-probability assumption**: PLP's ``1/NVarPhi`` weighting assumes equal
-scenario probabilities.  ``plp2gtopt`` builds ``scenario_array`` with
-``probability_factor = 1/NVarPhi`` by default (see
-``_writer_time.py::process_scenarios``), so this matches PLP's convention.
-If a future caller overrides ``--probability-factors`` to unequal values,
-this fix becomes approximate — flagged as a follow-up.
-
-Mode-aware emission (``phi_expectation``, 2026-07)
---------------------------------------------------
-
-The above ``1/NVarPhi`` pre-division applies ONLY to the legacy
-``combined`` / ``separated`` load modes.  Under
-``boundary_cuts_mode = phi_expectation`` (the plp2gtopt default) the
-caller passes ``num_scenarios=None`` and the CSV is written **RAW**:
-gtopt registers NVarPhi per-plane-hydrology ``φ_j`` terminal columns
-priced ``p_s/NVarPhi`` and keys each cut by the ``scene`` column as
-PLP's ``ISimul`` plane index, so the probability composition lives in
-the LP column price, not in the file.  The C++ loader reads every
-mode's CSV verbatim — the emission carries the normalization — which
-keeps existing combined-mode files and results byte-identical.  The
-uniform ``grad_scale`` gradient unit conversion (``$/dam³ → $/hm³``,
-×1000 for PLP planos input — see the parameter docstring for the
-2026-07-12 FEscala correction) applies in every mode (it is a
-physical-unit conversion, not a probability weight).
+Cut files hold every cut at UNIT probability: a PLP plane is the future
+cost of its plane hydrology at full magnitude and is written as it is.
+gtopt weighs a cut at load by the probability, in the run that reads it,
+of the scene whose future it bounds (``α ≥ p_s (rhs + g·x)``) under
+``combined`` / ``separated`` / ``multicut``; under ``phi_expectation``
+the ``φ_j`` terminal columns, priced ``p_s/NVarPhi``, carry the weight.
+So one plane set serves any scene selection (``--hydrologies`` subsets,
+unequal probabilities); the former ``1/NVarPhi`` pre-division assumed
+equal probabilities and ``N_gtopt = NVarPhi``.  The uniform
+``grad_scale`` gradient unit conversion (``$/dam³ → $/hm³``, ×1000 for
+PLP planos input — see the parameter docstring for the 2026-07-12
+FEscala correction) applies in every mode (a physical-unit conversion,
+not a probability weight).
 """
 
 import logging
@@ -92,18 +57,62 @@ def _apply_alias(name: str, alias: Optional[Dict[str, str]]) -> str:
     return alias.get(name, name)
 
 
-def _scale_factor(num_scenarios: Optional[int]) -> float:
-    """Return ``1/num_scenarios`` (``NVarPhi`` factor) or ``1.0`` if N/A.
+#: irrigation_sign_form = balance_cost: VolumeRights emitted as the
+#: complement ``r = A - g`` of a PLP up-counter ``g``, keyed by the gtopt
+#: name, with the PLP state names that denote ``g`` (gtopt_expand
+#: ``laja.tson``: the anticipated-spending counter IVGAF, ``A`` = the
+#: right's emax).
+COMPLEMENT_STATES: Dict[str, tuple[str, ...]] = {
+    "laja_vol_gasto_anticipado": ("IVGAF", "laja_vol_gasto_anticipado"),
+}
 
-    See the module docstring for the rationale (PLP α-column carries
-    ``1/NVarPhi`` as its probability weight; gtopt's α-column carries
-    ``1.0``, so the per-scene contribution must be pre-divided).
 
-    ``num_scenarios`` of ``None``, ``0``, or ``1`` disables scaling.
+def complement_cut_states(
+    cuts: List[Dict[str, Any]],
+    reservoir_names: List[str],
+    complements: Dict[str, float],
+    name_alias: Optional[Dict[str, str]] = None,
+    grad_scale: float = 1.0,
+) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Rewrite the cut columns of complemented states (balance_cost).
+
+    A CSV cut reads ``alpha >= rhs + sum_i c_i x_i`` with ``c_i`` in
+    USD/hm3 after ``grad_scale``.  For a state ``g`` written as
+    ``r = A - g``, ``c g = c A - c r``: the column becomes ``-c`` and
+    ``rhs += c A``, with ``c`` taken AFTER the scale (the rhs is in
+    objective units).  ``complements`` maps the gtopt state name to
+    ``A`` [hm3].  Returns the rewritten cuts (new dicts; the input is
+    untouched) and one manifest record per rewritten state.
     """
-    if num_scenarios is None or num_scenarios <= 1:
-        return 1.0
-    return 1.0 / float(num_scenarios)
+    hits: Dict[str, tuple[str, float]] = {}
+    for plp_name in reservoir_names:
+        gname = _apply_alias(plp_name, name_alias)
+        for state, aliases in COMPLEMENT_STATES.items():
+            if state in complements and (gname in aliases or plp_name in aliases):
+                hits[plp_name] = (state, float(complements[state]))
+    if not hits:
+        return cuts, []
+    out: List[Dict[str, Any]] = []
+    for cut in cuts:
+        coeffs = dict(cut.get("coefficients", {}))
+        rhs = float(cut["rhs"])
+        for plp_name, (_, cap) in hits.items():
+            c = float(coeffs.get(plp_name, 0.0))
+            if c:
+                rhs += c * grad_scale * cap
+                coeffs[plp_name] = -c
+        out.append({**cut, "rhs": rhs, "coefficients": coeffs})
+    records = [
+        {
+            "state": state,
+            "plp_column": plp_name,
+            "rewrite": "complement r = A - g: coefficient -c, rhs += c*A",
+            "A_hm3": cap,
+            "scale": grad_scale,
+        }
+        for plp_name, (state, cap) in hits.items()
+    ]
+    return out, records
 
 
 def write_boundary_cuts_csv(
@@ -111,7 +120,6 @@ def write_boundary_cuts_csv(
     reservoir_names: List[str],
     output_path: Path | str,
     name_alias: Optional[Dict[str, str]] = None,
-    num_scenarios: Optional[int] = None,
     grad_scale: float = 1.0,
 ) -> Path:
     """Write boundary cuts to a CSV file in gtopt format.
@@ -132,14 +140,6 @@ def write_boundary_cuts_csv(
         the solver can resolve state variables by the gtopt-side name.
         Cut coefficients remain keyed by the original PLP names; missing
         keys pass through unchanged.
-    num_scenarios
-        Number of PLP scenarios used to build the cuts (``NVarPhi``).
-        When ``>= 2``, both the ``rhs`` and every gradient coefficient are
-        divided by this count so the cut sits in gtopt's per-scene α-space
-        instead of PLP's shared-α-column space.  See the module docstring.
-        Pass ``len(scenario_array)`` from the caller.  ``None`` or ``1``
-        disables scaling (back-compat).  Not used under
-        ``boundary_cuts_mode = phi_expectation`` (raw emission).
     grad_scale
         UNIFORM physical-unit conversion applied to every gradient
         coefficient (never to ``rhs``).  For PLP planos input pass
@@ -177,8 +177,6 @@ def write_boundary_cuts_csv(
     # original PLP names (per the ``name_alias`` docstring contract).
     aliased_names = [_apply_alias(r, name_alias) for r in reservoir_names]
 
-    scale = _scale_factor(num_scenarios)
-
     # Build column-major Python lists once, then hand them to PyArrow.
     # This mirrors the typed Arrow schema the gtopt-side loader expects
     # (``arrow::csv::TableReader`` with explicit int32 / float64 column
@@ -192,17 +190,13 @@ def write_boundary_cuts_csv(
     for cut in cuts:
         iterations.append(int(cut.get("iteration", 0)))
         scenes.append(int(cut["scene"]))
-        # rhs gets the per-scene `scale` (1/NVarPhi) ONLY — never `grad_scale`.
-        # grad_scale is a unit conversion for the gradient coefficients (∂/∂vol);
-        # the rhs is already in objective units, so applying grad_scale here
-        # would double-convert it.  See the `grad_scale` docstring.
-        rhs_values.append(float(cut["rhs"]) * scale)
+        # rhs never gets `grad_scale`: it is a unit conversion for the
+        # gradient coefficients (∂/∂vol); the rhs is already in objective
+        # units.  Unit probability: no scenario weight (module docstring).
+        rhs_values.append(float(cut["rhs"]))
         coeffs = cut.get("coefficients", {})
         for rname, aliased in zip(reservoir_names, aliased_names):
-            # coefficients get both: per-scene `scale` AND the unit `grad_scale`.
-            state_columns[aliased].append(
-                float(coeffs.get(rname, 0.0)) * scale * grad_scale
-            )
+            state_columns[aliased].append(float(coeffs.get(rname, 0.0)) * grad_scale)
 
     fields = [
         pa.field("iteration", pa.int32()),
@@ -233,11 +227,10 @@ def write_boundary_cuts_csv(
     pacsv.write_csv(table, str(output_path), write_options=write_options)
 
     logger.debug(
-        "Wrote %d boundary cuts to %s (%d state variables, scale=1/%s)",
+        "Wrote %d boundary cuts to %s (%d state variables)",
         len(cuts),
         output_path,
         len(reservoir_names),
-        num_scenarios if num_scenarios and num_scenarios > 1 else "1",
     )
     return output_path
 

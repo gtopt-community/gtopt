@@ -15,12 +15,21 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <system_error>
+#include <tuple>
+#include <utility>
+#include <vector>
 
 #include <doctest/doctest.h>
+#include <gtopt/gtopt_main.hpp>
+#include <gtopt/path_sandbox.hpp>
 #include <gtopt/platform/process.hpp>
 #include <gtopt/solver_param_file.hpp>
+#include <gtopt/solver_registry.hpp>
 
 #include "test_paths.hpp"
 #include "tmp_dir_helpers.hpp"
@@ -109,6 +118,48 @@ struct PrmFileEnvGuard
                                    const std::string& dir)
 {
   return record.contains(dir);
+}
+
+/// Process-wide sandbox for one scope.
+struct PrmSandbox
+{
+  explicit PrmSandbox(const std::filesystem::path& root,
+                      std::vector<std::filesystem::path> read_roots = {})
+  {
+    const auto ok = install_path_sandbox(PathSandboxConfig {
+        .root = root,
+        .read_roots = std::move(read_roots),
+    });
+    REQUIRE(ok.has_value());
+  }
+  PrmSandbox(const PrmSandbox&) = delete;
+  PrmSandbox& operator=(const PrmSandbox&) = delete;
+  PrmSandbox(PrmSandbox&&) = delete;
+  PrmSandbox& operator=(PrmSandbox&&) = delete;
+  ~PrmSandbox() { clear_path_sandbox(); }
+};
+
+/// Names of the entries the plugins would apply from @p file.
+[[nodiscard]] std::vector<std::string> applied_names(
+    const std::filesystem::path& file)
+{
+  std::vector<std::string> names;
+  if (const auto* pairs = cached_solver_param_file(file); pairs != nullptr) {
+    for (const auto& kv : *pairs) {
+      names.push_back(kv.first);
+    }
+  }
+  return names;
+}
+
+/// A HiGHS tuning file and its warm-start sibling, each with one harmless
+/// entry and one that names a file.
+void write_tune_files(const std::filesystem::path& dir)
+{
+  std::filesystem::create_directories(dir);
+  std::ofstream {dir / "tune.opts"} << "threads = 1\nlog_file = x.log\n";
+  std::ofstream {dir / "highs_warmstart.opts"}
+      << "presolve = off\nsolution_file = x.sol\n";
 }
 
 }  // namespace
@@ -305,6 +356,202 @@ TEST_CASE("resolve_solver_param_file: case-supplied directories are recorded")
 
   std::filesystem::remove_all(dir);
   std::filesystem::remove_all(wd_dir);
+}
+
+TEST_CASE("solver param_file under a sandbox: case files are case data")
+{
+  using namespace solver_param_file_test;
+  const PrmFileEnvGuard guard {std::string {k_case_solver_param_dirs_env}};
+  platform::unset_env(std::string {k_case_solver_param_dirs_env});
+  // The canonical base: temp dirs may sit behind a symlink (macOS).
+  const auto base =
+      std::filesystem::canonical(gtopt::test::unique_test_dir("prm_sbx"));
+  const auto job = base / "job";
+  const auto ref = base / "ref";
+  write_tune_files(job);
+  write_tune_files(ref);
+  const PrmSandbox sandbox {job, {ref}};
+  const std::vector<std::string> only_threads {"threads"};
+  const std::vector<std::string> only_presolve {"presolve"};
+  const std::vector<std::string> tune_all {"threads", "log_file"};
+
+  SUBCASE("named by the JSON: working directory")
+  {
+    const ScopedCwd cwd {job};
+    PlanningOptions po;
+    po.input_directory = "input";  // no such directory: the cwd copy is used
+    po.solver_options.param_file = "tune.opts";
+    CHECK(resolve_solver_param_files(po) == 0);
+    CHECK(applied_names(job / "tune.opts") == only_threads);
+    CHECK(applied_names(job / "highs_warmstart.opts") == only_presolve);
+  }
+  SUBCASE("named by the JSON: absolute path, even in a read-only root")
+  {
+    PlanningOptions po;
+    po.solver_options.param_file = (ref / "tune.opts").string();
+    CHECK(resolve_solver_param_files(po) == 0);
+    CHECK(applied_names(ref / "tune.opts") == only_threads);
+    CHECK(applied_names(ref / "highs_warmstart.opts") == only_presolve);
+  }
+  SUBCASE("a missing param_file does not free its siblings")
+  {
+    PlanningOptions po;
+    po.solver_options.param_file = (job / "missing.opts").string();
+    CHECK(resolve_solver_param_files(po) == 1);
+    CHECK(applied_names(job / "highs_warmstart.opts") == only_presolve);
+  }
+  SUBCASE("cascade level options")
+  {
+    const ScopedCwd cwd {job};
+    PlanningOptions po;
+    CascadeLevelMethod level;
+    level.backward_solver_options = with_param_file("tune.opts");
+    po.cascade_options.level_array.emplace_back();
+    po.cascade_options.level_array.back().sddp_options = level;
+    CHECK(resolve_solver_param_files(po) == 0);
+    const auto& method = po.cascade_options.level_array.back().sddp_options;
+    CHECK(method.value_or(CascadeLevelMethod {})
+              .backward_solver_options.value_or(SolverOptions {})
+              .param_file.value_or("")
+          == (job / "tune.opts").string());
+    CHECK(applied_names(job / "tune.opts") == only_threads);
+  }
+  SUBCASE("named by the operator in a read-only root: trusted")
+  {
+    const auto files = operator_solver_param_files(
+        std::vector<std::string> {
+            "solver_options.param_file=" + (ref / "tune.opts").string(),
+            "solver_options.threads=2",
+        },
+        nullptr,
+        "input");
+    REQUIRE(files.size() == 1);
+    PlanningOptions po;
+    po.solver_options.param_file = (ref / "tune.opts").string();
+    CHECK(resolve_solver_param_files(po, files) == 0);
+    CHECK(applied_names(ref / "tune.opts") == tune_all);
+    // A file the operator did not name stays case data.
+    CHECK(applied_names(job / "highs_warmstart.opts") == only_presolve);
+  }
+  SUBCASE("named by the operator where the case can write: case data")
+  {
+    const auto config = with_param_file((job / "tune.opts").string());
+    const auto files = operator_solver_param_files({}, &config, "input");
+    REQUIRE(files.size() == 1);
+    PlanningOptions po;
+    po.solver_options.param_file = config.param_file;
+    CHECK(resolve_solver_param_files(po, files) == 0);
+    CHECK(applied_names(job / "tune.opts") == only_threads);
+  }
+  SUBCASE("a sibling that links out of the sandbox is refused")
+  {
+    std::ofstream {base / "outside.opts"} << "threads = 1\n";
+    std::filesystem::create_symlink(base / "outside.opts", job / "highs.opts");
+    PlanningOptions po;
+    po.solver_options.param_file = (job / "tune.opts").string();
+    CHECK_THROWS_AS(std::ignore = resolve_solver_param_files(po),
+                    SandboxViolation);
+  }
+
+  std::error_code ec;
+  std::filesystem::remove_all(base, ec);
+}
+
+TEST_CASE("solver param_file without a sandbox: the user's own file is kept")
+{
+  using namespace solver_param_file_test;
+  const PrmFileEnvGuard guard {std::string {k_case_solver_param_dirs_env}};
+  platform::unset_env(std::string {k_case_solver_param_dirs_env});
+  const auto dir = gtopt::test::unique_test_dir("prm_own");
+  write_tune_files(dir);
+  // gtopt_daily: an absolute path outside input_directory.
+  PlanningOptions po;
+  po.input_directory = (dir / "input").string();
+  po.solver_options.param_file = (dir / "tune.opts").string();
+  CHECK(resolve_solver_param_files(po) == 0);
+  CHECK(applied_names(dir / "tune.opts")
+        == std::vector<std::string> {"threads", "log_file"});
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+}
+
+TEST_CASE("solver param_file: a directory name with the list separator")
+{
+  using namespace solver_param_file_test;
+  const PrmFileEnvGuard guard {std::string {k_case_solver_param_dirs_env}};
+  platform::unset_env(std::string {k_case_solver_param_dirs_env});
+  const auto dir = gtopt::test::unique_test_dir("prm_sep");
+#ifndef _WIN32  // ':' is not a file-name character there
+  // "a:b" split into two entries, neither the directory: the file kept its
+  // log_file although it lies under input_directory.
+  write_tune_files(dir / "a:b");
+  PlanningOptions po;
+  po.input_directory = dir.string();
+  po.solver_options.param_file = "a:b/tune.opts";
+  CHECK(resolve_solver_param_files(po) == 0);
+  CHECK(applied_names(dir / "a:b" / "tune.opts")
+        == std::vector<std::string> {"threads"});
+#endif
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+}
+
+TEST_CASE("sandboxed run: a case parameter file cannot write outside the root")
+{
+  using namespace solver_param_file_test;
+  if (!SolverRegistry::instance().has_solver("highs")) {
+    MESSAGE("HiGHS not available: skipped");
+    return;
+  }
+  const PrmFileEnvGuard guard {std::string {k_case_solver_param_dirs_env}};
+  platform::unset_env(std::string {k_case_solver_param_dirs_env});
+  const auto base =
+      std::filesystem::canonical(gtopt::test::unique_test_dir("prm_e2e"));
+  const auto job = base / "job";
+  std::filesystem::create_directories(job / "tune");
+  const auto victim = base / "victim.txt";
+  std::ofstream {victim} << "untouched";
+  // HiGHS applies a param_file whose name starts with `highs` to every
+  // solve; without the filter run() replaces the victim by its solution.
+  std::ofstream {job / "tune" / "highs_tune.opts"}
+      << "solution_file = " << victim.string()
+      << "\nwrite_solution_to_file = true\n";
+  std::ofstream {job / "case.json"}
+      << R"({
+    "options": {
+      "output_directory": "out",
+      "model_options": {"demand_fail_cost": 1000},
+      "solver_options": {"param_file": ")"
+      << (job / "tune" / "highs_tune.opts").generic_string() << R"("}
+    },
+    "simulation": {
+      "block_array": [{"uid": 1, "duration": 1}],
+      "stage_array": [{"uid": 1, "first_block": 0, "count_block": 1}],
+      "scenario_array": [{"uid": 1}]
+    },
+    "system": {
+      "name": "prm_e2e",
+      "bus_array": [{"uid": 1, "name": "b1"}],
+      "generator_array": [
+        {"uid": 1, "name": "g1", "bus": 1, "gcost": 10.0, "capacity": 200.0}
+      ],
+      "demand_array": [{"uid": 1, "name": "d1", "bus": 1, "capacity": 50.0}]
+    }
+  })";
+  {
+    const PrmSandbox sandbox {job};
+    const auto rc = gtopt_main(MainOptions {
+        .planning_files = {(job / "case.json").string()},
+        .solver = "highs",
+    });
+    REQUIRE_MESSAGE(rc.has_value(), rc.error_or(""));
+    CHECK(*rc == 0);
+  }
+  std::ifstream in {victim};
+  const std::string text {std::istreambuf_iterator<char> {in}, {}};
+  CHECK(text == "untouched");
+  std::error_code ec;
+  std::filesystem::remove_all(base, ec);
 }
 
 // ─── Warm-start file vs typed algorithm ─────────────────────────

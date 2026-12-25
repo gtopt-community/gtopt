@@ -14,7 +14,8 @@
  *  - converge to the one-phase optimum (relative 1e-6),
  *  - keep LB ≤ optimum ≤ UB at every iteration (valid cuts),
  *  - reproduce, phase by phase, the reserve-price, plane, inertia and bus
- *    duals of the one-phase LP (abs/rel 1e-6),
+ *    duals of the one-phase LP (abs/rel 1e-6) where they are unique
+ *    (phases 1-2; phase 3 is dual degenerate, see the duals subcase),
  * and `low_memory = compress` must replay the new rows / columns: the
  * same iteration-0 bounds and the same converged bounds and duals as `off`
  * (later trial points may differ: the phase LPs have alternative optima).
@@ -23,6 +24,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <map>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -121,22 +123,60 @@ TEST_CASE("SDDP extended reserves: converges to the one-phase LP")  // NOLINT
 
   SUBCASE("reserve, plane, inertia and bus duals match per phase")
   {
-    xres_check_same(mono.mu_up, sddp.snap.mu_up, "mu_up", kSxrTol);
+    // Phases 1-2: the duals are unique and SDDP reproduces the one-phase
+    // LP's.  Phase 3 (the last) sits on a kink of its value function
+    // since the BESS deployment energy crosses the bus (fdc6ab2064): its
+    // charge-side up reserve displaces the peaker, whose cpf offer is
+    // then exactly at its limit (r_up = 0 at an 8 $/MW price).  The
+    // phase-3 LP has a whole interval of optimal duals, from the peaker's
+    // 8 $/MW (the one-phase LP, SDDP on HiGHS) down to tha's offer plus
+    // its energy opportunity cost, 4.585 $/MW with lambda 40.851 (SDDP on
+    // CPLEX): same objective, same reservoir / SoC path cost.  There the
+    // checks are the ones every optimal dual meets.
+    const auto upto_phase2 = [](const std::map<XresSnapshot::Key, double>& m)
+    {
+      std::map<XresSnapshot::Key, double> out;
+      for (const auto& [key, v] : m) {
+        if (key.first <= 2) {
+          out.emplace(key, v);
+        }
+      }
+      return out;
+    };
+    xres_check_same(upto_phase2(mono.mu_up),
+                    upto_phase2(sddp.snap.mu_up),
+                    "mu_up",
+                    kSxrTol);
     xres_check_same(mono.mu_dn, sddp.snap.mu_dn, "mu_dn", kSxrTol);
     xres_check_same(
         mono.mu_inertia, sddp.snap.mu_inertia, "mu_inertia", kSxrTol);
-    xres_check_same(mono.lambda, sddp.snap.lambda, "lambda", kSxrTol);
+    xres_check_same(upto_phase2(mono.lambda),
+                    upto_phase2(sddp.snap.lambda),
+                    "lambda",
+                    kSxrTol);
     REQUIRE(mono.plane_duals.size() == sddp.snap.plane_duals.size());
     for (const auto& [key, planes] : mono.plane_duals) {
       const auto& other = sddp.snap.plane_duals.at(key);
       REQUIRE(planes.size() == 3);
       REQUIRE(other.size() == planes.size());
-      for (std::size_t k = 0; k < planes.size(); ++k) {
-        CAPTURE(key.first);
-        CAPTURE(key.second);
-        CAPTURE(k);
-        CHECK(other[k] == doctest::Approx(planes[k]).epsilon(kSxrTol));
+      CAPTURE(key.first);
+      CAPTURE(key.second);
+      if (key.first <= 2) {
+        for (std::size_t k = 0; k < planes.size(); ++k) {
+          CAPTURE(k);
+          CHECK(other[k] == doctest::Approx(planes[k]).epsilon(kSxrTol));
+        }
+        continue;
       }
+      // Phase 3: the requirement column R is free of cost, so its price
+      // is the sum of the binding planes' prices; it is positive (every
+      // MW of cpf costs an offer) and at most the peaker's 8 $/MW (its up
+      // column, unlimited here, never has a negative reduced cost).
+      const double mu = sddp.snap.mu_up.at(key);
+      CHECK(other[0] + other[1] + other[2]
+            == doctest::Approx(mu).epsilon(kSxrTol));
+      CHECK(mu > 0.5);
+      CHECK(mu <= 8.0 + kSxrTol);
     }
   }
 

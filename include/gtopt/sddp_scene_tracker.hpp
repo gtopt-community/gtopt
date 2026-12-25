@@ -29,6 +29,25 @@
 namespace gtopt
 {
 
+/// Values of one scene's forward pass that the iteration bounds read
+/// besides UB / LB.  Taken when that forward pass ends: the async solve
+/// aggregates an iteration while the scene's NEXT forward pass already
+/// rewrites the live `PhaseStateInfo` (a data race, and the values of the
+/// wrong iteration).
+struct SceneForwardValues
+{
+  /// Σ over phases of `PhaseStateInfo::forward_agreement_rewards`.
+  double agreement_rewards {};
+  /// Last phase's `PhaseStateInfo::forward_future_cost` (boundary gap).
+  double terminal_future_cost {};
+  /// First phase's `PhaseStateInfo::forward_interior` (LB running max).
+  bool master_interior {false};
+  /// First phase's `PhaseStateInfo::forward_alpha_pinned`: the master's
+  /// future cost was still pinned at 0 without a non-negativity proof,
+  /// so its value is no lower bound (LB running max).
+  bool master_alpha_pinned {false};
+};
+
 /// Per-scene bounds snapshot for one completed iteration.
 struct SceneBounds
 {
@@ -36,6 +55,7 @@ struct SceneBounds
   double lower_bound {};
   bool feasible {true};
   IterationIndex iteration_index {};
+  SceneForwardValues forward {};
 };
 
 /// Tracks per-scene iteration progress for async SDDP execution.
@@ -75,13 +95,15 @@ public:
                        IterationIndex iteration_index,
                        double ub,
                        double lb,
-                       bool feasible)
+                       bool feasible,
+                       SceneForwardValues forward = {})
   {
     m_history_[scene_index].push_back(SceneBounds {
         .upper_bound = ub,
         .lower_bound = lb,
         .feasible = feasible,
         .iteration_index = iteration_index,
+        .forward = forward,
     });
     m_scene_completed_iter_[scene_index] = iteration_index;
     m_completion_counts_[iteration_index]++;

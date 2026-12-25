@@ -5,7 +5,9 @@ gtopt writes the bus balance dual ``Bus/balance_dual`` per (scenario,
 stage, block) already unfolded: divided by probability, discount factor,
 block duration and ``1/scale_objective``, so each value is a physical
 marginal cost in USD/MWh of that scenario.  Regulated node prices and
-planning reports use its **expectation** over the scenario set:
+planning reports use its **expectation** over the scenario set (in a
+mean-CVaR run the duals are first divided by the risk weight of their
+scenario, ``risk_measure.csv``):
 
 * ``cmg_mean = Σ_s p_s λ_s``, ``cmg_std = sqrt(Σ_s p_s (λ_s - mean)²)``
   with ``p_s`` the normalised ``probability_factor`` of the scenarios
@@ -34,8 +36,9 @@ from typing import Any
 import pandas as pd
 import pyarrow as pa
 
-from gtopt_shared.json_input import load_json
+from gtopt_shared.case_files import load_case_planning
 from gtopt_shared.output_reader import open_results
+from gtopt_shared.risk_measure import physical_dual_scale, read_risk_measure_csv
 
 __all__ = ["CaseTime", "expected_nodal_cmg", "load_case"]
 
@@ -126,7 +129,7 @@ def load_case(
     ``output``) next to the planning file.
     """
     path = Path(planning_file)
-    planning = load_json(path)
+    planning = load_case_planning(path)
     if results_dir is not None:
         return planning, Path(results_dir)
     out = planning.get("options", {}).get("output_directory", "output")
@@ -194,6 +197,15 @@ def expected_nodal_cmg(
     if duals is None or duals.empty:
         raise ValueError(f"{results_dir}: no Bus/balance_dual output")
     duals = _keys(duals).rename(columns={"value": "cmg", "uid": "bus_uid"})
+    # mean-CVaR run: the duals carry the risk weight ζ_s of their scenario
+    scale = physical_dual_scale(read_risk_measure_csv(Path(results_dir)))
+    unpriced = [s for s, f in scale.items() if f == 0.0 and time.probability.get(s)]
+    if unpriced:
+        raise ValueError(
+            f"{results_dir}: scenarios {unpriced} have no weight in the risk "
+            "measure (risk_measure.csv): their marginal costs are not determined"
+        )
+    duals["cmg"] *= duals["scenario"].map(scale).fillna(1.0)
 
     energy = _bus_energy(res.read_pandas("Demand/load_sol"), system, bus_ref, "energy")
     fail = _bus_energy(res.read_pandas("Demand/fail_sol"), system, bus_ref, "fail")

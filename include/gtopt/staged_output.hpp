@@ -25,10 +25,19 @@
 #include <string>
 #include <string_view>
 
+#if GTOPT_USE_ARROW
 namespace arrow::io
 {
 class OutputStream;
 }  // namespace arrow::io
+namespace gtopt
+{
+/// The staged-output stream: `arrow::io::OutputStream` with Arrow ON.
+using OutputStreamPtr = std::shared_ptr<arrow::io::OutputStream>;
+}  // namespace gtopt
+#else
+#  include <gtopt/output_sink.hpp>  // IWYU pragma: export
+#endif
 
 namespace gtopt
 {
@@ -42,7 +51,7 @@ namespace gtopt
 /// `<field>_s<S>...` do not match it).
 struct StagedOutputStream
 {
-  std::shared_ptr<arrow::io::OutputStream> stream;
+  OutputStreamPtr stream;
   /// The final file: `<path>` or `<path>.gtseal` (sealed).
   std::string path;
   /// The file being written; empty when nothing goes to disk (an output
@@ -122,9 +131,8 @@ struct OutputSealHook
   std::string_view sealed_suffix;
   /// Wrap @p inner (the hashed file stream) in a sealing stream for the
   /// output whose plaintext name is @p plain_path.
-  std::expected<std::shared_ptr<arrow::io::OutputStream>, std::string> (*seal)(
-      std::shared_ptr<arrow::io::OutputStream> inner,
-      std::string_view plain_path);
+  std::expected<OutputStreamPtr, std::string> (*seal)(
+      OutputStreamPtr inner, std::string_view plain_path);
   /// The mode forces anonymous staging (it is active).
   bool (*force_anonymous)() noexcept;
 };

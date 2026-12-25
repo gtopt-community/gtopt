@@ -44,6 +44,7 @@
 #include <gtopt/memory_compress.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/sddp_aperture.hpp>
+#include <gtopt/sddp_common.hpp>
 #include <gtopt/sddp_cut_io.hpp>
 #include <gtopt/sddp_cut_sharing.hpp>
 #include <gtopt/sddp_method.hpp>
@@ -148,9 +149,18 @@ namespace
 // ledger §1.2): w_r = p_s for every varphi_r — the normalized
 // probability of the scene OWNING the LP, uniform across the N
 // columns.  Collapses to 1/N under uniform probabilities.  Masses
-// come from `scene_probability_masses` (single shared derivation); a
-// zero-mass OWNING scene (folded objective 0 anyway) falls back to
-// the uniform 1/n_alpha weight.
+// come from `scene_probability_masses` (single shared derivation).
+//
+// A zero-mass OWNING scene prices its columns 0, like the MK1 weight
+// `p_s·P/pi` does: its dispatch is folded by p_s = 0, but the varphi_r
+// columns of its LP still receive the other scenes' cuts (multicut routes
+// scene r's cut onto varphi_r in EVERY scene-LP).  Priced 1/n_alpha they
+// put `(1/N)·Σ_r varphi_r > 0` into the LP of a scene that has no
+// probability, and the LB `Σ_s obj_s` then counts the future of the
+// other scenes twice (p = (0, 1), terminal cost 100: LB 150).  The
+// uniform 1/n_alpha fallback stays for the degenerate total ≤ 0 only
+// (`scene_probability_masses` then makes every mass 1, so it never fires
+// there either).
 [[nodiscard]] double alpha_unit_cost(const SimulationLP& sim,
                                      SceneIndex scene_index,
                                      std::size_t n_alpha)
@@ -163,11 +173,11 @@ namespace
   for (const double p : masses) {
     total += p;
   }
-  const double own = masses[to_size(scene_index)];
-  if (!(total > 0.0) || !(own > 0.0)) {
+  if (!(total > 0.0)) {
     return 1.0 / static_cast<double>(n_alpha);
   }
-  return own / total;
+  const double own = masses[to_size(scene_index)];
+  return own > 0.0 ? own / total : 0.0;
 }
 }  // namespace
 
@@ -222,9 +232,11 @@ std::vector<double> alpha_col_weights(const SimulationLP& sim,
   // probability weighting composes exactly once (PLP prices each φ_j at
   // `1/NVarPhi` in its unfolded per-sim LP, `PlaCFFO = 1/NVarPhi` in
   // `defprbpd.f`; gtopt's per-scene LP is p_s-folded, hence the extra
-  // p_s).  Same mass derivation as the M4 weight (`alpha_unit_cost`),
-  // including its zero-mass / degenerate-total uniform fallback — the
-  // fallback is over SCENES (1/scene_count), not over the φ columns.
+  // p_s).  Same mass derivation as the M4 weight (`alpha_unit_cost`):
+  // a zero-mass scene prices its φ_j columns 0 (its LP carries no
+  // probability, so no terminal future either); only a degenerate
+  // total ≤ 0 falls back to the uniform 1/scene_count (over SCENES, not
+  // over the φ columns).
   if (terminal_phase && terminal_phi_count > 0) {
     // The φ-expectation pricing requires the registered terminal layout
     // (`n_alpha`) to match the boundary CSV's NVarPhi (`terminal_phi_count`)
@@ -251,9 +263,13 @@ std::vector<double> alpha_col_weights(const SimulationLP& sim,
         total += p;
       }
       const double own = masses[to_size(scene_index)];
-      const double p_s = (total > 0.0 && own > 0.0)
-          ? own / total
-          : 1.0 / static_cast<double>(std::max<std::size_t>(masses.size(), 1));
+      double p_s = 0.0;
+      if (!(total > 0.0)) {
+        p_s =
+            1.0 / static_cast<double>(std::max<std::size_t>(masses.size(), 1));
+      } else if (own > 0.0) {
+        p_s = own / total;
+      }
       return std::vector<double>(n_alpha,
                                  p_s / static_cast<double>(terminal_phi_count));
     }
@@ -971,7 +987,7 @@ void apply_alpha_floor(PlanningLP& planning_lp,
     // does not cut the optimum.  Taking the MAX across cuts keeps it loose.
     double loosest_ceil_phys = 0.0;
     bool any_cut_ceil = false;
-    [[maybe_unused]] std::size_t cuts_with_alpha = 0;
+    std::size_t cuts_with_alpha = 0;
     for (const auto& cut : li.active_cuts()) {
       if (!cut.cmap.contains(alpha_col)) {
         continue;
@@ -1024,6 +1040,13 @@ void apply_alpha_floor(PlanningLP& planning_lp,
         && planning_lp.future_cost_nonnegative(phase_index))
     {
       tightest_floor_phys = std::max(tightest_floor_phys, 0.0);
+    } else if (cuts_with_alpha > 0 && !any_cut_floor) {
+      // Every cut has a state without a bound on its worst side (a ledger
+      // without `emax`): the box gives NO floor.  Keeping the initial 0
+      // would clamp a negative cost-to-go to 0 and lose it (Laja / Maule
+      // agreements: irrigation revenues of 2 G USD vanished, LB above UB).
+      // The cuts themselves bound alpha.
+      tightest_floor_phys = -LinearProblem::DblMax;
     }
     // Optional user floor (`sddp_options.alpha_min`): the cost-to-go of
     // a non-negative-cost model is ≥ 0, so `max(cut floor, alpha_min)`
@@ -1058,6 +1081,59 @@ void apply_alpha_floor(PlanningLP& planning_lp,
 }
 
 // Free-function implementation declared in <gtopt/sddp_types.hpp>.
+bool future_cost_columns_pinned(
+    std::span<const double> col_low,
+    std::span<const double> col_upp,
+    std::span<const double> obj,
+    std::span<const std::pair<ColIndex, Uid>> alpha_cols) noexcept
+{
+  const auto n = std::min({col_low.size(), col_upp.size(), obj.size()});
+  return std::ranges::any_of(
+      alpha_cols,
+      [&](const std::pair<ColIndex, Uid>& entry)
+      {
+        const auto j = static_cast<std::size_t>(entry.first);
+        return j < n && obj[j] != 0.0 && col_low[j] == 0.0 && col_upp[j] == 0.0;
+      });
+}
+
+bool SDDPMethod::target_future_cost_pinned(SceneIndex scene_index,
+                                           PhaseIndex phase_index,
+                                           SystemLP& sys,
+                                           SystemKind kind)
+{
+  const auto& sim = planning_lp().simulation();
+  if (phase_index == sim.last_phase_index()
+      || planning_lp().future_cost_nonnegative(phase_index))
+  {
+    return false;
+  }
+  const auto cols = alpha_cols_on_cell(sim, scene_index, phase_index, kind);
+  if (cols.empty()) {
+    return false;
+  }
+  sys.ensure_lp_built();
+  const auto& li = sys.linear_interface();
+  return future_cost_columns_pinned(
+      li.get_col_low_raw(), li.get_col_upp_raw(), li.get_obj_coeff(), cols);
+}
+
+void SDDPMethod::note_pinned_alpha_cut_skip(IterationIndex iteration_index,
+                                            SceneIndex scene_index,
+                                            PhaseIndex phase_index)
+{
+  m_pinned_alpha_cuts_skipped_.fetch_add(1, std::memory_order_relaxed);
+  SPDLOG_DEBUG(
+      "{}: no optimality cut for p{}: the future cost of this phase is "
+      "still pinned at 0 (no cut released it) and is not proven >= 0, so "
+      "a cut built here could over-estimate it",
+      sddp_log("Backward",
+               gtopt::uid_of(iteration_index),
+               uid_of(scene_index),
+               uid_of(phase_index)),
+      uid_of(previous(phase_index)));
+}
+
 ObjectiveBoxMinimum objective_box_minimum(std::span<const double> obj,
                                           std::span<const double> col_low,
                                           std::span<const double> col_upp,
@@ -1386,14 +1462,9 @@ void SDDPMethod::collect_state_variable_links(SceneIndex scene_index)
 
     auto& state = phase_states[phase_index];
 
-    // Read column bounds from the source phase LP.  A simulation pass of
-    // an earlier method on this LP (cascade level reusing it) may have
-    // fixed the outgoing state columns to its training trajectory
-    // (`SystemLP::pin_cols`); restore their own bounds first so
-    // `source_low` / `source_upp` are the physical domain again.
-    auto& src_sys = planning_lp().system(scene_index, phase_index);
-    src_sys.unpin_cols();
-    const auto& src_li = src_sys.linear_interface();
+    // Read column bounds from the source phase LP
+    const auto& src_li =
+        planning_lp().system(scene_index, phase_index).linear_interface();
     const auto col_lo = src_li.get_col_low_raw();
     const auto col_hi = src_li.get_col_upp_raw();
     const auto scale_obj = src_li.scale_objective();
@@ -1472,6 +1543,8 @@ void SDDPMethod::collect_state_variable_links(SceneIndex scene_index)
       // value_cost of the phase's energy states (else E × cf per unit).
       double link_value_cost = 0.0;
       double link_value_cost_ref = 0.0;
+      const bool link_direct_price = svar.elastic_unit_cost() > 0.0
+          && std::isfinite(svar.elastic_unit_cost());
       if (energy_value > 0.0) {
         const double cf = CostHelper::cost_factor(
             scenario_probability(key.scenario_uid), target_discount);
@@ -1479,6 +1552,11 @@ void SDDPMethod::collect_state_variable_links(SceneIndex scene_index)
         link_value_cost_ref = energy_value * cf;
         if (factor != 0.0 && std::isfinite(factor)) {
           link_value_cost = energy_value * std::abs(factor) * cf;
+        }
+        // A direct money price (`capainst`: the investment cost of one
+        // MW as the LP books it in its stage) replaces VOLL × factor.
+        if (link_direct_price) {
+          link_value_cost = svar.elastic_unit_cost();
         }
         // `elastic_cost_model = energy` marker (α blend); the legacy
         // normalised pair (÷ scale_obj) is kept for diagnostics.
@@ -1488,7 +1566,9 @@ void SDDPMethod::collect_state_variable_links(SceneIndex scene_index)
         }
         // Each state whose energy factor is not positive is reported
         // once, when its price matters (energy model or value cuts).
+        // Non-relaxable states (`elastic_relax` false) never get a slack.
         if ((energy_pricing || elastic_value_cuts) && !(factor > 0.0)
+            && svar.elastic_relax() && !link_direct_price
             && scene_index == SceneIndex {0}
             && nonpositive_reported
                    .emplace(std::string(key.class_name.full_name()), key.uid)
@@ -1557,6 +1637,7 @@ void SDDPMethod::collect_state_variable_links(SceneIndex scene_index)
             .elastic_cost_ref = link_elastic_cost_ref,
             .value_cost = link_value_cost,
             .value_cost_ref = link_value_cost_ref,
+            .direct_price = link_direct_price,
             .accept_cost = link_accept_cost,
             // Raw pointer into the simulation's state-variable registry
             // (flat_map, stable for the full solver lifetime — same

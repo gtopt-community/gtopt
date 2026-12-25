@@ -271,6 +271,11 @@ TEST_CASE("SolverRegistry registers a built-in backend")  // NOLINT
       CHECK(r.value_or(-1) == 0);
       // x = 4, y = 2: objective -16.
       CHECK(li.get_obj_value_raw() == doctest::Approx(-16.0));
+      // A built-in backend is never probed on first use (only plugins
+      // loaded by `load_plugins_unprobed` are): its factory calls back
+      // into the registry, whose mutex the probing thread holds across
+      // the fork, so the probe child deadlocked (internal #1120).
+      CHECK(reg.validation_probe_count("gtopt_test_builtin_lp") == 0);
     }
   }
 

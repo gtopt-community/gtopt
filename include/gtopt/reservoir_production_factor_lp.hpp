@@ -34,10 +34,19 @@
  *     In SDDP the `eini` column of a phase's first stage is the incoming
  *     state column, so the head term is part of its reduced cost and the
  *     existing cut code carries it into the cut coefficient.
+ *
+ * `model_options.lossless`, turbine paired with a pump: `taylor` runs as
+ * `iterative` on one signed flow, and any mode as `fixed` on two columns
+ * (the pump converts at the build-time rate of the turbine).
+ *
+ * The LP side lives in `HeadFactorLink` (head_factor_link.hpp), shared
+ * with the hydro `OperatingMap` hosts; this class supplies the curve
+ * (`SegmentHeadCurve`) and the turbine / reservoir lookups.
  */
 
 #pragma once
 
+#include <gtopt/head_factor_link.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/reservoir_enums.hpp>
 #include <gtopt/reservoir_lp.hpp>
@@ -109,7 +118,7 @@ public:
                                const StageLP& stage,
                                LinearProblem& lp);
 
-  [[nodiscard]] static bool add_to_output(OutputContext& out);
+  [[nodiscard]] bool add_to_output(OutputContext& out) const;
 
   /**
    * @brief Update the conversion-rate LP coefficient based on reservoir volume
@@ -146,7 +155,10 @@ public:
   auto update_conversion_coeff(LinearInterface& li,
                                ScenarioUid suid,
                                StageUid tuid,
-                               Real volume) const -> int;
+                               Real volume) -> int
+  {
+    return m_link_.update_conversion_coeff(li, suid, tuid, volume, curve());
+  }
 
   /**
    * @brief Write the Taylor plane of `pf(V)·q` at `(volume, q0)` (taylor
@@ -165,51 +177,43 @@ public:
                            ScenarioUid suid,
                            StageUid tuid,
                            Real volume,
-                           const ReservoirRefCache& rc) -> int;
+                           const ReservoirRefCache& rc) -> int
+  {
+    return m_link_.update_taylor_plane(li, suid, tuid, volume, rc, curve());
+  }
 
   /// Per-block conversion row and flow column indices for coefficient updates
-  struct CoeffIndex
-  {
-    RowIndex row;  ///< Conversion-rate constraint row
-    ColIndex col;  ///< Waterway flow column
-    Real efficiency {};  ///< Turbine efficiency [p.u.] for this stage
-    /// Guard row `gen ≤ eff·pf_cap·q` (taylor mode only).
-    std::optional<RowIndex> cap_row {};
-    /// Operating-point flow `q0` [m³/s] of the Taylor plane (taylor mode).
-    Real flow0 {0.0};
-  };
+  using CoeffIndex = HeadCoeffIndex;
 
   /// Name of the taylor-mode guard row `gen ≤ eff·pf_cap·q`.
-  static constexpr std::string_view HeadCapName {"head_cap"};
+  static constexpr std::string_view HeadCapName = HeadFactorLink::HeadCapName;
 
-  using BCoeffMap = flat_map<BlockUid, CoeffIndex>;
+  using BCoeffMap = HeadFactorLink::BCoeffMap;
 
   /// Access stored coefficient indices for a given (scenario, stage)
   [[nodiscard]] auto coeff_indices_at(ScenarioUid suid, StageUid tuid) const
       -> const BCoeffMap&
   {
-    return m_coeff_indices_.at({suid, tuid});
+    return m_link_.coeff_indices_at(suid, tuid);
   }
 
   /// Check if coefficient indices are available for a given (scenario, stage)
   [[nodiscard]] auto has_coeff_indices(ScenarioUid suid, StageUid tuid) const
       -> bool
   {
-    return m_coeff_indices_.contains({suid, tuid});
+    return m_link_.has_coeff_indices(suid, tuid);
   }
 
 private:
-  /// Stored row/column indices indexed by (scenario, stage) → block
-  IndexHolder2<ScenarioUid, StageUid, BCoeffMap> m_coeff_indices_;
+  /// The curve of this element (a view of its segments; built per call,
+  /// so it never dangles when the collection moves the element).
+  [[nodiscard]] SegmentHeadCurve curve() const noexcept
+  {
+    return SegmentHeadCurve {production_factor().segments};
+  }
 
-  /// `model_options.production_factor_mode`, captured in `add_to_lp`.
-  ProductionFactorMode m_mode_ {ProductionFactorMode::iterative};
-
-  /// Cached reservoir refs for `update_lp` — populated in `add_to_lp` so
-  /// `update_lp` no longer reads `sys.element<ReservoirLP>(...)`.  Only
-  /// inserted when `reservoir().eini.has_value()` (matches the existing
-  /// early-return guard in `update_lp`).
-  IndexHolder2<ScenarioUid, StageUid, ReservoirRefCache> m_reservoir_caches_;
+  /// Rows, columns, reservoir caches and mode (shared engine).
+  HeadFactorLink m_link_ {HeadSide::turbine};
 };
 
 // Pin the data-struct constant value so an accidental rename of the

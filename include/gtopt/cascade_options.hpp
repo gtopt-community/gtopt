@@ -9,7 +9,14 @@
 
 #pragma once
 
+#include <cstddef>
+#include <optional>
+#include <span>
+#include <vector>
+
+#include <gtopt/ampl_options.hpp>
 #include <gtopt/model_options.hpp>
+#include <gtopt/sddp_enums.hpp>
 #include <gtopt/sddp_options.hpp>
 
 namespace gtopt
@@ -73,15 +80,27 @@ struct CascadeTransition
   OptReal inherit_cuts_max_loss {};
   /// Relative tolerance of the inherited-bound check: after the level's
   /// first iteration, an inherited lower bound above the upper bound by
-  /// more than this (relative to |UB|) is reported as an ERROR naming the
+  /// more than this (relative to |UB|) is reported as a WARNING naming the
   /// transition (default 1e-4; negative disables the check).
   OptReal inherit_cuts_lb_tol {};
   /// What the level does when the inherited-bound check above fails:
-  /// `"warn"` (default) logs it and keeps the cuts (the gap is then not a
-  /// valid convergence certificate), `"purge"` drops every cut and
-  /// re-solves the level with its own cuts only, `"error"` aborts the
-  /// cascade.  See `InheritCutsLbFailedMode`.
+  /// `"warn"` (default) logs it and keeps the cuts (the level iterates on
+  /// and its gap may be negative), `"purge"` drops every cut and
+  /// re-solves the level with its own cuts only.  LB above UB never stops
+  /// the cascade.  See `InheritCutsLbFailedMode` (internal #1100).
   OptName inherit_cuts_lb_failed {};
+  /// Network losses this level serves as demand: `"none"` (default) or
+  /// `"previous_level"` — after the previous active level finishes, its
+  /// line flows give `loss_l = R_l/V_l²·f_l²` and one factor per (stage,
+  /// block), `Σ_s p_s Σ_l loss / Σ_s p_s Σ_d served`, added to the
+  /// `Demand.lossfactor` of every demand of THIS level (battery-charge and
+  /// pump loads excluded).  For a level solved without line losses: on a
+  /// level whose lines model losses it is ignored with a warning.  See
+  /// `DemandLossEstimateMode`, `DemandLossEstimate`.
+  OptName demand_loss_estimate {};
+  /// Multiplier of that factor (default 1.0), e.g. to make up for the lines
+  /// a reduced network removed.
+  OptReal demand_loss_scale {};
 
   void merge(const CascadeTransition& opts)
   {
@@ -94,6 +113,8 @@ struct CascadeTransition
     merge_opt(inherit_cuts_max_loss, opts.inherit_cuts_max_loss);
     merge_opt(inherit_cuts_lb_tol, opts.inherit_cuts_lb_tol);
     merge_opt(inherit_cuts_lb_failed, opts.inherit_cuts_lb_failed);
+    merge_opt(demand_loss_estimate, opts.demand_loss_estimate);
+    merge_opt(demand_loss_scale, opts.demand_loss_scale);
   }
 };
 
@@ -126,13 +147,38 @@ struct CascadeLevelMethod
   /// First-N selector for this level (nullopt = inherit).
   /// See `SddpOptions::num_apertures` for full semantics — paired with
   /// the wettest-first sort applied to `Phase::apertures` by `plp2gtopt`,
-  /// `num_apertures = N` picks the N wettest per phase at this level.
+  /// `num_apertures = N` picks N per phase of the wetness order at this
+  /// level, by the level's `aperture_selection_mode` (cascade default
+  /// `stride`).
   OptInt num_apertures {};
   /// Aperture selection rule for this level (nullopt = inherit).
-  /// One of `"head"` (default), `"stride"` / `"interleave"` / `"spread"`,
-  /// or `"tail"` / `"last"`.  See `SddpOptions::aperture_selection_mode`
-  /// for full semantics.
+  /// One of `"strata"`, `"strata_probability"`, `"head"`, `"stride"` /
+  /// `"interleave"` /
+  /// `"spread"`, or `"tail"` / `"last"`.  Unset, the level inherits
+  /// `cascade_options.sddp_options.aperture_selection_mode`, else an
+  /// explicitly set global `sddp_options.aperture_selection_mode`, else
+  /// `strata` — the default since gtopt 1.5.0, as for plain SDDP (see
+  /// `PlanningOptionsLP::cascade_default_aperture_selection_mode`).
+  /// See `SddpOptions::aperture_selection_mode` for full semantics.
   OptName aperture_selection_mode {};
+  /// Per-level quantile aperture selection (nullopt = inherit base
+  /// ``SDDPOptions::aperture_quantile``).  The exceedance probability in
+  /// [0, 1] of the hydrology ``num_apertures`` keeps (0.10 = P10).  A
+  /// level that sets ``aperture_selection_mode`` but not this field
+  /// uses its own mode (an inherited quantile is dropped).
+  OptReal aperture_quantile {};
+  /// Representative forward scene (nullopt = every scene).  Only ``1``
+  /// is accepted: the level keeps ONE scene of the simulation — the one
+  /// holding the source scenario of the first phase's selected aperture
+  /// (``num_apertures`` / ``aperture_selection_mode`` /
+  /// ``aperture_quantile``), else the first active scene — and its
+  /// forward pass runs the selected aperture hydrology
+  /// (``forward_sampling_mode = apertures`` for this level), so the
+  /// forward and the backward solve the same inflows.  With
+  /// ``num_apertures = 1`` the level is a deterministic (nested) Benders
+  /// whose bounds meet (LB = UB) at convergence.  The next level
+  /// installs this level's inherited cuts on EVERY one of its scenes.
+  OptInt forward_scenes {};
   /// Aperture re-solve mode for this level (nullopt = inherit base
   /// ``SDDPOptions::aperture_solve_mode``).  Small single-bus levels
   /// (warmup / uninodal) win with ``"warm"`` (basis reuse across a serial
@@ -184,6 +230,25 @@ struct CascadeLevelMethod
   /// ``aperture_infeasibility = feasibility_cut_reforward`` (nullopt =
   /// inherit base ``SDDPOptions::aperture_fcut_reduced_iterations``).
   OptInt aperture_fcut_reduced_iterations {};
+  /// Handling of a timed-out aperture on this level (nullopt = inherit
+  /// base ``SDDPOptions::aperture_timeout_retry``): ``"elastic"`` (the
+  /// elastic filter with barrier + crossover) or ``"none"`` (dropped).
+  OptName aperture_timeout_retry {};
+  /// Adaptive warm aperture time-out factor k on this level (nullopt =
+  /// inherit base ``SDDPOptions::aperture_timeout_barrier_factor``): a
+  /// warm aperture solve gets k x the cell's cold barrier + crossover
+  /// time, capped by ``aperture_timeout``; 0 = off.
+  OptReal aperture_timeout_barrier_factor {};
+  /// Warm time-outs of a (scene, phase) cell after which its apertures go
+  /// straight to barrier + crossover on this level (nullopt = inherit base
+  /// ``SDDPOptions::aperture_barrier_after_timeouts``); 0 = off.
+  OptInt aperture_barrier_after_timeouts {};
+  /// Shortest adaptive warm aperture time-out on this level [s] (nullopt =
+  /// inherit base ``SDDPOptions::aperture_timeout_floor``).
+  OptReal aperture_timeout_floor {};
+  /// One warm dual try per backward pass for a cell on barrier (nullopt =
+  /// inherit base ``SDDPOptions::aperture_barrier_reset``).
+  OptBool aperture_barrier_reset {};
   /// Convergence tolerance for this level.
   OptReal convergence_tol {};
   /// Stationary-gap tolerance for this level (nullopt = inherit base).
@@ -192,14 +257,13 @@ struct CascadeLevelMethod
   /// 2 % at uninodal) so they can early-exit on a wide stationary
   /// plateau without waiting for the strict ``1 %`` tail levels need.
   OptReal stationary_tol {};
-  /// Maximum ``|gap|`` for stationary convergence at this level
-  /// (nullopt = inherit base ``SDDPOptions::stationary_gap_ceiling``).
-  /// Early cascade levels with reduced apertures have a structural UB
-  /// underestimate and the gap can sit at +40% on warmup / +25% on
-  /// uninodal even when Δgap has plateaued; without raising the ceiling
-  /// here the ``stationary_tol`` threshold alone cannot trip
-  /// convergence.  plp2gtopt emits a uniform 50% across all levels.
-  OptReal stationary_gap_ceiling {};
+  /// LB stall tolerance of the ``ub_lb`` stationary stop at this
+  /// level (nullopt = inherit base ``SDDPOptions::stationary_lb_tol``).
+  OptReal stationary_lb_tol {};
+  /// Accept this level's stationary stop on an iteration that built
+  /// aperture feasibility cuts (nullopt = inherit base
+  /// ``SDDPOptions::stationary_stop_with_fcuts``).
+  OptBool stationary_stop_with_fcuts {};
   /// Number of consecutive iterations Δgap must stay below
   /// ``stationary_tol`` before stationary convergence trips (nullopt =
   /// inherit base ``SDDPOptions::stationary_window``).  Looser early
@@ -208,8 +272,9 @@ struct CascadeLevelMethod
   /// 8) to filter sampling noise.
   OptInt stationary_window {};
   /// Bound(s) the stationary stop watches at this level (nullopt =
-  /// inherit base ``SDDPOptions::stationary_bound``): ``"ub_best_lb"``,
-  /// ``"ub_best"``, ``"ub"``, ``"lb"``, ``"either"``, ``"both"`` or
+  /// inherit base ``SDDPOptions::stationary_bound``): ``"ub_lb"``,
+  /// ``"ub_best_lb"``, ``"ub_best"``, ``"ub"``, ``"lb"``, ``"either"``,
+  /// ``"both"`` or
   /// ``"off"``
   /// (``StationaryBound``).
   OptName stationary_bound {};
@@ -273,6 +338,10 @@ struct CascadeLevelMethod
   /// ``SDDPOptions::algorithm_after_switch``): ``"dual"``, ``"primal"``,
   /// ``"barrier"`` or ``"default"`` (``LPAlgo``).
   OptName algorithm_after_switch {};
+  /// Solve a deterministic phase 0 once at this level (nullopt = inherit
+  /// base ``SDDPOptions::shared_root_phase``): ``"off"`` or ``"auto"``
+  /// (``SharedRootPhase``).
+  OptName shared_root_phase {};
 
   void merge(const CascadeLevelMethod& opts)
   {
@@ -281,6 +350,8 @@ struct CascadeLevelMethod
     merge_opt(apertures, opts.apertures);
     merge_opt(num_apertures, opts.num_apertures);
     merge_opt(aperture_selection_mode, opts.aperture_selection_mode);
+    merge_opt(aperture_quantile, opts.aperture_quantile);
+    merge_opt(forward_scenes, opts.forward_scenes);
     merge_opt(aperture_solve_mode, opts.aperture_solve_mode);
     merge_opt(aperture_chunk_mode, opts.aperture_chunk_mode);
     merge_opt(aperture_chunk_size, opts.aperture_chunk_size);
@@ -291,11 +362,19 @@ struct CascadeLevelMethod
     merge_opt(aperture_fcut_after_drops, opts.aperture_fcut_after_drops);
     merge_opt(aperture_fcut_reduced_iterations,
               opts.aperture_fcut_reduced_iterations);
+    merge_opt(aperture_timeout_retry, opts.aperture_timeout_retry);
+    merge_opt(aperture_timeout_barrier_factor,
+              opts.aperture_timeout_barrier_factor);
+    merge_opt(aperture_barrier_after_timeouts,
+              opts.aperture_barrier_after_timeouts);
+    merge_opt(aperture_timeout_floor, opts.aperture_timeout_floor);
+    merge_opt(aperture_barrier_reset, opts.aperture_barrier_reset);
     merge_opt(convergence_tol, opts.convergence_tol);
     merge_solver_opts(forward_solver_options, opts.forward_solver_options);
     merge_solver_opts(backward_solver_options, opts.backward_solver_options);
     merge_opt(stationary_tol, opts.stationary_tol);
-    merge_opt(stationary_gap_ceiling, opts.stationary_gap_ceiling);
+    merge_opt(stationary_lb_tol, opts.stationary_lb_tol);
+    merge_opt(stationary_stop_with_fcuts, opts.stationary_stop_with_fcuts);
     merge_opt(stationary_window, opts.stationary_window);
     merge_opt(stationary_bound, opts.stationary_bound);
     merge_opt(stationary_ub_best_filter, opts.stationary_ub_best_filter);
@@ -307,6 +386,7 @@ struct CascadeLevelMethod
     merge_opt(simulation_mode, opts.simulation_mode);
     merge_opt(algorithm_switch_iteration, opts.algorithm_switch_iteration);
     merge_opt(algorithm_after_switch, opts.algorithm_after_switch);
+    merge_opt(shared_root_phase, opts.shared_root_phase);
   }
 };
 
@@ -356,6 +436,29 @@ struct CascadeLevel
   /// The parent ``simulation`` is reused; the reduced system must keep
   /// the same reservoir/storage/α inter-phase state elements (by ``uid``).
   OptName aperture_system_file {};
+  /// Case files whose elements this level leaves out of its LP (and only
+  /// this level: the next one starts again from the full case).  Each
+  /// entry matches the basename of a case file — a planning JSON or a
+  /// `system_files` fragment (`laja_water_rights.json`) or a
+  /// `user_constraint_file(s)` entry (`laja.pampl`) — exactly or as a glob
+  /// (`*`, `?`, `[...]`).  An element defined by several files is left out
+  /// only when every one of them is excluded.  A kept element that still
+  /// references a left-out one is an error naming both.  Every entry must
+  /// match a case file.  Exclusive with `only_files`; empty = no filter.
+  std::vector<Name> exclude_files {};
+  /// The opposite of `exclude_files`: this level keeps only the elements
+  /// of the case files matching one of these entries (same matching;
+  /// elements gtopt synthesises after loading are always kept).
+  /// Exclusive with `exclude_files`; empty = no filter.
+  std::vector<Name> only_files {};
+  /// PAMPL run-time options of this level only, module -> param -> value
+  /// (`ampl.<module>.<param>`, ampl_options.hpp): applied to the level's
+  /// copy of the system after its file filter, on top of the global
+  /// `options.ampl`; the next level starts again from the global values.
+  /// A non-empty map forces a fresh LP build of the level.  A param the
+  /// parser folded into a number (a penalty, a derived param) cannot be
+  /// set here (error naming the use).
+  OptAmplOptions ampl {};
   /// SDDP solver options for this level.
   std::optional<CascadeLevelMethod> sddp_options {};
   /// Transition from the previous level.
@@ -386,6 +489,13 @@ struct CascadeLevel
     merge_opt(model_options_inherit, std::move(opts.model_options_inherit));
     merge_opt(system_file, std::move(opts.system_file));
     merge_opt(aperture_system_file, std::move(opts.aperture_system_file));
+    if (!opts.exclude_files.empty()) {
+      exclude_files = std::move(opts.exclude_files);
+    }
+    if (!opts.only_files.empty()) {
+      only_files = std::move(opts.only_files);
+    }
+    merge_ampl_options(ampl, std::move(opts.ampl));
 
     if (opts.sddp_options.has_value()) {
       if (sddp_options.has_value()) {
@@ -496,5 +606,37 @@ struct CascadeOptions
     }
   }
 };
+
+/// True when @p level serves the previous level's analytic line losses
+/// (`transition.demand_loss_estimate = previous_level`).  An unknown name is
+/// not one (the cascade and the validation reject it).
+[[nodiscard]] inline bool wants_demand_loss_estimate(const CascadeLevel& level)
+{
+  return level.transition && level.transition->demand_loss_estimate
+      && enum_from_name<DemandLossEstimateMode>(
+             *level.transition->demand_loss_estimate)
+      == DemandLossEstimateMode::previous_level;
+}
+
+/// The first active level after position @p idx, nullopt when none.
+[[nodiscard]] inline std::optional<std::size_t> next_active_cascade_level(
+    std::span<const CascadeLevel> levels, std::size_t idx)
+{
+  for (std::size_t i = idx + 1; i < levels.size(); ++i) {
+    if (levels[i].active.value_or(true)) {
+      return i;
+    }
+  }
+  return std::nullopt;
+}
+
+/// True when the next active level after @p idx needs the line losses of
+/// level @p idx.
+[[nodiscard]] inline bool successor_wants_demand_loss_estimate(
+    std::span<const CascadeLevel> levels, std::size_t idx)
+{
+  const auto next = next_active_cascade_level(levels, idx);
+  return next && wants_demand_loss_estimate(levels[*next]);
+}
 
 }  // namespace gtopt

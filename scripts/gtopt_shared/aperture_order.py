@@ -1,9 +1,11 @@
 """Order SDDP backward-pass apertures wettest → driest.
 
-gtopt's ``sddp_options.num_apertures = N`` keeps the first N entries of
-``Phase.apertures`` (``aperture_selection_mode = head``), and the cascade
-defaults (L0 = 4, L1 = 8) rely on that list being sorted **wettest →
-driest** per phase, so the first N are the N wettest hydrologies.  The
+gtopt's ``sddp_options.num_apertures = N`` keeps N entries of each
+phase's wetness order (``aperture_selection_mode``: ``strata`` by
+default, ``head`` = the first N of ``Phase.apertures``).  gtopt ranks
+the list itself (``aperture_order = auto``), but a list written
+**wettest → driest** per phase keeps ``aperture_order = given`` and the
+``head`` / ``stride`` picks meaningful.  The
 ``per_scene`` aperture chunk mode also relies on the same order for its
 warm-start reuse.  Every converter that writes ``Phase.apertures``
 (``plp2gtopt``, ``sddp2gtopt``) sorts with the helpers below, so the

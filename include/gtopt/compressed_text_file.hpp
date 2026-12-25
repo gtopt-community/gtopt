@@ -37,8 +37,10 @@
 #include <string_view>
 #include <vector>
 
-#include <arrow/buffer.h>
-#include <arrow/result.h>
+#if GTOPT_USE_ARROW
+#  include <arrow/buffer.h>
+#  include <arrow/result.h>
+#endif
 
 namespace gtopt
 {
@@ -97,8 +99,10 @@ void warn_shadowed_text_variants(
 /// The whole content of @p path (NOT resolved: the caller resolves),
 /// opened through the path sandbox; a `.gz` / `.zst` name is decompressed.
 /// With @p max_bytes the decompressed size is capped (CapacityError).
+#if GTOPT_USE_ARROW
 [[nodiscard]] arrow::Result<std::shared_ptr<arrow::Buffer>> slurp_text_file(
     const std::filesystem::path& path, std::optional<std::uint64_t> max_bytes);
+#endif
 
 /// As `slurp_text_file`, as a std::string (read straight into the string,
 /// no intermediate buffer); errors are "<path>: <reason>".

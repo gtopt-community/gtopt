@@ -32,6 +32,12 @@ from typing import Any
 #: Known PCP -> PLP renames, per element class.
 DEFAULT_ALIASES: dict[str, dict[str, str]] = {
     "reservoir": {"L_Maule": "LMAULE"},
+    # same plant, MW and MWh in both CEN models (2026-05-25, 2026-11-03)
+    "battery": {
+        "BAT_BOLERO_FV": "BAT_BOLERO_1_FV",
+        "BAT_SAN_ANDRES_2": "BAT_SAN_ANDRES_2_FV",
+        "BAT_SALVADOR_2": "BAT_SALVADOR_2_FV",
+    },
 }
 
 _NORM_RX = re.compile(r"[\s_\-.]+")

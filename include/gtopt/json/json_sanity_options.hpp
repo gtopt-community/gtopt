@@ -40,7 +40,8 @@ struct SanityOptionsConstructor
       OptInt bound_check_max_lines,
       std::optional<gtopt::PamplLimits> pampl_limits,
       OptBool state_bound_rule_check,
-      OptInt validation_threads) const
+      OptInt validation_threads,
+      OptReal hydro_factor_tolerance) const
   {
     SanityOptions opts {
         .enable = enable,
@@ -56,6 +57,7 @@ struct SanityOptionsConstructor
         .bound_check_max_lines = bound_check_max_lines,
         .state_bound_rule_check = state_bound_rule_check,
         .validation_threads = validation_threads,
+        .hydro_factor_tolerance = hydro_factor_tolerance,
         .pampl_limits = pampl_limits.value_or(gtopt::PamplLimits {}),
     };
     if (seepage_check) {
@@ -91,7 +93,8 @@ struct json_data_contract<SanityOptions>
       json_number_null<"bound_check_max_lines", OptInt>,
       json_class_null<"pampl_limits", std::optional<gtopt::PamplLimits>>,
       json_bool_null<"state_bound_rule_check", OptBool>,
-      json_number_null<"validation_threads", OptInt>>;
+      json_number_null<"validation_threads", OptInt>,
+      json_number_null<"hydro_factor_tolerance", OptReal>>;
 
   static auto to_json_data(SanityOptions const& opt)
   {
@@ -117,7 +120,8 @@ struct json_data_contract<SanityOptions>
         opt.bound_check_max_lines,
         std::optional<gtopt::PamplLimits> {opt.pampl_limits},
         opt.state_bound_rule_check,
-        opt.validation_threads);
+        opt.validation_threads,
+        opt.hydro_factor_tolerance);
   }
 };
 

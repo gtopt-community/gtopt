@@ -619,5 +619,133 @@
         "value": 30.0
       }
     ]
+  },
+  "travel_periodic_sddp": {
+    "description": "SDDP, 2 phases, tau = 1.5 h wrapped in two periodic typical 4 h periods (period_hours = 4, blocks weighted 3 h: 3 repetitions); equals travel_periodic_chrono",
+    "objective": 73500.0,
+    "rtol": 1e-06,
+    "checks": [
+      {
+        "file": "Waterway/arrival_sol",
+        "uid": 1,
+        "stage": 1,
+        "value": 180.0
+      },
+      {
+        "file": "Waterway/arrival_sol",
+        "uid": 1,
+        "stage": 2,
+        "value": 140.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 1,
+        "value": 170.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 2,
+        "value": 140.0
+      },
+      {
+        "file": "Waterway/transit_sol",
+        "uid": 1,
+        "stage": 1,
+        "value": 0.21599999999999997
+      },
+      {
+        "file": "Waterway/transit_sol",
+        "uid": 1,
+        "stage": 2,
+        "value": 0.21599999999999997
+      }
+    ]
+  },
+  "travel_periodic_mono": {
+    "description": "monolithic, tau = 1.5 h wrapped in two periodic typical 4 h periods (period_hours = 4, blocks weighted 3 h: 3 repetitions); equals travel_periodic_sddp",
+    "objective": 73500.0,
+    "checks": [
+      {
+        "file": "Waterway/arrival_sol",
+        "uid": 1,
+        "stage": 1,
+        "value": 180.0
+      },
+      {
+        "file": "Waterway/arrival_sol",
+        "uid": 1,
+        "stage": 2,
+        "value": 140.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 1,
+        "value": 170.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 2,
+        "value": 140.0
+      },
+      {
+        "file": "Waterway/transit_sol",
+        "uid": 1,
+        "stage": 1,
+        "value": 0.21599999999999997
+      },
+      {
+        "file": "Waterway/transit_sol",
+        "uid": 1,
+        "stage": 2,
+        "value": 0.21599999999999997
+      }
+    ]
+  },
+  "travel_periodic_chrono": {
+    "description": "monolithic chronological equivalent: each 4 h profile repeated 3 times hourly, steady 40 m3/s in transit at t = 0",
+    "objective": 73500.0,
+    "checks": [
+      {
+        "file": "Waterway/arrival_sol",
+        "uid": 1,
+        "stage": 1,
+        "value": 540.0
+      },
+      {
+        "file": "Waterway/arrival_sol",
+        "uid": 1,
+        "stage": 2,
+        "value": 420.0
+      },
+      {
+        "file": "Waterway/transit_sol",
+        "uid": 1,
+        "stage": 2,
+        "value": 0.21599999999999997
+      }
+    ]
+  },
+  "travel_periodic_off": {
+    "description": "SDDP periodic stages with model_options.periodic_water_travel unset (default false): instantaneous links",
+    "objective": 78000.0,
+    "rtol": 1e-06,
+    "checks": [
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 1,
+        "value": 140.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 2,
+        "value": 140.0
+      }
+    ]
   }
 }

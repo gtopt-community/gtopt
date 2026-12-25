@@ -32,16 +32,20 @@
 #include <unordered_map>
 #include <utility>
 
-#include <arrow/api.h>
-#include <arrow/array/util.h>
-#include <arrow/csv/api.h>
-#include <arrow/io/api.h>
-#include <arrow/io/compressed.h>
-#include <arrow/ipc/writer.h>
-#include <arrow/util/byte_size.h>
-#include <arrow/util/compression.h>
-#include <arrow/util/key_value_metadata.h>
+#if GTOPT_USE_ARROW
+#  include <arrow/api.h>
+#  include <arrow/array/util.h>
+#  include <arrow/io/api.h>
+#  include <arrow/io/compressed.h>
+#  include <arrow/ipc/api.h>
+#  include <arrow/ipc/writer.h>
+#  include <arrow/util/byte_size.h>
+#  include <arrow/util/compression.h>
+#  include <arrow/util/key_value_metadata.h>
+#endif
 #include <gtopt/confidential_mode.hpp>
+#include <gtopt/csv_table_writer.hpp>
+#include <gtopt/csv_writer.hpp>
 #include <gtopt/file_io.hpp>
 #include <gtopt/logging.hpp>
 #include <gtopt/map_reserve.hpp>
@@ -49,14 +53,21 @@
 #include <gtopt/output_context.hpp>
 #include <gtopt/output_scene_sink.hpp>
 #include <gtopt/output_write_status.hpp>
-#include <gtopt/path_sandbox_arrow.hpp>
+#if GTOPT_USE_ARROW
+#  include <gtopt/path_sandbox_arrow.hpp>
+#endif
+#include <gtopt/path_sandbox.hpp>
 #include <gtopt/run_manifest.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/table_file_writer.hpp>
-#include <parquet/arrow/writer.h>
-#include <parquet/types.h>
+#if GTOPT_USE_ARROW
+#  include <parquet/arrow/writer.h>
+#endif
+#if GTOPT_USE_ARROW
+#  include <parquet/types.h>
+#endif
 
 namespace
 {
@@ -71,10 +82,25 @@ using namespace gtopt;
 template<typename CType>
 [[nodiscard]] auto long_vector_array(std::vector<CType>&& values) -> ArrowArray
 {
+#if GTOPT_USE_ARROW
   using ArrowType = arrow::CTypeTraits<CType>::ArrowType;
   const auto length = static_cast<int64_t>(values.size());
   return std::make_shared<arrow::NumericArray<ArrowType>>(
       length, arrow::Buffer::FromVector(std::move(values)));
+#else
+  // The native arrays own a std::vector each: the values move in (one
+  // move of the block, no per-element copy).
+  if constexpr (std::is_same_v<CType, double>) {
+    return std::make_shared<DoubleArray>(std::move(values),
+                                         std::vector<bool> {});
+  } else if constexpr (std::is_same_v<CType, float>) {
+    return std::make_shared<FloatArray>(std::move(values),
+                                        std::vector<bool> {});
+  } else {
+    return std::make_shared<Int32Array>(std::move(values),
+                                        std::vector<bool> {});
+  }
+#endif
 }
 
 // Slot → (scenario, stage, block) uid row labels for the long-form
@@ -305,6 +331,7 @@ auto make_field_arrays_long(const FieldVector& field_vector,
 // The long-table schema, built once per process per shape (value
 // type × optional trailing `phase` column) instead of five
 // `arrow::field` + one `arrow::schema` allocations per table.
+#if GTOPT_USE_ARROW
 [[nodiscard]] auto long_table_schema(bool use_float32, bool with_phase)
     -> const std::shared_ptr<arrow::Schema>&
 {
@@ -332,13 +359,47 @@ auto make_field_arrays_long(const FieldVector& field_vector,
   }();
   return kSchemas[index(use_float32, with_phase)];
 }
+#else
+[[nodiscard]] auto long_table_schema_fields(bool use_float32, bool with_phase)
+    -> const std::vector<Field>&
+{
+  constexpr auto index = [](bool f32, bool phase) -> std::size_t
+  { return (f32 ? std::size_t {2} : std::size_t {0}) + (phase ? 1 : 0); };
+  static const std::array<std::vector<Field>, 4> kSchemas = [index]
+  {
+    std::array<std::vector<Field>, 4> out;
+    for (const bool f32 : {false, true}) {
+      for (const bool phase : {false, true}) {
+        std::vector<Field> fields {
+            {.name = "scenario", .type = ColumnType::int32},
+            {.name = "stage", .type = ColumnType::int32},
+            {.name = "block", .type = ColumnType::int32},
+            {.name = "uid", .type = ColumnType::int32},
+            {.name = "value",
+             .type = f32 ? ColumnType::float32 : ColumnType::float64},
+        };
+        if (phase) {
+          fields.push_back({.name = "phase", .type = ColumnType::int32});
+        }
+        out[index(f32, phase)] = std::move(fields);
+      }
+    }
+    return out;
+  }();
+  return kSchemas[index(use_float32, with_phase)];
+}
+#endif
 
 template<typename FieldVector>
 auto make_table(const FieldVector& field_vector,
                 const OutputValueRule& rule,
                 bool keep_zeros = false,
                 std::optional<Uid> phase_uid = std::nullopt)
+#if GTOPT_USE_ARROW
     -> arrow::Result<std::shared_ptr<arrow::Table>>
+#else
+    -> std::expected<ArrowTable, std::string>
+#endif
 {
   // Output is long-only: one row per (scenario, stage, block, uid) cell —
   // non-zero cells only unless `keep_zeros` (dual files).  Wide output is no
@@ -351,10 +412,16 @@ auto make_table(const FieldVector& field_vector,
   const bool use_float32 = output_value_float32(rule);
   const auto arrays =
       make_field_arrays_long(field_vector, rule, keep_zeros, phase_uid);
+#if GTOPT_USE_ARROW
   return arrow::Table::Make(
       long_table_schema(use_float32, phase_uid.has_value()), arrays);
+#else
+  return gtopt::make_table(
+      long_table_schema_fields(use_float32, phase_uid.has_value()), arrays);
+#endif
 }
 
+#if GTOPT_USE_ARROW
 // Translate a pre-validated codec name to a parquet::Compression enum value.
 //
 // The codec has already been probed for availability by probe_parquet_codec()
@@ -491,6 +558,7 @@ auto make_parquet_props(std::string_view zfmt,
   }
   return props_builder.build();
 }
+#endif  // GTOPT_USE_ARROW
 
 /// The generic writer's options for one result-stream file: staged,
 /// bulk, the parent directory already created by the caller.
@@ -504,6 +572,24 @@ auto make_parquet_props(std::string_view zfmt,
   };
 }
 
+#if GTOPT_USE_ARROW
+using StreamStatus = arrow::Status;
+#else
+/// The no-Arrow write status of the result-stream paths: ok + text (the
+/// OFF writers are std::expected-based; this keeps the surrounding code
+/// shape, including the two exception-guarded call sites).
+struct WriteStatus
+{
+  std::string error {};
+  [[nodiscard]] bool ok() const noexcept { return error.empty(); }
+  [[nodiscard]] std::string ToString() const { return error; }
+  static WriteStatus OK() { return {}; }
+  static WriteStatus IOError(std::string e) { return {.error = std::move(e)}; }
+};
+using StreamStatus = WriteStatus;
+#endif
+
+#if GTOPT_USE_ARROW
 /// `write_*_table_file` result as an Arrow status.
 [[nodiscard]] auto as_arrow_status(
     const std::expected<std::filesystem::path, std::string>& written)
@@ -544,7 +630,9 @@ auto parquet_write_table(const auto& fpath,
   }
   return as_arrow_status(written);
 }
+#endif  // GTOPT_USE_ARROW
 
+#if GTOPT_USE_ARROW
 auto csv_write_table_plain(const auto& fpath,
                            const auto& table,
                            bool confidential = false)
@@ -624,6 +712,63 @@ auto write_table(std::string_view fmt,
 
   return status;
 }
+#else  // GTOPT_USE_ARROW — native CSV writers (issue #1053)
+[[nodiscard]] auto as_write_status(
+    const std::expected<std::filesystem::path, std::string>& written)
+    -> WriteStatus
+{
+  return written ? WriteStatus::OK() : WriteStatus::IOError(written.error());
+}
+
+auto csv_write_table(const auto& fpath,
+                     const auto& table,
+                     const auto& zfmt,
+                     const OutputEncoding& encoding,
+                     bool confidential = false)
+{
+  auto options = result_stream_options(confidential);
+  options.compression_level = encoding.compression_level;
+  if (zfmt == "zstd") {
+    return as_write_status(
+        write_csv_table_file(*table,
+                             std::format("{}.csv.zst", fpath.string()),
+                             TableCsvCodec::zstd,
+                             options));
+  }
+  if (zfmt == "gzip") {
+    return as_write_status(
+        write_csv_table_file(*table,
+                             std::format("{}.csv.gz", fpath.string()),
+                             TableCsvCodec::gzip,
+                             options));
+  }
+  if (!zfmt.empty() && zfmt != "none" && zfmt != "uncompressed") {
+    SPDLOG_WARN("CSV compression '{}' is not recognised; writing uncompressed",
+                zfmt);
+  }
+  return as_write_status(
+      write_csv_table_file(*table,
+                           std::format("{}.csv", fpath.string()),
+                           TableCsvCodec::uncompressed,
+                           options));
+}
+
+auto write_table(std::string_view fmt,
+                 const auto& fpath,
+                 const auto& table,
+                 std::string_view zfmt,
+                 const OutputEncoding& encoding,
+                 bool confidential = false)
+{
+  if (fmt == "parquet") {
+    return WriteStatus::IOError(std::format(
+        "'{}': Parquet output requires Arrow; this build has "
+        "GTOPT_USE_ARROW=OFF (issue #1053).  Use output_format = 'csv'",
+        fpath.string()));
+  }
+  return csv_write_table(fpath, table, zfmt, encoding, confidential);
+}
+#endif
 
 auto create_tables(std::string_view fmt,
                    SceneUid scene_uid,
@@ -633,8 +778,7 @@ auto create_tables(std::string_view fmt,
                    const OutputValueRule& rule,
                    bool per_scene = false)
 {
-  using PathTable =
-      std::pair<std::filesystem::path, std::shared_ptr<arrow::Table>>;
+  using PathTable = std::pair<std::filesystem::path, ArrowTable>;
 
   std::vector<PathTable> path_tables;
 
@@ -704,6 +848,7 @@ auto create_tables(std::string_view fmt,
       continue;
     }
 
+#if GTOPT_USE_ARROW
     if (!mtable.ok()) {
       gtopt::record_output_write_failure(
           std::format("{}/{}", cname, fname_stem),
@@ -712,6 +857,9 @@ auto create_tables(std::string_view fmt,
       continue;
     }
     path_tables.emplace_back(std::move(fpath), *mtable);
+#else
+    path_tables.emplace_back(std::move(fpath), *mtable);
+#endif
   }
 
   return path_tables;
@@ -802,6 +950,7 @@ auto detail::parse_uid_suffix(std::string_view fname) noexcept -> Uid
                                                                     : Uid {-1};
 }
 
+#if GTOPT_USE_ARROW
 arrow::Status write_output_table(std::string_view format,
                                  const std::filesystem::path& stem,
                                  const ArrowTable& table,
@@ -818,6 +967,29 @@ arrow::Status write_output_table(std::string_view format,
   }
   return write_table(format, stem, table, compression, encoding, confidential);
 }
+#else
+std::expected<void, std::string> write_output_table(
+    std::string_view format,
+    const std::filesystem::path& stem,
+    const ArrowTable& table,
+    std::string_view compression,
+    bool confidential,
+    const OutputEncoding& encoding)
+{
+  std::error_code ec;
+  (void)sandbox_create_directories(stem.parent_path(), ec);
+  if (ec) {
+    return std::unexpected(
+        std::format("cannot create '{}'", stem.parent_path().string()));
+  }
+  const auto status =
+      write_table(format, stem, table, compression, encoding, confidential);
+  if (!status.ok()) {
+    return std::unexpected(status.ToString());
+  }
+  return {};
+}
+#endif
 
 std::string probe_parquet_codec(std::string_view requested)
 {
@@ -826,6 +998,19 @@ std::string probe_parquet_codec(std::string_view requested)
     return std::string(requested);
   }
 
+#if !GTOPT_USE_ARROW
+  // The no-Arrow build compresses CSV with zlib / libzstd directly
+  // (issue #1053): every codec this build can WRITE is always available.
+  // Parquet names only matter for the parquet format, which errors at the
+  // writer with a clear message; the CSV writers below accept zstd/gzip.
+  if (requested == "zstd" || requested == "gzip") {
+    SPDLOG_INFO("Output compression codec: {}", requested);
+    return std::string(requested);
+  }
+  SPDLOG_WARN("Output compression '{}' is unknown; falling back to gzip",
+              requested);
+  return "gzip";
+#else
   // Map known codec names to Arrow compression types.
   using arrow::Compression;
   static const std::unordered_map<std::string_view, Compression::type>
@@ -872,6 +1057,7 @@ std::string probe_parquet_codec(std::string_view requested)
       "writing uncompressed output",
       requested);
   return "";
+#endif
 }
 
 namespace
@@ -1212,6 +1398,24 @@ void OutputContext::write(OutputSceneSink* sink) const
   }
 }
 
+namespace
+{
+
+/// Stage inverse cost factors of one scene: @p icost (probability 1)
+/// divided by the probability the scene's stage-level costs carry.
+[[nodiscard]] stage_factor_matrix_t scene_weighted_icost(
+    stage_factor_matrix_t icost, const SceneLP& scene)
+{
+  if (const double prob = scene.probability_factor(); prob > 0.0) {
+    for (auto& factor : icost) {
+      factor /= prob;
+    }
+  }
+  return icost;
+}
+
+}  // namespace
+
 OutputContext::OutputContext(const SystemContext& psc,
                              LinearInterface& linear_interface,
                              SceneUid scene_uid,
@@ -1231,6 +1435,10 @@ OutputContext::OutputContext(const SystemContext& psc,
     , stb_prelude(make_prelude(psc.stb_uids()))
     , st_prelude(make_prelude(psc.st_uids()))
     , t_prelude(make_prelude(psc.t_uids()))
+    , m_stage_factors_(
+          scene_weighted_icost(psc.stage_icost_factors(), cell_scene()))
+    , m_stage_factors_no_duration_(scene_weighted_icost(
+          psc.stage_icost_factors_no_duration(), cell_scene()))
 {
   // Pre-reserve buckets for field_vector_map: a typical cell emits
   // ~150 unique (class, fname, sname) keys on the large hydrothermal case (20+
@@ -1263,6 +1471,10 @@ OutputContext::OutputContext(const SystemContext& psc,
     , stb_prelude(make_prelude(psc.stb_uids()))
     , st_prelude(make_prelude(psc.st_uids()))
     , t_prelude(make_prelude(psc.t_uids()))
+    , m_stage_factors_(
+          scene_weighted_icost(psc.stage_icost_factors(), cell_scene()))
+    , m_stage_factors_no_duration_(scene_weighted_icost(
+          psc.stage_icost_factors_no_duration(), cell_scene()))
     , m_capture_(&plan)
 {
 }
@@ -1475,6 +1687,7 @@ struct OutputSceneSink::StreamWriter
   /// to its hidden staging sibling until `close(commit=true)`.
   std::string filename;
   StagedOutputStream staged;
+#if GTOPT_USE_ARROW
   std::shared_ptr<arrow::Schema> schema;
   std::shared_ptr<arrow::io::OutputStream> file;  ///< hashed / sealed
   /// CSV codec: owned here because `compressed` keeps using it for the
@@ -1482,7 +1695,16 @@ struct OutputSceneSink::StreamWriter
   std::unique_ptr<arrow::util::Codec> codec;
   std::shared_ptr<arrow::io::OutputStream> compressed;  ///< CSV codec
   std::unique_ptr<parquet::arrow::FileWriter> parquet;
-  std::shared_ptr<arrow::ipc::RecordBatchWriter> csv;
+  arrow::io::OutputStream* csv {nullptr};  ///< `compressed` or `file`
+#else
+  /// The long-table fields (schema comparison between phases).
+  std::vector<Field> schema_fields;
+  /// CSV codec of the file: none / zstd / gzip.
+  TableCsvCodec csv_codec {TableCsvCodec::uncompressed};
+  int csv_level {0};
+  /// The header line went out with the first phase's rows.
+  bool header_written {false};
+#endif
   /// Parquet: close a row group once it holds this many rows (whole
   /// phases only); `<= 0` = one row group per `write` (per phase).
   std::int64_t row_group_rows {0};
@@ -1506,32 +1728,68 @@ struct OutputSceneSink::StreamWriter
   static auto open(std::string_view format,
                    std::string_view compression,
                    const std::filesystem::path& stem,
+#if GTOPT_USE_ARROW
                    const std::shared_ptr<arrow::Schema>& schema,
+#else
+                   const std::shared_ptr<Schema>& schema,
+#endif
                    std::span<const Uid> phase_uids,
                    const OutputEncoding& encoding)
+#if GTOPT_USE_ARROW
       -> arrow::Result<std::unique_ptr<StreamWriter>>
+#else
+      -> std::expected<std::unique_ptr<StreamWriter>, std::string>
+#endif
   {
     auto w = std::make_unique<StreamWriter>();
+#if GTOPT_USE_ARROW
     w->schema = schema;
+#else
+    w->schema_fields = schema->fields();
+#endif
     w->row_group_rows = encoding.row_group_rows;
     std::string ext;
+#if GTOPT_USE_ARROW
     arrow::Compression::type csv_codec = arrow::Compression::UNCOMPRESSED;
+#endif
     if (format == "parquet") {
+#if GTOPT_USE_ARROW
       ext = ".parquet";
+#else
+      return std::unexpected(std::format(
+          "'{}': Parquet output requires Arrow; this build has "
+          "GTOPT_USE_ARROW=OFF (issue #1053).  Use output_format = 'csv'",
+          stem.string()));
+#endif
     } else if (compression == "zstd") {
       ext = ".csv.zst";
+#if GTOPT_USE_ARROW
       csv_codec = arrow::Compression::ZSTD;
+#else
+      w->csv_codec = TableCsvCodec::zstd;
+      w->csv_level = encoding.compression_level;
+#endif
     } else if (compression == "gzip") {
       ext = ".csv.gz";
+#if GTOPT_USE_ARROW
       csv_codec = arrow::Compression::GZIP;
+#else
+      w->csv_codec = TableCsvCodec::gzip;
+      w->csv_level = encoding.compression_level;
+#endif
     } else {
       ext = ".csv";
     }
     std::error_code ec;
     (void)sandbox_create_directories(stem.parent_path(), ec);
     if (ec) {
+#if GTOPT_USE_ARROW
       return arrow::Status::IOError(
           std::format("cannot create '{}'", stem.parent_path().string()));
+#else
+      return std::unexpected(
+          std::format("cannot create '{}'", stem.parent_path().string()));
+#endif
     }
     // A rerun into the same directory: drop the per_phase leaves an
     // earlier run left for this (stream, scene), so a reader never sees
@@ -1539,10 +1797,15 @@ struct OutputSceneSink::StreamWriter
     clear_other_layout_leaves(format, stem, /*per_scene=*/true, phase_uids);
     auto opened = gtopt::open_staged_output_stream(stem.string() + ext);
     if (!opened) {
+#if GTOPT_USE_ARROW
       return arrow::Status::IOError(opened.error());
+#else
+      return std::unexpected(std::move(opened.error()));
+#endif
     }
     w->staged = std::move(*opened);
     w->filename = w->staged.path;
+#if GTOPT_USE_ARROW
     w->file = w->staged.stream;
     // Any failure below: the destructor drops the staging file.
     if (format == "parquet") {
@@ -1558,7 +1821,7 @@ struct OutputSceneSink::StreamWriter
                                  output_value_is_float32(*schema))));
       return w;
     }
-    std::shared_ptr<arrow::io::OutputStream> target = w->file;
+    w->csv = w->file.get();
     if (csv_codec != arrow::Compression::UNCOMPRESSED) {
       ARROW_ASSIGN_OR_RAISE(
           w->codec,
@@ -1568,16 +1831,18 @@ struct OutputSceneSink::StreamWriter
       ARROW_ASSIGN_OR_RAISE(
           w->compressed,
           arrow::io::CompressedOutputStream::Make(w->codec.get(), w->file));
-      target = w->compressed;
+      w->csv = w->compressed.get();
     }
-    ARROW_ASSIGN_OR_RAISE(
-        w->csv,
-        arrow::csv::MakeCSVWriter(
-            target, schema, arrow::csv::WriteOptions::Defaults()));
+    // the header line, also of a file that never gets a row
+    ARROW_ASSIGN_OR_RAISE(const auto empty, arrow::Table::MakeEmpty(schema));
+    ARROW_RETURN_NOT_OK(write_csv_stream(
+        *empty, CsvStreamQuoting::text, /*header=*/true, *w->csv));
+#endif
     return w;
   }
 
   /// Write @p table as ONE row group (Parquet) / its rows (CSV).
+#if GTOPT_USE_ARROW
   [[nodiscard]] arrow::Status write(const arrow::Table& table)
   {
     if (!table.schema()->Equals(*schema, /*check_metadata=*/false)) {
@@ -1622,14 +1887,50 @@ struct OutputSceneSink::StreamWriter
       rg_full = rg_rows >= row_group_rows;
       return arrow::Status::OK();
     }
-    return csv->WriteTable(table);
+    return write_csv_stream(
+        table, CsvStreamQuoting::text, /*header=*/false, *csv);
   }
+#else
+  /// Write @p table's rows (CSV): the header goes out with the first
+  /// phase; each phase's text is one independently compressed member, so
+  /// the concatenated `.csv.zst` / `.csv.gz` file decodes in sequence.
+  [[nodiscard]] WriteStatus write(const Table& table)
+  {
+    if (table.schema()->fields() != schema_fields) {
+      return WriteStatus::IOError("schema changed between phases");
+    }
+    if (table.num_rows() == 0) {
+      return WriteStatus::OK();
+    }
+    std::string text;
+    if (!header_written) {
+      text = render_csv_table(table);
+      header_written = true;
+    } else {
+      text = render_csv_rows(table);
+    }
+    if (csv_codec != TableCsvCodec::uncompressed) {
+      auto compressed = compress_table_csv(text, csv_codec, csv_level);
+      if (!compressed) {
+        return WriteStatus::IOError(compressed.error());
+      }
+      text = std::move(*compressed);
+    }
+    if (auto w = staged.stream->write(text); !w) {
+      return WriteStatus::IOError(w.error());
+    }
+    rg_rows += table.num_rows();
+    rg_bytes += static_cast<std::int64_t>(text.size());
+    return WriteStatus::OK();
+  }
+#endif
 
   /// Finish the file (Parquet footer, CSV codec frame) and close it.
   /// @p commit: rename it to its final name (every phase is in it);
   /// false keeps the complete-but-partial file under its hidden staging
   /// name (an interrupted write-out). On an error the
   /// caller abandons the writer.
+#if GTOPT_USE_ARROW
   [[nodiscard]] arrow::Status close(bool commit)
   {
     if (parquet) {
@@ -1642,11 +1943,8 @@ struct OutputSceneSink::StreamWriter
       ARROW_RETURN_NOT_OK(parquet->AddKeyValueMetadata(
           arrow::KeyValueMetadata::Make(std::move(keys), std::move(values))));
       ARROW_RETURN_NOT_OK(parquet->Close());
-    } else {
-      ARROW_RETURN_NOT_OK(csv->Close());
-      if (compressed && !compressed->closed()) {
-        ARROW_RETURN_NOT_OK(compressed->Close());
-      }
+    } else if (compressed && !compressed->closed()) {
+      ARROW_RETURN_NOT_OK(compressed->Close());
     }
     if (!file->closed()) {
       ARROW_RETURN_NOT_OK(file->Close());
@@ -1669,6 +1967,28 @@ struct OutputSceneSink::StreamWriter
     staged.staging.clear();  // committed, kept or removed
     return arrow::Status::OK();
   }
+#else
+  [[nodiscard]] WriteStatus close(bool commit)
+  {
+    if (auto c = staged.stream->close(); !c) {
+      return WriteStatus::IOError(c.error());
+    }
+    if (commit) {
+      // fsync only under `output_fsync = all` (bulk result stream)
+      if (auto done = fio::commit_staged(staged, fio::FileClass::bulk); !done) {
+        return WriteStatus::IOError(done.error().message());
+      }
+    } else if (fio::keep_partial_outputs()) {
+      if (auto kept = keep_staged_output(staged); !kept) {
+        return WriteStatus::IOError(kept.error());
+      }
+    } else {
+      abandon_staged_output(staged);
+    }
+    staged.staging.clear();
+    return WriteStatus::OK();
+  }
+#endif
 
   /// A failed stream: close without a footer and delete the staging
   /// file, so no partial file is left under any name.
@@ -1677,15 +1997,21 @@ struct OutputSceneSink::StreamWriter
     if (staged.staging.empty()) {
       return;
     }
+#if GTOPT_USE_ARROW
     // Tear the writer chain down top-first, each layer exactly once: a
     // CompressedOutputStream left open would flush into the closed file
     // in its destructor ("Invalid operation on closed file").
-    csv.reset();
+    csv = nullptr;
     if (compressed && !compressed->closed()) {
       std::ignore = compressed->Abort();
     }
     compressed.reset();
     parquet.reset();  // may write a footer: the file is deleted below
+#else
+    if (staged.stream && !staged.stream->closed()) {
+      staged.stream->abort();
+    }
+#endif
     abandon_staged_output(staged);
     staged.staging.clear();
   }
@@ -2102,11 +2428,16 @@ void OutputSceneSink::flush_file_locked(std::unique_lock<std::mutex>& lock,
                                            m_phase_uids_,
                                            m_encoding_);
           open_s += seconds_since(t_open);
+#if GTOPT_USE_ARROW
           if (!opened.ok()) {
             // Marked failed for the run: never reopened (a reopen would
             // truncate whatever an earlier phase wrote).
             record_output_write_failure(fq.stem.string(),
                                         opened.status().ToString());
+#else
+          if (!opened.has_value()) {
+            record_output_write_failure(fq.stem.string(), opened.error());
+#endif
             failed = true;
             ++errors;
             ++dropped;
@@ -2137,17 +2468,17 @@ void OutputSceneSink::flush_file_locked(std::unique_lock<std::mutex>& lock,
       const auto rows_before = fq.writer->rg_rows;
       const auto bytes_before = fq.writer->rg_bytes;
       const auto started_before = fq.writer->row_groups_started;
-      // The Arrow write is Status-based, but an exception (OOM, a throw
+      // The write is Status-based, but an exception (OOM, a throw
       // from the encoding path) must not escape with the mutex unlocked
       // and fq.flushing / m_writing_ pending: the sink state would be
       // corrupt and finish()/discard() would hang.  It is a failed write.
-      arrow::Status st = arrow::Status::OK();
+      StreamStatus st = StreamStatus::OK();
       try {
         st = fq.writer->write(*table);
       } catch (const std::exception& e) {
-        st = arrow::Status::IOError(std::format("exception: {}", e.what()));
+        st = StreamStatus::IOError(std::format("exception: {}", e.what()));
       } catch (...) {
-        st = arrow::Status::IOError("exception: unknown");
+        st = StreamStatus::IOError("exception: unknown");
       }
       encode_s += seconds_since(t_write);
       buf_rows_delta += fq.writer->rg_rows - rows_before;
@@ -2219,13 +2550,13 @@ void OutputSceneSink::flush_file_locked(std::unique_lock<std::mutex>& lock,
       // close() is Status-based, but an exception escaping here would
       // leave the lock open and m_writing_ pending — finish() and
       // discard() would hang on the corrupted counters.
-      auto st = arrow::Status::OK();
+      auto st = StreamStatus::OK();
       try {
         st = writer->close(commit);
       } catch (const std::exception& e) {
-        st = arrow::Status::IOError(std::format("exception: {}", e.what()));
+        st = StreamStatus::IOError(std::format("exception: {}", e.what()));
       } catch (...) {
-        st = arrow::Status::IOError("exception: unknown");
+        st = StreamStatus::IOError("exception: unknown");
       }
       const auto close_s = std::chrono::duration<double>(
                                std::chrono::steady_clock::now() - t_close)

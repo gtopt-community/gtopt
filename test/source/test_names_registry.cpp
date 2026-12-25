@@ -330,7 +330,7 @@ TEST_CASE("NamesRegistry — file over the 8 MiB cap is refused")  // NOLINT
 TEST_CASE(  // NOLINT
     "NamesRegistry — dialects file outside the path sandbox is refused")
 {
-  // Options fuzz, secure mode (1.4.1): GTOPT_NAMING_DIALECTS_FILE outside
+  // Options fuzz, secure mode (after 1.4.0): GTOPT_NAMING_DIALECTS_FILE outside
   // --sandbox-root was opened unchecked.
   namespace fs = std::filesystem;
   const auto base = gtopt::test::unique_test_dir("names_sandbox");

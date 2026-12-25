@@ -97,7 +97,7 @@ def test_parse_uploaded_zip_data_file_edge_cases(caplog):
 
 def test_parse_solution_rows_edge_cases():
     """Blank input and a header-only columnar file both yield {}."""
-    parse = zh._parse_solution_rows  # pylint: disable=protected-access
+    parse = zh.parse_solution_rows
     assert parse([]) == {}
     assert parse([[" ", ""]]) == {}
     assert parse([["scene", "phase", "obj_value"]]) == {}
@@ -172,6 +172,33 @@ def test_merge_long_keeps_non_numeric_index_labels():
 # ---------------------------------------------------------------------------
 # _parse_results_zip
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("planning", "expected"),
+    [
+        ('{"options": {"method": "sddp"}}', 40.0),
+        ("[1]", 40.0),
+        ("not json", 40.0),
+        ('{"options": {}}', 49.0),
+    ],
+)
+def test_parse_results_zip_total_objective(planning, expected):
+    """[regresión] The GUI showed the first cell (10) of an SDDP run.
+
+    Scenes 10 and 30; 4 and 5 are the later phases, already inside them in
+    an SDDP run and separate costs in a monolithic one.
+    """
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(
+            "out/solution.csv",
+            "scene,phase,status,obj_value\n1,1,0,10\n1,2,0,4\n2,1,0,30\n2,2,0,5\n",
+        )
+        zf.writestr("out/planning.json", planning)
+    res = zh._parse_results_zip(buf.getvalue())  # pylint: disable=protected-access
+    assert float(res["solution"]["obj_value"]) == expected
+    assert not res["outputs"]
 
 
 def test_parse_results_zip_skips_and_logs(caplog):

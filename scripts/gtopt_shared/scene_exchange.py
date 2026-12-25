@@ -277,9 +277,10 @@ def apply_exchange_groups(
 
     Only for SDDP / cascade cases with more than one active scene.  Logs
     one line per split.  A requested ``one_phi`` over more than one group
-    falls back to ``exchangeable`` (some group holds several scenes) or
-    ``multicut`` (every scene alone), with a warning.  Deshielo phases
-    always get a warning.  Returns the groups (empty when not applied).
+    is kept (the user's choice, as in PLP) with a warning: its cuts are
+    shared across all scenes and are then an approximation.  Deshielo
+    phases always get a warning.  Returns the groups (empty when not
+    applied).
     """
     log = logger or _LOG
     options = planning.setdefault("options", {})
@@ -312,15 +313,14 @@ def apply_exchange_groups(
     sddp = options.setdefault("sddp_options", {})
     mode = sddp.get("cut_sharing_mode")
     if mode == "one_phi" and groups.num_groups > 1:
-        fallback = "multicut" if groups.num_groups == len(scenes) else "exchangeable"
         log.warning(
             "cut_sharing_mode = one_phi requested but the scenes are not all "
-            "exchangeable (%d groups: %s); using %s",
+            "exchangeable (%d groups: %s); keeping one_phi (user choice): "
+            "the cuts are shared across all scenes, an approximation "
+            "(PLP-like); 'exchangeable' or 'multicut' keep them exact",
             groups.num_groups,
             "; ".join(groups.reasons),
-            fallback,
         )
-        sddp["cut_sharing_mode"] = fallback
     elif mode in _SHARING_MODES:
         log.info("cut_sharing_mode = %s on %d group(s)", mode, groups.num_groups)
     return groups

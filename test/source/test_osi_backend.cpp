@@ -37,6 +37,7 @@
 #include <barrier>
 #include <cmath>
 #include <filesystem>
+#include <format>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -44,6 +45,7 @@
 #include <vector>
 
 #include <doctest/doctest.h>
+#include <gtopt/plugin_integrity.hpp>
 #include <gtopt/solver_backend.hpp>
 #include <gtopt/solver_options.hpp>
 #include <gtopt/solver_registry.hpp>
@@ -699,5 +701,39 @@ TEST_CASE("OSI/CLP get_basis/set_basis round-trip warm-starts")  // NOLINT
     OsiTrivialLP3 lp3 {other->infinity()};
     lp3.load_into(*other);
     CHECK_FALSE(other->set_basis(test_support::require_value(captured)));
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "OSI solver_version: each solver reports its own library version")
+{
+  // cbc used to report the CLP version (Clp_Version()), so
+  // solver_status.json said "cbc/1.17.10" for CBC 2.10.12.  Each backend
+  // must report the version `gtopt --solvers` lists for that solver
+  // (runtime when known, else compiled).
+  auto& reg = SolverRegistry::instance();
+  for (const std::string_view name : {"clp", "cbc"}) {
+    if (!reg.has_solver(name)) {
+      continue;
+    }
+    CAPTURE(name);
+    const SolverLibraryReport* lib = nullptr;
+    const auto reports = reg.plugin_reports();
+    for (const auto& rep : reports) {
+      for (const auto& s : rep.solvers) {
+        if (s.solver == name) {
+          lib = &s;
+        }
+      }
+    }
+    if (lib == nullptr || !lib->compiled.known()) {
+      continue;
+    }
+    const auto& v = lib->runtime.known() ? lib->runtime : lib->compiled;
+    const auto prefix = std::format("{}.{}.", v.major, v.minor);
+    auto backend = reg.create(name);
+    REQUIRE(backend != nullptr);
+    CAPTURE(prefix);
+    CHECK(backend->solver_version().starts_with(prefix));
   }
 }

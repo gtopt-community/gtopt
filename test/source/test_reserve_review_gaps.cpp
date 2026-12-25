@@ -618,3 +618,77 @@ TEST_CASE(
   }
   CHECK((flagged || threw));
 }
+
+namespace
+{
+
+/// One-bus case: provision `rp1` on g1 (fields @p prov), zone `rz` with a
+/// 10 MW up requirement, and one user constraint on rp1's up column.
+[[nodiscard]] std::string rvg_rterm_case(std::string_view prov)
+{
+  return std::format(R"({{
+  "options": {{"model_options": {{"use_single_bus": true,
+    "demand_fail_cost": 1000, "scale_objective": 1}}}},
+  "simulation": {{
+    "block_array": [{{"uid": 1, "duration": 1}}],
+    "stage_array": [{{"uid": 1, "first_block": 0, "count_block": 1}}],
+    "scenario_array": [{{"uid": 1}}]}},
+  "system": {{
+    "name": "rvg_rterm",
+    "bus_array": [{{"uid": 1, "name": "b1"}}],
+    "demand_array": [{{"uid": 1, "name": "d1", "bus": 1, "lmax": 50}}],
+    "generator_array": [
+      {{"uid": 1, "name": "g1", "bus": 1, "gcost": 10, "capacity": 100}}],
+    "reserve_zone_array": [{{"uid": 1, "name": "rz", "urreq": 10,
+                             "urcost": 1000}}],
+    "reserve_provision_array": [
+      {{"uid": 1, "name": "rp1", "generator": "g1" {}}}],
+    "user_constraint_array": [
+      {{"uid": 1, "name": "c1",
+        "expression": "reserve_provision('rp1').up <= 30"}}]}}
+}})",
+                     prov);
+}
+
+[[nodiscard]] bool rvg_rterm_warns(std::string_view prov)
+{
+  auto p = parse_planning_json(rvg_rterm_case(prov));
+  const auto v = validate_planning(p);
+  return std::ranges::any_of(
+      v.warnings,
+      [](const std::string& w)
+      { return w.contains("reserve_provision('rp1').up"); });
+}
+
+}  // namespace
+
+TEST_CASE(  // NOLINT
+    "Review: unbuilt reserve-term warning matches the columns the LP builds")
+{
+  SUBCASE("standalone offer (no reserve_zones) builds its column: quiet")
+  {
+    // A provision with no zone is a standalone offer (corrective N-1,
+    // user constraints): add_provision creates its columns, so the term
+    // is NOT dropped (the old check warned "it lists no reserve zone").
+    CHECK_FALSE(rvg_rterm_warns(R"(, "urmax": 20)"));
+    PlanningLP plp(parse_planning_json(rvg_rterm_case(R"(, "urmax": 20)")));
+    REQUIRE(plp.resolve().has_value());
+    auto& sys = plp.systems().front().front();
+    const auto& sc = sys.scene().scenarios().front();
+    const auto& st = sys.phase().stages().front();
+    const auto& rp = sys.elements<ReserveProvisionLP>().front();
+    CHECK(rp.lookup_up_provision_col(sc, st, st.blocks().front().uid())
+              .has_value());
+  }
+  SUBCASE("ur_provision_factor = 0 builds no column: warned")
+  {
+    // The zone has an up requirement, so the old check called the term
+    // wired; the LP skips every block whose factor is <= 0.
+    CHECK(rvg_rterm_warns(
+        R"(, "reserve_zones": ["rz"], "urmax": 20, "ur_provision_factor": 0.0)"));
+  }
+  SUBCASE("zoned offer with a requirement: quiet")
+  {
+    CHECK_FALSE(rvg_rterm_warns(R"(, "reserve_zones": ["rz"], "urmax": 20)"));
+  }
+}

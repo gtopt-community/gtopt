@@ -408,11 +408,14 @@ def build_lines(
         star_num = _STAR_BUS_OFFSET + star_idx
         star_idx += 1
         extra_buses.append({"uid": star_num, "name": _ref(names, star_num)})
-        for end_bus, zx, winding in (
-            (tr.bus_i, z1, 1),
-            (tr.bus_j, z2, 2),
-            (tr.bus_k, z3, 3),
+        # STAT 4 / 2 / 3: only winding 1 / 2 / 3 is out of service
+        for end_bus, zx, winding, out_code in (
+            (tr.bus_i, z1, 1, 4),
+            (tr.bus_j, z2, 2, 2),
+            (tr.bus_k, z3, 3, 3),
         ):
+            if tr.status == out_code:
+                continue
             lines.append(
                 _line(
                     uid,

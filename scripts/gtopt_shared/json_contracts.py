@@ -75,6 +75,9 @@ REMOVED_KEYS: dict[str, dict[str, str]] = {
     "Commitment": {
         "transition_status_rows": "commitment status rows removed 2026-11-26",
     },
+    "SddpOptions": {
+        "simulation_state_mode": "simulation re-run on the training trajectory removed 2026-12-17",
+    },
 }
 
 # ── header parsing ─────────────────────────────────────────────────────────
@@ -128,8 +131,16 @@ def _split_top_level(args: str) -> list[str]:
 #: gtopt-defined member aliases and the daw kind they expand to
 #: (``json_tbstb_null`` = nullable variant, see json_field_sched.hpp;
 #: ``json_pass_solver_options_null`` = nullable ``SolverOptions`` class parsed
-#: with the per-pass constructor, see json_solver_options.hpp).
-_ALIAS_KINDS = {"tbstb": "variant", "pass_solver_options": "class"}
+#: with the per-pass constructor, see json_solver_options.hpp;
+#: ``json_ampl_options_null`` = nullable module -> param -> value map, a
+#: daw key-value object, see json_ampl_options.hpp).  A plain
+#: ``json_key_value`` is a JSON object in the engine's schema too.
+_ALIAS_KINDS = {
+    "tbstb": "variant",
+    "pass_solver_options": "class",
+    "ampl_options": "class",
+    "key_value": "class",
+}
 
 #: Aliases whose value type is fixed by the alias itself (no type argument).
 _ALIAS_NESTED = {"json_pass_solver_options_null": "SolverOptions"}

@@ -27,8 +27,8 @@ others stay at the ``--reserve-provision-cost`` value.  The offer ceiling
 T is reported for admissibility, never applied to the dispatch.
 
 Technology classification follows the SSCC wear study: generator ``type``
-(``thermal:carbon`` ...), gas / diesel split into ccgt / ocgt / engine by
-the mode name and size, hydro into reservoir / run-of-river by the
+(``thermal:carbon`` ...), gas / diesel split into ccgt / ocgt / engine (see
+:func:`classify_thermal`), hydro into reservoir / run-of-river by the
 turbine's upstream junction, ``<battery>_gen`` providers = bess.
 """
 
@@ -39,8 +39,11 @@ import logging
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
+
+from gtopt_shared.resources import package_data_file
 
 logger = logging.getLogger(__name__)
 
@@ -76,26 +79,71 @@ RE636: dict[str, float] = {
 }
 
 _PRODUCTS = ("cpf", "csf", "ctf")
+#: Largest plant taken for an engine on size alone [MW].
 _ENGINE_MAX_MW = 40.0
+#: A larger plant whose minimum load is below this fraction of its
+#: nameplate is a bank of engines: it starts one set at a time, while an
+#: open-cycle turbine holds 15-75 % (CEN PCP 2026-11-07).
+_ENGINE_BANK_PMIN = 0.10
+#: Smallest gas plant taken for a combined cycle without a name marker [MW].
+_CCGT_MIN_MW = 200.0
 _CC_PAT = re.compile(r"\+[0-9.]*TV|_TV\b|_TV_|-FA|_CC|CC_")
-_TG_PAT = re.compile(r"TG|_CA_")
+_TG_PAT = re.compile(r"(?:^|[-_+ ])TG|_CA(?:_|$)")
+#: Fuel / contract suffix of a PLEXOS dispatch mode (``_GNL_INF``, ``_DIE``).
+_FUEL_SUFFIX = re.compile(r"_(?:GNL?|GLP|DIE|IFO|HFO|FO6)(?:_[A-Z]+)?$")
 _THERMAL_MULTI = frozenset(
     {"thermal:gas", "thermal:diesel", "thermal:fuel_oil", "thermal:glp", "thermal"}
 )
 
 
 # ── technology classification ───────────────────────────────────────────
+def _peak(val: Any) -> float | None:
+    """Largest number of a scalar or (nested) list field, None without one."""
+    if isinstance(val, (int, float)):
+        return float(val)
+    if isinstance(val, list):
+        peaks = [p for p in map(_peak, val) if p is not None]
+        return max(peaks, default=None)
+    return None
+
+
 def _capacity(gen: Mapping[str, Any]) -> float:
-    for key in ("capacity", "pmax"):
-        val = gen.get(key)
-        if isinstance(val, (int, float)):
-            return float(val)
-        if isinstance(val, list):
-            flat = [x for row in val for x in (row if isinstance(row, list) else [row])]
-            nums = [float(x) for x in flat if isinstance(x, (int, float))]
-            if nums:
-                return max(nums)
-    return 0.0
+    peaks = (_peak(gen.get(key)) for key in ("capacity", "pmax"))
+    return next((p for p in peaks if p is not None), 0.0)
+
+
+@lru_cache(maxsize=1)
+def cen_thermal_tech() -> dict[str, str]:
+    """``{unit: tech}`` of the CEN plants the physical rules cannot tell."""
+    path = package_data_file("plexos2gtopt", "data", "cen_thermal_tech.csv")
+    with path.open(newline="", encoding="utf-8") as fh:
+        rows = csv.DictReader(line for line in fh if not line.startswith("#"))
+        return {row["unit"]: row["tech"] for row in rows}
+
+
+def classify_thermal(
+    name: str, gtype: str, capacity: float = 0.0, pmin: float = 0.0
+) -> str:
+    """ccgt / ocgt / engine of a gas, diesel, fuel-oil or LPG unit.
+
+    ``capacity`` is the nameplate [MW]: the dispatch ``pmax`` of the week
+    is 0 for a unit on outage or a fuel contract without gas, which says
+    nothing about the machine.  In order: combined-cycle name marker,
+    :func:`cen_thermal_tech`, gas-turbine name marker, size and minimum
+    load ``pmin`` [MW].
+    """
+    if _CC_PAT.search(name):
+        return "ccgt"
+    known = cen_thermal_tech().get(_FUEL_SUFFIX.sub("", name))
+    if known:
+        return known
+    if _TG_PAT.search(name):
+        return "ocgt"
+    if capacity < _ENGINE_MAX_MW or 0.0 < pmin < _ENGINE_BANK_PMIN * capacity:
+        return "engine"
+    if gtype == "thermal:gas" and capacity >= _CCGT_MIN_MW:
+        return "ccgt"
+    return "ocgt"
 
 
 def reservoir_generators(system: Mapping[str, Any]) -> set[str]:
@@ -124,9 +172,17 @@ def reservoir_generators(system: Mapping[str, Any]) -> set[str]:
 
 
 def classify_generator(
-    gen: Mapping[str, Any], reservoir_gens: set[str] | frozenset[str] = frozenset()
+    gen: Mapping[str, Any],
+    reservoir_gens: set[str] | frozenset[str] = frozenset(),
+    *,
+    nameplate: float = 0.0,
+    pmin: float = 0.0,
 ) -> str:
-    """Wear-study technology of one gtopt generator dict."""
+    """Wear-study technology of one gtopt generator dict.
+
+    ``nameplate`` / ``pmin`` [MW]: PLEXOS ``Max Capacity`` and minimum
+    stable level, see :func:`classify_thermal`.
+    """
     name = str(gen.get("name", ""))
     gtype = str(gen.get("type") or "")
     if gtype.startswith("renewable:"):
@@ -145,13 +201,7 @@ def classify_generator(
     if gtype in simple:
         return simple[gtype]
     if gtype in _THERMAL_MULTI:
-        if _CC_PAT.search(name):
-            return "ccgt"
-        if _capacity(gen) < _ENGINE_MAX_MW:
-            return "engine"
-        if _TG_PAT.search(name) or gtype != "thermal:gas":
-            return "ocgt"
-        return "ccgt"
+        return classify_thermal(name, gtype, max(nameplate, _capacity(gen)), pmin)
     if name.endswith("_gen") and gtype in ("", "battery"):
         return "bess"
     return "other"
@@ -376,8 +426,12 @@ def apply_provision_cost(  # pylint: disable=too-many-locals
     ceiling_margin: float = 0.0,
     awards: Awards | None = None,
     granularity: str = "product",
+    nameplates: Mapping[str, float] | None = None,
 ) -> ProvisionCostReport:
     """Set ``urcost`` / ``drcost`` on every ``ReserveProvision`` in place.
+
+    ``nameplates`` ({generator name: MW}) sizes the thermal units for the
+    technology split; without it the dispatch ``pmax`` is used.
 
     Offline (cold) provisions follow the same rule as the online ones.
     """
@@ -406,10 +460,23 @@ def apply_provision_cost(  # pylint: disable=too-many-locals
     gens.update({str(g.get("uid")): g for g in system.get("generator_array", [])})
     res_gens = reservoir_generators(system)
     bat_gens = {f"{b.get('name')}_gen" for b in system.get("battery_array", [])}
+    plates = nameplates or {}
+    pmins = {
+        str(c.get("generator")): _peak(c.get("pmin")) or 0.0
+        for c in system.get("commitment_array", [])
+    }
     tech_of: dict[str, str] = {}
     for gname, gen in gens.items():
+        name, uid = str(gen.get("name")), str(gen.get("uid"))
         tech_of[gname] = (
-            "bess" if gname in bat_gens else classify_generator(gen, res_gens)
+            "bess"
+            if gname in bat_gens
+            else classify_generator(
+                gen,
+                res_gens,
+                nameplate=plates.get(name, 0.0),
+                pmin=pmins.get(name) or pmins.get(uid, 0.0),
+            )
         )
     for bat in bat_gens:
         tech_of.setdefault(bat, "bess")
@@ -477,7 +544,9 @@ __all__ = [
     "ThetaTable",
     "apply_provision_cost",
     "awards_from_solution",
+    "cen_thermal_tech",
     "classify_generator",
+    "classify_thermal",
     "load_theta_file",
     "offer_prices",
     "re636_table",

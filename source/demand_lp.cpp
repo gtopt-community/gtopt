@@ -14,14 +14,17 @@
 #include <numeric>
 #include <span>
 #include <stdexcept>
+#include <variant>
 #include <vector>
 
 #include <gtopt/active_ref.hpp>
+#include <gtopt/capacity_profile_lp.hpp>
 #include <gtopt/cell_partition.hpp>
 #include <gtopt/converter_lp.hpp>
 #include <gtopt/cost_helper.hpp>
 #include <gtopt/demand_emin_mode.hpp>
 #include <gtopt/demand_lp.hpp>
+#include <gtopt/demand_profile_lp.hpp>
 #include <gtopt/input_context.hpp>
 #include <gtopt/lindistflow.hpp>
 #include <gtopt/linear_problem.hpp>
@@ -45,6 +48,7 @@ DemandLP::DemandLP(const Demand& pdemand, const InputContext& ic)
     , sink_price(ic, Element::class_name, id(), std::move(object().sink_price))
     , emin(ic, Element::class_name, id(), std::move(object().emin))
     , ecost(ic, Element::class_name, id(), std::move(object().ecost))
+    , customers(ic, Element::class_name, id(), std::move(object().customers))
 {
   auto& segs = object().fail_segments;
   if (segs.size() > max_fail_segments) {
@@ -110,6 +114,10 @@ double DemandLP::fail_sol_at(const ScenarioLP& scenario,
   if (!fail_penalized_) {
     return 0.0;
   }
+  if (const auto fcol = lookup_inner(fail_cols_, scenario, stage, block.uid()))
+  {
+    return std::max(0.0, col_sol[*fcol]);
+  }
   const std::tuple st_key {scenario.uid(), stage.uid()};
   const auto lmax_it = block_lmax_values_.find(st_key);
   if (lmax_it == block_lmax_values_.end()) {
@@ -169,6 +177,56 @@ bool DemandLP::is_coupled_load(const SystemContext& sc)
   return *m_coupled_load_;
 }
 
+DemandLP::LoadProfile DemandLP::load_profile(const SystemContext& sc,
+                                             const ScenarioLP& scenario,
+                                             const StageLP& stage) const
+{
+  // Compared on the reference itself: this runs per demand, profile and
+  // stage, so no element lookup.
+  const auto is_self = [&](const SingleId& sid)
+  {
+    if (const auto* const ref_uid = std::get_if<Uid>(&sid)) {
+      return *ref_uid == uid();
+    }
+    const auto* const ref_name = std::get_if<Name>(&sid);
+    return ref_name != nullptr && *ref_name == demand().name;
+  };
+  const auto found = [&](const auto& prof)
+  {
+    return LoadProfile {
+        .profile = &prof,
+        .value =
+            [&prof, suid = scenario.uid(), tuid = stage.uid()](BlockUid buid)
+        { return prof.profile_value(suid, tuid, buid); },
+    };
+  };
+  for (const auto& prof : sc.elements<DemandProfileLP>()) {
+    if (prof.is_active(stage) && is_self(prof.demand_profile().demand)) {
+      return found(prof);
+    }
+  }
+  for (const auto& prof : sc.elements<CapacityProfileLP>()) {
+    const auto& p = prof.profile_element();
+    if (p.owner_kind == ProfileOwnerKind::Demand && prof.is_active(stage)
+        && is_self(p.owner))
+    {
+      return found(prof);
+    }
+  }
+  return {};
+}
+
+DemandLP::ServedLoadTerms DemandLP::withdrawn_load_terms(
+    const ScenarioLP& scenario, const StageLP& stage, BlockUid buid) const
+{
+  auto terms = served_load_terms(scenario, stage, buid);
+  const auto& extra = find_or_empty_inner(lman_cols, scenario, stage);
+  if (const auto it = extra.find(buid); it != extra.end()) {
+    terms.cols.push_back(it->second);
+  }
+  return terms;
+}
+
 bool DemandLP::is_built(const SystemContext& sc, const StageLP& stage) const
 {
   return is_active(stage) && sc.element<BusLP>(bus_sid()).is_active(stage);
@@ -183,6 +241,11 @@ bool DemandLP::add_to_lp(SystemContext& sc,
 
   if (!CapacityBase::add_to_lp(sc, ampl_name, scenario, stage, lp)) {
     return false;
+  }
+  if (const auto& estimate = sc.options().demand_loss_estimate();
+      estimate != nullptr && !is_coupled_load(sc))
+  {
+    m_loss_estimate_ = estimate;
   }
 
   // Resolve via `sc.element<BusLP>` (handles both Uid and Name forms
@@ -414,12 +477,16 @@ bool DemandLP::add_to_lp(SystemContext& sc,
                                        // = block_lmax so user constraints
                                        // resolve `demand.load` -> col + lmax
   BIndexHolder<std::vector<ColIndex>> scols;  // K ≥ 2 tranche cols
+  BIndexHolder<double> block_floors;  // served-load floor per block
   BIndexHolder<std::vector<double>> scaps;  // K ≥ 2 tranche caps u_k
   // AMPL `demand.fail = Σ −col_k + offset` (Option A offset = lmax).
   BIndexHolder<std::vector<std::pair<ColIndex, double>>> fail_terms;
   BIndexHolder<double> fail_offsets;
   // AMPL `demand.load = Σ col_k (+ lmax under Option C)` for K ≥ 2.
   BIndexHolder<std::vector<std::pair<ColIndex, double>>> load_terms;
+  // Profiled blocks: explicit unserved load and load asked for.
+  BIndexHolder<ColIndex> fail_cols;
+  BIndexHolder<double> profiled_loads;
   // Option C (experimental, opt-in via
   // `model_options.demand_fail_rhs_shift`; legacy
   // `demand_option_c` accepted as alias via naming-dialects).
@@ -439,8 +506,10 @@ bool DemandLP::add_to_lp(SystemContext& sc,
   // column itself (`load = rate · finp`, `cap ≥ g + load`, envelope
   // and u-gating rows built from the column bounds), so the column
   // must carry `load`, not `load − lmax`.
-  const bool option_c =
-      sc.options().demand_fail_rhs_shift() && !is_coupled_load(sc);
+  // So does a profiled demand: its profile row is written on the load.
+  const auto load_prof = load_profile(sc, scenario, stage);
+  const bool option_c = sc.options().demand_fail_rhs_shift()
+      && load_prof.profile == nullptr && !is_coupled_load(sc);
   // `fcost` is now per-(stage, block); every non-forced demand is
   // substituted because the global `model_options.demand_fail_cost`
   // fallback always resolves (default 1000 $/MWh).  Per-block
@@ -482,7 +551,7 @@ bool DemandLP::add_to_lp(SystemContext& sc,
     const auto block_lmax =
         std::max(0.0, sc.block_max_at(stage, block, lmax, stage_capacity));
     const auto block_lossfactor =
-        lossfactor.optval(stage.uid(), buid).value_or(0.0);
+        param_lossfactor(stage.uid(), buid).value_or(0.0);
     // `lp_reduction`: when block_lmax == 0 the load column is fixed at
     // zero and is not built; when, in addition, no emin (lman) work is
     // needed for this block, the entire iteration is degenerate (lcol,
@@ -573,6 +642,19 @@ bool DemandLP::add_to_lp(SystemContext& sc,
         // Forced demand: `load` column with zero cost (fixed at lmax).
         tranches.push_back({.width = 1.0, .cost = 0.0});
       }
+      // Under a load profile the load asked for is φ·C, which a capacity
+      // expansion or an aperture changes: the substitution would leave
+      // `fail_cost · lmax` in the objective constant, a charge on load
+      // nobody asked for.  The unserved load is then its own column.
+      const auto phi = load_prof.profile != nullptr ? load_prof.value(buid)
+                                                    : std::optional<double> {};
+      const bool explicit_fail =
+          fail_substituted && phi.has_value() && tranches.size() == 1;
+      if (phi.has_value()) {
+        profiled_loads[buid] =
+            std::min(block_lmax, std::max(0.0, *phi * stage_capacity));
+      }
+
       const auto ntr = tranches.size();
       const auto top = top_tranche(tranches);
 
@@ -623,13 +705,29 @@ bool DemandLP::add_to_lp(SystemContext& sc,
         if (fail_substituted) {
           const auto block_ecost =
               CostHelper::block_ecost(scenario, stage, block, tranches[k].cost);
-          col_cost = -block_ecost;
           if (block_ecost > 0.0) {
             fail_penalized_ = true;
           }
-          if (use_option_c) {
-            // Option C: col represents `served_k − u_k ∈ [lb_k − u_k, 0]`.
-            col_lowb = (k == 0 && ntr == 1) ? -block_lmax : lows[k] - caps[k];
+          if (explicit_fail) {
+            fail_cols[buid] = lp.add_col({
+                .lowb = 0.0,
+                .uppb = LinearProblem::DblMax,
+                .cost = block_ecost,
+                .class_name = Element::class_name.full_name(),
+                .variable_name = FailName,
+                .variable_uid = uid(),
+                .context = block_ctx,
+            });
+          } else {
+            col_cost = -block_ecost;
+          }
+          if (explicit_fail) {
+            // load ∈ [lb, lmax] at no cost, no baseline constant.
+          } else if (use_option_c) {
+            // Option C: col represents `served_k − u_k ∈ [lb_k − u_k, 0]`
+            // (K = 1 too: the served-load floor `lmin` / `forced` /
+            // firm share is kept, as under Option A).
+            col_lowb = lows[k] - caps[k];
             col_uppb = 0.0;
           } else {
             // Option A: col represents served_k ∈ [lb_k, u_k].
@@ -674,10 +772,14 @@ bool DemandLP::add_to_lp(SystemContext& sc,
       }
 
       lcols[buid] = lcol;
+      block_floors[buid] = floor_load;
       // Cache the post-capacity-clamp `lmax` so `add_to_output` can
       // reconstruct `load` / `fail` without re-walking `block_max_at`.
       block_lmaxs[buid] = block_lmax;
-      if (!use_option_c) {
+      if (explicit_fail) {
+        fterms.clear();
+        fterms.emplace_back(fail_cols.at(buid), 1.0);
+      } else if (!use_option_c) {
         if (block_lmax < LinearProblem::DblMax) {
           fail_offsets[buid] = block_lmax;
         } else {
@@ -855,8 +957,17 @@ bool DemandLP::add_to_lp(SystemContext& sc,
   if (!block_lmaxs.empty()) {
     block_lmax_values_[st_key] = std::move(block_lmaxs);
   }
+  if (!fail_cols.empty()) {
+    fail_cols_[st_key] = std::move(fail_cols);
+  }
+  if (!profiled_loads.empty()) {
+    profiled_load_values_[st_key] = std::move(profiled_loads);
+  }
   if (!block_offsets.empty()) {
     block_offset_values_[st_key] = std::move(block_offsets);
+  }
+  if (!block_floors.empty()) {
+    block_floor_values_[st_key] = std::move(block_floors);
   }
 
   // P0: `fail_cols` / `balance_rows` are gone — substituted away via
@@ -1074,6 +1185,7 @@ bool DemandLP::add_to_output(OutputContext& out) const
     if (lc_it == load_cols.end()) {
       continue;
     }
+    const auto fc_it = fail_cols_.find(st_key);
     const auto off_it = block_offset_values_.find(st_key);
     const bool has_offset = (off_it != block_offset_values_.end());
     const auto sc_it = seg_cols_.find(st_key);
@@ -1134,6 +1246,14 @@ bool DemandLP::add_to_output(OutputContext& out) const
         fail_block[buid] = std::max(0.0, -col_primal);
       } else {
         fail_block[buid] = std::max(0.0, block_lmax - col_primal);
+      }
+      // Profiled block: the unserved load is a column.
+      if (fc_it != fail_cols_.end()) {
+        if (const auto f_it = fc_it->second.find(buid);
+            f_it != fc_it->second.end())
+        {
+          fail_block[buid] = std::max(0.0, out.primal(f_it->second));
+        }
       }
     }
     if (!load_block.empty()) {

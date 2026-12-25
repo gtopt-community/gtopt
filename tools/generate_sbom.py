@@ -30,6 +30,7 @@ Usage::
     python tools/generate_sbom.py -o gtopt.cdx.json
     python tools/generate_sbom.py --build-dir build -o gtopt.cdx.json
     python tools/generate_sbom.py --check-pins   # every CPM dep pinned by SHA
+    python tools/generate_sbom.py --check-public-urls  # ... fetchable over https
 """
 
 from __future__ import annotations
@@ -272,12 +273,71 @@ def _cpm_call_bodies(text: str) -> list[str]:
     return bodies
 
 
+_GIT_URL_FORMS = (
+    # https://host/owner/repo(.git), ssh://git@host/owner/repo(.git)
+    re.compile(
+        r"^(?:https?|ssh|git)://(?:[^@/]+@)?[^/]+/([^/]+)/([^/]+?)(?:\.git)?/?$"
+    ),
+    # scp-like git@host:owner/repo(.git)
+    re.compile(r"^[^@/\s]+@[^:/\s]+:([^/]+)/([^/]+?)(?:\.git)?$"),
+)
+
+
+def git_url_repo_path(url: str) -> str:
+    """``owner/repo`` of a git URL (https, ssh:// or scp-like), else ``""``."""
+    for form in _GIT_URL_FORMS:
+        m = form.match(url.strip())
+        if m:
+            return f"{m.group(1)}/{m.group(2)}"
+    return ""
+
+
+# Owners of the PRIVATE development repositories: a CPM dependency there
+# cannot be fetched by a public checkout (the gtopt-lu-dev pin, 2026-12).
+PRIVATE_REPO_OWNERS = frozenset({"marcelomatus"})
+
+
+def non_public_cpm_dependency(dep: dict[str, str]) -> str:
+    """Why a parsed CPM dependency is not publicly fetchable ("" when it is).
+
+    A public checkout must fetch every dependency anonymously: only
+    ``https://`` URLs, never ``git@`` / ``ssh://`` (needs a key), and
+    never a repository of the private development owner or a ``-dev``
+    repository.
+    """
+    url = dep.get("url", "")
+    owner, _, name = dep.get("repo", "").partition("/")
+    if url and not url.startswith("https://"):
+        return f"not an anonymous https URL: {url}"
+    if owner.lower() in PRIVATE_REPO_OWNERS or name.lower().endswith("-dev"):
+        return f"private repository: {dep.get('repo')}"
+    return ""
+
+
+def non_public_cpm_dependencies(repo: Path = REPO) -> list[str]:
+    """CPM dependencies a public checkout could not fetch (see above)."""
+    bad: list[str] = []
+    for rel in CPM_FILES:
+        path = repo / rel
+        if not path.is_file():
+            continue
+        for dep in parse_cpm_blocks(path.read_text(encoding="utf-8")):
+            why = non_public_cpm_dependency(dep)
+            if why:
+                bad.append(f"{rel}: {dep['name']}: {why}")
+    return bad
+
+
 def parse_cpm_blocks(text: str) -> list[dict[str, str]]:
     """Return ``{name, repo, version, commit}`` per CPMAddPackage call.
 
-    Both the keyword form (``NAME`` / ``GITHUB_REPOSITORY`` / ``VERSION`` /
-    ``GIT_TAG <sha> # vX``) and the short ``"gh:owner/repo#sha"`` form are
-    understood.  Local ``SOURCE_DIR`` packages (gtopt itself) are skipped.
+    Both the keyword form (``NAME`` / ``GITHUB_REPOSITORY`` or
+    ``GIT_REPOSITORY`` / ``VERSION`` / ``GIT_TAG <sha> # vX``) and the short
+    ``"gh:owner/repo#sha"`` form are understood.  ``GIT_REPOSITORY`` takes
+    ``https://host/owner/repo[.git]``, ``ssh://git@host/owner/repo`` and
+    ``git@host:owner/repo[.git]``; ``url`` keeps the URL as written (the
+    public-URL check reads it).  Local ``SOURCE_DIR`` packages (gtopt
+    itself) are skipped.
     """
     out: list[dict[str, str]] = []
     for block in _cpm_call_bodies(text):
@@ -292,6 +352,7 @@ def parse_cpm_blocks(text: str) -> list[dict[str, str]]:
                     "repo": f"{owner}/{name}",
                     "version": "",
                     "commit": commit.lower(),
+                    "url": f"https://github.com/{owner}/{name}",
                 }
             )
             continue
@@ -303,20 +364,30 @@ def parse_cpm_blocks(text: str) -> list[dict[str, str]]:
             if len(parts) >= 2 and parts[0] in {
                 "NAME",
                 "GITHUB_REPOSITORY",
+                "GIT_REPOSITORY",
                 "VERSION",
                 "GIT_TAG",
             }:
                 fields[parts[0]] = parts[1].strip('"')
                 if parts[0] == "GIT_TAG" and comment.strip():
                     tag_comment = comment.strip().split()[0]
-        if "GITHUB_REPOSITORY" not in fields:
+        if "GITHUB_REPOSITORY" in fields:
+            repo_path = fields["GITHUB_REPOSITORY"]
+            url = f"https://github.com/{repo_path}"
+        elif "GIT_REPOSITORY" in fields:
+            url = fields["GIT_REPOSITORY"]
+            repo_path = git_url_repo_path(url)
+            if not repo_path:
+                continue
+        else:
             continue
         commit = fields.get("GIT_TAG", "")
         version = fields.get("VERSION", "") or tag_comment.lstrip("v")
         out.append(
             {
-                "name": fields.get("NAME", fields["GITHUB_REPOSITORY"].split("/")[1]),
-                "repo": fields["GITHUB_REPOSITORY"],
+                "name": fields.get("NAME", repo_path.split("/")[1]),
+                "repo": repo_path,
+                "url": url,
                 "version": version,
                 "commit": commit.lower()
                 if re.fullmatch(r"[0-9a-fA-F]{40}", commit)
@@ -371,6 +442,19 @@ def read_cmake_cache(build_dir: Path) -> dict[str, str]:
     return values
 
 
+def read_highs_pin(repo: Path = REPO) -> dict[str, str]:
+    """KEY=VALUE pairs of tools/highs_pin.sh (the one HiGHS pin)."""
+    path = repo / "tools" / "highs_pin.sh"
+    if not path.is_file():
+        return {}
+    pairs: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        hit = re.fullmatch(r"([A-Z][A-Z0-9_]*)=(\S+)", line.strip())
+        if hit:
+            pairs[hit.group(1)] = hit.group(2)
+    return pairs
+
+
 def _component(
     ctype: str,
     name: str,
@@ -422,7 +506,7 @@ def collect_components(
                     dep["version"] or ref,
                     purl=f"pkg:github/{dep['repo'].lower()}@{ref}",
                     scope=scope,
-                    vcs=f"https://github.com/{dep['repo']}",
+                    vcs=dep.get("url") or f"https://github.com/{dep['repo']}",
                     properties={
                         "gtopt:git_commit": dep["commit"],
                         "gtopt:declared_in": rel,
@@ -448,49 +532,64 @@ def collect_components(
                 )
             )
 
-    highs = repo / "cmake_local/FindHiGHS.cmake"
-    install = repo / "install.sh"
-    if highs.is_file():
-        m = re.search(
-            r'set\(GTOPT_HIGHS_PIN_VERSION\s+"([0-9.]+)"',
-            highs.read_text(encoding="utf-8"),
+    pin = read_highs_pin(repo)
+    if pin.get("HIGHS_FORK_TAG"):
+        version = pin.get("HIGHS_PIN_VERSION", "")
+        fork_tag = pin["HIGHS_FORK_TAG"]
+        fork_url = pin.get("HIGHS_FORK_URL", "").removesuffix(".git")
+        up_url = pin.get("HIGHS_UPSTREAM_URL", "").removesuffix(".git")
+        up_tag = pin.get("HIGHS_UPSTREAM_TAG", "")
+        comp = _component(
+            "library",
+            "HiGHS-dse",
+            fork_tag,
+            purl=f"pkg:github/gtopt-community/highs-dse@{fork_tag}",
+            vcs=fork_url,
+            properties={
+                "gtopt:git_commit": pin.get("HIGHS_FORK_COMMIT", ""),
+                "gtopt:upstream": f"{up_url} {up_tag}".strip(),
+                "gtopt:upstream_commit": pin.get("HIGHS_UPSTREAM_COMMIT", ""),
+                "gtopt:note": (
+                    "the HiGHS the release ships: the gtopt fork of HiGHS "
+                    f"{version} (DSE weight carry-over, MIP user interrupt "
+                    "forwarded to the inner LP solves), built with HiPO"
+                ),
+            },
         )
-        commit = ""
-        if install.is_file():
-            pin = re.search(
-                r"local commit=([0-9a-f]{40})", install.read_text(encoding="utf-8")
+        comp["group"] = "gtopt-community"
+        comp["licenses"] = [{"expression": "MIT"}]
+        if up_tag:
+            comp["pedigree"] = {
+                "ancestors": [
+                    _component(
+                        "library",
+                        "HiGHS",
+                        up_tag.removeprefix("v"),
+                        purl=f"pkg:github/ergo-code/highs@{up_tag}",
+                        vcs=up_url,
+                        properties={
+                            "gtopt:git_commit": pin.get("HIGHS_UPSTREAM_COMMIT", "")
+                        },
+                    )
+                ]
+            }
+        comps.append(comp)
+        # HiPO (required since gtopt 1.4.0): what HiGHS's libhighs_extras
+        # bundles, and the OpenBLAS it links; shipped next to libhighs
+        # (release.yml, the sealed package).
+        for name, hipo_ver, lic, purl, vcs in HIGHS_HIPO_COMPONENTS:
+            hipo = _component(
+                "library",
+                name,
+                hipo_ver,
+                purl=purl,
+                vcs=vcs,
+                properties={
+                    "gtopt:note": f"{fork_tag} HiPO (libhighs_extras)",
+                },
             )
-            commit = pin.group(1) if pin else ""
-        if m:
-            comps.append(
-                _component(
-                    "library",
-                    "HiGHS",
-                    m.group(1),
-                    purl=f"pkg:github/ergo-code/highs@v{m.group(1)}",
-                    vcs="https://github.com/ERGO-Code/HiGHS",
-                    properties={
-                        "gtopt:git_commit": commit,
-                        "gtopt:note": "pinned solver release of the HiGHS plugin",
-                    },
-                )
-            )
-            # HiPO (required since gtopt 1.4.0): what HiGHS's
-            # libhighs_extras bundles, and the OpenBLAS it links; shipped
-            # next to libhighs (release.yml, the sealed package).
-            for name, ver, lic, purl, vcs in HIGHS_HIPO_COMPONENTS:
-                comp = _component(
-                    "library",
-                    name,
-                    ver,
-                    purl=purl,
-                    vcs=vcs,
-                    properties={
-                        "gtopt:note": f"HiGHS {m.group(1)} HiPO (libhighs_extras)",
-                    },
-                )
-                comp["licenses"] = [{"expression": lic}]
-                comps.append(comp)
+            hipo["licenses"] = [{"expression": lic}]
+            comps.append(hipo)
 
     for rel in LOCK_FILES:
         path = repo / rel
@@ -618,7 +717,37 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="only check that every CPM dependency is pinned by commit SHA",
     )
+    parser.add_argument(
+        "--check-public-urls",
+        action="store_true",
+        help="only check that every CPM dependency is fetchable anonymously "
+        "over https (no git@ / ssh, no private repository)",
+    )
+    parser.add_argument(
+        "--warn",
+        action="store_true",
+        help="with --check-public-urls: report but exit 0 (pre-commit, dev CI)",
+    )
+    parser.add_argument(
+        "--required-cpm-names",
+        action="store_true",
+        help="print the CPM names of the dependencies compiled into the "
+        "shipped binary (CMakeLists.txt), one per line",
+    )
     args = parser.parse_args(argv)
+    if args.required_cpm_names:
+        for rel, scope in CPM_FILES.items():
+            path = REPO / rel
+            if scope != "required" or not path.is_file():
+                continue
+            for dep in parse_cpm_blocks(path.read_text(encoding="utf-8")):
+                print(dep["name"])
+        return 0
+    if args.check_public_urls:
+        bad = non_public_cpm_dependencies(REPO)
+        for line in bad:
+            print(f"not publicly fetchable: {line}", file=sys.stderr)
+        return 1 if bad and not args.warn else 0
     if args.check_pins:
         bad = unpinned_cpm_dependencies(REPO)
         for line in bad:

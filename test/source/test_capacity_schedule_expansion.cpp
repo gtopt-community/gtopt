@@ -7,7 +7,7 @@
  *            see LICENSING.md
  *
  * The capacity balance is
- *   capainst_t = (1 − ξ)·capainst_{t−1} + expcap·expmod_t + (C_t − C_{t−1}),
+ *   capainst_t − C_t = (1 − ξ)·(capainst_{t−1} − C_{t−1}) + expcap·expmod_t,
  * with C the exogenous `capacity` schedule.  Regressions:
  *   1. First expandable stage: the existing capacity C_t enters whole —
  *      it used to be forced through `expmod` (capainst = builds ≥ C_t),

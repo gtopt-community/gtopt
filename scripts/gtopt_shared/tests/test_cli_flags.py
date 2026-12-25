@@ -27,8 +27,9 @@ from gtopt_shared.cli_flags import (
     add_emissions_arguments,
     add_lift_line_caps_argument,
     add_line_losses_mode_argument,
-    add_loss_cost_eps_argument,
+    add_loss_thermal_cost_argument,
     add_scale_objective_argument,
+    add_scale_theta_argument,
     add_use_kirchhoff_argument,
     add_use_single_bus_argument,
 )
@@ -118,6 +119,31 @@ def test_scale_objective_explicit_value() -> None:
     add_scale_objective_argument(parser, default=1.0)
     args = parser.parse_args(["--scale-objective", "2500.5"])
     assert args.scale_objective == 2500.5
+
+
+# ---------------------------------------------------------------------------
+# scale_theta — positive and finite, like the other shared scales (#1214)
+# ---------------------------------------------------------------------------
+
+
+def test_scale_theta_default_unset() -> None:
+    parser = _parser()
+    add_scale_theta_argument(parser)
+    assert parser.parse_args([]).scale_theta is None
+
+
+def test_scale_theta_explicit_value() -> None:
+    parser = _parser()
+    add_scale_theta_argument(parser)
+    assert parser.parse_args(["--scale-theta", "1000"]).scale_theta == 1000.0
+
+
+@pytest.mark.parametrize("bad", ["0", "-1", "nan", "inf", "-inf", "x"])
+def test_scale_theta_rejects_non_positive_or_non_finite(bad: str) -> None:
+    parser = _parser()
+    add_scale_theta_argument(parser)
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--scale-theta", bad])
 
 
 # ---------------------------------------------------------------------------
@@ -293,52 +319,52 @@ def test_line_losses_mode_choices_match_cpp_enum() -> None:
 
 
 # ---------------------------------------------------------------------------
-# loss_cost_eps
+# loss_thermal_cost
 # ---------------------------------------------------------------------------
 
 
-def test_loss_cost_eps_plp_default_none() -> None:
+def test_loss_thermal_cost_plp_default_none() -> None:
     parser = _parser()
-    add_loss_cost_eps_argument(parser, dialect="plp")
+    add_loss_thermal_cost_argument(parser, dialect="plp")
     args = parser.parse_args([])
-    assert args.loss_cost_eps is None
+    assert args.loss_thermal_cost is None
 
 
-def test_loss_cost_eps_plp_explicit() -> None:
+def test_loss_thermal_cost_plp_explicit() -> None:
     parser = _parser()
-    add_loss_cost_eps_argument(parser, dialect="plp")
-    args = parser.parse_args(["--loss-cost-eps", "1e-6"])
-    assert args.loss_cost_eps == 1e-6
+    add_loss_thermal_cost_argument(parser, dialect="plp")
+    args = parser.parse_args(["--loss-thermal-cost", "1e-6"])
+    assert args.loss_thermal_cost == 1e-6
 
 
-def test_loss_cost_eps_plexos_default_none() -> None:
+def test_loss_thermal_cost_plexos_default_none() -> None:
     # The default lives in gtopt (0.1 $/MWh): unset flag -> None.
     parser = _parser()
-    add_loss_cost_eps_argument(parser, dialect="plexos")
+    add_loss_thermal_cost_argument(parser, dialect="plexos")
     args = parser.parse_args([])
-    assert args.loss_cost_eps is None
+    assert args.loss_thermal_cost is None
 
 
-def test_loss_cost_eps_explicit_zero_kept() -> None:
+def test_loss_thermal_cost_explicit_zero_kept() -> None:
     # An explicit 0 is the only way to disable eps -> must survive.
     for dialect in ("plp", "plexos"):
         parser = _parser()
-        add_loss_cost_eps_argument(parser, dialect=dialect)
-        args = parser.parse_args(["--loss-cost-eps", "0"])
-        assert args.loss_cost_eps == 0.0
+        add_loss_thermal_cost_argument(parser, dialect=dialect)
+        args = parser.parse_args(["--loss-thermal-cost", "0"])
+        assert args.loss_thermal_cost == 0.0
 
 
-def test_loss_cost_eps_plexos_default_override() -> None:
+def test_loss_thermal_cost_plexos_default_override() -> None:
     parser = _parser()
-    add_loss_cost_eps_argument(parser, dialect="plexos", default=1e-6)
+    add_loss_thermal_cost_argument(parser, dialect="plexos", default=1e-6)
     args = parser.parse_args([])
-    assert args.loss_cost_eps == 1e-6
+    assert args.loss_thermal_cost == 1e-6
 
 
-def test_loss_cost_eps_unknown_dialect_raises() -> None:
+def test_loss_thermal_cost_unknown_dialect_raises() -> None:
     parser = _parser()
     with pytest.raises(ValueError, match="unknown dialect"):
-        add_loss_cost_eps_argument(parser, dialect="bogus")
+        add_loss_thermal_cost_argument(parser, dialect="bogus")
 
 
 # ---------------------------------------------------------------------------
@@ -479,7 +505,7 @@ def test_add_common_arguments_registers_all_flags() -> None:
         "use_kirchhoff",
         "use_single_bus",
         "line_losses_mode",
-        "loss_cost_eps",
+        "loss_thermal_cost",
         "lift_line_caps",
         "aperture_chunk_mode",
         "aperture_chunk_size",
@@ -513,13 +539,13 @@ def test_add_common_arguments_plexos_dialects() -> None:
         parser,
         dialects={
             "use_single_bus": "store_true",
-            "loss_cost_eps": "plexos",
+            "loss_thermal_cost": "plexos",
             "lift_line_caps": "plexos",
         },
     )
     args = parser.parse_args([])
     assert args.use_single_bus is False  # store_true default
-    assert args.loss_cost_eps is None
+    assert args.loss_thermal_cost is None
     from gtopt_shared.cli_flags import DEFAULT_LIFT_LINE_CAPS_PLEXOS
 
     assert args.lift_line_caps == DEFAULT_LIFT_LINE_CAPS_PLEXOS

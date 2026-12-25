@@ -43,6 +43,7 @@ from gtopt_shared.water_values import (
     default_water_fail_value,
 )
 
+from ._battery_self_discharge import BATTERY_SELF_DISCHARGE_MODES
 from ._commitment_policy import (
     REASON_COST_FREE,
     REASON_PLEXOS_LINEAR,
@@ -81,8 +82,9 @@ from .entities import (
     UserConstraintSpec,
     WaterwaySpec,
 )
-from ._loss_method import effective_line_losses_pwl
+from ._loss_method import effective_line_losses_pwl, effective_secant_nodes
 from ._numfmt import fmt_exact
+from ._prohibited_zones import zones_to_json
 from .parsers import (
     _PMAX_DEGENERATE_FLOOR_MW,
     LINE_UNENFORCED_FACTOR,
@@ -177,10 +179,11 @@ def build_options(
     *,
     use_single_bus: bool = False,
     demand_fail_cost: float = 1000.0,
-    loss_cost_eps: float | None = None,
+    loss_thermal_cost: float | None = None,
     loss_secant_segments: int | None = None,
     line_losses_mode: str | None = None,
     line_losses_pwl: str | None = None,
+    line_losses_secant_nodes: str | None = None,
     write_out: str | None = None,
     reserve_shortage_cost: float | None | str = "default",
     spill_om_cost: float | None = None,
@@ -275,19 +278,19 @@ def build_options(
                 if reserve_shortage_cost is None
                 else {"reserve_shortage_cost": float(reserve_shortage_cost)}
             ),
-            # ``loss_cost_eps`` is emitted ONLY when set (``None`` =
+            # ``loss_thermal_cost`` is emitted ONLY when set (``None`` =
             # flag not passed -> gtopt's built-in 0.1 $/MWh applies).
             # An explicit 0 IS emitted: it is the only way to disable ε.
             **(
-                {"loss_cost_eps": float(loss_cost_eps)}
-                if loss_cost_eps is not None
+                {"loss_thermal_cost": float(loss_thermal_cost)}
+                if loss_thermal_cost is not None
                 else {}
             ),
             # ``loss_secant_segments`` (default 4 from the plexos2gtopt
             # CLI) — global L-secant chord count for the
             # tangent_signed_flow |f|-aux upper bracket; also the SOS2
             # lambda-form resolution on lines with ``loss_use_sos2``.
-            # Emitted whenever set (mirrors ``loss_cost_eps`` above);
+            # Emitted whenever set (mirrors ``loss_thermal_cost`` above);
             # ``None`` keeps gtopt's built-in single-chord default.
             **(
                 {"loss_secant_segments": int(loss_secant_segments)}
@@ -299,8 +302,8 @@ def build_options(
             # only when explicitly set.  ``None`` lets gtopt fall back
             # to its built-in ``adaptive`` default.
             **({"line_losses_mode": line_losses_mode} if line_losses_mode else {}),
-            # ``line_losses_pwl`` (``--line-losses-pwl``; the cen source
-            # profile sets ``centered``): PWL shape of the
+            # ``line_losses_pwl`` (``--line-losses-pwl``, default
+            # ``mean_value`` with quadratic nodes = P2L): PWL shape of the
             # tangent_signed_flow rows.  Written only when set AND the
             # mode is tangent_signed_flow (the converter's per-line
             # default), the only mode gtopt reads it in; ``None`` keeps
@@ -308,6 +311,15 @@ def build_options(
             **(
                 {"line_losses_pwl": pwl}
                 if (pwl := effective_line_losses_pwl(line_losses_mode, line_losses_pwl))
+                else {}
+            ),
+            **(
+                {"line_losses_secant_nodes": nodes}
+                if (
+                    nodes := effective_secant_nodes(
+                        line_losses_mode, line_losses_pwl, line_losses_secant_nodes
+                    )
+                )
                 else {}
             ),
         },
@@ -1479,7 +1491,7 @@ def build_line_array(
         # uses its built-in PWL approximation of the quadratic loss
         # curve P_loss = R · f² / V² with the default number of
         # tranches.  Mirror that with gtopt's ``piecewise`` mode
-        # (single-direction PWL — Macedo et al. 2011) using 3
+        # (single-direction PWL — dos Santos & Diniz 2011) using 3
         # segments per line.  3 is a sane compromise between LP
         # size (3 extra variables + 1 loss-track row per block per
         # line) and accuracy — the PWL error vs the exact
@@ -1868,6 +1880,77 @@ def generator_unavailable_blocks(
     return out
 
 
+def _unavailable_at_start(off: list[bool] | bool | None) -> bool:
+    """True when a :func:`generator_unavailable_blocks` mask has no
+    capacity on the FIRST block (``True`` = the whole horizon)."""
+    if off is None:
+        return False
+    if isinstance(off, bool):
+        return off
+    return bool(off) and off[0]
+
+
+def start_unavailable_units_offline(system: dict[str, Any]) -> list[str]:
+    """Start offline every unit with no capacity on the first block.
+
+    A unit whose FINAL emitted ``Generator.pmax`` (Gen_Rating after
+    maintenance, Fixed Load override and the degenerate-floor clamp; see
+    :func:`generator_unavailable_blocks`) is 0 MW on the first block cannot
+    be running at ``t = 0``: PLEXOS dispatches it at 0 MW in hour 1 whatever
+    its ``Initial Generation`` / ``Units`` say.  Carrying the PLEXOS initial
+    state anyway makes gtopt's ``power_based`` commitment infeasible — the
+    energy trapezoid of block 1, ``g_1 = (P_0 + P_1) / 2 <= pmax_1 = 0``,
+    cannot hold with ``P_0 = initial_power > 0`` (CEN PCP 2026-05-17:
+    SANTA_FE_BL2 / BL3 ON at 18.8 / 16.1 MW, pmax 0 the first 24 h).
+
+    Such a unit starts offline: ``Commitment.initial_status = 0`` and its
+    ``initial_power`` / ``initial_hours`` (the up-time carry-over) are
+    dropped; ``Generator.initial_generation`` is dropped (the
+    ``generation_prev`` of ramp user constraints sees 0 MW) and a
+    ``Generator.uini`` round-trip becomes 0.  Works on the emitted
+    ``system`` in place; returns the names of the units changed (each
+    logged with a warning).
+    """
+    off_map = generator_unavailable_blocks(system.get("generator_array", []))
+    unavailable = {n for n, off in off_map.items() if _unavailable_at_start(off)}
+    if not unavailable:
+        return []
+    changed: set[str] = set()
+    for c in system.get("commitment_array", []):
+        gen = str(c.get("generator"))
+        if gen not in unavailable:
+            continue
+        # ``initial_hours`` = hours already in ``initial_status``: an
+        # OFF unit's down hours stay (it is offline as stated); an ON
+        # unit's up hours are dropped with the status (no carry-over).
+        if not (float(c.get("initial_status", 0.0)) > 0.0 or c.get("initial_power")):
+            continue
+        was_on = float(c.get("initial_status", 0.0)) > 0.0
+        c["initial_status"] = 0.0
+        c.pop("initial_power", None)
+        if was_on:
+            c.pop("initial_hours", None)
+        changed.add(gen)
+    for g in system.get("generator_array", []):
+        gen = str(g.get("name"))
+        if gen not in unavailable:
+            continue
+        if g.get("initial_generation") or g.get("uini"):
+            g.pop("initial_generation", None)
+            if "uini" in g:
+                g["uini"] = 0.0
+            changed.add(gen)
+    names = sorted(changed)
+    for gen in names:
+        logger.warning(
+            "generator %s: pmax = 0 MW on the first block but PLEXOS starts "
+            "it ON (Initial Generation / Units); starting it offline "
+            "(initial_status 0, initial power 0, no up-time carry-over)",
+            gen,
+        )
+    return names
+
+
 def _unpin_unavailable_blocks(
     gen_name: str,
     fixed: list[float],
@@ -1978,7 +2061,7 @@ def build_battery_array(
     batteries: tuple[BatterySpec, ...],
     block_layout: tuple[tuple[int, ...], ...] = (),
     *,
-    apply_default_loss: bool = False,
+    self_discharge: str = BATTERY_SELF_DISCHARGE_MODES[0],
 ) -> list[dict[str, Any]]:
     """One battery entry per :class:`BatterySpec`.
 
@@ -2170,18 +2253,17 @@ def build_battery_array(
         if 0.0 < bat.max_cycles_day < reachable_cycles:
             entry["capacity"] = bat.emax
             entry["max_cycles_day"] = bat.max_cycles_day
-        # Self-discharge.  gtopt applies a DEFAULT of 0.48 p.u./year
-        # (4 %/month, lithium cell + BMS;
-        # ``model_options.battery_annual_standing_loss``) to every Battery
-        # whose ``annual_standing_loss`` is ABSENT, but PLEXOS's
-        # ``Self Discharge Rate`` defaults to 0: a battery the bundle leaves
-        # unset holds its energy in PLEXOS (e.g. CEN's
-        # ``BAT_ANDES_2A_FV_Export`` keeps SoC at Capacity for hours with
-        # charging off — infeasible under the gtopt default).  Mirror PLEXOS:
-        # write the parsed rate when shipped, else 0 (the opt-in synthetic
-        # figure below replaces the 0 on cycle-limited BESS).
+        # Self-discharge (``--battery-self-discharge``).  A PLEXOS ``Self
+        # Discharge Rate`` (an explicit 0 included) and the pumped-storage 0
+        # are written as they are.  Without one, ``lithium`` leaves the field
+        # out, so gtopt's 2 %/month default applies
+        # (``model_options.battery_annual_standing_loss``), and ``plexos``
+        # writes the PLEXOS default 0.  ``apply_battery_self_discharge``
+        # then keeps 0 where a hard SoC row cannot hold with the loss.
         if bat.annual_standing_loss is not None:
             entry["annual_standing_loss"] = bat.annual_standing_loss
+        elif self_discharge == "plexos":
+            entry["annual_standing_loss"] = 0.0
         if bat.storage_type:
             entry["type"] = bat.storage_type
         if bat.reserve_sustain_hours is not None:
@@ -2190,16 +2272,8 @@ def build_battery_array(
             entry["reserve_energy_usage_up"] = bat.reserve_energy_usage_up
         if bat.reserve_energy_usage_down is not None:
             entry["reserve_energy_usage_down"] = bat.reserve_energy_usage_down
-        # OPT-IN (``--default-storage-loss``, default OFF): the legacy
-        # synthetic 2 %/month (``1 − 0.98^12 ≈ 0.215`` p.u./year, LFP
-        # mid-range per BU-802b / NREL) written explicitly.  Since gtopt
-        # now defaults batteries to 4 %/month this flag LOWERS the loss of
-        # cycle-limited BESS to the 2 %/month figure; it never overrides
-        # an explicit value (pumped storage keeps 0).
-        if apply_default_loss and bat.max_cycles_day > 0.0 and bat.emax > 0.0:
-            if "annual_standing_loss" not in entry:
-                entry["annual_standing_loss"] = 0.215  # 2%/month → 21.5%/year
-        entry.setdefault("annual_standing_loss", 0.0)
+        if bat.charge_source:
+            entry["charge_source"] = bat.charge_source
         out.append(entry)
     return out
 
@@ -2700,6 +2774,11 @@ def build_reservoir_array(
             # and pin ``spillway_capacity = 0`` as a guard so any drain that
             # a spill mode would otherwise activate is bounded to zero.
             entry["spillway_capacity"] = 0.0
+            if res.no_spill_reason:
+                # No spill route ON PURPOSE (no_spill_by_design.csv, e.g.
+                # ELTORO = Lago Laja): document why, so the hydro check
+                # reports an intentional design.  Metadata, no LP effect.
+                entry["no_spill_reason"] = res.no_spill_reason
         elif res.spill_flow_penalty > 0.0:
             # PLEXOS prices controlled spill on the ``Vert_<name>`` spillway
             # waterway's ``Max Flow Penalty`` ($/(m³/s)/h) — the real CEN PCP
@@ -3381,7 +3460,8 @@ def build_decision_variable_array(
     Units`` variables), plus ``relax: true`` under ``lp_relax`` (CLI
     ``--lp-relax``) — the same switch that relaxes the commitments.
 
-    No ``cost_type`` is emitted: the C++ default is ``"raw"`` (face-value
+    ``cost_type`` is emitted only when the spec sets it (the gas future
+    values: ``"energy"``).  The C++ default is ``"raw"`` (face-value
     $, NOT probability/discount/duration-weighted), which is correct for the
     general PLEXOS DecisionVariables (penalties, reserve VoRS, BESS knobs —
     discrete face-value costs).  Δt-weighting them (the old "power" default)
@@ -3418,6 +3498,8 @@ def build_decision_variable_array(
             entry["upper_bound"] = dv.upper_bound
         if dv.cost != 0.0:
             entry["cost"] = dv.cost
+            if dv.cost_type is not None:
+                entry["cost_type"] = dv.cost_type
         if dv.integer:
             entry["integer"] = True
             if lp_relax:
@@ -3426,8 +3508,28 @@ def build_decision_variable_array(
     return out
 
 
+def _plant_ramp_field(
+    scalar: float | None,
+    profile: tuple[float, ...],
+    block_layout: tuple[tuple[int, ...], ...],
+) -> Any:
+    """``Plant.ramp_up`` / ``ramp_down``: a per-block ``[[...]]`` matrix
+    when the hourly profile varies, else the scalar (``None``: unset)."""
+    if profile and max(profile) != min(profile):
+        return [
+            _aggregate_to_blocks(profile, block_layout, reducer="mean")
+            if block_layout
+            else list(profile)
+        ]
+    if profile:
+        return profile[0]
+    return scalar
+
+
 def build_plant_array(
     plants: tuple[PlantSpec, ...],
+    *,
+    block_layout: tuple[tuple[int, ...], ...] = (),
 ) -> list[dict[str, Any]]:
     """One ``Plant`` per :class:`PlantSpec`.
 
@@ -3456,6 +3558,13 @@ def build_plant_array(
             entry["commit_coeffs"] = list(p.commit_coeffs)
         if p.uniq_mutex:
             entry["uniq_mutex"] = True
+        for key, scalar, profile in (
+            ("ramp_up", p.ramp_up, p.ramp_up_profile),
+            ("ramp_down", p.ramp_down, p.ramp_down_profile),
+        ):
+            value = _plant_ramp_field(scalar, profile, block_layout)
+            if value is not None:
+                entry[key] = value
         out.append(entry)
     return out
 
@@ -3529,7 +3638,12 @@ def build_user_constraint_array(
         fallback_penalty = default_penalty or 0.0
         if penalty <= 0.0 < fallback_penalty:
             penalty = fallback_penalty
-        if penalty > 0.0:
+        if c.penalty_mode == "soft":
+            # PLEXOS ``Penalty Price`` written as a literal 0: a FREE slack
+            # (#1104: 0 means 0), never the hard row a bare 0 used to give.
+            entry["penalty_mode"] = "soft"
+            entry["penalty"] = c.penalty
+        elif penalty > 0.0:
             entry["penalty"] = penalty
         if c.description:
             entry["description"] = c.description
@@ -4015,6 +4129,9 @@ def build_commitment_array(
             entry["min_up_time"] = c.min_up_time
         if c.min_down_time > 0.0:
             entry["min_down_time"] = c.min_down_time
+        # PLEXOS Rough Running Point / Range -> forbidden operating zones.
+        if c.prohibited_zones:
+            entry["prohibited_zones"] = zones_to_json(c.prohibited_zones)
         # Ramp limits: per-block CPF curve (``[[block values]]``) when it
         # varies intra-horizon, else the scalar.  Mirrors ``pmin`` above —
         # gtopt ``Commitment.ramp_up/down`` is now a TB schedule.
@@ -4550,13 +4667,15 @@ def build_planning(  # pylint: disable=too-many-arguments
     soft_storage_bounds: bool = True,
     soft_penalty_override: float | None = None,
     default_storage_loss: bool = False,
+    battery_self_discharge: str = BATTERY_SELF_DISCHARGE_MODES[0],
     fcf_scale_alpha: float | None = None,
     fcf_coeff_divisor: float = 1.0,
-    loss_cost_eps: float | None = None,
+    loss_thermal_cost: float | None = None,
     loss_secant_segments: int | None = None,
     spill_om_cost: float | None = None,
     line_losses_mode: str | None = None,
     line_losses_pwl: str | None = None,
+    line_losses_secant_nodes: str | None = None,
     write_out: str | None = None,
     cogen_must_run: frozenset[str] = frozenset(),
     cogen_must_run_all: bool = False,
@@ -4643,7 +4762,7 @@ def build_planning(  # pylint: disable=too-many-arguments
         "battery_array": build_battery_array(
             case.batteries,
             block_layout=case.bundle.block_layout,
-            apply_default_loss=default_storage_loss,
+            self_discharge=battery_self_discharge,
         ),
         "fuel_array": fuel_array,
         "emission_array": emission_array,
@@ -4714,7 +4833,9 @@ def build_planning(  # pylint: disable=too-many-arguments
         "decision_variable_array": build_decision_variable_array(
             case.decision_variables, lp_relax=lp_relax
         ),
-        "plant_array": build_plant_array(case.plants),
+        "plant_array": build_plant_array(
+            case.plants, block_layout=case.bundle.block_layout
+        ),
         "user_constraint_array": build_user_constraint_array(
             case.user_constraints,
             default_penalty=default_uc_penalty,
@@ -4722,6 +4843,9 @@ def build_planning(  # pylint: disable=too-many-arguments
             block_layout=case.bundle.block_layout,
         ),
     }
+    # A unit out of service on the first block starts offline, whatever
+    # PLEXOS's initial state says (power_based UC would be infeasible).
+    start_unavailable_units_offline(system)
     if max_starts_mode == "all":
         system["user_constraint_array"].extend(
             build_extra_max_starts_ucs(
@@ -4855,11 +4979,12 @@ def build_planning(  # pylint: disable=too-many-arguments
         case.bundle,
         use_single_bus=use_single_bus,
         demand_fail_cost=case.bundle.demand_fail_cost,
-        loss_cost_eps=loss_cost_eps,
+        loss_thermal_cost=loss_thermal_cost,
         loss_secant_segments=loss_secant_segments,
         spill_om_cost=spill_om_cost,
         line_losses_mode=line_losses_mode,
         line_losses_pwl=line_losses_pwl,
+        line_losses_secant_nodes=line_losses_secant_nodes,
         write_out=write_out,
         reserve_shortage_cost=(
             case.reserve_soft_penalty
@@ -5428,6 +5553,11 @@ def uc_selected(
     return (only is None or fam in only) and fam not in off
 
 
+def _is_free_slack_uc(uc: dict[str, Any]) -> bool:
+    """True for a soft row at penalty 0 (a free slack, #1104)."""
+    return uc.get("penalty_mode") == "soft" and not float(uc.get("penalty") or 0.0)
+
+
 def filter_user_constraints(
     uc_array: list[dict[str, Any]],
     *,
@@ -5453,7 +5583,11 @@ def filter_user_constraints(
     for uc in uc_array:
         if not uc_selected(uc, only=only, off=off, families=families):
             continue
-        if mode == "soft" and float(uc.get("penalty") or 0.0) <= 0.0:
+        if (
+            mode == "soft"
+            and uc.get("penalty_mode") != "soft"
+            and float(uc.get("penalty") or 0.0) <= 0.0
+        ):
             uc["penalty"] = force_penalty
         kept.append(uc)
     return kept
@@ -5644,7 +5778,9 @@ def write_user_constraint_pampl(
         # Count soft / hard rows for the file header banner — gives a reader
         # an at-a-glance summary of how many slack columns this file
         # contributes to the LP.
-        n_soft = sum(1 for uc in ucs if (uc.get("penalty") or 0.0) > 0.0)
+        n_soft = sum(
+            1 for uc in ucs if (uc.get("penalty") or 0.0) > 0.0 or _is_free_slack_uc(uc)
+        )
         n_hard = len(ucs) - n_soft
 
         # Pre-resolve each UC's PAMPL ident so the matching
@@ -5658,6 +5794,7 @@ def write_user_constraint_pampl(
             uc_name = str(uc.get("name", ""))
             ident = _unique_ident(uc_name)
             uc_idents.append((uc, ident, float(uc.get("penalty") or 0.0)))
+        free_idents = {ident for uc, ident, _pen in uc_idents if _is_free_slack_uc(uc)}
 
         lines = [
             "# " + "=" * 72,
@@ -5685,7 +5822,9 @@ def write_user_constraint_pampl(
         # before walking the constraints.  Hard rows are skipped (no
         # slack column).  When the file has no soft rows the block
         # collapses to an empty section.
-        soft_idents = [ident for _uc, ident, pen in uc_idents if pen > 0.0]
+        soft_idents = [
+            ident for _uc, ident, pen in uc_idents if pen > 0.0 or ident in free_idents
+        ]
         if soft_idents:
             lines.append("# Visible slack columns — one per soft constraint.")
             for ident in soft_idents:
@@ -5703,7 +5842,7 @@ def write_user_constraint_pampl(
             # attached, surface its ``kind`` so a reader can attribute
             # the soft tier to a family without grepping ``_uc_policy.py``.
             uc_name = str(uc.get("name", ""))
-            if pen > 0.0:
+            if pen > 0.0 or ident in free_idents:
                 lines.append(
                     f"#   soft: slack column 'slack_{ident}' (per-block; "
                     f'see UserConstraint/slack_sol.parquet["{uc_name}"])'
@@ -5719,7 +5858,12 @@ def write_user_constraint_pampl(
                 tail = (" " + ", ".join(extra)) if extra else ""
                 lines.append(f"#   directive: kind={kind}{tail}")
             prefix = "inactive " if uc.get("active") is False else ""
-            pen_txt = f" penalty {pen_names[round(pen, 6)]}" if pen > 0.0 else ""
+            if ident in free_idents:
+                pen_txt = " penalty soft 0"  # free slack (#1104)
+            elif pen > 0.0:
+                pen_txt = f" penalty {pen_names[round(pen, 6)]}"
+            else:
+                pen_txt = ""
             rhs_txt = ""
             if "rhs" in uc:
                 rhs_clause = _pampl_rhs_clause(uc["rhs"], fmt_exact)

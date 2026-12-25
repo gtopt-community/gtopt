@@ -17,6 +17,7 @@ from datetime import date
 from pathlib import Path
 
 from gtopt_shared.case_reader import GtoptCase
+from gtopt_shared.check_options import parse_args_checked
 from gtopt2plexos.results import SOLUTION_DIR, PlexosResultsWriter
 from gtopt2plexos.writer import PlexosWriter
 
@@ -66,7 +67,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     """Entry point."""
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parse_args_checked(parser, argv)
     if args.results_only and args.results is None:
         parser.error("--results-only needs --results DIR")
     logging.basicConfig(

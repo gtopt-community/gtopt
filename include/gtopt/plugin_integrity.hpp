@@ -535,6 +535,26 @@ parse_plugin_allowlist(std::string_view text);
     std::string_view sha256,
     const std::vector<PluginAllowEntry>& allowlist);
 
+/// The plugin allow-list named by `$GTOPT_PLUGIN_ALLOWLIST`: nullptr when
+/// the variable is unset or empty; an error (every plugin refused) when
+/// the file cannot be read or parsed.  Read once per distinct value of the
+/// variable (shared by every plugin kind: solvers, NLP, sparse LU,
+/// oracles).
+[[nodiscard]] const std::expected<std::vector<PluginAllowEntry>, std::string>*
+plugin_allowlist_from_env();
+
+/// Extra admission check run before any plugin of any kind is opened
+/// (the signed run policy's `PolicyGuard::check_plugin`, registered by
+/// libgtopt; gtopt_core alone has none).  An error refuses the plugin.
+using PluginAdmissionHook =
+    std::expected<void, std::string> (*)(const std::filesystem::path&);
+
+/// Install (or clear with nullptr) the process-wide admission hook.
+void set_plugin_admission_hook(PluginAdmissionHook hook) noexcept;
+
+/// The installed admission hook, or nullptr.
+[[nodiscard]] PluginAdmissionHook plugin_admission_hook() noexcept;
+
 // ── Report (for `gtopt --solvers` and the run log) ────────────────────────
 
 /// Solver-library identity of one solver provided by a plugin.
@@ -561,7 +581,22 @@ struct SolverLibraryReport
   std::filesystem::path expected_library_path {};
   IntegrityDecision identity_check {};
   bool reported {false};  ///< plugin exports gtopt_solver_build_info
+  /// The library's own one-line description of its build (plugin entry
+  /// `gtopt_solver_library_detail`), e.g. "HiGHS 1.16.1
+  /// (gtopt-community/HiGHS-dse gtopt-1.16.1-dse.5, githash 47258c7ee,
+  /// HiPO)"; "" when the plugin does not report it.
+  std::string library_description {};
+  /// The build id the library exposes (HiGHS githash), "" if none.
+  std::string library_build {};
 };
+
+/// One line naming the solver library of @p lib for `gtopt --version`:
+/// the plugin's own description when it reports one, else
+/// "<solver> <runtime version>" (compiled version when the runtime one is
+/// unknown) plus the library's ELF build-id when known, e.g.
+/// "cplex 22.1.2 [build-id 1a2b3c4d5e6f]".
+[[nodiscard]] std::string solver_library_summary(
+    const SolverLibraryReport& lib);
 
 /// One-line summary of @p lib, e.g.
 /// `runtime 1.16.0, compiled 1.16.0 (match), pin 1.16.0 (pinned),

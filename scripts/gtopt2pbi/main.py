@@ -35,6 +35,7 @@ import pyarrow as pa
 # through a re-export shim there, but new code should reach for the shared
 # canonical location.
 from gtopt_shared.dataframe import to_long_layout
+from gtopt_shared.check_options import parse_args_checked
 
 _DEFAULT_CODEC = "zstd"
 _UNCOMPRESSED_ALIASES = {"none", "", "uncompressed"}
@@ -165,7 +166,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """CLI entry point.  Returns a process exit code."""
-    args = _build_parser().parse_args(argv)
+    args = parse_args_checked(_build_parser(), argv)
 
     total = 0
     for directory in args.dirs:

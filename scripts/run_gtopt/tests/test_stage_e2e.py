@@ -2,10 +2,13 @@
 """Small HiGHS end-to-end of ``run_gtopt --stage all|sddp|mip``.
 
 The synthetic gtopt-daily case (a UC week MIP phase + stochastic LP
-phases, cascade L0 LP -> L1 week MIP) runs coupled (``all``), then split
-(``sddp`` -> ``mip`` -> ``mip`` again).  The split week MIP must match
-the coupled one (dispatch, commitments, end volume, cost-to-go) and the
-repeated ``mip`` stage must load byte-identical cuts.
+phases, the plp LP cascade levels + an inert ``L1_week1_mip`` level) runs
+as written (``all``), then split (``sddp`` -> ``mip`` -> ``mip`` again).
+gtopt-daily keeps the week MIP level inactive (the week runs only as a
+standalone monolithic MIP, never as an SDDP level), so ``all`` solves the
+LP levels only and must match the ``sddp`` stage; the repeated ``mip``
+stage must load byte-identical cuts and give the same week MIP
+(dispatch, commitments, end volume, prices, objective).
 
 Needs the compiled solver (``GTOPT_BIN``, pinned by ``scripts/conftest.py``)
 and the HiGHS plugin; skipped otherwise.
@@ -16,6 +19,7 @@ from __future__ import annotations
 import csv
 import json
 import os
+import shutil
 import subprocess
 import sys
 from datetime import date
@@ -115,6 +119,8 @@ def test_stage_all_vs_sddp_then_mip(tmp_path: Path) -> None:
     first = json.loads(
         (case / "results_mip" / "stage_manifest.json").read_text(encoding="utf-8")
     )
+    first_dir = case / "results_mip_first"
+    shutil.copytree(case / "results_mip", first_dir)
     again = _run(plan, "--stage", "mip")
     assert again.returncode == 0, again.stdout[-3000:] + again.stderr[-3000:]
     second = json.loads(
@@ -133,33 +139,35 @@ def test_stage_all_vs_sddp_then_mip(tmp_path: Path) -> None:
         "warmup",
         "uninodal",
         "transport",
+        "full_network_lossless",
         "full_network",
     ]
     assert sddp["sddp"]["levels_dropped"] == ["L1_week1_mip"]
     assert first["mip"]["phase0_integer"] is True
 
-    # the week MIP: same decisions coupled and split
-    all_dir, mip_dir = case / "results", case / "results_mip"
+    all_dir, sddp_dir = case / "results", case / "results_sddp"
+    mip_dir = case / "results_mip"
+    # the case as written: the LP levels only, the sddp stage's solution
+    for rel in (
+        "Generator/generation_sol.parquet",
+        "Reservoir/efin_sol.parquet",
+        "Bus/balance_dual.parquet",
+        "Reservoir/water_value_dual.parquet",
+    ):
+        _close(_phase1(all_dir, rel), _phase1(sddp_dir, rel))
+    assert _objective(all_dir) == pytest.approx(_objective(sddp_dir), rel=REL)
+    assert not (all_dir / "Commitment").exists()  # no UC under SDDP
+
+    # the week MIP: the repeated mip stage gives the same decisions
     for rel in (
         "Generator/generation_sol.parquet",
         "Commitment/status_sol.parquet",
         "Reservoir/efin_sol.parquet",
-        # the week is dual-degenerate (load = G_TH pmin + G_HY pmax at
-        # hours 7 and 19): prices match only with the SDDP pass solver
-        # options (--mip-solver-options sddp, the default)
         "Bus/balance_dual.parquet",
         "Reservoir/water_value_dual.parquet",
     ):
-        _close(_phase1(all_dir, rel), _phase1(mip_dir, rel))
-
-    # same objective once the coupled run's end-of-horizon FCF rebase
-    # constant (the case's own FutureCost, replaced in the mip stage) is out
-    rebase = _phase1(all_dir, "FutureCost/rebase_sol.parquet")
-    obj_all = _objective(all_dir)
-    obj_mip = _objective(mip_dir)
-    for scene, val in obj_all.items():
-        c = sum(v for k, v in rebase.items() if k[0] == scene)
-        assert obj_mip[scene] == pytest.approx(val - c, rel=REL)
+        _close(_phase1(first_dir, rel), _phase1(mip_dir, rel))
+    assert _objective(mip_dir) == pytest.approx(_objective(first_dir), rel=REL)
     assert (case / "results_sddp" / "stage_report.md").is_file()
     assert "objective scene 1" in (mip_dir / "stage_report.md").read_text(
         encoding="utf-8"

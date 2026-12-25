@@ -15,6 +15,7 @@
  * profile is read directly off the turbine flow.
  */
 
+#include <algorithm>
 #include <cmath>
 #include <numeric>
 #include <optional>
@@ -32,6 +33,7 @@
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/turbine_lp.hpp>
+#include <gtopt/validate_planning.hpp>
 #include <gtopt/water_travel.hpp>
 #include <gtopt/water_travel_route.hpp>
 #include <gtopt/waterway_lp.hpp>
@@ -65,6 +67,13 @@ struct TravelCase
   /// `fmin_rule` (a constant floor capped at `fmax = release`) instead
   /// of `fmin = release`.
   bool release_by_fmin_rule {false};
+  /// `Stage.period_hours` of every stage (typical period: the block
+  /// durations are weights, real Δt = duration · period_hours / Σ).
+  std::optional<double> period_hours {};
+  /// `Stage.periodic` per stage (empty: unset on every stage).
+  std::vector<bool> periodic {};
+  /// `model_options.periodic_water_travel` (unset: the default, off).
+  std::optional<bool> periodic_water_travel {};
 };
 
 struct TravelResult
@@ -109,6 +118,10 @@ struct TravelResult
         .uid = Uid {static_cast<int>(s + 1)},
         .first_block = first,
         .count_block = nb,
+        .period_hours = tc.period_hours,
+        .periodic = s < tc.periodic.size()
+            ? std::optional<bool> {tc.periodic[s]}
+            : std::nullopt,
     });
     first += nb;
   }
@@ -325,6 +338,7 @@ struct TravelResult
   // asks otherwise.
   opts.model_options.use_water_travel_time =
       tc.use_water_travel_time.value_or(true);
+  opts.model_options.periodic_water_travel = tc.periodic_water_travel;
   opts.method = tc.method;
   const PlanningOptionsLP options {opts};
   SimulationLP simulation_lp(simulation, options);
@@ -801,6 +815,102 @@ TEST_CASE(  // NOLINT
   }
 }
 
+TEST_CASE(  // NOLINT
+    "water travel time - typical-period stage lags in real hours "
+    "(#1214)")
+{
+  // A typical 4 h period (period_hours = 4) of four blocks weighted 10 h
+  // each (n = 10 repetitions): every block is 1 REAL hour, so τ = 2 h
+  // shifts the release by two blocks, as on plain hourly blocks.  The
+  // lag used to run on the 10 h weights: 80 % of the release arrived in
+  // its own block and 20 % in the next.
+  const std::vector<std::vector<double>> weighted {{10.0, 10.0, 10.0, 10.0}};
+  const auto lag = solve_travel({
+      .release = {{100.0, 0.0, 0.0, 0.0}},
+      .durations = weighted,
+      .travel_time = 2.0,
+      .initial_transit_flow = 0.0,
+      .period_hours = 4.0,
+  });
+  check_profile(lag.turbined, {0.0, 0.0, 100.0, 0.0});
+  // Without period_hours the blocks are 10 real hours: 2 h of a 10 h
+  // block arrives in the next one.
+  const auto plain = solve_travel({
+      .release = {{100.0, 0.0, 0.0, 0.0}},
+      .durations = weighted,
+      .travel_time = 2.0,
+      .initial_transit_flow = 0.0,
+  });
+  check_profile(plain.turbined, {80.0, 20.0, 0.0, 0.0});
+
+  // Buffer mode: the routing constant k = τ / n is in real hours too.
+  // Legacy rules (`periodic_water_travel = false`): the period is routed
+  // as a chronological sequence from the empty start, the hourly hand
+  // solution a = 30, 20, 13.33 (see "buffer mode conserves mass").
+  const auto buf = solve_travel({
+      .release = {{90.0, 0.0, 0.0}},
+      .durations = {{10.0, 10.0, 10.0}},
+      .travel_time = 2.0,
+      .travel_mode = "buffer",
+      .initial_transit_flow = 0.0,
+      .period_hours = 3.0,
+      .periodic_water_travel = false,
+  });
+  check_profile(buf.turbined, {30.0, 20.0, 40.0 / 3.0});
+  // `periodic_water_travel = true`: the buffer's periodic steady state,
+  // s_b·(1 + 1/2) = s_{b−1 mod 3} + q_b, a_b = s_b / 2
+  // ⇒ s = 1620/19, 1080/19, 720/19 ⇒ a = 810/19, 540/19, 360/19.
+  const auto wrap = solve_travel({
+      .release = {{90.0, 0.0, 0.0}},
+      .durations = {{10.0, 10.0, 10.0}},
+      .travel_time = 2.0,
+      .travel_mode = "buffer",
+      .initial_transit_flow = 0.0,
+      .period_hours = 3.0,
+      .periodic_water_travel = true,
+  });
+  check_profile(wrap.turbined, {810.0 / 19.0, 540.0 / 19.0, 360.0 / 19.0});
+}
+
+TEST_CASE(  // NOLINT
+    "water travel time - ignored under SDDP / cascade warns at validation "
+    "(#1214)")
+{
+  Planning p;
+  p.simulation = {
+      .block_array = {{.uid = Uid {1}, .duration = 1.0}},
+      .stage_array = {{.uid = Uid {1}, .first_block = 0, .count_block = 1}},
+      .scenario_array = {{.uid = Uid {1}}},
+  };
+  p.system.junction_array = {
+      {.uid = Uid {1}, .name = "j1"},
+      {.uid = Uid {2}, .name = "j2", .drain = true},
+  };
+  Waterway ww {
+      .uid = Uid {1},
+      .name = "w1",
+      .junction_a = Uid {1},
+      .junction_b = Uid {2},
+  };
+  ww.travel_time = 2.0;
+  p.system.waterway_array = {ww};
+  p.options.model_options.use_water_travel_time = true;
+  const auto warned = [&](MethodType m)
+  {
+    p.options.method = m;
+    const auto r = validate_planning(p);
+    return std::ranges::any_of(
+        r.warnings,
+        [](const std::string& w)
+        { return w.contains("use_water_travel_time is ignored"); });
+  };
+  CHECK(warned(MethodType::sddp));
+  CHECK(warned(MethodType::cascade));
+  CHECK_FALSE(warned(MethodType::monolithic));
+  p.options.model_options.use_water_travel_time = false;
+  CHECK_FALSE(warned(MethodType::sddp));
+}
+
 TEST_CASE("water travel time - bad link fields are rejected")  // NOLINT
 {
   Turbine tur {
@@ -888,4 +998,336 @@ TEST_CASE("water travel time - bad input is rejected")  // NOLINT
     w.travel_mode = "buffer";
     CHECK(w.travel_mode_enum() == WaterTravelMode::buffer);
   }
+}
+
+// ── periodic stages (typical day / week): the delay wraps ───────────────
+
+namespace
+{
+
+/// Rotated hourly release of a periodic day: a_b = (1 − f)·q_{b−n} +
+/// f·q_{b−n−1} (indices mod N) for τ = n + f.
+[[nodiscard]] std::vector<double> rotated(const std::vector<double>& q,
+                                          double tau)
+{
+  const auto nb = static_cast<long>(q.size());
+  const auto n = static_cast<long>(std::floor(tau));
+  const double f = tau - static_cast<double>(n);
+  const auto at = [&](long i)
+  { return q[static_cast<std::size_t>(((i % nb) + nb) % nb)]; };
+  std::vector<double> a(q.size());
+  for (long b = 0; b < nb; ++b) {
+    a[static_cast<std::size_t>(b)] =
+        ((1.0 - f) * at(b - n)) + (f * at(b - n - 1));
+  }
+  return a;
+}
+
+[[nodiscard]] std::vector<double> day_profile()
+{
+  // 24 hourly releases with a morning and an evening peak [m³/s].
+  return {
+      10.0,  10.0,  10.0,  10.0,  20.0,  60.0, 120.0, 150.0,
+      150.0, 100.0, 80.0,  60.0,  50.0,  50.0, 60.0,  80.0,
+      120.0, 180.0, 200.0, 200.0, 150.0, 80.0, 40.0,  20.0,
+  };
+}
+
+[[nodiscard]] double sum_of(const std::vector<double>& v)
+{
+  return std::accumulate(v.begin(), v.end(), 0.0);
+}
+
+}  // namespace
+
+TEST_CASE(  // NOLINT
+    "water travel time - periodic day wraps the lag (tau = 2.5 h)")
+{
+  // 2-junction cascade, one periodic stage of 24 hourly blocks, τ = 2.5 h:
+  // the arrival of hour b is ½ q_{b−2} + ½ q_{b−3} modulo 24 — the
+  // release of hours 22-23 arrives in hours 0-1 of the same typical day.
+  const auto q = day_profile();
+  for (const auto method : {MethodType::monolithic, MethodType::sddp}) {
+    INFO("method " << static_cast<int>(method));
+    const auto res = solve_travel({
+        .release = {q},
+        .travel_time = 2.5,
+        .initial_transit_flow = 999.0,  // ignored: no stage-start history
+        .method = method,
+        .periodic = {true},
+        .periodic_water_travel = true,
+    });
+    check_profile(res.arrival, rotated(q, 2.5));
+    check_profile(res.turbined, res.arrival);
+    // Mass per period: arrived == released.
+    CHECK(sum_of(res.arrival) == doctest::Approx(sum_of(q)));
+    // Steady in-transit volume at the period boundary (output only):
+    // the release of the last 2.5 h.
+    REQUIRE(res.transit.size() == 1);
+    CHECK(res.transit[0]
+          == doctest::Approx(hm3_per_m3s_h * (q[23] + q[22] + (0.5 * q[21]))));
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "water travel time - periodic day, integer and fractional tau")
+{
+  const auto q = day_profile();
+  for (const double tau : {1.0, 3.0, 0.5, 1.25, 6.75}) {
+    CAPTURE(tau);
+    const auto res = solve_travel({
+        .release = {q},
+        .travel_time = tau,
+        .method = MethodType::sddp,
+        .periodic = {true},
+        .periodic_water_travel = true,
+    });
+    check_profile(res.arrival, rotated(q, tau));
+    CHECK(sum_of(res.arrival) == doctest::Approx(sum_of(q)));
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "water travel time - tau longer than the period is folded")
+{
+  // Decision: τ ≥ P is accepted and folded modulo the period (one
+  // warning per link).  For the periodic regime this is exact: the
+  // steady arrival only sees τ mod P.  The in-transit output X grows by
+  // the whole periods still on the way (0.0036 · Σ q · 1 h per period).
+  const std::vector<double> q {100.0, 0.0, 40.0, 20.0};
+  const auto short_tau = solve_travel({
+      .release = {q},
+      .travel_time = 1.5,
+      .method = MethodType::sddp,
+      .periodic = {true},
+      .periodic_water_travel = true,
+  });
+  check_profile(short_tau.arrival, rotated(q, 1.5));
+  for (const double extra : {4.0, 8.0}) {
+    CAPTURE(extra);
+    const auto folded = solve_travel({
+        .release = {q},
+        .travel_time = 1.5 + extra,
+        .method = MethodType::sddp,
+        .periodic = {true},
+        .periodic_water_travel = true,
+    });
+    check_profile(folded.arrival, short_tau.arrival);
+    REQUIRE(folded.transit.size() == 1);
+    REQUIRE(short_tau.transit.size() == 1);
+    CHECK(folded.transit[0]
+          == doctest::Approx(short_tau.transit[0]
+                             + (hm3_per_m3s_h * sum_of(q) * extra / 4.0)));
+  }
+  // τ = P exactly: the arrival is the release itself.
+  const auto whole = solve_travel({
+      .release = {q},
+      .travel_time = 4.0,
+      .method = MethodType::sddp,
+      .periodic = {true},
+      .periodic_water_travel = true,
+  });
+  check_profile(whole.arrival, q);
+}
+
+TEST_CASE(  // NOLINT
+    "water travel time - periodic stage under SDDP / cascade gets rows")
+{
+  // A periodic stage is routed under every method, on every kind of
+  // link; a non-periodic (load-duration) stage of SDDP / cascade is not.
+  const std::vector<double> q {100.0, 0.0, 0.0, 30.0};
+  for (const auto* const link : {"waterway", "turbine", "spill", "flow_right"})
+  {
+    INFO("link " << link);
+    for (const auto method : {MethodType::sddp, MethodType::cascade}) {
+      INFO("method " << static_cast<int>(method));
+      const TravelCase plain {
+          .release = {q},
+          .link = link,
+          .method = method,
+          .periodic = {true},
+          .periodic_water_travel = true,
+      };
+      const auto ref = solve_travel(plain);
+
+      auto tc = plain;
+      tc.travel_time = 2.0;
+      const auto res = solve_travel(tc);
+      CHECK(res.numrows > ref.numrows);
+      CHECK(res.numcols > ref.numcols);
+      check_profile(res.arrival, {0.0, 30.0, 100.0, 0.0});
+      check_profile(res.turbined, {0.0, 30.0, 100.0, 0.0});
+
+      // Non-periodic stage: instantaneous, LP identical to the plain one.
+      auto plain_ld = plain;
+      plain_ld.periodic = {false};
+      const auto ref_ld = solve_travel(plain_ld);
+      auto load_duration = tc;
+      load_duration.periodic = {false};
+      const auto ld = solve_travel(load_duration);
+      CHECK(ld.arrival.empty());
+      CHECK(ld.numrows == ref_ld.numrows);
+      CHECK(ld.numcols == ref_ld.numcols);
+      check_profile(ld.turbined, q);
+    }
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "water travel time - periodic_water_travel is off by default (legacy "
+    "rules)")
+{
+  const std::vector<double> q {100.0, 0.0, 0.0, 0.0};
+  // SDDP: no routing at all, LP identical to the instantaneous link.
+  const auto ref = solve_travel({
+      .release = {q},
+      .method = MethodType::sddp,
+      .periodic = {true},
+  });
+  // Unset (the default) and an explicit false are the same.
+  for (const auto opt : {std::optional<bool> {}, std::optional<bool> {false}}) {
+    const auto off = solve_travel({
+        .release = {q},
+        .travel_time = 2.0,
+        .method = MethodType::sddp,
+        .periodic = {true},
+        .periodic_water_travel = opt,
+    });
+    CHECK(off.arrival.empty());
+    CHECK(off.numrows == ref.numrows);
+    CHECK(off.numcols == ref.numcols);
+    check_profile(off.turbined, q);
+  }
+
+  // Monolithic: the chronological chain from initial_transit_flow
+  // (10 m³/s in transit at the start), not the wrap.
+  const auto legacy = solve_travel({
+      .release = {q},
+      .travel_time = 2.0,
+      .initial_transit_flow = 10.0,
+      .periodic = {true},
+  });
+  check_profile(legacy.turbined, {10.0, 10.0, 100.0, 0.0});
+  const auto wrap = solve_travel({
+      .release = {q},
+      .travel_time = 2.0,
+      .initial_transit_flow = 10.0,
+      .periodic = {true},
+      .periodic_water_travel = true,
+  });
+  check_profile(wrap.turbined, {0.0, 0.0, 100.0, 0.0});
+}
+
+TEST_CASE(  // NOLINT
+    "water travel time - periodic buffers conserve mass per period")
+{
+  const auto q = day_profile();
+  for (const int n : {1, 2, 4}) {
+    CAPTURE(n);
+    for (const auto* const link :
+         {"waterway", "turbine", "spill", "flow_right"})
+    {
+      INFO("link " << link);
+      const auto res = solve_travel({
+          .release = {q},
+          .travel_time = 3.0,
+          .travel_mode = "buffer",
+          .travel_buffers = n,
+          .link = link,
+          .method = MethodType::sddp,
+          .periodic = {true},
+          .periodic_water_travel = true,
+      });
+      REQUIRE(res.arrival.size() == q.size());
+      CHECK(res.buffer_storages == 0);  // stage-local levels, no StorageLP
+      CHECK(sum_of(res.arrival) == doctest::Approx(sum_of(q)));
+      for (const double a : res.arrival) {
+        CHECK(a >= -1e-9);
+        CHECK(a <= 200.0 + 1e-9);  // attenuated, never above the peak
+      }
+      // Periodic: the buffers hold water at every block boundary.
+      for (const double v : res.buffer) {
+        CHECK(v > 0.0);
+      }
+    }
+  }
+  // Steady release: the periodic steady state is arrival = release.
+  const auto flat = solve_travel({
+      .release = {std::vector<double>(24, 30.0)},
+      .travel_time = 2.5,
+      .travel_mode = "buffer",
+      .travel_buffers = 2,
+      .method = MethodType::sddp,
+      .periodic = {true},
+      .periodic_water_travel = true,
+  });
+  check_profile(flat.arrival, std::vector<double>(24, 30.0));
+  // Σ_i S_i = 0.0036 · τ · 30 (k = τ/n each, n buffers).
+  for (const double v : flat.buffer) {
+    CHECK(v == doctest::Approx(hm3_per_m3s_h * 2.5 * 30.0));
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "water travel time - chronological stage after a periodic one "
+    "(monolithic)")
+{
+  // Stage 1 periodic (wrap, τ = 1 h): a = q_{b−1 mod 4} = 50, 0, 0, 50.
+  // Its steady transit X = 0.0036 · 50 hm³ is the incoming transit of
+  // the chronological stage 2: 50 m³/s arrive in its first hour.
+  const auto res = solve_travel({
+      .release = {{0.0, 0.0, 50.0, 50.0}, {0.0, 0.0, 0.0}},
+      .travel_time = 1.0,
+      .initial_transit_flow = 999.0,  // unused: stage 1 is periodic
+      .periodic = {true, false},
+      .periodic_water_travel = true,
+  });
+  check_profile(res.arrival, {50.0, 0.0, 0.0, 50.0, 50.0, 0.0, 0.0});
+  REQUIRE(res.transit.size() == 2);
+  CHECK(res.transit[0] == doctest::Approx(hm3_per_m3s_h * 50.0));
+  CHECK(res.transit[1] == doctest::Approx(0.0));
+}
+
+TEST_CASE(  // NOLINT
+    "water travel time - no validation warning with periodic stages")
+{
+  Planning p;
+  p.simulation = {
+      .block_array = {{.uid = Uid {1}, .duration = 1.0}},
+      .stage_array =
+          {
+              {
+                  .uid = Uid {1},
+                  .first_block = 0,
+                  .count_block = 1,
+                  .periodic = true,
+              },
+          },
+      .scenario_array = {{.uid = Uid {1}}},
+  };
+  p.system.junction_array = {
+      {.uid = Uid {1}, .name = "j1"},
+      {.uid = Uid {2}, .name = "j2", .drain = true},
+  };
+  Waterway ww {
+      .uid = Uid {1},
+      .name = "w1",
+      .junction_a = Uid {1},
+      .junction_b = Uid {2},
+  };
+  ww.travel_time = 2.0;
+  p.system.waterway_array = {ww};
+  p.options.model_options.use_water_travel_time = true;
+  p.options.method = MethodType::sddp;
+  const auto warned = [&]
+  {
+    const auto r = validate_planning(p);
+    return std::ranges::any_of(
+        r.warnings,
+        [](const std::string& w)
+        { return w.contains("use_water_travel_time is ignored"); });
+  };
+  CHECK(warned());  // periodic_water_travel is off by default
+  p.options.model_options.periodic_water_travel = true;
+  CHECK_FALSE(warned());
 }

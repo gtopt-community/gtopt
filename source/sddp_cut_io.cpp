@@ -20,14 +20,23 @@
 #include <set>
 #include <string>
 
-#include <arrow/api.h>
-#include <arrow/compute/api.h>
-#include <arrow/csv/api.h>
-#include <arrow/io/api.h>
+#if GTOPT_USE_ARROW
+#  include <arrow/api.h>
+#  include <arrow/compute/api.h>
+#endif
+#if GTOPT_USE_ARROW
+#  include <arrow/csv/api.h>
+#endif
+#if GTOPT_USE_ARROW
+#  include <arrow/io/api.h>
+#endif
+#include <gtopt/csv_reader.hpp>
 #include <gtopt/csv_table_writer.hpp>
 #include <gtopt/cut_audit.hpp>
 #include <gtopt/fmap.hpp>
-#include <gtopt/path_sandbox_arrow.hpp>
+#if GTOPT_USE_ARROW
+#  include <gtopt/path_sandbox_arrow.hpp>
+#endif
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/sddp_cut_io.hpp>
 #include <gtopt/utils.hpp>
@@ -63,11 +72,26 @@ namespace gtopt
 
 // ─── Helper: state-variable name matching ───────────────────────────────────
 
+namespace
+{
+
+[[nodiscard]] auto schema_field_name(const SchemaRef& schema, int n)
+    -> std::string_view
+{
+#if GTOPT_USE_ARROW
+  return schema.field(n)->name();
+#else
+  return schema.field(as_column_index(n)).name;
+#endif
+}
+
+}  // namespace
+
 // ─── Boundary-cut table (CSV or Parquet) ────────────────────────────────────
 
 [[nodiscard]] auto read_boundary_cuts_table(const std::string& filepath,
                                             bool keep_feasibility)
-    -> std::expected<std::shared_ptr<arrow::Table>, std::string>
+    -> std::expected<ArrowTable, std::string>
 {
   // Parquet cut files (certified `gtopt-cuts-parquet/1` or the internal
   // SDDP layout) are read by the Parquet cut reader into the same column
@@ -91,6 +115,7 @@ namespace gtopt
   if (!text) {
     return std::unexpected(text.error());
   }
+#if GTOPT_USE_ARROW
   const auto read_options = arrow::csv::ReadOptions::Defaults();
   const auto parse_options = arrow::csv::ParseOptions::Defaults();
   auto convert_options = arrow::csv::ConvertOptions::Defaults();
@@ -116,9 +141,34 @@ namespace gtopt
     return std::unexpected(maybe_table.status().ToString());
   }
   return *maybe_table;
+#else
+  // The native CSV reader (issue #1053): the structured columns are
+  // pinned (iteration / scene int32, rhs float64, type text); the
+  // state-variable columns are inferred.
+  CsvParseOptions parse_options;
+  parse_options.newlines_in_values = false;
+  const std::vector<CsvColumnTypeOverride> overrides {
+      {.name = "iteration", .type = ColumnType::int32},
+      {.name = "scene", .type = ColumnType::int32},
+      {.name = "rhs", .type = ColumnType::float64},
+      {.name = "type", .type = ColumnType::string},
+  };
+  auto parsed = parse_csv_table(
+      std::string_view(*text), parse_options, filepath, overrides);
+  if (!parsed) {
+    return std::unexpected(std::move(parsed.error()));
+  }
+  std::vector<Field> fields;
+  fields.reserve(parsed->header.size());
+  for (std::size_t i = 0; i < parsed->header.size(); ++i) {
+    fields.push_back(
+        {.name = std::move(parsed->header[i]), .type = parsed->types[i]});
+  }
+  return make_table(std::move(fields), std::move(parsed->columns));
+#endif
 }
 
-auto boundary_cut_state_start(const arrow::Schema& schema) -> int
+auto boundary_cut_state_start(const SchemaRef& schema) -> int
 {
   // `name` leads the documented boundary-cut CSV (`name,iteration,
   // scene,rhs,<states>`, docs/methods/sddp.md); it is a label, never a
@@ -132,19 +182,20 @@ auto boundary_cut_state_start(const arrow::Schema& schema) -> int
       "rhs",
   };
   int n = 0;
-  while (n < schema.num_fields()
-         && std::ranges::find(meta, schema.field(n)->name()) != meta.end())
+  while (std::cmp_less(n, schema.num_fields())
+         && std::ranges::find(meta, schema_field_name(schema, n)) != meta.end())
   {
     ++n;
   }
   return n;
 }
 
-auto boundary_cut_feasibility_flags(const arrow::Table& table)
+auto boundary_cut_feasibility_flags(const TableRef& table)
     -> std::expected<std::vector<bool>, std::string>
 {
   std::vector<bool> flags(static_cast<std::size_t>(table.num_rows()), false);
   const auto& schema = table.schema();
+#if GTOPT_USE_ARROW
   const auto type_idx = schema->GetFieldIndex("type");
   if (type_idx < 0 || type_idx >= boundary_cut_state_start(*schema)) {
     return flags;  // no `type` metadata column: every row is optimality
@@ -161,7 +212,7 @@ auto boundary_cut_feasibility_flags(const arrow::Table& table)
     col = cast->chunked_array();
   }
   std::size_t row = 0;
-  for (int ci = 0; ci < col->num_chunks(); ++ci) {
+  for (ChunkIndex ci = 0; ci < col->num_chunks(); ++ci) {
     const auto arr =
         std::dynamic_pointer_cast<arrow::StringArray>(col->chunk(ci));
     if (!arr) {
@@ -179,6 +230,38 @@ auto boundary_cut_feasibility_flags(const arrow::Table& table)
       flags[row] = t->value_or(0) == cuts::cut_row_feasibility;
     }
   }
+#else
+  const auto type_idx = schema->get_field_index("type");
+  if (type_idx < 0 || type_idx >= boundary_cut_state_start(*schema)) {
+    return flags;
+  }
+  auto col = table.column(static_cast<std::size_t>(type_idx));
+  if (col->type() != ColumnType::string) {
+    auto cast = cast_chunked(col, ColumnType::string);
+    if (!cast) {
+      return std::unexpected(std::format("cut type column: {}", cast.error()));
+    }
+    col = std::move(*cast);
+  }
+  std::size_t row = 0;
+  for (ChunkIndex ci = 0; ci < col->num_chunks(); ++ci) {
+    const auto arr = std::dynamic_pointer_cast<StringArray>(col->chunk(ci));
+    if (!arr) {
+      return std::unexpected("cut type column is not text");
+    }
+    for (std::int64_t i = 0; i < arr->length(); ++i, ++row) {
+      if (arr->is_null(i)) {
+        continue;  // empty cell: optimality
+      }
+      auto t = cuts::parse_cut_row_type(arr->value(i));
+      if (!t) {
+        return std::unexpected(
+            std::format("row {}: cut type {}", row + 1, t.error()));
+      }
+      flags[row] = t->value_or(0) == cuts::cut_row_feasibility;
+    }
+  }
+#endif
   return flags;
 }
 
@@ -241,10 +324,12 @@ auto boundary_cut_table_problem(const std::int64_t num_rows,
 
   map_reserve(stats,
               static_cast<std::size_t>(schema->num_fields() - state_var_start));
-  for (int fi = state_var_start; fi < schema->num_fields(); ++fi) {
-    auto col = table->column(fi);
-    // Cast to float64 so the walk is uniform (state columns may be inferred
-    // as int64 when every coefficient is integral).
+  for (int fi = state_var_start; std::cmp_less(fi, schema->num_fields()); ++fi)
+  {
+    auto col = table->column(as_column_index(fi));
+#if GTOPT_USE_ARROW
+    // Cast to float64 so the walk is uniform (state columns may be
+    // inferred as int64 when every coefficient is integral).
     if (col->type()->id() != arrow::Type::DOUBLE) {
       arrow::compute::CastOptions cast_opts;
       cast_opts.to_type = arrow::float64();
@@ -254,15 +339,24 @@ auto boundary_cut_table_problem(const std::int64_t num_rows,
       }
       col = cast_result->chunked_array();
     }
+#else
+    auto cast_col = cast_chunked(col, ColumnType::float64);
+    if (!cast_col) {
+      continue;
+    }
+    col = std::move(*cast_col);
+#endif
 
-    // Walk every chunk accumulating min / sum / max over the valid (non-null)
-    // values.  A manual walk is robust and simple for the small per-column
-    // cut tables, and avoids the aggregate-kernel struct-scalar plumbing.
+    // Walk every chunk accumulating min / sum / max over the valid
+    // (non-null) values.  A manual walk is robust and simple for the
+    // small per-column cut tables, and avoids the aggregate-kernel
+    // struct-scalar plumbing.
     double sum = 0.0;
     double vmin = std::numeric_limits<double>::infinity();
     double vmax = -std::numeric_limits<double>::infinity();
     int64_t count = 0;
-    for (int ci = 0; ci < col->num_chunks(); ++ci) {
+    for (ChunkIndex ci = 0; ci < col->num_chunks(); ++ci) {
+#if GTOPT_USE_ARROW
       const auto arr =
           std::dynamic_pointer_cast<arrow::DoubleArray>(col->chunk(ci));
       if (!arr) {
@@ -273,6 +367,17 @@ auto boundary_cut_table_problem(const std::int64_t num_rows,
           continue;
         }
         const double v = arr->Value(i);
+#else
+      const auto arr = std::dynamic_pointer_cast<DoubleArray>(col->chunk(ci));
+      if (!arr) {
+        continue;
+      }
+      for (std::int64_t i = 0; i < arr->length(); ++i) {
+        if (arr->is_null(i)) {
+          continue;
+        }
+        const double v = arr->value(i);
+#endif
         sum += v;
         vmin = std::min(vmin, v);
         vmax = std::max(vmax, v);
@@ -282,7 +387,12 @@ auto boundary_cut_table_problem(const std::int64_t num_rows,
     if (count == 0) {
       continue;
     }
-    stats.emplace(schema->field(fi)->name(),
+#if GTOPT_USE_ARROW
+    const auto state_name = schema->field(fi)->name();
+#else
+    const auto state_name = schema->field(as_column_index(fi)).name;
+#endif
+    stats.emplace(state_name,
                   BoundaryCutCoeffStats {
                       .min = vmin,
                       .avg = sum / static_cast<double>(count),
@@ -314,7 +424,11 @@ auto boundary_cut_table_problem(const std::int64_t num_rows,
     return 0;
   }
   const auto& table = *maybe_table;
+#if GTOPT_USE_ARROW
   const auto scene_col = table->GetColumnByName("scene");
+#else
+  const auto scene_col = table->get_column("scene");
+#endif
   if (!scene_col) {
     return 0;
   }
@@ -324,7 +438,8 @@ auto boundary_cut_table_problem(const std::int64_t num_rows,
 
   std::set<int32_t> distinct;
   std::size_t row = 0;
-  for (int ci = 0; ci < scene_col->num_chunks(); ++ci) {
+  for (ChunkIndex ci = 0; ci < scene_col->num_chunks(); ++ci) {
+#if GTOPT_USE_ARROW
     const auto arr =
         std::dynamic_pointer_cast<arrow::Int32Array>(scene_col->chunk(ci));
     if (!arr) {
@@ -336,6 +451,19 @@ auto boundary_cut_table_problem(const std::int64_t num_rows,
       if (arr->IsValid(i) && !is_feas) {
         distinct.insert(arr->Value(i));
       }
+#else
+    const auto arr =
+        std::dynamic_pointer_cast<Int32Array>(scene_col->chunk(ci));
+    if (!arr) {
+      row += static_cast<std::size_t>(scene_col->chunk(ci)->length());
+      continue;
+    }
+    for (std::int64_t i = 0; i < arr->length(); ++i, ++row) {
+      const bool is_feas = feas && row < feas->size() && (*feas)[row];
+      if (!arr->is_null(i) && !is_feas) {
+        distinct.insert(arr->value(i));
+      }
+#endif
     }
   }
   return distinct.size();

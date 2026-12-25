@@ -19,9 +19,12 @@
 //     both bound the fictitious loss.
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <filesystem>
+#include <format>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
@@ -64,7 +67,7 @@ struct Case
   std::string_view line_limit {};  ///< per-line override; empty → unset
   std::string_view global_limit {};  ///< model option; empty → unset
   double envelope {0.0};  ///< loss_envelope; 0 → unset
-  double loss_cost_eps {0.1};
+  double loss_thermal_cost {0.1};
   /// Negative-price receiver: b2 hosts a must-take source (gcost < 0)
   /// and b1 a small demand, so dumping energy into losses pays.
   bool negative_price {false};
@@ -87,6 +90,10 @@ struct Case
   double dlr_rating {0.0};
   /// `model_options.loss_segment_bound`; nullopt → default (on).
   std::optional<bool> segment_bound {};
+  /// DC OPF with the KVL row (`use_kirchhoff`); the line gets x = 0.1 Ω.
+  bool kirchhoff {false};
+  /// Lossless line (R = 0) under the requested loss mode.
+  bool lossless {false};
 };
 
 struct Fixture
@@ -173,11 +180,19 @@ private:
     if (c.envelope > 0.0) {
       ln.loss_envelope = OptTRealFieldSched {c.envelope};
     }
-    ln.loss_cost_eps = c.loss_cost_eps;
+    ln.loss_thermal_cost = c.loss_thermal_cost;
     if (c.tmax_normal > 0.0) {
       ln.tmax_normal_ab = c.tmax_normal;
       ln.tmax_normal_ba = c.tmax_normal;
-      ln.overload_penalty = c.overload_penalty;
+      if (c.overload_penalty > 0.0) {
+        ln.overload_penalty = c.overload_penalty;
+      }
+    }
+    if (c.lossless) {
+      ln.resistance = 0.0;
+    }
+    if (c.kirchhoff) {
+      ln.reactance = 0.1;
     }
     if (c.expandable) {
       ln.capacity = 50.0;
@@ -274,7 +289,7 @@ private:
   PlanningOptionsLP make_options(const Case& c)
   {
     opts.model_options.use_single_bus = false;
-    opts.model_options.use_kirchhoff = false;
+    opts.model_options.use_kirchhoff = c.kirchhoff;
     opts.model_options.scale_objective = 1.0;
     opts.model_options.demand_fail_cost = 1000.0;
     opts.model_options.loss_segment_bound = c.segment_bound;
@@ -386,7 +401,8 @@ struct Result
       .lossn = sum_cols(li, sol, "line_lossn_"),
       .g2 = sum_cols(li, sol, "generator_generation_2_"),
       .g1 = sum_cols(li, sol, "generator_generation_1_"),
-      .overload = sum_cols(li, sol, "line_overloadp_")
+      .overload = sum_cols(li, sol, "line_overload_")
+          + sum_cols(li, sol, "line_overloadp_")
           + sum_cols(li, sol, "line_overloadn_"),
       .obj = li.get_obj_value(),
   };
@@ -598,7 +614,7 @@ TEST_CASE("line loss cap at rated flow bounds fictitious loss")  // NOLINT
   Case neg {
       .segments = 3,
       .envelope = 3.0 * kTmax,
-      .loss_cost_eps = 0.0,
+      .loss_thermal_cost = 0.0,
       .negative_price = true,
       .segment_bound = false,
   };
@@ -683,13 +699,11 @@ TEST_CASE("line_thermal_limit band binds on flow + a*loss")  // NOLINT
     if (m != "piecewise_direct") {
       CHECK(loaded == doctest::Approx(kTmax).epsilon(1e-6));
       CHECK(r.overload == doctest::Approx(loaded - kNormal).epsilon(1e-6));
-      // Objective = energy + overload penalty + ε on the loss columns
-      // (+ the loss_flow_abs_cost pin on Σ v = |f| for
-      // tangent_signed_flow).
+      // Objective = energy + overload penalty + ε on the loss columns.
+      // No |f| toll: the tangent_signed_flow
+      // line has no |f| proxy v (drop_abs_proxy).
       const double eps_loss = (m == "linear") ? 0.0 : 0.1 * (loaded - r.fp);
-      const double pin = (m == "tangent_signed_flow")
-          ? PlanningOptionsLP::default_loss_flow_abs_cost * std::abs(r.fp)
-          : 0.0;
+      const double pin = 0.0;
       CHECK(r.obj
             == doctest::Approx((kCheap * r.g1) + (kDear * r.g2)
                                + (kPenalty * r.overload) + eps_loss + pin)
@@ -702,14 +716,21 @@ TEST_CASE("line_thermal_limit band binds on flow + a*loss")  // NOLINT
     }
   }
 
-  SUBCASE("flow mode keeps the historical scope")
+  SUBCASE("flow mode: signed / segment flows carry the band (#1156)")
   {
-    // tangent_signed_flow has no flowp/flown column: under `flow` it has
-    // never carried the band (unchanged); `full` adds it.
-    Fixture flow_fx({.mode = "tangent_signed_flow",
-                     .tmax_normal = kNormal,
-                     .overload_penalty = kPenalty});
-    CHECK(count_rows(flow_fx.lp(), "line_overload") == 0);
+    // tangent_signed_flow (one signed column) and piecewise_direct (no
+    // aggregator column) carry the band on the bare flow under `flow`
+    // too: ±f and Σ seg_k.
+    for (const auto* mode : {"tangent_signed_flow", "piecewise_direct"}) {
+      CAPTURE(mode);
+      Fixture flow_fx(
+          {.mode = mode, .tmax_normal = kNormal, .overload_penalty = kPenalty});
+      CHECK(count_rows(flow_fx.lp(), "line_overloadp_") == 1);
+      CHECK(count_rows(flow_fx.lp(), "line_overloadn_") == 1);
+      const auto r = solve(flow_fx);
+      CHECK(r.fp > kNormal + 1.0);
+      CHECK(r.overload == doctest::Approx(r.fp - kNormal).epsilon(1e-6));
+    }
   }
 
   SUBCASE("sending under split uses half the loss")
@@ -721,6 +742,163 @@ TEST_CASE("line_thermal_limit band binds on flow + a*loss")  // NOLINT
     const auto r = solve(fx);
     CHECK(r.overload
           == doctest::Approx(r.fp + (0.5 * r.lossp) - kNormal).epsilon(1e-6));
+  }
+}
+
+namespace
+{
+
+/// Every row / column of the LP keyed by name: (low, upp, cost) for the
+/// columns, (low, upp, 0) for the rows.  Equal signatures = same LP.
+[[nodiscard]] std::map<std::string, std::array<double, 3>> lp_signature(
+    const LinearInterface& li)
+{
+  std::map<std::string, std::array<double, 3>> sig;
+  const auto clo = li.get_col_low_raw();
+  const auto cup = li.get_col_upp_raw();
+  const auto cost = li.get_obj_coeff();
+  for (const auto& [name, idx] : li.col_name_map()) {
+    const auto i = static_cast<std::size_t>(value_of(idx));
+    sig[std::format("c:{}", name)] = {clo[i], cup[i], cost[i]};
+  }
+  const auto rlo = li.get_row_low_raw();
+  const auto rup = li.get_row_upp_raw();
+  for (const auto& [name, idx] : li.row_name_map()) {
+    const auto i = static_cast<std::size_t>(value_of(idx));
+    sig[std::format("r:{}", name)] = {rlo[i], rup[i], 0.0};
+  }
+  return sig;
+}
+
+/// Loss modes of the #1156 matrix: every `LineLossesMode` (`piecewise`
+/// in both layouts) plus a lossless line (R = 0) under a lossy mode.
+struct ModeCase
+{
+  std::string_view mode;
+  std::string_view layout {};
+  bool lossless {false};
+};
+
+constexpr std::array kSoftCapModes {
+    ModeCase {.mode = "none"},
+    ModeCase {.mode = "linear"},
+    ModeCase {.mode = "piecewise"},
+    ModeCase {.mode = "piecewise", .layout = "tangent"},
+    ModeCase {.mode = "bidirectional"},
+    ModeCase {.mode = "adaptive"},
+    ModeCase {.mode = "dynamic"},
+    ModeCase {.mode = "piecewise_direct"},
+    ModeCase {.mode = "tangent_signed_flow"},
+    ModeCase {.mode = "bidirectional", .lossless = true},
+};
+
+}  // namespace
+
+TEST_CASE("soft cap prices B->A like A->B in every mode (#1156)")  // NOLINT
+{
+  // Normal rating 80 MW, hard 100 MW, overload penalty 5 $/MWh: running
+  // into the band pays (dear unit 100 $/MWh).  The case and its mirror
+  // (`reverse`: cheap unit at b2, demand at b1, the line loaded B→A)
+  // are the same physics, so the cost and the overload must match.
+  // Before #1156 the B→A band was missing whenever the line had one
+  // SIGNED flow column (`add_none`: mode `none`, lossless lines) or no
+  // `flowp`/`flown` column under `flow` (`tangent_signed_flow`,
+  // `piecewise_direct`): B→A overloads were free.
+  constexpr double kNormal = 80.0;
+  constexpr double kPenalty = 5.0;
+
+  for (const auto& mc : kSoftCapModes) {
+    for (const std::string_view limit : {"flow", "full"}) {
+      for (const bool kvl : {false, true}) {
+        CAPTURE(mc.mode);
+        CAPTURE(mc.layout);
+        CAPTURE(mc.lossless);
+        CAPTURE(limit);
+        CAPTURE(kvl);
+        // The `tangent` layout has ONE loss column for both directions,
+        // and `receiver` allocation stamps it on bus b whatever the flow
+        // direction: B→A it is drawn at the sender.  That is a property
+        // of the shared column, not of the band (#1156); `split` is its
+        // sign-symmetric allocation (as `tangent_signed_flow` forces), so
+        // the mirror pair is compared under it.
+        const std::string_view allocation =
+            mc.layout == "tangent" ? "split" : "";
+        const auto make = [&](bool reverse)
+        {
+          return Case {
+              .mode = mc.mode,
+              .layout = mc.layout,
+              .allocation = allocation,
+              .line_limit = limit,
+              .tmax_normal = kNormal,
+              .overload_penalty = kPenalty,
+              .reverse = reverse,
+              .kirchhoff = kvl,
+              .lossless = mc.lossless,
+          };
+        };
+        Fixture ab_fx(make(false));
+        Fixture ba_fx(make(true));
+        for (auto* fx : {&ab_fx, &ba_fx}) {
+          CHECK(count_rows(fx->lp(), "line_overloadp_") == 1);
+          CHECK(count_rows(fx->lp(), "line_overloadn_") == 1);
+        }
+        const auto ab = solve(ab_fx);
+        const auto ba = solve(ba_fx);
+        CHECK(ab.overload > 1.0);
+        CHECK(ba.overload == doctest::Approx(ab.overload).epsilon(1e-6));
+        CHECK(ba.obj == doctest::Approx(ab.obj).epsilon(1e-6));
+        // Net transfer (signed columns report B→A as a negative flowp).
+        CHECK(std::abs(ba.fp - ba.fn)
+              == doctest::Approx(std::abs(ab.fp - ab.fn)).epsilon(1e-6));
+        if (mc.mode == "none" || mc.lossless) {
+          // Lossless: 100 MW cheap (20 MW in the band) + 50 MW dear.
+          CHECK(ab.overload == doctest::Approx(kTmax - kNormal));
+          CHECK(ab.obj
+                == doctest::Approx((kCheap * kTmax)
+                                   + (kDear * (kDemand - kTmax))
+                                   + (kPenalty * (kTmax - kNormal))));
+        }
+      }
+    }
+  }
+}
+
+TEST_CASE("soft cap: no overload_penalty leaves the LP unchanged")  // NOLINT
+{
+  // Parity: `tmax_normal_*` without `overload_penalty` builds the very
+  // same LP (names, bounds, costs) as a line with no normal rating, in
+  // both orientations, every mode, `flow` / `full`, KVL on / off.
+  for (const auto& mc : kSoftCapModes) {
+    for (const std::string_view limit : {"flow", "full"}) {
+      for (const bool kvl : {false, true}) {
+        for (const bool reverse : {false, true}) {
+          CAPTURE(mc.mode);
+          CAPTURE(mc.layout);
+          CAPTURE(mc.lossless);
+          CAPTURE(limit);
+          CAPTURE(kvl);
+          CAPTURE(reverse);
+          Case c {
+              .mode = mc.mode,
+              .layout = mc.layout,
+              .line_limit = limit,
+              .reverse = reverse,
+              .kirchhoff = kvl,
+              .lossless = mc.lossless,
+          };
+          Fixture plain_fx(c);
+          c.tmax_normal = 80.0;
+          Fixture normal_fx(c);
+          CHECK(count_rows(normal_fx.lp(), "line_overload") == 0);
+          CHECK(lp_signature(normal_fx.lp()) == lp_signature(plain_fx.lp()));
+          const auto plain = solve(plain_fx);
+          const auto normal = solve(normal_fx);
+          CHECK(normal.obj == doctest::Approx(plain.obj));
+          CHECK(normal.overload == doctest::Approx(0.0));
+        }
+      }
+    }
   }
 }
 
@@ -798,7 +976,7 @@ TEST_CASE("line_thermal_limit duals: LMP decomposition and tolls")  // NOLINT
 
   SUBCASE("lossless: dual equals the LMP difference")
   {
-    Fixture fx({.mode = "none", .loss_cost_eps = 0.0});
+    Fixture fx({.mode = "none", .loss_thermal_cost = 0.0});
     REQUIRE(fx.lp().resolve().value_or(-1) == 0);
     const double pi1 = row_dual(fx.lp(), "bus_balance_1_");
     const double pi2 = row_dual(fx.lp(), "bus_balance_2_");
@@ -815,7 +993,7 @@ TEST_CASE("line_thermal_limit duals: LMP decomposition and tolls")  // NOLINT
     Fixture fx({
         .allocation = "split",
         .envelope = kEnvelope,
-        .loss_cost_eps = 0.0,
+        .loss_thermal_cost = 0.0,
         .segment_bound = false,
     });
     const auto r = solve(fx);
@@ -831,7 +1009,7 @@ TEST_CASE("line_thermal_limit duals: LMP decomposition and tolls")  // NOLINT
     Fixture fx({.allocation = "split",
                 .line_limit = mode,
                 .envelope = kEnvelope,
-                .loss_cost_eps = 0.0});
+                .loss_thermal_cost = 0.0});
     const auto r = solve(fx);
     const double pi1 = row_dual(fx.lp(), "bus_balance_1_");
     const double pi2 = row_dual(fx.lp(), "bus_balance_2_");

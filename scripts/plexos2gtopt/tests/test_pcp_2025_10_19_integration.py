@@ -145,9 +145,10 @@ def test_pcp_2025_10_19_convert_and_solve(tmp_path: Path) -> None:
         env["GTOPT_PLUGIN_DIR"] = plugins
 
     odir = out / "output_mip"
-    # Use the tuned CPLEX params (CutPasses=1) so the degenerate-week root cut
-    # rounds stay bounded, and disable the algorithm-fallback retry loop — both
-    # keep the solve fast and deterministic for a test.
+    # Use the bundled CPLEX params (Gomory 1, barrier, RINS + heuristic
+    # effort; cut passes at the CPLEX default since 2026-12-18) and disable
+    # the algorithm-fallback retry loop — both keep the solve fast and
+    # deterministic for a test.
     prm = REPO / "scripts" / "plexos2gtopt" / "solvers" / "cplex.prm"
     solve = subprocess.run(
         [

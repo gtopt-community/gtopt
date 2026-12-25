@@ -56,6 +56,11 @@ sys.path[:0] = [d for d in (_SCRIPTS_DIR,) if d not in sys.path]
 # pylint: disable=wrong-import-position
 from gtopt_shared import output_reader, safe_archive  # noqa: E402
 from gtopt_shared.dataframe import write_parquet  # noqa: E402
+from gtopt_shared.solution_csv import (  # noqa: E402
+    method_of,
+    parse_solution_rows,
+    run_planning,
+)
 
 # pylint: enable=wrong-import-position
 
@@ -449,25 +454,6 @@ def _parse_uploaded_zip(zip_bytes):
     return case_data
 
 
-def _parse_solution_rows(rows: list[list[str]]) -> dict[str, str]:
-    """Flatten ``solution.csv`` records into ``{column: value}``.
-
-    Mirrors :func:`gtopt_shared.solution_csv.parse_solution_rows` (kept
-    inline so the GUI service does not require the scripts package): the
-    current columnar layout (header + one row per ``(scene, phase)`` cell;
-    the first data row is returned) and the legacy ``key,value`` layout.
-    """
-    rows = [r for r in rows if r and any(f.strip() for f in r)]
-    if not rows:
-        return {}
-    header = [f.strip() for f in rows[0]]
-    if "obj_value" in header and len(header) > 2:
-        if len(rows) < 2:
-            return {}
-        return {name: value.strip() for name, value in zip(header, rows[1], strict=False) if name}
-    return {r[0].strip(): r[1].strip() for r in rows if len(r) >= 2}
-
-
 # ---------------------------------------------------------------------------
 # Results parsing
 # ---------------------------------------------------------------------------
@@ -615,8 +601,9 @@ def _parse_results_zip(zip_bytes):
     CSV shards or a hive-partitioned Parquet dataset) are accepted; long
     tables are returned pivoted to the wide layout.
     """
-    results: dict[str, Any] = {"solution": {}, "outputs": {}, "terminal_output": ""}
+    results: dict[str, Any] = {"solution": {}, "outputs": {}, "terminal_output": "", "planning": {}}
     collected: dict[str, list[tuple[str, list[Any], list[list[Any]]]]] = {}
+    solution_rows: list[list[str]] = []
 
     budget = _Budget()
     with _open_checked_zip(zip_bytes) as zf:
@@ -636,6 +623,10 @@ def _parse_results_zip(zip_bytes):
                     pass
                 continue
 
+            if base == "planning.json":
+                results["planning"] = run_planning(zf.read(name))
+                continue
+
             key = _output_key(name)
             if key is None:
                 continue
@@ -650,7 +641,7 @@ def _parse_results_zip(zip_bytes):
                         continue
                     cols, data = rows[0], rows[1:]
                     if base in ("solution.csv", "solution.csv.gz"):
-                        results["solution"] = _parse_solution_rows(rows)
+                        solution_rows = rows
                         continue
             except UploadLimitError:
                 raise
@@ -659,6 +650,7 @@ def _parse_results_zip(zip_bytes):
                 continue
             collected.setdefault(key, []).append((name, cols, data))
 
+    results["solution"] = parse_solution_rows(solution_rows, method_of(results["planning"]))
     for key, entries in collected.items():
         entries.sort(key=lambda e: _natural_key(e[0]))
         try:

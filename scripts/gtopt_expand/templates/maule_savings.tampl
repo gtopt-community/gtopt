@@ -49,6 +49,10 @@ constraint maule_ahorro_cupo_colbun_{{ loop.index }} "Colbun keeps room for the 
 constraint maule_ahorro_plan_s{{ p.stage }} "Planned saving (agreed before 31 Aug): balance >= {{ p.volume }} hm3 at the end of the saving window" penalty {{ sv.plan_penalty }} scope stage:
   {{ SV }}.efin >= {{ p.volume }}, for(stage in { {{- p.stage -}} });
 {%- endfor %}
+{%- for g in sv.return_guard | default([]) %}
+constraint maule_ahorro_resguardo_devolucion_{{ loop.index }} "Balance covers the hard return still due, less the deposits to come: S.efin >= {{ g.value }} hm3" scope stage:
+  {{ SV }}.efin >= {{ g.value }}, {{ g.domain }};
+{%- endfor %}
 {%- if sv.deficit %}
 
 # --- §4.b deficit caps when Laguna del Maule < trigger on 1 Sep ---
@@ -60,13 +64,14 @@ constraint maule_ahorro_tope_deficit_{{ loop.index }} "Deficit consigna cap {{ g
 {%- if sv.level and (sv.level.domain or sv.level.rows) %}
 
 # --- §6 Colbun >= 422.3 m.s.n.m. on 1 Oct, net of the savings ---
+{%- set SAV = (" - 0.0036 * sum{b in stage} dur[b] * " ~ SV ~ ".saving + 0.0036 * sum{b in stage} dur[b] * " ~ SV ~ ".extraction") if sv.level.flow_form | default(false) else (" - " ~ SV ~ ".efin") %}
 {%- if sv.level.domain %}
 constraint maule_ahorro_cota_colbun_1oct "Colbun volume without the savings >= V(422.3 m) at the end of September"{% if sv.level.penalty is not none %} penalty {{ sv.level.penalty }}{% endif %} scope stage:
-  reservoir('{{ ms.res_colbun }}').efin - {{ SV }}.efin >= {{ sv.level.volume }}, {{ sv.level.domain }};
+  reservoir('{{ ms.res_colbun }}').efin{{ SAV }} >= {{ sv.level.volume }}, {{ sv.level.domain }};
 {%- endif %}
 {%- for r in sv.level.rows %}
 constraint {{ r.name }} "{% if r.relaxed %}Colbun volume without the savings >= its hydrological upper bound (V(422.3 m) unreachable){% else %}Colbun volume without the savings >= V(422.3 m) at the end of September{% endif %}" scope stage:
-  reservoir('{{ ms.res_colbun }}').efin - {{ SV }}.efin >= {{ r.rhs }}, {{ r.domain }};
+  reservoir('{{ ms.res_colbun }}').efin{{ SAV }} >= {{ r.rhs }}, {{ r.domain }};
 {%- endfor %}
 {%- endif %}
 {%- set ph = sv.pehuenche %}

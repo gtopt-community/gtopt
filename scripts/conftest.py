@@ -50,6 +50,16 @@ CPU: 40 workers on the 40-core nsv hosts, more than the suite can use
 per CPU, the old behaviour).  An explicit ``-n N`` (and ``-n logical``)
 is never touched.
 
+Source-tree guard
+-----------------
+The same controller also lists the LP / MPS model files (``*.lp``,
+``*.lp.*``, ``*.mps``, ``*.mps.*``) directly in ``scripts/`` and in the
+directory pytest was started from, and fails the run when a new one
+appears: a gtopt run whose cwd is the checkout (``gtopt -l ERROR`` meant
+as a log level is ``--lp-file ERROR``, which left ``scripts/ERROR.lp.zst``
+behind) must run in ``tmp_path`` instead.  ``GTOPT_TEST_TREE_GUARD=0``
+skips it.
+
 Keep in sync with ``guiservice/tests/conftest.py``.
 """
 
@@ -193,6 +203,20 @@ _REAL_HOME, _FAKE_HOME = _install_fake_home()
 # gtopt_shared/testing/built_gtopt.py.
 install_built_gtopt()
 _GUARD_STASH = pytest.StashKey[dict[str, tuple[int, int]]]()
+_TREE_GUARD_ENV = "GTOPT_TEST_TREE_GUARD"
+_TREE_GUARD_STASH = pytest.StashKey[tuple[list[Path], set[str]]]()
+_MODEL_FILE_GLOBS = ("*.lp", "*.lp.*", "*.mps", "*.mps.*")
+
+
+def _model_files(dirs: list[Path]) -> set[str]:
+    """LP / MPS model files directly in ``dirs`` (not recursive)."""
+    return {
+        str(path)
+        for directory in dirs
+        for pattern in _MODEL_FILE_GLOBS
+        for path in directory.glob(pattern)
+        if path.is_file()
+    }
 
 
 def pytest_report_header(config: pytest.Config) -> list[str]:
@@ -222,14 +246,50 @@ def _guard_active(session: pytest.Session) -> bool:
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
-    """Snapshot the real per-user gtopt state."""
+    """Snapshot the real per-user gtopt state and the tree's model files."""
     if _guard_active(session):
         session.stash[_GUARD_STASH] = _snapshot(_REAL_HOME)
+    is_xdist_worker = hasattr(session.config, "workerinput")
+    if not is_xdist_worker and os.environ.get(_TREE_GUARD_ENV, "1") != "0":
+        dirs = sorted({_SCRIPTS_DIR.resolve(), Path.cwd().resolve()})
+        session.stash[_TREE_GUARD_STASH] = (dirs, _model_files(dirs))
+
+
+def _fail_session(session: pytest.Session, lines: list[str]) -> None:
+    """Print ``lines`` in red and mark the run failed."""
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    if reporter is not None:
+        reporter.write_line("")
+        for line in lines:
+            reporter.write_line(line, red=True)
+    session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+def _check_tree_guard(session: pytest.Session) -> None:
+    """Fail the run if a test left a new LP / MPS file in the tree."""
+    stashed = session.stash.get(_TREE_GUARD_STASH, None)
+    if stashed is None:
+        return
+    dirs, before = stashed
+    new = sorted(_model_files(dirs) - before)
+    if new:
+        _fail_session(
+            session,
+            [
+                (
+                    "source-tree guard: tests left model files in the checkout "
+                    "(run gtopt with cwd=tmp_path; gtopt's -l is --lp-file, "
+                    f"not a log level; set {_TREE_GUARD_ENV}=0 to skip):"
+                ),
+                *(f"  {p}" for p in new[:50]),
+            ],
+        )
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     """Fail the run if any test wrote to the real per-user gtopt state."""
     del exitstatus
+    _check_tree_guard(session)
     before = session.stash.get(_GUARD_STASH, None)
     if before is None:
         return
@@ -239,20 +299,17 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     )
     if not changed:
         return
-    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
-    lines = [
-        (
-            f"HOME sandbox guard: tests modified the real home {_REAL_HOME} "
-            f"(tests must write only under $TMPDIR / tmp_path; "
-            f"set {_GUARD_ENV}=0 to skip):"
-        ),
-        *(f"  {p}" for p in changed[:50]),
-    ]
-    if reporter is not None:
-        reporter.write_line("")
-        for line in lines:
-            reporter.write_line(line, red=True)
-    session.exitstatus = pytest.ExitCode.TESTS_FAILED
+    _fail_session(
+        session,
+        [
+            (
+                f"HOME sandbox guard: tests modified the real home {_REAL_HOME} "
+                f"(tests must write only under $TMPDIR / tmp_path; "
+                f"set {_GUARD_ENV}=0 to skip):"
+            ),
+            *(f"  {p}" for p in changed[:50]),
+        ],
+    )
 
 
 @pytest.fixture(autouse=True)

@@ -24,7 +24,9 @@ from typing import Any, Dict, Optional
 
 import numpy as np
 
+from gtopt_shared.agreement_files import exclude_from_uninodal
 from gtopt_shared.cli_flags import apply_spill_om_cost
+from gtopt_shared.flow_ramp_spec import apply_flow_ramps
 
 # JSON post-processing helpers live in ``gtopt_shared.json_utils`` so
 # every converter shares a single implementation (issue #507 Phase 1).
@@ -32,6 +34,7 @@ from gtopt_shared.cli_flags import apply_spill_om_cost
 # tests + helpers already import.
 from gtopt_shared.json_utils import sanitize_inf as _sanitize_inf
 from gtopt_shared.json_utils import strip_internal_keys as _strip_internal_keys
+from gtopt_shared.pricing_nodes import annotate_pricing_nodes, load_pricing_node_map
 from gtopt_shared.scene_exchange import apply_exchange_groups
 
 from ._fast_path import FAST_PATH_METHODS, apply_iterative_fast_path
@@ -49,7 +52,7 @@ from .rules_policy import DEFAULT_RULES_MODE, apply_cost_eps, apply_rules_policy
 from .plp_parser import PLPParser
 from .pmin_flowright_writer import resolve_flow_right_fail_cost
 from .seepage_fix import DEFAULT_SEEPAGE_ANCHOR, seepage_anchor_volume
-from .seepage_scope import scope_seepage_mode
+from .seepage_scope import exclude_hull_reservoirs, scope_seepage_mode
 from .snowmelt import keeps_plp_snowmelt
 
 _logger = logging.getLogger(__name__)
@@ -443,6 +446,13 @@ def _validate_piecewise_segments(
     return warnings
 
 
+def _model_is_lossy(model_opts: dict[str, Any]) -> bool:
+    """Whether the case's ``model_options`` model line losses."""
+    return model_opts.get("use_line_losses", True) is not False and (
+        model_opts.get("line_losses_mode") != "none"
+    )
+
+
 def _with_losses(
     level_opts: dict[str, Any], model_opts: dict[str, Any]
 ) -> dict[str, Any]:
@@ -451,24 +461,103 @@ def _with_losses(
     Cascade levels inherit the previous level's effective options, and an
     explicit ``use_line_losses = false`` (the transport levels) wins over a
     ``line_losses_mode``: a full-network level must re-enable losses
-    explicitly whenever the model has them.
+    explicitly whenever the model has them, and give the precedence back to
+    the per-line values that :data:`_LOSSLESS_LEVEL` took away.
     """
-    lossy = model_opts.get("use_line_losses", True) is not False and (
-        model_opts.get("line_losses_mode") != "none"
-    )
-    if lossy:
+    if _model_is_lossy(model_opts):
         level_opts["use_line_losses"] = True
+        level_opts["line_losses_override"] = bool(
+            model_opts.get("line_losses_override", False)
+        )
     return level_opts
 
 
+#: Loss options of a cascade level that runs without line losses.  The
+#: line writer sets ``use_line_losses`` on every lossy line, and a per-line
+#: value beats the global switch: without ``line_losses_override`` the
+#: level would keep the losses of all those lines (and in the compiled
+#: default mode, not the case's one).  ``lossless = true`` also drops the
+#: other fictitious electrical / network losses of the relaxation (battery
+#: and storage efficiencies and standing losses, pumps, converters, fuel
+#: routes, compressors); water losses such as seepage stay.
+_LOSSLESS_LEVEL: dict[str, Any] = {
+    "use_line_losses": False,
+    "line_losses_override": True,
+    "lossless": True,
+}
+
+#: ``model_options`` of the single-bus relaxation levels (``warmup`` /
+#: ``uninodal``): one bus and no fictitious electrical losses.
+_UNINODAL_LEVEL: dict[str, Any] = {
+    "use_single_bus": True,
+    "lossless": True,
+}
+
+
+def _final_level_lossless(model_opts: dict[str, Any]) -> bool:
+    """``model_options.lossless`` of a cascade's final (full-model) level.
+
+    Every cascade level states ``lossless`` explicitly: levels inherit
+    ``model_options`` cumulatively, so the ``lossless = true`` of the
+    relaxation levels would otherwise carry into the final level.  The
+    final level follows the case (``false`` unless the case itself asks
+    for a lossless run).
+    """
+    return bool(model_opts.get("lossless", False))
+
+
 # Mixed LP algorithm schedule of the emitted cascades
-# (``sddp_options.algorithm_switch_iteration``): barrier while the cuts
-# still move the solution a lot, then dual simplex warm-started from the
-# saved per-cell bases.  The warm-up level gets 10 barrier iterations,
-# the following levels (which start from inherited cuts) 2.
-CASCADE_L0_ALGORITHM_SWITCH = 10
+# (``sddp_options.algorithm_switch_iteration``): barrier on the first two
+# iterations of every level, then dual simplex warm-started from the
+# saved per-cell bases.  The warm-up level used 10 barrier iterations
+# until 2026-12-18; re-measured with HiGHS 1.16.1-dse.3 and CPLEX 22.1.1
+# (Guatemala sddp_plp, 36 phases) the warm dual forward is faster than
+# barrier + crossover from the third iteration on with both solvers (only
+# the second iteration, where the trial states still move a lot, was
+# slower warm with CPLEX), so every level switches at 2.
+CASCADE_L0_ALGORITHM_SWITCH = 2
 CASCADE_LATER_ALGORITHM_SWITCH = 2
 CASCADE_ALGORITHM_AFTER_SWITCH = "dual"
+
+
+# ``--cascade-l0-hydrology`` default: the wettest real aperture (P0).
+CASCADE_L0_HYDROLOGY_DEFAULT = "p0"
+
+
+def cascade_l0_hydrology_options(spec: str | None) -> dict[str, Any]:
+    """L0 ``sddp_options`` of ``--cascade-l0-hydrology``.
+
+    The cascade L0 is a fast deterministic Benders: ONE aperture per
+    phase and ONE representative scene (``forward_scenes = 1``), so the
+    forward and the backward pass solve the same hydrology.
+
+    * ``p0`` (default): the wettest aperture (``head``).
+    * ``pNN`` (``0 < NN <= 100``): the aperture at exceedance probability
+      ``NN / 100`` of the wettest-first list (``aperture_quantile``;
+      ``p10`` = P10).
+    * ``legacy``: the pre-1.5 L0 (``head``, every scene runs forward).
+    """
+    value = (spec or CASCADE_L0_HYDROLOGY_DEFAULT).strip().lower()
+    if value == "legacy":
+        return {"num_apertures": 1, "aperture_selection_mode": "head"}
+    if not value.startswith("p") or not value[1:].isdigit():
+        raise ValueError(
+            f"--cascade-l0-hydrology must be p0, pNN (0..100) or legacy, got {spec!r}"
+        )
+    pct = int(value[1:])
+    if pct > 100:
+        raise ValueError(f"--cascade-l0-hydrology {spec!r}: NN must be in 0..100")
+    if pct == 0:
+        return {
+            "num_apertures": 1,
+            "aperture_selection_mode": "head",
+            "forward_scenes": 1,
+        }
+    return {
+        "num_apertures": 1,
+        "aperture_quantile": pct / 100.0,
+        "forward_scenes": 1,
+    }
 
 
 def _cascade_algorithm_switch(
@@ -527,6 +616,13 @@ class GTOptWriter(
         # consumed by ``write()`` to trigger the post-step that emits the
         # per-level reduced JSONs + CSVs.
         self._cascade_reduced_active: bool = False
+        # Irrigation agreements expanded by ``process_water_rights``
+        # (tag -> entities); ``write()`` moves each into its own file pair.
+        self._agreement_fragments: Dict[str, Dict[str, Any]] = {}
+        # The main JSON document ``write()`` wrote (the agreements moved
+        # out); None before ``write()``.  ``self.planning`` stays the full
+        # in-memory case.
+        self._main_planning: Optional[Dict[str, Any]] = None
 
     @staticmethod
     def _normalize_method(method: str) -> str:
@@ -537,8 +633,8 @@ class GTOptWriter(
 
         ``cascade-reduced`` is a 4-level multi-fidelity cascade that uses the
         ``gtopt_reduce_network`` package to produce reduced grids for the
-        middle two levels (L1 transport-only at ONB/6 buses, L2 DC-OPF with
-        per-demand loss-factor uplift at ONB/3 buses); the wrapper JSON is
+        middle two levels (L1 transport-only at ONB/6 buses, L2 lossless
+        DC-OPF at ONB/3 buses); the wrapper JSON is
         written alongside the main case and referenced by each level's
         ``system_file`` field.
         """
@@ -554,14 +650,15 @@ class GTOptWriter(
     def _build_default_cascade_options(
         model_opts: dict[str, Any],
         sddp_opts: dict[str, Any],
+        l0_hydrology: str | None = None,
     ) -> dict[str, Any]:
-        """Build a 4-level default cascade configuration.
+        """Build the 5-level default cascade configuration.
 
         Iteration budgets (PLP's ``PDMaxIte`` = ``total_iter``):
           - L0 ``warmup``:       ``2 × total_iter`` — cheapest iter
             (1 aperture × single-bus), worth the extra headroom for
             the bootstrap policy that every later level inherits.
-          - L1 / L2 / L3:        ``total_iter`` each.  Earlier the
+          - L1 / L2 / L3 / L4:   ``total_iter`` each.  Earlier the
             deeper levels were capped at ``total_iter / 2`` on the
             rationale that inherited cuts converge them faster, but
             the asymmetric caps made the transport / full_network
@@ -574,26 +671,44 @@ class GTOptWriter(
         ``SddpOptions.aperture_selection_mode``):
           - L0 ``warmup``:       ``num_apertures = 1, head``  — single
             wettest hydrology.
-          - L1 ``uninodal``:     ``num_apertures = 4, stride`` —
-            wettest + driest + 2 evenly-spaced interior.
-          - L2 ``transport``:    ``num_apertures = 8, stride``.
-          - L3 ``full_network``: ``num_apertures`` /
-            ``aperture_selection_mode`` **unset** — iterates the full
-            per-phase aperture list (every scenario emitted by
-            :func:`aperture_writer.build_phase_apertures`).  Robust to
-            per-case variations in aperture count.
+          - L1 ``uninodal``:     ``num_apertures = 5, strata`` —
+            5 quantile ranges, each with its own probability and its
+            median aperture (moved wetter only as needed), never drier
+            than the full list.
+          - L2 ``transport``:    ``num_apertures = 9, strata`` (the
+            subsets are not nested in general).
+          - L3 ``full_network_lossless`` / L4 ``full_network``:
+            ``num_apertures`` / ``aperture_selection_mode`` **unset** —
+            iterate the full per-phase aperture list (every scenario
+            emitted by :func:`aperture_writer.build_phase_apertures`).
+            Robust to per-case variations in aperture count.  The split
+            separates the Kirchhoff-only full network (L3) from the
+            with-line-losses model (L4), per the 5-level rule
+            (#1125).  L3 follows the case's ``use_kirchhoff`` /
+            ``kirchhoff_mode`` (with Kirchhoff off it must not be tighter
+            than L4, or its inherited cuts over-tighten L4 — the
+            #1107 class), and is dropped when the case is
+            already lossless (``use_line_losses = false`` or
+            ``line_losses_mode = "none"``): L4 would repeat it.  The
+            cascade then has 4 levels.
+
+        Loss model per level: every level states ``model_options.lossless``
+        explicitly, because levels inherit ``model_options`` cumulatively
+        (an unstated ``lossless = true`` of an early level would carry into
+        the final one).  ``warmup`` / ``uninodal`` / ``transport`` /
+        ``full_network_lossless`` are relaxations with ``lossless = true``
+        (no fictitious electrical / network losses: lines, battery and
+        storage efficiencies and standing losses, pumps, converters; water
+        losses such as seepage always stay); the final ``full_network``
+        level follows the case (``false`` unless the case is lossless).
 
         Stationary-convergence settings per level.  ``stationary_tol``
         is the **ΔUB** stationarity threshold (relative iter-over-iter
         change in the realised policy cost UB), 1 % on every level.
-        ``stationary_gap_ceiling`` is NOT emitted: every level uses the
-        gtopt default (2 %, signed — negative overshoot gaps pass), so a
-        level only stops on stationarity once its own bounds have met;
-        above the ceiling it runs to its ``max_iterations``.  gtopt also
-        requires ``stationary_window`` iterations of the level's own with
-        cuts before a stationary stop (bounds seeded from the previous
-        level do not count).  The former flat 85 % ceiling let large cascade
-        levels stop with a gap of several percent.
+        The UB-LB gap is not a stop criterion in gtopt: a level stops when
+        its UB stops moving and its LB is moderately stationary
+        (``stationary_lb_tol``) over ``stationary_window`` iterations with
+        cuts.
 
         Each level inherits **all** optimality cuts from previous
         levels (``inherit_optimality_cuts = -1``).  The cut store
@@ -626,7 +741,14 @@ class GTOptWriter(
         l0_iter = max(2 * total_iter, 1)
         l1_iter = max(total_iter, 1)
         l2_iter = max(total_iter, 1)
+        # L3 lossless full network and L4 full network with losses each
+        # receive the full ``total_iter`` budget (same uniform-cap rule).
         l3_iter = max(total_iter, 1)
+        l4_iter = max(total_iter, 1)
+        # A lossless case has nothing for L4 to add over L3: drop L3.
+        lossless = not _model_is_lossy(model_opts)
+        if lossless:
+            l3_iter = 0
 
         # ── Cascade-global options ─────────────────────────────────────
         # ``max_iterations`` here is a GLOBAL budget across all levels
@@ -635,7 +757,7 @@ class GTOptWriter(
         # level is reachable.
         cascade_sddp_opts = {
             **sddp_opts,
-            "max_iterations": l0_iter + l1_iter + l2_iter + l3_iter,
+            "max_iterations": l0_iter + l1_iter + l2_iter + l3_iter + l4_iter,
             "stationary_tol": sddp_opts.get("stationary_tol", 0.01),
         }
 
@@ -652,8 +774,6 @@ class GTOptWriter(
         #                                  has stopped moving by more
         #                                  than this fraction over the
         #                                  window).
-        #   * ``stationary_gap_ceiling`` = not emitted; the gtopt default
-        #                                  (2 %, one-sided) applies.
         #
         # ``stationary_tol`` ladder — 0.005 % (L0 warmup) →
         # 0.01 % (L1 uninodal) → 0.25 % (L2 transport) →
@@ -686,10 +806,6 @@ class GTOptWriter(
         #     the WIDEST of any level.  0.5 % accepts that noise; a
         #     tighter floor would burn iters on Δgap differences that
         #     are sample-noise, not policy improvement.
-        #
-        # ``stationary_gap_ceiling`` is left to the gtopt default (2 %):
-        # a stationary stop with a large positive gap is refused and the
-        # level runs on to its ``max_iterations`` budget.
         #
         # ``min_iterations`` per level: gtopt's default is 1 (just
         # enough to let the convergence check fire on a qualifying
@@ -730,8 +846,7 @@ class GTOptWriter(
             # the one that exits every level at the same noise regime
             # as the final L3 stationarity bar.
             "stationary_tol": 0.01,
-            "num_apertures": 1,
-            "aperture_selection_mode": "head",
+            **cascade_l0_hydrology_options(l0_hydrology),
             **l0_switch,
         }
         l1_sddp_options: dict[str, Any] = {
@@ -749,8 +864,8 @@ class GTOptWriter(
             "stationary_window": 2,
             "convergence_tol": convergence_tol,
             "stationary_tol": 0.01,
-            "num_apertures": 4,
-            "aperture_selection_mode": "stride",
+            "num_apertures": 5,
+            "aperture_selection_mode": "strata",
             **later_switch,
         }
         l2_sddp_options: dict[str, Any] = {
@@ -762,8 +877,8 @@ class GTOptWriter(
             "stationary_window": 2,
             "convergence_tol": convergence_tol,
             "stationary_tol": 0.01,
-            "num_apertures": 8,
-            "aperture_selection_mode": "stride",
+            "num_apertures": 9,
+            "aperture_selection_mode": "strata",
             **later_switch,
             # Transport inherits the base warm aperture config
             # (aperture_solve_mode=warm, aperture_chunk_mode=per_scene, dual +
@@ -796,8 +911,7 @@ class GTOptWriter(
             # Monte-Carlo noise floor is the widest of any level; a 1 %
             # per-iter stationarity bar lets the full-fidelity model
             # exit once ΔUB has flattened to sample noise instead of
-            # chasing sub-noise Δgap.  The gap guard is the gtopt
-            # default ``stationary_gap_ceiling`` (2 %).
+            # chasing sub-noise Δgap.
             "stationary_tol": 0.01,
             **later_switch,
             # Full_network inherits the base warm aperture config
@@ -810,22 +924,29 @@ class GTOptWriter(
             # competitive even at full-network scale.
         }
 
+        # L4 (with losses): same envelope as L3 — full per-phase aperture
+        # list, 1 % stationarity, dual-after-switch; it only adds the
+        # line-loss model on top of the converged lossless policy.
+        l4_sddp_options: dict[str, Any] = {
+            "max_iterations": l4_iter,
+            "stationary_window": 2,
+            "convergence_tol": convergence_tol,
+            "stationary_tol": 0.01,
+            **later_switch,
+        }
+
         # ── Level array ────────────────────────────────────────────────
         level_array = [
             {
                 "uid": 1,
                 "name": "warmup",
-                "model_options": {
-                    "use_single_bus": True,
-                },
+                "model_options": dict(_UNINODAL_LEVEL),
                 "sddp_options": l0_sddp_options,
             },
             {
                 "uid": 2,
                 "name": "uninodal",
-                "model_options": {
-                    "use_single_bus": True,
-                },
+                "model_options": dict(_UNINODAL_LEVEL),
                 "sddp_options": l1_sddp_options,
                 "transition": transition,
             },
@@ -835,38 +956,81 @@ class GTOptWriter(
                 "model_options": {
                     "use_single_bus": False,
                     "use_kirchhoff": False,
-                    "use_line_losses": False,
+                    **_LOSSLESS_LEVEL,
                 },
                 "sddp_options": l2_sddp_options,
                 "transition": transition,
             },
             {
                 "uid": 4,
-                "name": "full_network",
-                "model_options": _with_losses(
-                    {
+                "name": "full_network_lossless",
+                # The full network without losses: they stay off so the
+                # level converges the loop-flow / angle-constrained policy
+                # before L4 prices the line losses (#1125).  The
+                # Kirchhoff switch and mode are the case's (as on L4):
+                # with Kirchhoff off a Kirchhoff-on L3 would be tighter
+                # than L4 and its inherited cuts would over-tighten L4
+                # (#1107 class).
+                "model_options": {
+                    "use_single_bus": False,
+                    "use_kirchhoff": model_opts.get("use_kirchhoff", True),
+                    **_LOSSLESS_LEVEL,
+                    **{
                         k: v
                         for k, v in model_opts.items()
                         if k
                         in (
-                            "use_single_bus",
-                            "use_kirchhoff",
                             "kirchhoff_mode",
-                            "use_line_losses",
                             "kirchhoff_threshold",
-                            "loss_segments",
-                            # The level keeps the case's vmin mode
-                            # (`strict_storage_emin`, true since
-                            #).
                             "strict_storage_emin",
                         )
                     },
-                    model_opts,
-                ),
+                },
                 "sddp_options": l3_sddp_options,
                 "transition": transition,
             },
+            {
+                "uid": 5,
+                "name": "full_network",
+                "model_options": _with_losses(
+                    {
+                        # Stated, not inherited: without L3 (lossless
+                        # case) the previous level is the Kirchhoff-off
+                        # transport.
+                        "use_kirchhoff": model_opts.get("use_kirchhoff", True),
+                        # Stated, not inherited: the earlier levels are
+                        # lossless relaxations.
+                        "lossless": _final_level_lossless(model_opts),
+                        **{
+                            k: v
+                            for k, v in model_opts.items()
+                            if k
+                            in (
+                                "use_single_bus",
+                                "use_kirchhoff",
+                                "kirchhoff_mode",
+                                "use_line_losses",
+                                "kirchhoff_threshold",
+                                "loss_segments",
+                                # The level keeps the case's vmin mode
+                                # (`strict_storage_emin`, true since
+                                # #1030).
+                                "strict_storage_emin",
+                            )
+                        },
+                    },
+                    model_opts,
+                ),
+                "sddp_options": l4_sddp_options,
+                "transition": transition,
+            },
         ]
+
+        if lossless:
+            # Lossless case: L4 would repeat L3, so keep only L4.
+            del level_array[3]
+            for uid, level in enumerate(level_array, start=1):
+                level["uid"] = uid
 
         return {
             "model_options": model_opts,
@@ -892,11 +1056,16 @@ class GTOptWriter(
             refinement on a coarse multi-bus grid.
           - **L2 ``reduced_dcopf_K{K2}``** — reducer-emitted grid at
             ``K2 = max(ONB // l2_reduce_ratio, l2_min_buses)`` buses,
-            full DC-OPF (KVL on, per-demand ``lossfactor`` uplift);
+            full DC-OPF (KVL on, lossless; a per-demand ``lossfactor``
+            uplift only with ``l2_uplift_pct`` > 0);
             ``max(ONA // l2_aperture_ratio, 1)`` ``stride`` apertures;
             first level with scenario diversity.
           - **L3 ``full_network``** — full topology with the user's
             original ``model_options``; full per-phase aperture list.
+
+        Every level states ``model_options.lossless``: ``true`` on the
+        three relaxation levels, the case's value (default ``false``) on
+        ``full_network`` (levels inherit ``model_options`` cumulatively).
 
         The actual reduced JSON+CSV artefacts are written in a later step
         (``_emit_reduced_artefacts``) once the full ``self.planning`` is
@@ -936,7 +1105,7 @@ class GTOptWriter(
         # in self.planning.simulation.phase_array.  Falls back to 1 if
         # the field is absent (early-call edge case).
         #
-        # L1 and L2 both use stride apertures derived from ONA.  L1 is
+        # L1 and L2 both use strata apertures derived from ONA.  L1 is
         # coarser (ratio 4 → fewer apertures), L2 finer (ratio 2 → more).
         ona = self._count_max_apertures_per_phase()
         l1_aperture_ratio = max(int(cascade_opts.get("l1_aperture_ratio", 4)), 1)
@@ -959,6 +1128,8 @@ class GTOptWriter(
                 "strict_storage_emin",
             )
         }
+        # Stated, not inherited: the earlier levels are lossless.
+        l3_model_options["lossless"] = _final_level_lossless(model_opts)
         _with_losses(l3_model_options, model_opts)
 
         l0_sddp_options: dict[str, Any] = {
@@ -966,8 +1137,7 @@ class GTOptWriter(
             "min_iterations": 3,
             "convergence_tol": convergence_tol,
             "stationary_tol": 0.05,
-            "num_apertures": 1,
-            "aperture_selection_mode": "head",
+            **cascade_l0_hydrology_options(cascade_opts.get("l0_hydrology")),
             **l0_switch,
         }
         l1_sddp_options = {
@@ -975,7 +1145,7 @@ class GTOptWriter(
             "convergence_tol": convergence_tol,
             "stationary_tol": 0.04,
             "num_apertures": l1_num_apertures,
-            "aperture_selection_mode": "stride",
+            "aperture_selection_mode": "strata",
             **later_switch,
         }
         l2_sddp_options = {
@@ -983,7 +1153,7 @@ class GTOptWriter(
             "convergence_tol": convergence_tol,
             "stationary_tol": 0.03,
             "num_apertures": l2_num_apertures,
-            "aperture_selection_mode": "stride",
+            "aperture_selection_mode": "strata",
             **later_switch,
         }
         l3_sddp_options = {
@@ -997,7 +1167,7 @@ class GTOptWriter(
             {
                 "uid": 1,
                 "name": "uninodal",
-                "model_options": {"use_single_bus": True},
+                "model_options": dict(_UNINODAL_LEVEL),
                 "sddp_options": l0_sddp_options,
             },
         ]
@@ -1011,7 +1181,7 @@ class GTOptWriter(
                     "model_options": {
                         "use_single_bus": False,
                         "use_kirchhoff": False,
-                        "use_line_losses": False,
+                        **_LOSSLESS_LEVEL,
                     },
                     "system_file": f"{case_stem}.L1.json",
                     "sddp_options": l1_sddp_options,
@@ -1027,8 +1197,11 @@ class GTOptWriter(
                     "name": "reduced_dcopf",
                     "model_options": {
                         "use_single_bus": False,
-                        "use_kirchhoff": True,
-                        "use_line_losses": False,
+                        # The case's Kirchhoff switch: a Kirchhoff-on L2
+                        # under a Kirchhoff-off full network would pass on
+                        # over-tight cuts (#1107 class).
+                        "use_kirchhoff": model_opts.get("use_kirchhoff", True),
+                        **_LOSSLESS_LEVEL,
                     },
                     "system_file": f"{case_stem}.L2.json",
                     "sddp_options": l2_sddp_options,
@@ -1191,20 +1364,19 @@ class GTOptWriter(
         sddp_opts["convergence_tol"] = convergence_tol
 
         # Secondary convergence knobs (stationary_tol, stationary_window,
-        # stationary_gap_ceiling, convergence_confidence, min_iterations)
+        # convergence_confidence, min_iterations)
         # are *not* emitted by default — gtopt now ships a coherent set of
-        # defaults (1 % gap target, 0.5 % stationary tol, 2 % gap ceiling,
+        # defaults (1 % gap target, 0.5 % stationary tol,
         # CI test disabled, 3-iter bootstrap) that match what plp2gtopt
         # used to override field-by-field.  Suppressing the default emits
         # keeps the JSON small and lets a future gtopt default change
         # propagate without re-running plp2gtopt.  Pass --stationary-tol /
-        # --stationary-window / --stationary-gap-ceiling /
+        # --stationary-window /
         # --convergence-confidence / --min-iterations on the CLI to
         # override on a case-by-case basis (each survives unchanged here).
         for key in (
             "stationary_tol",
             "stationary_window",
-            "stationary_gap_ceiling",
             "convergence_confidence",
             "min_iterations",
         ):
@@ -1337,13 +1509,13 @@ class GTOptWriter(
             model_opts["use_line_losses"] = src_model["use_line_losses"]
         if "line_losses_mode" in src_model:
             model_opts["line_losses_mode"] = src_model["line_losses_mode"]
-        # ``loss_cost_eps`` / ``loss_secant_segments`` ride the same
+        # ``loss_thermal_cost`` / ``loss_secant_segments`` ride the same
         # allowlist: ``model_opts`` is rebuilt from scratch here, so any
         # key not copied explicitly is silently DROPPED even when
         # ``main.build_options`` set it (the tangent_signed_flow CLI
-        # default and any explicit --loss-cost-eps depend on these).
-        if "loss_cost_eps" in src_model:
-            model_opts["loss_cost_eps"] = src_model["loss_cost_eps"]
+        # default and any explicit --loss-thermal-cost depend on these).
+        if "loss_thermal_cost" in src_model:
+            model_opts["loss_thermal_cost"] = src_model["loss_thermal_cost"]
         if "battery_cost_eps" in src_model:
             model_opts["battery_cost_eps"] = src_model["battery_cost_eps"]
         # Hard-first build: small real costs on battery throughput and
@@ -1357,6 +1529,12 @@ class GTOptWriter(
             model_opts["kirchhoff_mode"] = src_model["kirchhoff_mode"]
         if "seepage_mode" in src_model:
             model_opts["seepage_mode"] = src_model["seepage_mode"]
+        if "production_factor_mode" in src_model:
+            model_opts["production_factor_mode"] = src_model["production_factor_mode"]
+        if "reservoir_spill_profile" in src_model:
+            model_opts["reservoir_spill_profile"] = src_model["reservoir_spill_profile"]
+        if "storage_cap_margin" in src_model:
+            model_opts["storage_cap_margin"] = src_model["storage_cap_margin"]
         # Reservoir-gate spill O&M tie-break [USD/hm3]: the --spill-om-cost
         # value threaded through main.build_options when given, else the converter
         # default 0.1 (gtopt's own default of 1 applies to cases without it).
@@ -1451,12 +1629,12 @@ class GTOptWriter(
             # can be built once here without depending on the
             # ``aperture_array`` that ``process_apertures`` produces.
             planning_opts["cascade_options"] = self._build_default_cascade_options(
-                model_opts, sddp_opts
+                model_opts, sddp_opts, options.get("cascade_l0_hydrology")
             )
         elif method == "cascade-reduced":
             # 4-level multi-fidelity cascade: L0 uninodal, L1 reduced
-            # transport (ONB/6), L2 reduced DC-OPF + lossfactor uplift
-            # (ONB/3), L3 full network.  Reduced JSONs + busmap/linemap
+            # transport (ONB/6), L2 reduced lossless DC-OPF (ONB/3),
+            # L3 full network.  Reduced JSONs + busmap/linemap
             # CSVs are written alongside the main case in a post-step
             # (``_emit_reduced_artefacts``) once the full system arrays
             # are populated — see ``write()``.
@@ -1467,7 +1645,10 @@ class GTOptWriter(
             # writer tracks the cascade-reduced flavour internally so
             # the post-step knows to emit the reduced artefacts.
             case_stem = Path(options.get("output_file", "case.json")).stem
-            cascade_opts = options.get("cascade_reduced_opts") or {}
+            cascade_opts = {
+                "l0_hydrology": options.get("cascade_l0_hydrology"),
+                **(options.get("cascade_reduced_opts") or {}),
+            }
             planning_opts["cascade_options"] = self._build_reduced_cascade_options(
                 model_opts, sddp_opts, cascade_opts, case_stem
             )
@@ -1507,7 +1688,7 @@ class GTOptWriter(
 
         _step("options")
         # --relocate-centrals / --fix-battery-bus / --fix-battery-charge
-        #: correct the PLP bars on the parsed data before
+        # (internal #1031): correct the PLP bars on the parsed data before
         # any element is emitted.  Idempotent; a no-op when all are off.
         parsed = getattr(self.parser, "parsed_data", None)
         if isinstance(parsed, dict):
@@ -1560,6 +1741,9 @@ class GTOptWriter(
             enabled=auto_scope != "off",
             mode="convex_hull" if auto_scope == "convex_hull" else "segment_at_start",
         )
+        hull = str(options.get("seepage_hull_reservoirs", "CIPRESES") or "")
+        if hull.lower() != "none":
+            exclude_hull_reservoirs(self.planning, hull.split(","))
 
         # Organize into planning structure
         name = options.get("name", "plp2gtopt") if options else "plp2gtopt"
@@ -1593,6 +1777,11 @@ class GTOptWriter(
         # ``<central>_ocean``) and per 1-ended diversion (``_sink``) while
         # keeping the flow VISIBLE on its waterway/turbine.
         _collapse_orphan_drain_outflows(self.planning["system"])
+
+        # ``--flow-ramp NAME:key=val,...``: hydropeaking ramp / daily band
+        # on a named turbine or waterway (no PLP file carries one).
+        if options and options.get("flow_ramp"):
+            apply_flow_ramps(self.planning["system"], options["flow_ramp"])
 
         # Packaged hydro tables (travel times, regulation ponds; data
         # fields only, inert under the default model options) and the
@@ -1815,11 +2004,45 @@ class GTOptWriter(
         apply_rules_policy(self.planning, options)
 
         # Scene exchangeability (cut sharing one_phi / exchangeable):
-        # Scene.exchange_group + one reason per split.
+        # Scene.exchange_group + one reason per split (internal #1006).
         # Legacy deshielo phases (--legacy-profile cen) split the scenes.
         apply_exchange_groups(self.planning, logger=_logger)
 
+        # Cascade uninodal levels without the irrigation agreements.
+        self._stamp_cascade_agreement_excludes(options)
+
         return self.planning
+
+    def _stamp_cascade_agreement_excludes(self, options: Dict[str, Any]) -> None:
+        """``exclude_files`` of the agreement pairs on the uninodal levels.
+
+        Owner decisions 2026-12-22/23: in a cascade the uninodal levels
+        (``use_single_bus`` true, e.g. the warm-up and ``uninodal``) solve
+        WITHOUT the irrigation agreements; the network levels with them.
+        ``use_single_bus`` is read with the cascade inheritance (a level
+        that does not state it keeps the previous level's value, the first
+        one the planning ``model_options``).  The last level always keeps
+        the agreements.  Each agreement is a self-contained file pair
+        (``<tag>_water_rights.json`` + ``<tag>.pampl``, see
+        ``split_agreement_fragments``), so the levels list the pairs the
+        case actually emits.  Nothing is added without agreements, under
+        ``--no-cascade-exclude-agreements``, or for the Excel output (it
+        keeps the agreements inline: no files to exclude).
+        """
+        if not options.get("cascade_exclude_agreements", True):
+            return
+        if options.get("excel_output"):
+            return
+        files = self.agreement_case_files()
+        exclude_from_uninodal(self.planning.get("options", {}), files)
+
+    def main_planning(self) -> Dict[str, Any]:
+        """The main JSON document of the case (agreements in their files).
+
+        After ``write()`` the document it wrote; before, the full
+        in-memory planning.
+        """
+        return self._main_planning if self._main_planning is not None else self.planning
 
     def process_eco_flows(self, options: Dict[str, Any]) -> None:
         """Map ``plpmanqeco.dat`` onto the planning (see eco_flow_writer)."""
@@ -1895,13 +2118,27 @@ class GTOptWriter(
         # islands (stale bus of an older network vintage).  Warn-only.
         for warn_msg in _find_lineless_bus_elements(planning):
             _logger.warning("%s", warn_msg)
+        # CEN pricing nodes (pure metadata): before the cascade reducer
+        # below, which retains pricing nodes first.
+        if options.get("pricing_nodes", True):
+            annotate_pricing_nodes(
+                planning["system"],
+                load_pricing_node_map(options.get("pricing_node_map")),
+            )
 
         progress = options.get("_progress")
         if progress is not None:
             progress.step("write")
+        # Each irrigation agreement goes into its own self-contained file
+        # pair; the main JSON keeps the physical system and names the
+        # fragments in ``system.system_files``.
+        main_doc = self.split_agreement_fragments(
+            planning, output_file.parent, output_dir
+        )
+        self._main_planning = main_doc
         with open(output_file, "w", encoding="utf-8") as f:
             json.dump(
-                _sanitize_inf(_strip_internal_keys(planning)),
+                _sanitize_inf(_strip_internal_keys(main_doc)),
                 f,
                 indent=4,
             )
@@ -1917,8 +2154,11 @@ class GTOptWriter(
         self, output_file: Path, options: dict[str, Any]
     ) -> None:
         """Run the network reducer on the completed planning and write
-        the L1 (transport-only) + L2 (DC-OPF with lossfactor uplift)
-        reduced JSONs alongside the main case.
+        the L1 (transport-only) + L2 (DC-OPF) reduced JSONs alongside the
+        main case.  Both are lossless; a per-demand ``lossfactor`` uplift
+        is written only when ``l1_uplift_pct`` / ``l2_uplift_pct`` > 0
+        (default 0: an uplifted level is no relaxation of the full
+        network, so the cuts it passes on over-tighten, internal #1107).
 
         ``options['cascade_reduced_opts']`` carries the runtime knobs
         (``l1_reduce_ratio``, ``l2_reduce_ratio``, ``l1_min_buses``,
@@ -1949,7 +2189,9 @@ class GTOptWriter(
         # verbatim, and the L1/L2 JSONs are loaded by gtopt through
         # ``system_file`` with StrictParsePolicy, which rejects any
         # unknown top-level member.
-        clean_planning_json = json.dumps(_strip_internal_keys(self.planning))
+        # The main document: the agreements stay in their fragments, which
+        # the reduced JSONs name through the same ``system_files``.
+        clean_planning_json = json.dumps(_strip_internal_keys(self.main_planning()))
 
         cascade_opts = options.get("cascade_reduced_opts") or {}
         disable_l1 = bool(cascade_opts.get("disable_l1", False))
@@ -1986,6 +2228,9 @@ class GTOptWriter(
         l1_K = min(l1_K, max(n_buses - 1, 1))
         l2_K = min(l2_K, max(n_buses - 1, 1))
 
+        l1_uplift = float(cascade_opts.get("l1_uplift_pct", 0.0))
+        l2_uplift = float(cascade_opts.get("l2_uplift_pct", 0.0))
+
         # parquet_case_dir is the directory containing the main JSON; the
         # reducer reads <case_dir>/<input_directory>/Line/*.parquet there.
         parquet_case_dir_str = str(case_dir)
@@ -1997,12 +2242,12 @@ class GTOptWriter(
                     target_buses=l1_K,
                     distance=cascade_opts.get("l1_distance", "reactance-shortest-path"),
                     transport_only=True,
-                    # L1 carries the same per-demand uplift as L2 so the
-                    # bus-balance row is consistent across levels; the
-                    # only difference between L1 and L2 is the network
-                    # topology + KVL.
-                    loss_mode="uplift",
-                    loss_uplift_pct=float(cascade_opts.get("l1_uplift_pct", 3.0)),
+                    # No load uplift by default (internal #1107): a reduced
+                    # level passes its optimality cuts on, so it must be a
+                    # relaxation of the full network; a demand lossfactor
+                    # makes it costlier and the inherited cuts over-tighten.
+                    loss_mode=_reduced_loss_mode(l1_uplift),
+                    loss_uplift_pct=l1_uplift,
                     loss_uplift_collision=cascade_opts.get(
                         "l1_uplift_collision", "replace"
                     ),
@@ -2017,8 +2262,8 @@ class GTOptWriter(
                     target_buses=l2_K,
                     distance=cascade_opts.get("l2_distance", "ptdf"),
                     transport_only=False,
-                    loss_mode="uplift",
-                    loss_uplift_pct=float(cascade_opts.get("l2_uplift_pct", 3.0)),
+                    loss_mode=_reduced_loss_mode(l2_uplift),
+                    loss_uplift_pct=l2_uplift,
                     loss_uplift_collision=cascade_opts.get(
                         "l2_uplift_collision", "replace"
                     ),
@@ -2057,13 +2302,35 @@ class GTOptWriter(
             )
 
 
+def _reduced_loss_mode(uplift_pct: float) -> str:
+    """Reducer ``loss_mode`` of a cascade-reduced level.
+
+    ``off`` (losses off, loads unchanged) unless a positive per-demand
+    uplift is asked for.  The uplift makes the level costlier than the
+    full network, so it is no relaxation of it and the optimality cuts it
+    passes on over-tighten the next level (internal #1107); it stays
+    available for studies that do not inherit cuts.  A negative uplift
+    is rejected (it used to mean "off" silently).
+    """
+    if not uplift_pct >= 0.0:
+        raise ValueError(
+            f"cascade uplift pct must be a finite number >= 0, got {uplift_pct!r}"
+        )
+    return "uplift" if uplift_pct > 0.0 else "off"
+
+
 def default_cascade_options(
-    model_opts: dict[str, Any], sddp_opts: dict[str, Any]
+    model_opts: dict[str, Any],
+    sddp_opts: dict[str, Any],
+    l0_hydrology: str | None = None,
 ) -> dict[str, Any]:
-    """plp2gtopt's default 4-level cascade (``warmup`` 1 aperture ->
-    ``uninodal`` 4 -> ``transport`` 8 -> ``full_network`` all), as
-    ``-M cascade`` writes it; see ``GTOptWriter._build_default_cascade_options``.
-    Public so other case builders (``gtopt-daily``) emit the same levels.
+    """plp2gtopt's default 5-level cascade (``warmup`` 1 aperture ->
+    ``uninodal`` 4 -> ``transport`` 8 -> ``full_network_lossless`` all ->
+    ``full_network`` all), as ``-M cascade`` writes it; see
+    ``GTOptWriter._build_default_cascade_options``.  Public so other case
+    builders (``gtopt-daily``) emit the same levels.
     """
     # pylint: disable-next=protected-access
-    return GTOptWriter._build_default_cascade_options(model_opts, sddp_opts)
+    return GTOptWriter._build_default_cascade_options(
+        model_opts, sddp_opts, l0_hydrology
+    )

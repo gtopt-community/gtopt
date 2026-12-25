@@ -7,7 +7,6 @@
  *            see LICENSING.md
  */
 
-#include <array>
 #include <cerrno>
 #include <charconv>
 #include <filesystem>
@@ -15,7 +14,6 @@
 #include <fstream>
 #include <stdexcept>
 #include <system_error>
-#include <tuple>
 #include <utility>
 #include <vector>
 

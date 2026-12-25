@@ -38,6 +38,62 @@ namespace gtopt
 
 class OutputSceneSink;
 
+/// Resident bytes per item, summed over all cells (shared payloads
+/// amortised over their holders).  `bases`, `bases_raw` and
+/// `aperture_data` belong to the SDDP method (`LpMemoryExtras`).
+struct LpMemoryBreakdown
+{
+  std::size_t cells {0};
+  std::size_t cells_collections_resident {0};
+  std::size_t cells_flat_resident {0};
+  std::size_t cells_aperture_packed {0};
+  std::uint64_t compressed_lp {0};
+  std::uint64_t solution_cache {0};
+  std::uint64_t cache_bounds {0};
+  std::uint64_t scales {0};
+  std::uint64_t labels {0};
+  /// Aperture state: packed bytes in RAM, or the live index maps of the
+  /// aperture-resident elements under `memory`.
+  std::uint64_t aperture_state {0};
+  /// Flat-LP snapshot outside its compressed buffer (decompressed
+  /// arrays, and the SOS2 / fast-start / cost-scale-type / name side
+  /// arrays the codec never packs).
+  std::uint64_t flat_lp {0};
+  std::uint64_t replay {0};  ///< cut replay journal + pending updates
+  /// Resident element collections other than the aperture types: the
+  /// objects plus the heap their `approx_heap_bytes` hook reports.
+  std::uint64_t collections {0};
+  /// The SimulationLP state-variable registry of the cells (keys,
+  /// entries, dependent-variable lists).
+  std::uint64_t state_vars {0};
+  std::uint64_t fingerprint {0};  ///< the cells' LP fingerprints
+  std::uint64_t active_cuts {0};  ///< a count, not bytes
+  std::size_t cells_backend_live {0};  ///< cells with a loaded solver
+  std::uint64_t bases {0};  ///< saved SDDP bases as held
+  std::uint64_t bases_raw {0};  ///< the same as plain `Basis`
+  std::uint64_t aperture_data {0};  ///< `ApertureDataCache`
+  /// `collections` per element class, summed over the cells, largest
+  /// first.
+  std::vector<SystemLP::CollectionBytes> collection_types {};
+
+  /// Sum of the byte items (everything but the cut count and
+  /// `bases_raw`, which is a reference size).
+  [[nodiscard]] constexpr std::uint64_t accounted() const noexcept
+  {
+    return compressed_lp + solution_cache + cache_bounds + scales + labels
+        + aperture_state + flat_lp + replay + collections + state_vars
+        + fingerprint + bases + aperture_data;
+  }
+};
+
+/// The SDDP-owned items of `LpMemoryBreakdown`.
+struct LpMemoryExtras
+{
+  std::uint64_t bases {0};
+  std::uint64_t bases_raw {0};
+  std::uint64_t aperture_data {0};
+};
+
 /**
  * @class PlanningLP
  * @brief Linear programming model for power system planning
@@ -102,6 +158,14 @@ private:
   /// resolves or the method is monolithic.  Called from the constructor
   /// body, after `m_systems_` is built.
   void build_aperture_systems(const LpMatrixOptions& flat_opts);
+
+  /// `sddp_options.aperture_order = auto`: rank each phase's apertures
+  /// wettest → driest (`compute_aperture_wet_orders`) and install the
+  /// per-phase index on the `PhaseLP`s — the aperture lists and data are
+  /// not touched.  One INFO line names how many phases were re-ranked.
+  /// No-op for `given` and for non-SDDP methods.  Called from the
+  /// constructor body.
+  void install_aperture_wet_orders();
 
   /// Resolve the deferred state-variable links recorded by every phase
   /// in `phase_systems` during its `add_to_lp` pass.  Each
@@ -202,7 +266,7 @@ public:
    * @brief Pick `node_angle` when `cycle_basis` cannot carry the
    *        disjunctive KVL of every candidate line exactly.
    *
-   * With `candidate_line_kvl_disjunctive` (default on) and
+   * With `candidate_line_kvl_disjunctive = true` (default false) and
    * `kirchhoff_mode = cycle_basis`, a candidate line whose end buses
    * are NOT joined by firm existing lines (always active, no
    * `in_service` schedule, no `LineCommitment`, installed capacity > 0)
@@ -214,7 +278,11 @@ public:
    * relax loops of the remaining network.  The angle form is exact for
    * every build and switching pattern, so this pass sets
    * `model_options.kirchhoff_mode = node_angle` (with a warning naming
-   * the lines).
+   * the lines).  Under the default (false) candidates keep the plain KVL
+   * equality — an unbuilt candidate ties its end angles and blocks any
+   * parallel existing circuit (`validate_planning` warns unless the
+   * option is set explicitly) — and this pass only handles
+   * `LineCommitment` lines.
    */
   static void resolve_candidate_kirchhoff_mode(Planning& planning);
 
@@ -309,8 +377,8 @@ public:
 
   /// Count the batteries whose `annual_standing_loss` is unset (and therefore
   /// get the planning-wide self-discharge default
-  /// `PlanningOptionsLP::battery_annual_standing_loss()`, 0.48 p.u./year =
-  /// 4 %/month unless `model_options.battery_annual_standing_loss` overrides
+  /// `PlanningOptionsLP::battery_annual_standing_loss()`, 0.24 p.u./year =
+  /// 2 %/month unless `model_options.battery_annual_standing_loss` overrides
   /// it) and log the count once at INFO.  Read-only: the default itself is
   /// applied inside `BatteryLP` via
   /// `StorageOptions::default_annual_standing_loss` so every construction path
@@ -574,6 +642,7 @@ public:
     // aperture_system_file resolves.
     build_aperture_systems(
         enforce_names_for_method(flat_opts, m_options_, m_planning_));
+    install_aperture_wet_orders();
   }
 
   /**
@@ -619,6 +688,18 @@ public:
   [[nodiscard]] constexpr bool cells_deferred() const noexcept
   {
     return m_cells_deferred_;
+  }
+
+  /// True once the monolithic boundary-cut FCF (α columns + cut rows) was
+  /// installed (`install_monolithic_boundary_cuts`): it runs once, either
+  /// before a `--lp-file` dump or at the start of the monolithic solve.
+  [[nodiscard]] constexpr bool boundary_cuts_installed() const noexcept
+  {
+    return m_boundary_cuts_installed_;
+  }
+  constexpr void mark_boundary_cuts_installed() noexcept
+  {
+    m_boundary_cuts_installed_ = true;
   }
 
   /// Model options a cascade level builds on: the run's own options
@@ -845,6 +926,19 @@ public:
                               : m_output_partition_effective_;
   }
 
+  /// See `gtopt::LpMemoryBreakdown` / `gtopt::LpMemoryExtras`.
+  using LpMemoryBreakdown = gtopt::LpMemoryBreakdown;
+  using LpMemoryExtras = gtopt::LpMemoryExtras;
+
+  /// Compute the per-item breakdown (always; `log_lp_memory_breakdown`
+  /// is the env-gated printer).  Read-only, not thread-safe against a
+  /// concurrent solve.
+  [[nodiscard]] LpMemoryBreakdown lp_memory_breakdown(
+      const LpMemoryExtras& extras = {}) const;
+
+  /// `GTOPT_LOG_LP_MEMORY` is set (the breakdown is printed).
+  [[nodiscard]] static bool lp_memory_logging_enabled() noexcept;
+
   /**
    * @brief Diagnostic: log the resident-memory breakdown across all cells.
    *
@@ -858,7 +952,8 @@ public:
    *
    * @param label  short context tag (e.g. "post-build", "post-forward").
    */
-  void log_lp_memory_breakdown(std::string_view label) const;
+  void log_lp_memory_breakdown(std::string_view label,
+                               const LpMemoryExtras& extras = {}) const;
 
   /**
    * @brief Install a surrogate PlanningLP whose systems provide the
@@ -1082,6 +1177,8 @@ private:
 
   /// Set by the `DeferCells` constructor: see `cells_deferred()`.
   bool m_cells_deferred_ {false};
+  /// See `boundary_cuts_installed()`.
+  bool m_boundary_cuts_installed_ {false};
   /// See `cascade_base_model_options()`.
   std::optional<ModelOptions> m_cascade_base_model_options_ {};
 

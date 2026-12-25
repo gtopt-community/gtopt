@@ -154,6 +154,7 @@ from gtopt_operators.auth import (
 from gtopt_operators.registry import endpoint_url
 from gtopt_operators.tls import raise_if_tls_failure, tls_verify
 from gtopt_shared import safe_archive
+from gtopt_shared.check_options import parse_args_checked
 
 _LOG = logging.getLogger("cen2gtopt.pcp_archive")
 install_http_log_redaction()
@@ -696,7 +697,9 @@ def build_parser() -> argparse.ArgumentParser:
     pl = sub.add_parser("list", help="List available files")
     pl.add_argument("--pattern", help="Regex on file name (case-insensitive).")
     pl.add_argument(
-        "--category", choices=("PCP", "PID", "PMP", "PLP", "IM", "IA", "EC", "RE")
+        "--category",
+        choices=("PCP", "PID", "PMP", "PLP", "IM", "IA", "EC", "RE"),
+        help="Only files of this portal category",
     )
     pl.add_argument("--since", help="YYYY-MM-DD (inclusive)")
     pl.add_argument("--until", help="YYYY-MM-DD (inclusive)")
@@ -719,7 +722,9 @@ def build_parser() -> argparse.ArgumentParser:
     pd_.add_argument("--name", help="Exact file name.")
     pd_.add_argument("--pattern", help="Regex on file name.")
     pd_.add_argument(
-        "--category", choices=("PCP", "PID", "PMP", "PLP", "IM", "IA", "EC", "RE")
+        "--category",
+        choices=("PCP", "PID", "PMP", "PLP", "IM", "IA", "EC", "RE"),
+        help="Only files of this portal category",
     )
     pd_.add_argument("--since", help="YYYY-MM-DD (inclusive)")
     pd_.add_argument("--until", help="YYYY-MM-DD (inclusive)")
@@ -777,7 +782,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    args = parse_args_checked(build_parser(), argv)
     print(
         "note: cen2gtopt-pcp-archive is deprecated; use `gtopt-fetch cen ...`",
         file=sys.stderr,

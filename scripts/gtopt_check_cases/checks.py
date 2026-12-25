@@ -34,7 +34,11 @@ from gtopt_check_output._reader import (
     open_dataset,
     streaming_sol_weighted_sum_per_uid,
 )
-from gtopt_shared.solution_csv import parse_solution_csv, resolve_objective
+from gtopt_shared.solution_csv import (
+    parse_solution_csv,
+    planning_method,
+    resolve_objective,
+)
 from gtopt_shared.json_input import load_json
 from gtopt_shared.lp_files import glob_model_files
 
@@ -191,11 +195,11 @@ def lp_matches(dims: dict[str, Any] | None, want: dict[str, Any] | None) -> bool
 
 
 def read_solution(out_dir: Path) -> dict[str, Any] | None:
-    """Status / objective / kappa of the first ``solution.csv`` row."""
+    """Status and kappa of the first ``solution.csv`` row, total objective."""
     path = out_dir / "solution.csv"
     if not path.exists():
         return None
-    row = parse_solution_csv(path.read_text(encoding="utf-8"))
+    row = parse_solution_csv(path.read_text(encoding="utf-8"), planning_method(out_dir))
     if not row:
         return None
     obj = resolve_objective(row)

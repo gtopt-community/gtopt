@@ -21,7 +21,9 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include "mindopt_solver_backend.hpp"
@@ -30,7 +32,10 @@
 #include <dlfcn.h>
 #include <gtopt/hardware_info.hpp>
 #include <gtopt/log_and_throw.hpp>
+#include <gtopt/plugin_interrupt.hpp>
+#include <gtopt/plugin_loader.hpp>
 #include <gtopt/scoped_stdout_silencer.hpp>
+#include <gtopt/sealed_loader.hpp>
 #include <gtopt/solver_cfg.hpp>
 #include <gtopt/solver_options.hpp>
 #include <gtopt/utils.hpp>
@@ -89,7 +94,19 @@ inline constexpr int k_mdo_at_lower = 3;
   return k_mdo_at_lower;
 }
 
-/// Make MIP solves work without user environment setup.
+/// MindOpt's MILP engine, dlopen()ed by libmindopt from `$LIBMILP_PATH`.
+constexpr std::string_view k_milp_library = "libmindoptmilp.so";
+
+/// Why this process may not create a MindOpt backend ("" = it may): the
+/// `$LIBMILP_PATH` check of `ensure_milp_path` refused it.
+std::string& milp_path_problem()
+{
+  static std::string problem;
+  return problem;
+}
+
+/// Make MIP solves work without user environment setup, under the trust
+/// checks of every other plugin dependency.
 ///
 /// MindOpt's MILP engine (``libmindoptmilp.so``) is dlopen'ed lazily at
 /// the first MIP solve, located via ``$LIBMILP_PATH``.  When it is unset,
@@ -100,6 +117,15 @@ inline constexpr int k_mdo_at_lower = 3;
 /// empty path — upstream quirk), so derive ``LIBMILP_PATH`` from the
 /// directory of the already-loaded ``libmindopt.so``; never override a
 /// user-provided value.
+///
+/// Under ``--plugin-trust strict`` or in a sealed gtopt (#1214 H11) the
+/// library is a plugin dependency like any other
+/// (`plugin_load::vendor_library_dir`): ``$LIBMILP_PATH`` may only name
+/// the directory of ``libmindopt.so``, the library there must pass the
+/// strict ownership / sealed manifest checks, and a sealed gtopt loads it
+/// from its verified descriptor first (the SDK's later dlopen of the same
+/// file then finds it loaded).  A refusal is kept in
+/// `milp_path_problem()` and refuses every MindOpt backend.
 void ensure_milp_path()
 {
   static std::once_flag flag;
@@ -107,21 +133,52 @@ void ensure_milp_path()
       flag,
       []
       {
-        if (::getenv("LIBMILP_PATH") != nullptr) {
-          return;
-        }
+        const char* env = ::getenv("LIBMILP_PATH");
+        std::filesystem::path sdk_dir;
         Dl_info info {};
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-        if (::dladdr(reinterpret_cast<void*>(&MDOemptyenv), &info) == 0
-            || info.dli_fname == nullptr)
+        if (::dladdr(reinterpret_cast<void*>(&MDOemptyenv), &info) != 0
+            && info.dli_fname != nullptr)
         {
+          // A library mapped from a verified descriptor is named
+          // /proc/<pid>/fd/<n>: canonical names its real directory.
+          std::error_code ec;
+          const std::filesystem::path lib {info.dli_fname};
+          const auto real = std::filesystem::weakly_canonical(lib, ec);
+          sdk_dir = (ec ? lib : real).parent_path();
+        }
+        const auto trust = plugin_load::running_vendor_library_trust();
+        if (sdk_dir.empty() && !trust.strict && !trust.sealed) {
           return;
         }
-        const auto libdir = std::filesystem::path(info.dli_fname).parent_path();
-        // Single-threaded here in practice (first backend construction
-        // runs before solver worker pools spin up); overwrite=0 keeps any
-        // concurrently-set user value.
-        ::setenv("LIBMILP_PATH", libdir.c_str(), 0);
+        auto dir = plugin_load::vendor_library_dir(
+            "LIBMILP_PATH",
+            env != nullptr ? std::string_view {env} : std::string_view {},
+            sdk_dir,
+            k_milp_library,
+            trust);
+        if (!dir) {
+          milp_path_problem() = std::format("MindOpt: {}", dir.error());
+          return;
+        }
+        if (trust.sealed) {
+          const auto lib = *dir / k_milp_library;
+          std::error_code ec;
+          if (std::filesystem::exists(lib, ec)) {
+            auto handle = sealed::dlopen_running(lib, RTLD_NOW | RTLD_LOCAL);
+            if (!handle) {
+              milp_path_problem() =
+                  std::format("MindOpt: {}: {}", lib.string(), handle.error());
+              return;
+            }
+          }
+        }
+        if (env == nullptr) {
+          // Single-threaded here in practice (first backend construction
+          // runs before solver worker pools spin up); overwrite=0 keeps
+          // any concurrently-set user value.
+          ::setenv("LIBMILP_PATH", dir->c_str(), 0);
+        }
       });
 }
 
@@ -152,7 +209,11 @@ void set_mindopt_param(MDOenv* env,
     double ddef = 0.0;
     if (MDOgetdblparaminfo(env, name.c_str(), &dval, &dmin, &dmax, &ddef) != 0)
     {
-      MDOsetstrparam(env, name.c_str(), value.c_str());
+      // Neither int nor double: a string parameter (LogFile) or a name
+      // MindOpt does not know, which the setter rejects (rc -4000).
+      if (MDOsetstrparam(env, name.c_str(), value.c_str()) != MDO_OKAY) {
+        SPDLOG_WARN("MindOpt: unknown parameter '{}' — ignored", name);
+      }
       return;
     }
     if (const auto [ptr, ec] = std::from_chars(first, last, dval);
@@ -164,6 +225,21 @@ void set_mindopt_param(MDOenv* env,
   }
   SPDLOG_WARN(
       "MindOpt: invalid value '{}' for parameter '{}' — ignored", value, name);
+}
+
+/// Clear the error a failed by-name parameter call leaves on @p env.
+///
+/// MindOpt 2.3.0 keeps the last parameter-call error on an env, and the
+/// next MDOoptimize of a model built from that (master) env returns it:
+/// an unknown name in `mindopt_warmstart.prm` made the warm solve fail
+/// with rc -4000 "Failed to change a parameter value." (measured with
+/// the C API: a failed get/set on the master env, then MDOoptimize on
+/// its model).  Any successful parameter call clears it; a read of
+/// OutputFlag changes nothing.
+void clear_mindopt_param_error(MDOenv* env)
+{
+  int flag = 0;
+  std::ignore = MDOgetintparam(env, MDO_INT_PAR_OUTPUT_FLAG, &flag);
 }
 
 /// Reset MindOpt parameter @p name to its default (int, double; a string
@@ -211,6 +287,7 @@ void apply_options_to_env(MDOenv* env, const SolverOptions& opts)
     for (const auto& kv : *warm) {
       reset_mindopt_param(env, kv.first);
     }
+    clear_mindopt_param_error(env);
   }
 
   if (opts.threads > 0) {
@@ -236,10 +313,10 @@ void apply_options_to_env(MDOenv* env, const SolverOptions& opts)
   // absolute gap is already in raw (scaled) objective units —
   // LinearInterface divides by `scale_objective`.  Ignored on
   // continuous LPs.
-  if (const auto gap = opts.mip_gap; gap && *gap > 0) {
+  if (const auto gap = opts.mip_gap; gap && *gap >= 0.0) {
     MDOsetdblparam(env, MDO_DBL_PAR_MIP_GAP_REL, *gap);
   }
-  if (const auto gap_abs = opts.mip_gap_abs; gap_abs && *gap_abs > 0.0) {
+  if (const auto gap_abs = opts.mip_gap_abs; gap_abs && *gap_abs >= 0.0) {
     MDOsetdblparam(env, MDO_DBL_PAR_MIP_GAP_ABS, *gap_abs);
   }
   if (const auto sols = opts.mip_solution_limit; sols && *sols > 0) {
@@ -264,6 +341,14 @@ void apply_options_to_env(MDOenv* env, const SolverOptions& opts)
       MDOsetintparam(env, MDO_INT_PAR_METHOD, 2);  // barrier/IPM
       // SolutionTarget 0 = basic (crossover), 2 = interior (no crossover).
       // MindOpt has no primal/dual selector, so any non-none mode → basic.
+      MDOsetintparam(env,
+                     MDO_INT_PAR_SOLUTION_TARGET,
+                     opts.crossover == CrossoverMode::none ? 2 : 0);
+      break;
+    case LPAlgo::automatic:
+      // Explicit request for MindOpt's own choice (Method -1, which may
+      // run the IPM): solution target as for barrier.
+      MDOsetintparam(env, MDO_INT_PAR_METHOD, -1);  // auto
       MDOsetintparam(env,
                      MDO_INT_PAR_SOLUTION_TARGET,
                      opts.crossover == CrossoverMode::none ? 2 : 0);
@@ -323,6 +408,7 @@ void apply_options_to_env(MDOenv* env, const SolverOptions& opts)
       for (const auto& [name, value] : *warm) {
         set_mindopt_param(env, name, value);
       }
+      clear_mindopt_param_error(env);
     }
   }
 }
@@ -380,6 +466,9 @@ void MindOptSolverBackend::reset_model_()
 MindOptSolverBackend::MindOptSolverBackend()
 {
   ensure_milp_path();
+  if (const auto& problem = milp_path_problem(); !problem.empty()) {
+    throw std::runtime_error(problem);
+  }
 
   // Redirect stdout to /dev/null around the MindOpt env creation:
   // MindOpt prints a banner to stdout that cannot be suppressed via API.
@@ -1216,6 +1305,16 @@ void MindOptSolverBackend::capture_effort_()
   }
 }
 
+namespace
+{
+/// `PluginInterruptStopFn` of a MindOpt solve: `MDOterminate` may be
+/// called from another thread while `MDOoptimize` runs.
+void mindopt_stop_solve(void* model) noexcept
+{
+  std::ignore = MDOterminate(static_cast<MDOmodel*>(model));
+}
+}  // namespace
+
 int MindOptSolverBackend::optimize_()
 {
   // NumIntVars / NumBinVars, not IsInteger: IsInteger is not a model
@@ -1242,6 +1341,14 @@ int MindOptSolverBackend::optimize_()
                          "solves with Method auto, LP solves keep barrier");
                    });
     MDOsetintparam(env, MDO_INT_PAR_METHOD, -1);
+  }
+  // Signal manager (internal #1115): while the host arms the interrupt (a
+  // monolithic solve), register the model so a stop request terminates it
+  // from the signal thread (`gtopt_solver_interrupt_notify`).  A stop
+  // raised before the registration gets no notify: terminate here.
+  const PluginInterruptGuard interrupt_guard(m_model_, &mindopt_stop_solve);
+  if (interrupt_guard.stop_requested_at_start()) {
+    std::ignore = MDOterminate(m_model_);
   }
   const int rc = MDOoptimize(m_model_);
   if (guard) {

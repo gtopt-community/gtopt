@@ -14,15 +14,21 @@
 // without materialising a wide table.  Helpers are prefixed `lis_` so unity
 // builds don't collide with other test translation units.
 
+#include <cstdint>
+#include <exception>
 #include <filesystem>
+#include <format>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include <arrow/api.h>
 #include <arrow/io/api.h>
+#include <arrow/io/compressed.h>
+#include <arrow/util/compression.h>
 #include <doctest/doctest.h>
 #include <gtopt/block_lp.hpp>
+#include <gtopt/resource_limits.hpp>
 #include <gtopt/schedule.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/stage_lp.hpp>
@@ -526,3 +532,62 @@ TEST_CASE(
 
   std::filesystem::remove_all(tmp_root);
 }
+
+// ---------------------------------------------------------------------------
+// [regression] #1214 H10: an input table stored as `.csv.zst` is
+// capped by the DEFAULT decompression cap when
+// `resource_limits.max_input_file_size` is unset (the readers passed
+// `effective_max_input_file_size()`, i.e. "unlimited", so a small `.zst`
+// could expand without bound).  The test hook shrinks the 8 GiB default
+// so the bomb is a few MB.
+// ---------------------------------------------------------------------------
+#ifdef GTOPT_TEST_HOOKS
+
+TEST_CASE(  // NOLINT
+    "[regression] input table .csv.zst: default decompression cap applies")
+{
+  const auto tmp_root = gtopt::test::unique_test_path("test_lis_zst_cap");
+  std::filesystem::remove_all(tmp_root);
+  const auto input_dir = tmp_root / "input";
+  std::filesystem::create_directories(input_dir / "TestGen");
+
+  // A valid LONG table of ~1.5 MB that zstd packs to a few KB.
+  std::string csv = "scenario,stage,block,uid,value\n";
+  for (int uid = 1; csv.size() < (std::size_t {3} << 19U); ++uid) {
+    csv += std::format("1,1,1,{0},1.0\n1,2,2,{0},2.0\n1,2,3,{0},3.0\n", uid);
+  }
+  {
+    const auto name = (input_dir / "TestGen" / "profile").string() + ".csv.zst";
+    auto file = arrow::io::FileOutputStream::Open(name);
+    REQUIRE(file.ok());
+    auto codec = arrow::util::Codec::Create(arrow::Compression::ZSTD);
+    REQUIRE(codec.ok());
+    auto out = arrow::io::CompressedOutputStream::Make(codec->get(), *file);
+    REQUIRE(out.ok());
+    REQUIRE((*out)->Write(csv.data(), static_cast<int64_t>(csv.size())).ok());
+    REQUIRE((*out)->Close().ok());
+  }
+
+  const auto sim = lis_make_simulation();
+  const auto options = lis_options(input_dir);  // max_input_file_size unset
+  SimulationLP simulation {sim, options};
+  const System sys;
+  SystemLP system {sys, simulation};
+  const SystemContext sc {simulation, system};
+  const InputContext ic {sc};
+  const STBRealFieldSched fsched {std::string("profile")};
+
+  // With the default cap shrunk below the expanded size, the read fails
+  // naming the option instead of expanding the whole stream.
+  detail::test_default_input_file_cap.store(std::uint64_t {256} << 10U);
+  try {
+    const STBRealSched s1 {ic, "TestGen", Id {Uid {1}, "profile"}, fsched};
+    FAIL("the capped .csv.zst table was read");
+  } catch (const std::exception& e) {
+    CHECK(std::string {e.what()}.contains("max_input_file_size"));
+  }
+  detail::test_default_input_file_cap.store(0);
+
+  std::filesystem::remove_all(tmp_root);
+}
+#endif

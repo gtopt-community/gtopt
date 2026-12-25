@@ -18,7 +18,7 @@ pair-sum goes negative (see ``include/gtopt/line_enums.hpp`` and
 
 For every flagged line the detector also reports the worst bus-dual
 pair-sum ``π_a + π_b`` across the flagged blocks — the sizing input
-for the ``loss_cost_eps`` counter-measure: the loss sink is profitable
+for the ``loss_thermal_cost`` counter-measure: the loss sink is profitable
 only while ``ε < −(π_a + π_b)/2``, so an override of
 ``ceil(|worst pair-sum| / 2 × safety)`` closes the channel on that
 line.
@@ -54,7 +54,7 @@ SYMPTOM_INFLATION = "loss-inflation"
 
 MIGRATION_NOTE = (
     "the fictitious-loss sink MIGRATES to the next-cheapest line: "
-    "merge the loss_cost_eps overrides into the case, re-solve, and "
+    "merge the loss_thermal_cost overrides into the case, re-solve, and "
     "re-run this check until no new lines are flagged"
 )
 
@@ -331,7 +331,7 @@ def detect_loss_arbitrage(
     duals = _load_long(results_dir, "Bus/balance_dual")
     if duals is None:
         report.notes.append(
-            "Bus/balance_dual absent — pair-sums (and loss_cost_eps "
+            "Bus/balance_dual absent — pair-sums (and loss_thermal_cost "
             "override sizing) unavailable"
         )
     flagged["pair_sum"] = _attach_pair_sums(flagged, duals, bus_a_uid, bus_b_uid)
@@ -391,7 +391,7 @@ def format_table_lines(report: LossArbitrageReport) -> list[str]:
 def build_overrides(
     report: LossArbitrageReport, *, safety: float = 1.3
 ) -> dict[str, list[dict[str, float]]]:
-    """Build the ``{"line_array": [{"uid": N, "loss_cost_eps": E}]}``
+    """Build the ``{"line_array": [{"uid": N, "loss_thermal_cost": E}]}``
     JSON snippet, ready to merge into the case.
 
     ``E = ceil(|worst pair-sum| / 2 × safety)`` — the loss sink profits
@@ -404,27 +404,27 @@ def build_overrides(
     for d in report.diagnoses:
         if d.worst_pair_sum is None or d.worst_pair_sum >= 0.0:
             continue
-        eps = math.ceil(abs(d.worst_pair_sum) / 2.0 * safety)
-        entries.append({"uid": d.uid, "loss_cost_eps": eps})
+        thermal_cost = math.ceil(abs(d.worst_pair_sum) / 2.0 * safety)
+        entries.append({"uid": d.uid, "loss_thermal_cost": thermal_cost})
     return {"line_array": entries}
 
 
 # ---------------------------------------------------------------------------
-# Loss-eps acceptance: bus-hours priced below −ε
+# Loss-thermal-cost acceptance: bus-hours priced below −ε
 # ---------------------------------------------------------------------------
 
-#: gtopt's built-in ``model_options.loss_cost_eps`` [$/MWh].
-DEFAULT_LOSS_COST_EPS = 0.1
+#: gtopt's built-in ``model_options.loss_thermal_cost`` [$/MWh].
+DEFAULT_LOSS_THERMAL_COST = 0.1
 
-#: Finding text prefix of :func:`detect_loss_eps_invalidated`.
-EPS_INVALIDATED = "loss eps invalidated"
+#: Finding text prefix of :func:`detect_loss_thermal_cost_invalidated`.
+THERMAL_COST_INVALIDATED = "loss thermal cost invalidated"
 
 
 @dataclass(frozen=True)
 class EpsViolation:
     """One bus-hour whose price is below ``−ε`` of its lossy lines.
 
-    ``loss_cost_eps`` (ε) makes every MWh of loss cost ε, so booking a
+    ``loss_thermal_cost`` (ε) makes every MWh of loss cost ε, so booking a
     fictitious loss only pays while the bus price is below ``−ε``: a
     price under ``−ε`` means the guard no longer rules out loss
     inflation there.  ``excess_mw`` is the booked loss beyond the
@@ -437,24 +437,24 @@ class EpsViolation:
     stage: int
     block: int
     lam: float
-    eps: float
+    thermal_cost: float
     excess_mw: float
     lines: tuple[str, ...]
 
 
-def _line_eps(planning: dict) -> dict[int, float]:
-    """Per-line effective ``loss_cost_eps`` (line > model option > 0.1)."""
+def _line_thermal_cost(planning: dict) -> dict[int, float]:
+    """Per-line effective ``loss_thermal_cost`` (line > model option > 0.1)."""
     opts = planning.get("options", {}).get("model_options", {}) or {}
-    raw = opts.get("loss_cost_eps")
-    default = DEFAULT_LOSS_COST_EPS if raw is None else float(raw)
+    raw = opts.get("loss_thermal_cost")
+    default = DEFAULT_LOSS_THERMAL_COST if raw is None else float(raw)
     out: dict[int, float] = {}
     for line in planning.get("system", {}).get("line_array", []):
-        own = line.get("loss_cost_eps")
+        own = line.get("loss_thermal_cost")
         out[int(line.get("uid", 0))] = default if own is None else float(own)
     return out
 
 
-def detect_loss_eps_invalidated(
+def detect_loss_thermal_cost_invalidated(
     results_dir: Path,
     planning: dict,
     *,
@@ -462,7 +462,7 @@ def detect_loss_eps_invalidated(
 ) -> list[EpsViolation]:
     """Bus-hours where ``λ < −ε`` for the bus's lossy lines.
 
-    ε of a bus is the smallest effective ``loss_cost_eps`` among its
+    ε of a bus is the smallest effective ``loss_thermal_cost`` among its
     incident lines with ``resistance > 0`` (buses without a lossy line
     carry no loss guard and are skipped).  An ε of 0 disables the guard
     and is skipped too.  The excess loss attached to each violation uses
@@ -477,7 +477,7 @@ def detect_loss_eps_invalidated(
         int(b.get("uid", 0)): str(b.get("name", b.get("uid")))
         for b in planning.get("system", {}).get("bus_array", [])
     }
-    eps_of = _line_eps(planning)
+    thermal_cost_of = _line_thermal_cost(planning)
     incident: dict[int, list[int]] = {}
     coef: dict[int, float] = {}
     lname: dict[int, str] = {}
@@ -493,14 +493,14 @@ def detect_loss_eps_invalidated(
             # drops out of this screen (as in get_line_info) but says so.
             log.warning(
                 "line %s (%s): %s is a file-referenced schedule; the "
-                "line is skipped by the loss-eps screen",
+                "line is skipped by the loss-thermal-cost screen",
                 uid,
                 line.get("name", ""),
                 "resistance" if not isinstance(resistance, (int, float)) else "voltage",
             )
             continue
         resistance = float(resistance or 0.0)
-        if resistance <= 0.0 or eps_of.get(uid, 0.0) <= 0.0:
+        if resistance <= 0.0 or thermal_cost_of.get(uid, 0.0) <= 0.0:
             continue
         voltage = float(voltage or 0.0) or 1.0
         coef[uid] = resistance / (voltage * voltage)
@@ -511,10 +511,12 @@ def detect_loss_eps_invalidated(
                 incident.setdefault(bus, []).append(uid)
     if not incident:
         return []
-    bus_eps = {b: min(eps_of[u] for u in us) for b, us in incident.items()}
+    bus_thermal_cost = {
+        b: min(thermal_cost_of[u] for u in us) for b, us in incident.items()
+    }
 
-    duals = duals[duals["uid"].isin(bus_eps)]
-    duals = duals[duals["value"] < -duals["uid"].map(bus_eps) - 1e-9]
+    duals = duals[duals["uid"].isin(bus_thermal_cost)]
+    duals = duals[duals["value"] < -duals["uid"].map(bus_thermal_cost) - 1e-9]
     if duals.empty:
         return []
 
@@ -545,7 +547,7 @@ def detect_loss_eps_invalidated(
                 stage=key[1],
                 block=key[2],
                 lam=float(r.value),
-                eps=bus_eps[bus],
+                thermal_cost=bus_thermal_cost[bus],
                 excess_mw=ex,
                 lines=tuple(
                     lname[u] for u in lines if excess.get((*key, u), 0.0) > 0.0

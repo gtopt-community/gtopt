@@ -98,7 +98,7 @@
           }
         ],
         "surplus_mode": "reroute",
-        "diversion_cost": 2.9
+        "diversion_value": 150
       }
     ]
   }

@@ -406,3 +406,54 @@ TEST_CASE(
     CHECK(has_error(r, "GasCompressor uid=1 'CS': its motor bus Bus uid=2"));
   }
 }
+
+TEST_CASE("LngTerminal out of service closes the units it feeds")  // NOLINT
+{
+  // 100 MW demand; gas unit `gg` (gcost 0) burns 0.2 m³ LNG/MWh from the
+  // tank (1000 m³ on hand, free); thermal at $100/MWh.  Stage 1: gg 100 =
+  // $0.  Stage 2: the terminal is inactive, gg has no gas ⇒ thermal 100 =
+  // $10000 (it used to run on free fuel: $0).
+  const auto system = [](std::string_view heat_rate, std::string_view extra)
+  {
+    return std::format(R"({{
+     "name":"lng_inactive","bus_array":[{{"uid":1,"name":"b1"}}],
+     "generator_array":[
+      {{"uid":1,"name":"gg","bus":"b1","pmax":200,"capacity":200,"gcost":0}},
+      {{"uid":2,"name":"gt","bus":"b1","pmax":500,"capacity":500,
+       "gcost":100}}],
+     "demand_array":[{{"uid":1,"name":"d1","bus":"b1","lmax":100}}],
+     "lng_terminal_array":[
+      {{"uid":1,"name":"lng1","emin":0,"emax":1000,"eini":1000,
+       "active":[1,0],
+       "generators":[{{"generator":"gg","heat_rate":{}}}]}}{}}})",
+                       heat_rate,
+                       extra);
+  };
+
+  SUBCASE("no other fuel: closed")
+  {
+    CHECK(solve_obj(system("0.2", "]")) == doctest::Approx(10000.0));
+  }
+  SUBCASE("a second terminal in service still feeds it")
+  {
+    CHECK(solve_obj(system("0.2", R"(,
+      {"uid":2,"name":"lng2","emin":0,"emax":1000,"eini":1000,
+       "generators":[{"generator":"gg","heat_rate":0.2}]}])"))
+          == doctest::Approx(0.0));
+  }
+  SUBCASE("a diesel link in service feeds it")
+  {
+    // Stage 2 on diesel: 100 MW · 0.25 m³/MWh · $100/m³ = $2500.
+    CHECK(solve_obj(system("0.2", R"(],
+     "diesel_node_array":[{"uid":1,"name":"dn"}],
+     "diesel_supply_array":[{"uid":1,"name":"ds","diesel_node":"dn",
+       "fmax":1000,"cost":100}],
+     "diesel_generator_link_array":[{"uid":1,"name":"dl","generator":"gg",
+       "diesel_node":"dn","heat_rate":0.25,"active":[0,1]}])"))
+          == doctest::Approx(2500.0));
+  }
+  SUBCASE("heat_rate 0: the unit never drew from the tank")
+  {
+    CHECK(solve_obj(system("0", "]")) == doctest::Approx(0.0));
+  }
+}

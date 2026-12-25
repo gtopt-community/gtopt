@@ -77,10 +77,12 @@ def test_l1_is_reduced_transport_no_kvl_no_losses_stride() -> None:
     assert mo["use_single_bus"] is False
     assert mo["use_kirchhoff"] is False
     assert mo["use_line_losses"] is False
+    # beats the per-line ``use_line_losses = true`` of the line writer
+    assert mo["line_losses_override"] is True
     so = l1["sddp_options"]
     # ONA = 16, default ratio = 4 → num_apertures = 4.
     assert so["num_apertures"] == 4
-    assert so["aperture_selection_mode"] == "stride"
+    assert so["aperture_selection_mode"] == "strata"
     assert l1["system_file"] == "case.L1.json"
 
 
@@ -95,10 +97,12 @@ def test_l2_is_reduced_dcopf_kvl_on_no_explicit_losses_stride() -> None:
     assert mo["use_single_bus"] is False
     assert mo["use_kirchhoff"] is True
     assert mo["use_line_losses"] is False
+    # beats the per-line ``use_line_losses = true`` of the line writer
+    assert mo["line_losses_override"] is True
     so = l2["sddp_options"]
     # ONA = 16, default ratio = 2 → num_apertures = 8.
     assert so["num_apertures"] == 8
-    assert so["aperture_selection_mode"] == "stride"
+    assert so["aperture_selection_mode"] == "strata"
     assert l2["system_file"] == "case.L2.json"
 
 
@@ -114,15 +118,50 @@ def test_l3_is_full_network_no_aperture_overrides() -> None:
     assert "aperture_selection_mode" not in so
     # re-enables the losses the reduced levels turned off
     assert l3["model_options"]["use_line_losses"] is True
+    assert l3["model_options"]["line_losses_override"] is False
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {},
+        {"disable_l1": True},
+        {"disable_l2": True},
+    ],
+)
+def test_every_reduced_level_states_lossless(extra) -> None:
+    """``lossless`` explicit on every level: relaxations true, final false.
+
+    Levels inherit ``model_options`` cumulatively, so the final level must
+    state ``lossless = false`` or the uninodal level's ``true`` carries in.
+    """
+    w = _writer_with_phases()
+    w.process_options(
+        {
+            "output_dir": "out",
+            "output_file": "case.json",
+            "method": "cascade-reduced",
+            "cascade_reduced_opts": extra,
+        }
+    )
+    levels = w.planning["options"]["cascade_options"]["level_array"]
+    assert len(levels) == 4 - len(extra)
+    flags = [lvl["model_options"]["lossless"] for lvl in levels]
+    assert flags == [True] * (len(levels) - 1) + [False]
+    assert levels[0]["model_options"] == {"use_single_bus": True, "lossless": True}
 
 
 def test_full_network_keeps_a_lossless_model_lossless() -> None:
     """No explicit ``use_line_losses = true`` when the model has no losses."""
     from plp2gtopt.gtopt_writer import _with_losses
 
-    assert _with_losses({}, {}) == {"use_line_losses": True}
-    assert _with_losses({}, {"line_losses_mode": "tangent_signed_flow"}) == {
-        "use_line_losses": True
+    on = {"use_line_losses": True, "line_losses_override": False}
+    assert _with_losses({}, {}) == on
+    assert _with_losses({}, {"line_losses_mode": "tangent_signed_flow"}) == on
+    # the case's own precedence survives the lossless levels
+    assert _with_losses({}, {"line_losses_override": True}) == {
+        "use_line_losses": True,
+        "line_losses_override": True,
     }
     assert not _with_losses({}, {"use_line_losses": False})
     assert not _with_losses({}, {"line_losses_mode": "none"})
@@ -178,10 +217,10 @@ def test_default_aperture_ratios_l1_4_l2_2() -> None:
     levels = w.planning["options"]["cascade_options"]["level_array"]
     # L1: 16 / 4 = 4 apertures.
     assert levels[1]["sddp_options"]["num_apertures"] == 4
-    assert levels[1]["sddp_options"]["aperture_selection_mode"] == "stride"
+    assert levels[1]["sddp_options"]["aperture_selection_mode"] == "strata"
     # L2: 16 / 2 = 8 apertures.
     assert levels[2]["sddp_options"]["num_apertures"] == 8
-    assert levels[2]["sddp_options"]["aperture_selection_mode"] == "stride"
+    assert levels[2]["sddp_options"]["aperture_selection_mode"] == "strata"
 
 
 # ─── Disable flags ────────────────────────────────────────────────────────
@@ -369,3 +408,112 @@ def test_reduced_level_jsons_drop_internal_metadata_keys(tmp_path: Path) -> None
         assert raw["system"]["bus_array"]
     # The writer's own metadata is untouched (the summary still reads it).
     assert w.planning["_boundary_cuts_count"] == 3
+
+
+# ─── Reduced levels are relaxations: no load uplift by default (#1107) ───
+
+
+def _four_bus_writer() -> GTOptWriter:
+    w = GTOptWriter(falla_case_parser())
+    w.planning["system"] = {
+        "bus_array": [{"uid": i, "name": f"b{i}"} for i in range(1, 5)],
+        "line_array": [
+            {
+                "uid": 10 + i,
+                "name": f"l{i}",
+                "bus_a": f"b{i}",
+                "bus_b": f"b{i + 1}",
+                "reactance": 0.1,
+                "tmax_ab": 100,
+                "tmax_ba": 100,
+            }
+            for i in range(1, 4)
+        ],
+        "generator_array": [
+            {"uid": 1, "name": "g1", "bus": "b1", "pmax": 200, "gcost": 10},
+        ],
+        "demand_array": [
+            {"uid": 1, "name": "d3", "bus": "b3", "lmax": 40},
+            {"uid": 2, "name": "d4", "bus": "b4", "lmax": 80},
+        ],
+    }
+    return w
+
+
+def _level_demands(tmp_path: Path, tag: str) -> list[dict]:
+    raw = json.loads((tmp_path / f"case.{tag}.json").read_text(encoding="utf-8"))
+    return raw["system"]["demand_array"]
+
+
+def test_reduced_levels_default_have_no_demand_lossfactor(tmp_path: Path) -> None:
+    """Default: L1 and L2 lossless with loads unchanged (no ``lossfactor``).
+
+    An uplifted reduced level costs more than the full network, so it is
+    no relaxation of it and the optimality cuts it hands on over-tighten
+    the next cascade level (internal #1107).
+    """
+    w = _four_bus_writer()
+    w._emit_reduced_artefacts(tmp_path / "case.json", {})
+    for tag in ("L1", "L2"):
+        demands = _level_demands(tmp_path, tag)
+        assert demands, tag
+        assert all("lossfactor" not in d for d in demands), tag
+        cfg = json.loads(
+            (tmp_path / f"case.{tag}.reducer_config.json").read_text(encoding="utf-8")
+        )
+        assert cfg["loss_mode"] == "off", tag
+
+
+@pytest.mark.parametrize(
+    ("opts", "expected"),
+    [
+        ({"l1_uplift_pct": 2.0}, {"L1": 0.02, "L2": None}),
+        ({"l2_uplift_pct": 3.0}, {"L1": None, "L2": 0.03}),
+        ({"l1_uplift_pct": 1.0, "l2_uplift_pct": 1.0}, {"L1": 0.01, "L2": 0.01}),
+        ({"l1_uplift_pct": 0.0, "l2_uplift_pct": 0.0}, {"L1": None, "L2": None}),
+    ],
+)
+def test_reduced_levels_explicit_uplift_still_available(
+    tmp_path: Path, opts: dict, expected: dict
+) -> None:
+    """A positive ``l?_uplift_pct`` still writes the per-demand uplift."""
+    w = _four_bus_writer()
+    w._emit_reduced_artefacts(
+        tmp_path / "case.json", {"cascade_reduced_opts": dict(opts)}
+    )
+    for tag, lf in expected.items():
+        demands = _level_demands(tmp_path, tag)
+        if lf is None:
+            assert all("lossfactor" not in d for d in demands), tag
+        else:
+            assert [d.get("lossfactor") for d in demands] == pytest.approx(
+                [lf] * len(demands)
+            ), tag
+
+
+def test_reduced_loss_mode_helper() -> None:
+    from plp2gtopt.gtopt_writer import _reduced_loss_mode
+
+    assert _reduced_loss_mode(0.0) == "off"
+    assert _reduced_loss_mode(0.5) == "uplift"
+    for bad in (-1.0, float("nan")):
+        with pytest.raises(ValueError, match="uplift pct"):
+            _reduced_loss_mode(bad)
+
+
+@pytest.mark.parametrize("flag", ["--cascade-l1-uplift-pct", "--cascade-l2-uplift-pct"])
+def test_cli_rejects_negative_uplift(flag: str, capsys) -> None:
+    from plp2gtopt.main import make_parser
+
+    with pytest.raises(SystemExit) as exc:
+        make_parser().parse_args(["plp_case", flag, "-1"])
+    assert exc.value.code == 2
+    assert ">= 0" in capsys.readouterr().err
+
+
+def test_cli_uplift_defaults_are_zero() -> None:
+    from plp2gtopt.main import make_parser
+
+    args = make_parser().parse_args(["plp_case"])
+    assert args.cascade_l1_uplift_pct == 0.0
+    assert args.cascade_l2_uplift_pct == 0.0

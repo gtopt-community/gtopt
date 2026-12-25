@@ -150,8 +150,9 @@ def _cplex_script(
     lp_path:
         Path to the LP file.
     algo:
-        LP algorithm hint: ``"barrier"``, ``"primal"``, ``"dual"``, or
-        ``""`` (default → barrier for best infeasibility diagnostics).
+        LP algorithm hint: ``"barrier"``, ``"primal"``, ``"dual"``,
+        ``"automatic"`` (CPLEX lpmethod 0), or ``""`` (default → barrier for
+        best infeasibility diagnostics).
     optimal_eps:
         Dual (optimality) tolerance; 0.0 means use CPLEX default.
     feasible_eps:
@@ -185,6 +186,7 @@ def _cplex_script(
         "primal": "set lpmethod 1\n",
         "dual": "set lpmethod 2\n",
         "default": "",
+        "automatic": "set lpmethod 0\n",
     }
     method_cmd = cplex_method_cmds.get(effective_algo, "")
     # MIP inputs: solve the root relaxation with the same algorithm
@@ -194,6 +196,7 @@ def _cplex_script(
         "primal": "set mip strategy startalgorithm 1\n",
         "dual": "set mip strategy startalgorithm 2\n",
         "default": "",
+        "automatic": "set mip strategy startalgorithm 0\n",
     }
     start_cmd = cplex_start_cmds.get(effective_algo, "")
     # 0 = CPLEX automatic (all cores): the barrier runs in parallel.
@@ -693,6 +696,8 @@ def run_local_coinor(
         "primal": ["primalS"],
         "dual": ["dualS"],
         "default": ["solve"],
+        # CLP/CBC have no automatic/concurrent method: their default solve.
+        "automatic": ["solve"],
     }
     algo_cmd = coinor_algo_args.get(effective_algo, ["barrier"])
 

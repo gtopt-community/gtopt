@@ -4,7 +4,8 @@
  * @brief     Inflow-driven (hydrology-dependent) fmin rules
  * @date      2026-12-06
  *
- * `Waterway.fmin_rule` / `FlowRight.fmin_rule` with `axis = "inflow"`:
+ * `Waterway.fmin_rule` / `FlowRight.fmin_rule` (and the cap twin
+ * `FlowRight.fmax_rule`) with `axis = "inflow"`:
  * the floor follows the SAME-STAGE inflow of named Flows,
  * `fmin = clamp(a + k·Q, floor, cap)`, evaluated as data per scenario,
  * per SDDP aperture and per sampled forward realization.
@@ -14,8 +15,8 @@
  *   * Aperture update: after `FlowLP::update_aperture` +
  *     `apply_inflow_bound_rules` the floor follows the aperture inflow,
  *     and successive apertures overwrite each other (per_scene reuse).
- *   * Refusal: a Flow with `inflow_model`, an unknown Flow, a non-inflow
- *     axis.
+ *   * Refusal: a Flow with `inflow_model`, a priced Flow (`fcost`), an
+ *     unknown Flow, a non-inflow axis.
  *   * A dry aperture that a full-value floor makes infeasible is
  *     feasible under the rule.
  *   * SDDP: the run equals the explicit per-scenario optimum (exact
@@ -406,6 +407,17 @@ TEST_CASE("Inflow fmin_rule - refusals")  // NOLINT
           };
         }));
   }
+  SUBCASE("priced Flow (fcost: decision band, #1161)")
+  {
+    CHECK_THROWS_WITH(build(
+                          [](Planning& p)
+                          {
+                            p.system.waterway_array[0].fmin_rule =
+                                ir_ramp(0, 0.5, 0, 10);
+                            p.system.flow_array[0].fcost = 100.0;
+                          }),
+                      doctest::Contains("which has an fcost"));
+  }
   SUBCASE("unknown Flow")
   {
     CHECK_THROWS(build(
@@ -496,4 +508,157 @@ TEST_CASE(  // NOLINT
       run(ApertureChunkMode::per_scene, ForwardSamplingMode::resampled);
   CHECK(std::isfinite(lb_r));
   CHECK(std::isfinite(ub_r));  // resampled UB is a sample estimate
+}
+
+// ── FlowRight.fmax_rule: the cap twin of fmin_rule ──────────────────────
+//
+// `fmax_b = min(fmax, clamp(a + k·Q_b, floor, cap))`, evaluated as data
+// exactly like the floor.  Use case: the Maule irrigation deficit
+// max(QRiego − QHoyaInter, 0) of each hydrology caps the irrigation
+// label (PLP GetQsMaule, genpdmaule.f:597-634).
+
+namespace
+{
+
+/// Right with an inflow cap `fmax_rule` and own `fmax` @p own_fmax.
+void ir_add_capped_right(Planning& planning,
+                         RightBoundRule rule,
+                         double own_fmax = 100.0)
+{
+  FlowRight fr {
+      .uid = Uid {1},
+      .name = "capped_right",
+      .junction_a = SingleId {Uid {1}},
+      .fmax = own_fmax,
+  };
+  fr.fmax_rule = std::move(rule);
+  planning.system.flow_right_array.push_back(std::move(fr));
+}
+
+[[nodiscard]] double fr_upp(SystemLP& sys, std::size_t block_pos)
+{
+  sys.ensure_lp_built();
+  const auto& scenario = sys.scene().scenarios().front();
+  const auto& stage = sys.phase().stages().front();
+  const auto& fr = sys.element<FlowRightLP>(FlowRightLPSId {Uid {1}});
+  const auto& cols = fr.flow_cols_at(scenario, stage);
+  return sys.linear_interface()
+      .get_col_upp()[cols.at(stage.blocks()[block_pos].uid())];
+}
+
+/// Deficit rule `max(q_req − Q, 0)`: slope −1, constant q_req, floor 0.
+[[nodiscard]] RightBoundRule ir_deficit(double q_req)
+{
+  return ir_ramp(q_req, -1.0, 0.0, 1.0e6);
+}
+
+}  // namespace
+
+TEST_CASE("Inflow fmax_rule - JSON round-trip")  // NOLINT
+{
+  const auto fr = daw::json::from_json<FlowRight>(R"({
+    "uid": 1, "name": "r", "fmax": 50,
+    "fmax_rule": {"axis": "inflow", "flows": [1],
+                  "segments": [{"volume": 0, "slope": -1,
+                                "constant": 12}]}})");
+  REQUIRE(fr.fmax_rule.has_value());
+  CHECK_FALSE(fr.fmin_rule.has_value());
+  const auto back = daw::json::from_json<FlowRight>(daw::json::to_json(fr));
+  REQUIRE(back.fmax_rule.has_value());
+  CHECK(back.fmax_rule.value_or(RightBoundRule {}).segments.size() == 1);
+}
+
+TEST_CASE("combine_rule_cap never exceeds the own fmax")  // NOLINT
+{
+  CHECK(combine_rule_cap(7.0, 5.0) == doctest::Approx(5.0));
+  CHECK(combine_rule_cap(3.0, 5.0) == doctest::Approx(3.0));
+  CHECK(combine_rule_cap(3.0, std::nullopt) == doctest::Approx(3.0));
+}
+
+TEST_CASE(  // NOLINT
+    "Inflow fmax_rule - the cap follows each scenario's deficit")
+{
+  auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
+  ir_set_inflows(planning, kIrWet, kIrDry);
+  // max(12 − Q, 0): wet 12 − 11 = 1, dry 12 − 5 = 7.
+  ir_add_capped_right(planning, ir_deficit(12.0));
+  PlanningLP plp(std::move(planning));
+
+  for (const Index phase : {0, 1, 2}) {
+    auto& wet = plp.system(first_scene_index(), PhaseIndex {phase});
+    auto& dry = plp.system(SceneIndex {1}, PhaseIndex {phase});
+    for (std::size_t b = 0; b < static_cast<std::size_t>(kIrBlocksPerStage);
+         ++b)
+    {
+      CAPTURE(phase);
+      CAPTURE(b);
+      CHECK(fr_upp(wet, b) == doctest::Approx(1.0));
+      CHECK(fr_upp(dry, b) == doctest::Approx(7.0));
+      CHECK(fr_low(wet, b) == doctest::Approx(0.0));
+    }
+  }
+
+  SUBCASE("monolithic solve is feasible")
+  {
+    auto status = plp.resolve();
+    REQUIRE(status.has_value());
+    CHECK(*status == 2);
+  }
+}
+
+TEST_CASE("Inflow fmax_rule - the own fmax stays a bound")  // NOLINT
+{
+  auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
+  ir_set_inflows(planning, kIrWet, kIrDry);
+  // Dry deficit 7 above the own fmax 4: the cap is 4; wet 1 stays 1.
+  ir_add_capped_right(planning, ir_deficit(12.0), 4.0);
+  PlanningLP plp(std::move(planning));
+  auto& wet = plp.system(first_scene_index(), PhaseIndex {0});
+  auto& dry = plp.system(SceneIndex {1}, PhaseIndex {0});
+  CHECK(fr_upp(wet, 0) == doctest::Approx(1.0));
+  CHECK(fr_upp(dry, 0) == doctest::Approx(4.0));
+}
+
+TEST_CASE(  // NOLINT
+    "Inflow fmax_rule - aperture inflow rewrites the cap, the deficit "
+    "floors at zero")
+{
+  auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
+  ir_set_inflows(planning, kIrWet, kIrDry);
+  ir_add_capped_right(planning, ir_deficit(12.0));
+  PlanningLP plp(std::move(planning));
+  auto& sys = plp.system(first_scene_index(), PhaseIndex {1});
+
+  CHECK(fr_upp(sys, 0) == doctest::Approx(1.0));  // base: wet
+  ir_apply_aperture(sys, kIrDry);
+  for (std::size_t b = 0; b < static_cast<std::size_t>(kIrBlocksPerStage); ++b)
+  {
+    CHECK(fr_upp(sys, b) == doctest::Approx(7.0));
+  }
+  // Very wet: no deficit, the cap is 0 (not negative).
+  ir_apply_aperture(sys, 20.0);
+  CHECK(fr_upp(sys, 2) == doctest::Approx(0.0));
+  // Back to the base hydrology: no residue of the previous aperture.
+  ir_apply_aperture(sys, kIrWet);
+  CHECK(fr_upp(sys, 3) == doctest::Approx(1.0));
+  CHECK(has_inflow_bound_rules(sys.collections()));
+}
+
+TEST_CASE(  // NOLINT
+    "Inflow fmax_rule - with fmin_rule on the same right both follow the "
+    "aperture")
+{
+  auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
+  ir_set_inflows(planning, kIrWet, kIrDry);
+  // floor 0.05·Q, cap 12 − Q (floor below the cap in both hydrologies)
+  ir_add_capped_right(planning, ir_deficit(12.0));
+  planning.system.flow_right_array.back().fmin_rule =
+      ir_ramp(0.0, 0.05, 0.0, 100.0);
+  PlanningLP plp(std::move(planning));
+  auto& sys = plp.system(first_scene_index(), PhaseIndex {1});
+  CHECK(fr_low(sys, 0) == doctest::Approx(0.05 * kIrWet));
+  CHECK(fr_upp(sys, 0) == doctest::Approx(1.0));
+  ir_apply_aperture(sys, kIrDry);
+  CHECK(fr_low(sys, 1) == doctest::Approx(0.05 * kIrDry));
+  CHECK(fr_upp(sys, 1) == doctest::Approx(7.0));
 }

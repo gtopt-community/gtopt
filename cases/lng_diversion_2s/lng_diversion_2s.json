@@ -95,7 +95,8 @@
             "heat_rate": 1.0
           }
         ],
-        "surplus_mode": "reroute"
+        "surplus_mode": "reroute",
+        "diversion_value": 20
       }
     ]
   }

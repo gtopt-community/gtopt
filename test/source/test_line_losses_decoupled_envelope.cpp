@@ -58,7 +58,8 @@ constexpr double kEnvelopeV = 100.0;  // kV → V² = 10,000
 constexpr double kFmax = 1000.0;  // MW; both line cap AND envelope
 constexpr double kGcost = 10.0;
 constexpr double kScale = 1000.0;
-constexpr double kLossCoeff = kR / (kEnvelopeV * kEnvelopeV);  // 1e-6 MW per MW²
+constexpr double kLossCoeff =
+    kR / (kEnvelopeV * kEnvelopeV);  // 1e-6 MW per MW²
 
 enum class Direction : std::uint8_t
 {

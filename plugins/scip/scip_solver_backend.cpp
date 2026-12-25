@@ -21,11 +21,13 @@
 #include <cmath>
 #include <format>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "scip_solver_backend.hpp"
 
 #include <gtopt/logging.hpp>
+#include <gtopt/plugin_interrupt.hpp>
 #include <gtopt/solver_cfg.hpp>
 #include <scip/cons_sos2.h>
 #include <scip/scip.h>
@@ -101,6 +103,33 @@ SCIP_RETCODE apply_options_to_scip(SCIP* scip, const SolverOptions& opts)
     return generic + "_" + out;
   }
   return out;
+}
+
+/// Whether the loaded SCIP already divides the dual of a bound row by its
+/// coefficient (SCIPgetDualSolVal since 10.0.1).
+[[nodiscard]] bool scip_scales_bound_dual()
+{
+  return std::tuple {SCIPmajorVersion(), SCIPminorVersion(), SCIPtechVersion()}
+  >= std::tuple {10, 0, 1};
+}
+
+/// Coefficient a_j of the one free (lb < ub) column of row @p row, for a row
+/// SCIP turned into a bound of that column; 1 when no single such column
+/// exists.
+[[nodiscard]] double bound_row_coeff(const ScipModel& model, std::size_t row)
+{
+  double coeff = 0.0;
+  for (const auto& [col, val] : model.row_entries[row]) {
+    const auto j = static_cast<std::size_t>(col);
+    if (val == 0.0 || model.col_lb[j] >= model.col_ub[j]) {
+      continue;
+    }
+    if (coeff != 0.0) {
+      return 1.0;
+    }
+    coeff = val;
+  }
+  return coeff != 0.0 ? coeff : 1.0;
 }
 
 /// Build the original SCIP problem (vars + linear constraints) from `model`.
@@ -313,6 +342,14 @@ SCIP_RETCODE scip_install_mip_start(SCIP* scip,
   return SCIP_OKAY;
 }
 
+/// `PluginInterruptStopFn` of a SCIP solve: `SCIPinterruptSolve` only
+/// raises a flag SCIP checks between nodes, the way SCIP's own concurrent
+/// solver stops its other threads.
+void scip_stop_solve(void* scip) noexcept
+{
+  std::ignore = SCIPinterruptSolve(static_cast<SCIP*>(scip));
+}
+
 /// Full build -> (optional MIP start) -> solve -> snapshot.  All SCIP_CALL
 /// sequencing is confined here so a bad retcode bubbles out as a value, never
 /// as an abort.  `scip` is created/freed by the caller.
@@ -371,15 +408,27 @@ SCIP_RETCODE scip_build_and_solve(SCIP* scip,
     SCIP_CALL(SCIPsetIntParam(scip, "propagating/maxroundsroot", 0));
   }
 
-  SCIP_CALL(SCIPsolve(scip));
-  solving_time = SCIPgetSolvingTime(scip);
+  // Signal manager (internal #1115): while the host arms the interrupt (a
+  // monolithic solve), register this SCIP so a stop request interrupts it
+  // from the signal thread (`gtopt_solver_interrupt_notify` ->
+  // `SCIPinterruptSolve`; SCIP stops after the current node).  SCIPsolve
+  // may clear the user-interrupt flag when it starts, so a stop raised
+  // before the registration skips the solve: an interrupted solve without
+  // an incumbent.
+  const PluginInterruptGuard interrupt_guard(scip, &scip_stop_solve);
+  const bool skip_solve = interrupt_guard.stop_requested_at_start();
+  if (!skip_solve) {
+    SCIP_CALL(SCIPsolve(scip));
+    solving_time = SCIPgetSolvingTime(scip);
+  }
 
-  out.status = static_cast<int>(SCIPgetStatus(scip));
+  out.status = skip_solve ? static_cast<int>(SCIP_STATUS_USERINTERRUPT)
+                          : static_cast<int>(SCIPgetStatus(scip));
   out.primal.assign(static_cast<std::size_t>(model.num_cols), 0.0);
   out.reduced.assign(static_cast<std::size_t>(model.num_cols), 0.0);
   out.dual.assign(static_cast<std::size_t>(model.num_rows), 0.0);
 
-  SCIP_SOL* best = SCIPgetBestSol(scip);
+  SCIP_SOL* best = skip_solve ? nullptr : SCIPgetBestSol(scip);
   out.solved = (best != nullptr);
   if (best != nullptr) {
     for (int j = 0; j < model.num_cols; ++j) {
@@ -410,7 +459,12 @@ SCIP_RETCODE scip_build_and_solve(SCIP* scip,
       if (SCIPgetDualSolVal(scip, conss[u], &dual_val, &bound_constraint)
           == SCIP_OKAY)
       {
-        out.dual[u] = dual_val;
+        // A row turned into a variable bound reports that variable's
+        // reduced cost, which is a_j times the row dual.  SCIP 10.0.1 and
+        // later divide by a_j themselves.
+        out.dual[u] = bound_constraint != FALSE && !scip_scales_bound_dual()
+            ? dual_val / bound_row_coeff(model, u)
+            : dual_val;
       }
     }
     // Column reduced costs.  With SCIP presolve disabled for this pure-LP solve
@@ -434,11 +488,22 @@ SCIP_RETCODE scip_build_and_solve(SCIP* scip,
       // bound (including the pinned lb==ub commitment columns of the
       // dual-recovery re-solve) are strictly not interior, so their
       // reduced cost is preserved untouched.
+      // An infinite bound (gtopt's 1e30 sentinel, or SCIP's own 1e20) never
+      // binds and must not enter the tolerance: 1e-7 * 1e30 would make every
+      // column with a free side "not interior" and keep the double-counted
+      // reduced cost (plugin matrix lp_core: x1 = 6 read back d = 3).
+      const double scip_inf = SCIPinfinity(scip);
       const double xj = out.primal[u];
       const double lb = model.col_lb[u];
       const double ub = model.col_ub[u];
-      const double tol = 1e-7 * (1.0 + std::max(std::abs(lb), std::abs(ub)));
-      const bool interior = (xj > lb + tol) && (xj < ub - tol);
+      const bool lb_finite = lb > -scip_inf;
+      const bool ub_finite = ub < scip_inf;
+      const double tol = 1e-7
+          * (1.0
+             + std::max(lb_finite ? std::abs(lb) : 0.0,
+                        ub_finite ? std::abs(ub) : 0.0));
+      const bool interior =
+          (!lb_finite || xj > lb + tol) && (!ub_finite || xj < ub - tol);
       out.reduced[u] = interior ? 0.0 : rc;
     }
   }
@@ -950,6 +1015,7 @@ bool ScipSolverBackend::is_proven_dual_infeasible() const
 void ScipSolverBackend::apply_options(const SolverOptions& opts)
 {
   warn_dual_pricing_ignored_once("scip", opts.dual_pricing);
+  note_automatic_algo_unmapped_once("scip", opts.algorithm);
   m_options_ = opts;
   m_log_level_ = opts.log_level;
 }

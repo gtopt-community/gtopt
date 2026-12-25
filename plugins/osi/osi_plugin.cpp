@@ -8,6 +8,7 @@
  */
 
 #include <cstring>
+#include <format>
 #include <typeinfo>
 
 #include <coin/ClpConfig.h>
@@ -136,5 +137,39 @@ int gtopt_solver_build_info(const char* solver_name,  // NOLINT
   }
 #endif
   return 0;
+}
+
+// The libraries' own build description for `gtopt --version` /
+// `--solvers` (informative only).  CLP reports its runtime version; CBC
+// has no runtime version API, so the CbcConfig.h version it was compiled
+// with is shown, with the CLP it runs on.
+int gtopt_solver_library_detail(const char* solver_name,  // NOLINT
+                                gtopt::SolverLibraryDetail* out,
+                                int out_size)
+{
+  gtopt::SolverLibraryDetail detail {
+      .struct_version = gtopt::k_solver_library_detail_version,
+  };
+  try {
+    if (std::strcmp(solver_name, "clp") == 0) {
+      gtopt::copy_c_text(detail.description,
+                         std::format("CLP {}", Clp_Version()));
+    }
+#ifdef GTOPT_OSI_HAS_CBC
+    else if (std::strcmp(solver_name, "cbc") == 0)
+    {
+      gtopt::copy_c_text(
+          detail.description,
+          std::format(
+              "CBC {} (compiled; on CLP {})", CBC_VERSION, Clp_Version()));
+    }
+#endif
+    else {
+      return 0;
+    }
+  } catch (...) {  // NOLINT(bugprone-empty-catch)
+    // Informative only: never let a formatting failure cross the C ABI.
+  }
+  return gtopt::versioned_pod_write(detail, out, out_size);
 }
 }

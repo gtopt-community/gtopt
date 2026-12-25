@@ -50,6 +50,12 @@
         "name": "b1"
       }
     ],
+    "gas_node_array": [
+      {
+        "uid": 1,
+        "name": "tank_gas"
+      }
+    ],
     "generator_array": [
       {
         "uid": 1,
@@ -88,14 +94,16 @@
           600
         ],
         "delivery_mode": "arrival",
+        "surplus_mode": "flare",
+        "gas_node": "tank_gas",
+        "flare_capacity": 30,
         "use_state_variable": true,
         "generators": [
           {
             "generator": "gas",
             "heat_rate": 1.0
           }
-        ],
-        "surplus_mode": "flare"
+        ]
       }
     ]
   }

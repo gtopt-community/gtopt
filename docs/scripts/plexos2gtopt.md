@@ -289,7 +289,7 @@ Indicators") makes this auditable in every run:
 | `Hydro_EfficiencyIncr.csv` | turbine productibility | `Turbine.production_factor` (`fp_med`) |
 | `Hydro_StoWaterValues.csv` | water values + FCF intercept | `BoundaryCutSpec` → `boundary_cuts.csv` |
 | `Hydro_AntucoBounds.csv` | hourly RHS of `ANTUCOmin` / `ANTUCOmax` / `ELTOROmax` (MW) | per-block RHS of those UCs (rows aligned by date to the horizon start; `PERIOD` rows step within the day) |
-| `Hydro_MaxRampDay.csv` | hydro daily-ramp limits | per-day RHS overlay on `*ramp*` UCs (aligned by date to the horizon start) |
+| `Hydro_MaxRampDay.csv` | hydro daily budgets | per-day RHS overlay on `*ramp*` UCs (aligned by date to the horizon start).  Despite the name these rows are daily ENERGY budgets, not flow ramps: `RALCOramp_max_e1/e2` = `Σ_day (gen RALCO_U1 + gen RALCO_U2) [+ reserve terms in e2] ≤ RHS Day` [GWh]; they stay user constraints (`daily_sum`, `constraint_type = energy`).  The budget is the day's inflow plus an allowed net drawdown of the lake, times the efficiency: the same kind of limit as PLP's `plpralco.dat` (`ReservoirDischargeLimit`, `applies_to = net_drawdown`), evaluated beforehand from the expected volume and inflow.  A native hydro ramp is `--flow-ramp` |
 | `Res_Requirement.csv` | reserve requirement (MW) | `ReserveZone.urreq` / `drreq` |
 | `Res_Timeslice.csv` | reserve day-type / hour mapping | per-day day-type selector for `Res_Requirement` |
 | `SSCC_Activation_BESS.csv` | BESS ancillary-services activation % | `ReserveProvision.ur_provision_factor` / `dr_provision_factor` |
@@ -445,14 +445,32 @@ Batteries get the soft cycle anchor in every horizon mode (an empty
 hourly block layout used to leave them on gtopt's hard daily-cycle
 close, infeasible for a battery that self-discharges and cannot
 recharge — PCP 2024-12-15, BAT_ALFALFAL_VR2).
-Battery self-discharge mirrors PLEXOS: the `Self Discharge Rate` property
-(% of stored energy lost per hour, default 0) maps to
-`annual_standing_loss = rate / 100 × 8760`, and a battery without it is
-written with `annual_standing_loss: 0`, never left to gtopt's 4 %/month
-lithium default (that default made CEN's `BAT_ANDES_2A_FV_Export` row,
-which holds SoC at Capacity for hours with charging off, infeasible on
-PCP 2026-11-03 / 11-09).  `--default-storage-loss` still writes its
-synthetic 2 %/month on cycle-limited BESS.
+
+#### Battery self-discharge (`--battery-self-discharge`)
+
+The PLEXOS `Self Discharge Rate` (% of the stored energy lost per hour)
+maps to `annual_standing_loss = rate / 100 × 8760`, and a shipped rate,
+an explicit 0 included, is always kept.  The CEN PCP ships none.  Then:
+
+| Mode | Battery without a PLEXOS rate |
+|------|-------------------------------|
+| `lithium` (default) | field left unset: gtopt's 2 %/month applies (`model_options.battery_annual_standing_loss`, [references](../input-data.md#battery-self-discharge-default)) |
+| `plexos` (`--legacy-profile cen`) | `annual_standing_loss: 0`, the PLEXOS default |
+
+Pumped storage written as a Battery has 0 in both modes.
+
+One exception in `lithium` mode: a battery that a **hard** row holds at a
+state of charge the loss does not allow.  CEN's `BAT_ANDES_2A_FV_Export`
+(PCP 2026-11-03 and 2026-11-09) asks SoC >= Capacity for hours in which
+the battery cannot charge; any self-discharge makes it infeasible.  The
+converter follows the highest SoC the battery can reach (full charge in
+every block, bounded by `pmax_charge` and the `charge_source` plant) and
+compares it with `emin`, a hard `efin` and the hard one-battery rows.  A
+floor that fails only because of the loss sets `annual_standing_loss` to
+0 in the stages that need it (the PCP week is one stage) and logs a
+WARNING with the battery and the hours.  Rows with several terms or a
+`for` clause are not read.  The provenance sidecar records every
+battery's case under `battery_self_discharge`.
 
 ---
 
@@ -564,6 +582,181 @@ identical:
 Pinned cells (`Gen_Commit` 0 / 1, e.g. solar at night) are integer
 columns with fixed bounds that presolve removes.  The free-cell column
 therefore measures the real branching freedom.
+
+### Minimum-technical rule: integer or no commitment (`--uc-trivial`)
+
+`--uc-trivial drop` (default; `scripts/plexos2gtopt/_trivial_commitments.py`)
+runs after the `--uc-relax` policy and decides each commitment by its
+minimum technical (`Commitment.pmin`):
+
+| Unit | Result |
+|---|---|
+| has a minimum technical (PLEXOS Min Stable Level, any size; or a machine minimum filled by `--commitment-pmin-table`) | **integer** commitment with that `pmin`: a `relax: true` from rule 1 / 2 above is removed (logged as *made integer*) |
+| no minimum, but a cost or dynamics (start-up / shut-down / no-load cost or fuel, min up / down, ramps, start limits, `must_run`) | kept as `--uc-relax` left it |
+| no minimum and no cost or dynamics (solar, wind, run-of-river, machine minimum 0 or below `--uc-small-pmin-mw`) | **no commitment**: the unit is declared available |
+
+So the minimum-technical rule overrides the cost-free / PLEXOS-linear
+relaxation of `--uc-relax`; `--lp-relax` still relaxes everything (no
+promotion).  `--uc-trivial keep` restores the output before this option
+byte for byte (only the timestamped manifest / credential / state files
+differ).
+
+A unit declared available:
+
+* **PLEXOS pins** (`Gen_Commit`): a forced-OFF block where the emitted
+  `pmax` is already 0 (solar nights) is redundant and discarded; on a
+  block with capacity it becomes `pmax = 0` there.  Forced-ON pins are
+  discarded (no minimum, no cost).
+* **`commitment("uc_X").status`** in a user constraint (the inertia rows
+  `Inertia_Calculation_e*`, `reserve_units_*_le_status`, ...) becomes the
+  per-block availability (1 where `pmax > 0`, else 0), moved to the row's
+  per-block `rhs` (written as an `rhs [...]` clause in the `.pampl`);
+  `.startup` / `.shutdown` terms are 0.  A row left without variables is
+  dropped and logged with whether the constant holds.  Range rows,
+  `daily_sum` rows, file-reference `rhs` and non-plain terms cannot be
+  rewritten: the commitment is then kept (logged).
+* **Reserve provisions** stay on the generator: gtopt gates a provision by
+  `u` only when a Commitment exists, and its default cap is `pmax`.
+  Offline (cold) provisions need a Commitment and are dropped (logged).
+* **Batteries** never carry integer variables: a `Battery` with
+  `commitment: true` (PLEXOS Min Charge / Discharge Level → `pmin_charge`
+  / `pmin_discharge`) loses the commitment and both minimums (LP only,
+  logged with the dropped values); `commitment("uc_<bat>_gen" |
+  "uc_<bat>_charge").status` in a user constraint becomes the
+  availability.  PCP 2026-11-09: BAT_DEL_DESIERTO (2.32 / 2.71 MW of
+  198 MW) and BAT_TOCOPILLA (2.5 / 1.94 MW of 119 MW).
+* Not applied under `uc_formulation = power_based`.
+
+Known gap: with `ReserveZone.inertia_term = "commitment"` a generator
+without a status column contributes inertia only when forced on, so a
+dropped provider loses its share of a native inertia plane row (the PAMPL
+inertia rows get the availability constant instead).
+
+#### Machine minimums from Infotécnica (`--commitment-pmin-table`)
+
+PLEXOS gives many inertia / SSCC providers (an inertia or reserve
+provision, or a status read by a user constraint) no Min Stable Level.
+`--commitment-pmin-table CSV` (`generator,pmin_mw,source,note`) fills
+`Commitment.pmin` of those units only, never over a PLEXOS value.  A
+machine minimum below `--uc-small-pmin-mw` (default 2 MW, 0 disables)
+is treated as 0: the unit stays as the PCP has it and is declared
+available.  A forced-ON pin on a block whose `pmax` is below the new
+minimum is released.  Every fill and skip is logged.
+
+The table is built by `python -m plexos2gtopt.infotecnica_pmin` from the
+CEN Infotécnica public API
+(`https://api-infotecnica.coordinador.cl/v1/unidades-generadoras/<id>/fichas-tecnicas/{general,turbinas-hidraulicas}/`):
+
+```bash
+python -m plexos2gtopt.infotecnica_pmin --planning case/DATOS20261109.json \
+  --cache-dir ~/data/fuentes/cen_infotecnica/api_2026-12-19_unit_pmin \
+  -o commitment_pmin.csv            # --offline: cache only; --name-map CSV
+```
+
+Source priority per generator:
+
+1. **Documented minimum accepted by the CEN** (MT report, acceptance
+   letter): `--commitment-pmin-documented CSV|none` (default the shipped
+   `scripts/plexos2gtopt/data/commitment_pmin_documented.csv`, columns
+   `unit,pmin_mw,source,url`, units `<GENERATOR> U<n>`, each row citing
+   its Infotécnica document URL).  It overrides the table and, under
+   `--uc-trivial drop`, applies even without `--commitment-pmin-table`.
+2. Infotécnica `11.1.7 Potencia mínima técnica`.
+3. Last resort, the turbine estimate: sheet `13.1.9` Qmin × the case's
+   turbine production factor, else Pnom (`11.1.36`, else `11.1.4`) ×
+   Qmin / Qmax (`13.1.8`); not when Qmin is missing, not a number or
+   Qmin ≥ Qmax.  Checked against the documents it failed often
+   (PALMUCHO's Qmin is the Ralco ecological flow; a multi-nozzle Pelton
+   runs far below its Qmin share), so it is used only without 11.1.7.
+
+Only hydro and thermal units are filled by default
+(`--commitment-pmin-technologies hydro,thermal`; `all` restores the fill
+of solar / wind / geothermal from 11.1.7).  The technology is the
+`Generator.type` written by the converter (PLEXOS category, Fuel
+attachment and name, `parsers.primary_energy_of_generator`), not the name
+suffix: `thermal[:*]` is `thermal`, `renewable:<x>` is `<x>`.  Units of
+other technologies have a minimum only when PLEXOS declares a Min Stable
+Level.
+
+"Mínimo técnico acorde a normativa ambiental" is never used.  Per
+central: the smallest positive unit minimum.  Names are matched after
+normalisation (technology prefixes / suffixes, accents, roman numerals),
+by technology when ambiguous; unmatched names are reported.  Requests
+carry a generic User-Agent, are ≥ 0.5 s apart and are cached as raw
+JSON.
+
+On CEN PCP 2026-11-09 (documented + 11.1.7 table, hydro / thermal):
+1102 commitments (271 integer, 831 relaxed) → 317 (316 integer, 1 relaxed
+must-run); 785 declared available (773 with no minimum, 12 with a machine
+minimum < 2 MW); 25 minimums filled; 46 relaxed commitments made integer.
+With `--commitment-pmin-technologies all`: 322 (321 integer).
+
+### Fuel variants: one configuration commitment (`--uc-fuel-variants`)
+
+PLEXOS models the fuel or contract variants of one thermal unit as
+separate generators (`NEHUENCO_1_TG_DIE` / `_GNL`, `ATA-TG1A_DIE` /
+`_GN_A` / `_GN_B` / `_GN_C`), each with its own commitment, tied by
+`*_Uniq` / `ConfTG` rows (Σ status ≤ 1).  `--uc-fuel-variants merge`
+(default; `scripts/plexos2gtopt/_fuel_variants.py`, after
+`--uc-trivial`) folds each group into ONE configuration commitment
+(`Commitment.members`, formulation §5.15 ter): one integer status y, a
+continuous share per variant with Σ u_k = y and the variant's own band
+pmin_k·u_k ≤ p_k ≤ pmax_k·u_k.  A fuel switch while on is no start-up,
+and two variants can never be on together.  `keep` restores the output
+before this option byte for byte (only run timestamps / paths in the
+metadata files differ).
+
+*Groups.*  Stem = generator name without its fuel suffix (`_DIE`,
+`_GLP`, `_GN_A/B/C`, `_GNL`, `_GNL_A/B/C`, `_GNL_INF`, `_CA_GNL`,
+`_NOGNL_INF`, `_NOGNL_X`), same bus.  Unit and configuration duplicates
+(`KELAR_TG1_DIE` vs `KELAR-TG1+0.5TV_DIE`) have different stems and stay
+apart.  Evidence (logged per group): a `plant_array` entry, an
+exclusivity row over the group, distinct `Generator.fuel`, else the
+distinct fuel suffixes (*naming*).  A generator without suffix
+(`LOS_VIENTOS`) joins only with plant or row evidence.
+
+*Left out* (own commitment, reported): `fixed_status` / `must_run` pins,
+`noload_fuel` / power-based / trajectories, a relaxed variant in an
+integer group, a `.startup` / `.shutdown` reference that cannot be
+rewritten (in a `user_constraint_files` file, not a plain `± c * term`
+summand of a `lhs op number` row, or members of one configuration with
+different coefficients), and groups whose commitment grid (`cycle`,
+`commitment_period`, ...) differs.
+
+*Merged values.*  Members keep the variant's commitment name (so every
+`commitment("uc_X").status` reference reads u_k), `pmin` and
+`noload_cost`.  Start-up cost (`--uc-config-startup`): `member`
+(default) gives each member its variant's `startup_cost` under
+`startup_cost_mode = "member"`, so a start on fuel k pays c_k; `min`
+puts the **minimum** over the variants on the configuration (one start
+of the machine, whatever the fuel).  Shut-down cost = the minimum; min
+up / down = the **maximum**; ramps and `max_starts` = the least
+restrictive (unset if one variant has none); initial state = on if a
+variant is on (its hours), else the latest shutdown; `initial_power`
+summed.
+
+*Rows.*  A Σ status ≤ 1 row (coefficients 1, no `rhs` schedule, no
+`daily_sum`) over one configuration's members is implied by Σ u_k = y ≤
+1 and is dropped.  Start / stop references are rewritten:
+
+| Reference | Becomes | Meaning |
+|---|---|---|
+| `.shutdown` of members of one configuration (equal coefficients) | one `commitment("uc_cfg_X").shutdown` term | a stop of the unit; a fuel switch while on is no stop |
+| `.startup` of **all** members of one configuration | one `commitment("uc_cfg_X").startup` term | a start of the unit |
+| `.startup` of **some** members | kept on the member | a start in that fuel: the member start s_k = u_k·v (`startup_cost_mode = "member"` is set on that configuration, also under `min`) |
+
+Every other row is kept (`.status` reads the share).  The log lists each
+rewritten row as *unit* or *fuel-specific*.
+
+On CEN PCP 2026-11-09 (after `--uc-trivial drop`): 317 commitments
+(316 integer) → 225 (224 integer): 53 configurations of 145 variants
+(24 plant, 12 exclusivity-row, 17 naming evidence), 39 implied
+exclusivity rows dropped, no variant left out.  19 start / stop rows
+rewritten (ATA CC1 / CC2 SSCC and noise / maintenance rows, NEHUENCO 2,
+MEJILLONES 3, KELAR, TOCOPILLA U16); one is fuel-specific:
+`Quintero_priority` (start in contract LNG, `QUINTERO_1A_CA_GNL`,
+daily), whose shutdown term reads the unit stop.  No battery commitment
+is emitted (the 56 batteries have no minimum).
 
 ### Fast-start units (`fast_start`, for `--pricing-mode fast_start`)
 
@@ -805,7 +998,8 @@ instead of emulating them with user constraints:
 | `InertiaCommitGuacolda2` (`Σ u_g − k·y ≥ 0`, `y ∈ [0, U]`) + `c·y` in `InertiaNRMin_D` | `InertiaZone.requirement_credits` `{name: y, generators, units: k·U/c_u, credit: c·U}`, continuous selector (as PLEXOS; `integer` unset); the commit row becomes an inactive stub |
 | `*_Comparison` (`k·C − Σ p_g − limited_generation_group ≥ offset`), DV lower bound 300 / 200 MW | one `urcontingencies` / `drcontingencies` candidate per row: plant modes summed, BESS discharge as `<bat>_gen`, charge as `<bat>_dem`, line flows, the constant as `offset`; the shared `limited_generation_group` DV is expanded through `limited_generation_calculation` (Σ PMGD gen − BESS charge); the bound becomes a second plane with `C` fixed at it; the rows themselves stay active (they also cap `C ≤ 400`) |
 | `CPF_*MinProvision` (`Σ f_g·r_g + VoRS − R − Slack = 0`, PLEXOS Sense 0 / unset) | `ur_zone_factors` / `dr_zone_factors` = `f_g` on each unit's `ReserveProvision` of that family; an ACTIVE `VoRS` DV's cost → `urcost` / `drcost`, an excluded one (CEN: always) → a HARD zone (see *Reserves are hard* below); the requirement is `>=` with a free excess (clean default); only `--legacy-profile cen` keeps Sense 0 as `requirement_sense: "eq"`, and even then the priced `Slack` is dropped with a warning: the requirement `R` is a column above its planes and absorbs any excess provision, so gtopt builds no surplus column for a plane zone |
-| `CPF10s_Requirement` cost (10 $/MW) | kept through the link row `<zone>_RequirementCost`: `R_dv − reserve_zone(Z).up = 0` |
+| `CPF*_Requirement` cost (10 $/MW) | dropped by default; `--reserve-requirement-cost plexos` (`--legacy-profile cen`) keeps it through the link row `<zone>_RequirementCost`: `R_dv − reserve_zone(Z).up = 0` (see *Requirement and contingency costs* below) |
+| `MaxLoad_SEN` cost (1000 \$/MW), `MaxInjection_SEN` cost (0.01 \$/MW) | dropped by default, the bounds stay; `--reserve-contingency-cost plexos` (`--legacy-profile cen`) keeps them on the DV |
 | `CSF_*MinProvision`, `CTF_*MinProvision` (`Σ c_g·r_g [+ VoRS] ≥ RHS`) | fixed-requirement zones (`urreq` / `drreq` = RHS profile, cost = penalty / active VoRS cost, else HARD; `>=` by default, Sense 0 → `requirement_sense: "eq"` + the `Slack` cost as `ursurplus_cost` / `drsurplus_cost` only under `--legacy-profile cen`).  A Reserve-level `Provision Coefficient` means the reserve's whole provision, generators **and** every battery provider (`<bat>_gen__<reserve>`).  The extractor's `Reserve` zones the row sums (`CSF_RS`, `CSF_RS_BESS`, …) are retired: one zone per requirement, so the dual is not split between two zones (a retired zone a provision still needs stays with no requirement, floor or cost) |
 | Timesliced RHS (`M4-9,H10-17;M1-3,H9-19`, `;` = OR) | per-hour values (the tagged row overrides the base in the hours and date window it covers).  One grammar for the whole converter (`plexos_model.timeslice_matcher`): `M` month, `H` hour, `W` weekday (1 = Sunday), `D` day of month, a bare number continues the previous kind, `!` negates; a calendar tag without a horizon date falls back to the scalar RHS with a warning, never to "every hour" |
 | Dated coefficient sets (`Date From` / `Date To`) | per-hour plane schedules (latest `Date From` in force on the day wins, an open-ended `Date From` runs until superseded — the extractor uses the same rule; undated otherwise).  A `±1e30` value (RHS, coefficient or DV bound) is "no value / no limit", never a number |
@@ -835,6 +1029,21 @@ energy-only.  `--reserve-load-term endogenous` reproduces PLEXOS'
 endogenous `Generation_SEN`: every MWh of demand then earns
 `Σ_k a_k·μ_k / 1000` and LMPs go negative in hours where the reserve
 binds (or, with the 10 $/MW requirement cost, every hour).
+
+**Requirement and contingency costs.**  The CEN PCP puts an objective
+coefficient of 10 $/MW on the CPF requirement variables.  It is not the
+cost of a reserve (the provision is priced on its own): it pins `R` to
+the planes, and it adds `10 × coefficient` to the price of every plane
+term (load, inertia, contingency).  gtopt does not need the pin, because
+`ReserveZone/*requirement_sol` and `*contingency_sol` are computed from
+the planes and the candidates, so `--reserve-requirement-cost off` is the
+default.  A requirement DV that another active row still reads stays tied
+to the zone (`<zone>_RequirementLink`, no cost).
+`--reserve-contingency-cost` does the same for the largest-contingency
+DVs, also `off` by default: the 1000 $/MW of `MaxLoad_SEN` acts as a cap
+of 200 MW (its lower bound) on the charge of each monitored battery.
+Without it the planes still raise the down requirement with the largest
+load, and the upper bound (400 MW) stays.
 
 **Inertia term.**  With `--reserve-inertia-term commitment` (default)
 `I = Σ I_c·u_c`: each unit's `H·S` times its commitment status, through
@@ -929,7 +1138,7 @@ model, in two classes:
   slack.  `--legacy-profile cen` keeps the equality and the surplus cost
   (`ursurplus_cost` / `drsurplus_cost`) on a fixed zone; on a plane zone
   gtopt builds no surplus column: the requirement column `R` (priced
-  10 $/MW through `<zone>_RequirementCost`) absorbs the excess, so an
+  10 $/MW through `<zone>_RequirementCost` when it is kept) absorbs the excess, so an
   excess MW costs 10 instead of PLEXOS's 1.
 
 Every Decision Variable's `Include in ST Schedule` is resolved like a
@@ -1076,8 +1285,11 @@ topology).
 | Option | Default | Effect |
 |--------|---------|--------|
 | `--travel-time-table CSV\|none` | packaged | travel-time fields on the PLEXOS turbines / waterways that carry the same water as the PLP link (data only) |
+| `--daily-cycle-reservoirs NAMES\|none` | `PANGUE` | Reservoirs that turbine their usable volume in less than one day (same rule as plp2gtopt): `use_state_variable: false`, no `eini` / `efin`, so the level at the end of the PCP week equals its free start.  `daily_cycle: false`: the balance is not scaled to one day.  The sink drain is closed and the spill goes by the PLEXOS `Vert_` arc to the river below; without such an uncapped arc the drain stays, with a warning.  `none` (set by `--legacy-profile cen`) keeps the PLEXOS state and end target |
 | `--regulation-ponds-table CSV\|none` | packaged | `Turbine.regulation_*` on the listed plants; none on a turbine whose intake is a PLEXOS Storage (the storage is the pond) |
-| `--use-water-travel-time on\|off` | not written | writes only `model_options.use_water_travel_time` |
+| `--use-water-travel-time on\|off` | not written (gtopt default: off) | writes only `model_options.use_water_travel_time`; the travel times are unvalidated, own calculations |
+| `--flow-ramp NAME:KEY=VAL,...` | — | attaches a hydro `flow_ramp` to the turbine (else waterway) NAME; repeatable |
+| `--ralco-budget-spill` / `--no-ralco-budget-spill` | off | adds `pf · spill` of the Ralco lake (its own drain and any `Vert_*` arc) to the `RALCOramp_max_e*` daily energy budgets, so spilling cannot bypass them; `Caudal_Eco_Ralco` is not counted.  The rows are hard: a budget below what the lake is forced to release makes the case infeasible.  PLP counterpart: `plp2gtopt --ralco-net-drawdown` |
 | `--hydro-network plexos\|plp-corrected` | `plexos` | `plp-corrected`: project the run-of-river generators onto the corrected PLP network (below) |
 | `--hydro-map CSV\|none` | packaged | the name map; `none` disables all of the above |
 | `--topology-override CSV` | packaged | series / insert rows of the projection |
@@ -1508,7 +1720,7 @@ artificial negative prices: an exogenous CPF load term
 (`--bess-reserve native`), enforced line ratings (`--el0-lines
 enforced`, unserved energy visible), hard reserves written as `>=`
 (VoRS switches and surplus slacks dropped), free renewable curtailment,
-and the `loss_cost_eps` guard.
+and the `loss_thermal_cost` guard.
 
 `--legacy-profile cen` replicates CEN's PLEXOS PCP model, quirks
 included.  It is a diagnostic step to explain the operator's published
@@ -1518,12 +1730,18 @@ prices, not a production setting.  It applies:
 |---|---|---|
 | `--reserve-load-term` | `endogenous` | `D = Generation_SEN` as an LP column: every MWh earns `Σ β·μ` (PLEXOS negative LMPs) |
 | `--reserve-inertia-term` | `endogenous` | inertia from the dispatch-based provisions (`Inertia_SEN`) |
+| `--reserve-requirement-cost` | `plexos` | the 10 $/MW of the CPF `*_Requirement` variables |
+| `--reserve-contingency-cost` | `plexos` | the cost of `MaxLoad_SEN` (1000 \$/MW) / `MaxInjection_SEN` (0.01 \$/MW) |
 | `--bess-reserve` | `uc` | BESS SSCC rows as PLEXOS user constraints |
 | `--el0-lines` | `unenforced` | EL=0 / below-threshold ratings never enforced |
 | `cf_comp_equality` (internal) | on | `BAT_*_CF_GEN_COMP` / `CF_LOAD_COMP` with Sense unset read as `=` |
 | `reserve_surplus_equality` (internal) | on | Sense-0 reserve balances kept as equalities with the priced `− Slack` surplus |
 | `--no-plp-embalses` | on | no PLP `embalses.csv` cross-reference patch |
 | `--renewable-floors` | `plexos` | Min Stable Level and Commit=+1 floors kept on solar, wind and run-of-river units |
+| `--battery-self-discharge` | `plexos` | batteries without a PLEXOS rate are lossless |
+| `--bess-energy-usage` | `file` | expected deployment of the battery reserves (acts only with `--bess-reserve native`) |
+| `--reserve-provision-cost` | `ceiling` | provision priced at the RE 636 offer ceiling (what PCP charges a non-offerer) |
+| `--reserve-pricing` | `cen` | CEN expected-activation pricing of the provisions (see below) |
 
 `--renewable-floors free` (the clean default) removes the PLEXOS Min
 Stable Level (`Commitment.pmin`) and forced-ON (`Gen_Commit` = +1)
@@ -1546,6 +1764,62 @@ sidecar records `legacy_profile: {profile, toggles}` with the toggles the
 profile actually applied.  `--plexos-legacy` is a deprecated alias of
 `--legacy-profile cen` (it logs a deprecation warning); plp2gtopt shares
 the flag (`--plp-legacy` is its alias).
+
+### Reserve pricing: `--reserve-pricing {availability,cen}`
+
+| Option | Default | Effect |
+|---|---|---|
+| `--reserve-pricing` | `availability` | How a `ReserveProvision` cost enters the dispatch: `availability` (clean) or `cen` (`--legacy-profile cen`) |
+| `--reserve-cen-charge-cost` | `0` | `CC` of the `cen` mode: next-day charging cost of storage providers [USD/MWh] |
+
+The offer term itself comes from `--reserve-provision-cost`
+(`physical` / `ceiling` / `zero`) and `--reserve-offers`; the pricing
+mode decides what is added to it.
+
+**`availability` (default; the general convention).**  The provision
+cost is the unit's availability cost per MW·h held, the same for up
+and down reserve and never negative.  No expected-activation term is
+added: activated reserve energy has roughly zero mean and is already
+part of the demand, settled at the energy price, so charging it again
+would count it twice.  The opportunity cost of holding capacity is not
+an adder either; the co-optimisation finds it through the headroom
+rows, minimum loads and commitment.  This is the capacity-product
+convention of PJM, CAISO and MISO regulation and spinning reserves,
+of the EU FCR / aFRR capacity markets and of the energy-reserve dispatch
+of Arroyo and Galiana.  Planning and SDDP studies, which have no offers
+and look for an efficient operation, should use it with the physical
+(wear) cost by technology; other converters follow the same convention
+([converter options](converter-options-convention.md)).
+
+**`cen` (operator-specific, reproduces CEN PCP).**  The formulation of
+CEN minute GM-DPRO Nº05-2026, §6–7
+([PDF](https://www.coordinador.cl/wp-content/uploads/2026/06/Minuta_GM-DPRO_No05-2026_Modelacion_y_Asignacion_de_SSCC_CF-ISSCC2026.pdf)),
+per MW·h of reserve and per hour:
+
+```text
+CP+ = Offer+ + (CPU + CV + CC) · γ+
+CP- = (PCO - CV + CC + Offer-) · γ-          (no separate down availability)
+```
+
+| Term | Source in the PLEXOS bundle |
+|---|---|
+| `γ` | `Activation_Factors.csv`, hourly per service (CPF/CSF/CTF, `_RS` up / `_LW` down) [p.u.]; BESS zones: `SSCC_Activation_BESS.csv` [%] ÷ 100; off-line CTF+: 1; a missing CPF factor: 0.5 (minute §7.1), other services: 0 |
+| `CV` | the unit's variable cost `gcost + heat_rate · fuel price` [USD/MWh]; for the minute's Table 3 plants (Ralco, Pangue, Angostura, Canutillar, Cipreses, Colbún, El Toro, Antuco, Pehuenche, Rapel) the opportunity cost `CO` of the reference reservoir: `Hydro_StoWaterValues.csv` [USD/CMD] ÷ (24 · production factor of the reference plant, `Hydro_EfficiencyIncr.csv`) |
+| `PCO` | Table 2 only: Isla 1.365, Curillinque 1.208, Loma Alta 1.065 × `CO` Cipreses; Rucúe 1.289, Quilleco 1.072, Laja I 1.017 × `CO` El Toro |
+| `CPU` | start cost / maximum off-line CTF margin [USD/MW], only on the off-line CTF+ provisions (`--ctf-offline native`) |
+| `CC` | `--reserve-cen-charge-cost` on BESS providers (the next-day charging schedule is not in the bundle) |
+| `Offer` | the `urcost` / `drcost` already written by `--reserve-provision-cost` / `--reserve-offers` (the published bundle has no `Bid_Price*` offers: use `ceiling`) |
+
+The down cost of a thermal unit is negative (−CV·γ−, an expected fuel
+saving): it pays the dispatch to keep the unit above its minimum load at
+night.  Such provisions are written with `allow_negative_cost: true`
+and a finite `drmax` / `urmax` (the CFdata capability, else the
+generator's `pmax`); without a capability bound the negative part is
+dropped.  The converter logs a WARNING with the number of provisions and
+block costs below zero and the most negative value, and gtopt repeats
+it loudly at validation, after the build and at the end of the run.  An off-line provision has no down side.  The per-hour costs
+are written as `[[...]]` block schedules; the provenance sidecar records
+`reserve_pricing` (CO / PCO values, counts, missing factors).
 
 ### Source profile: `--source-profile {auto,cen,none}`
 
@@ -1585,7 +1859,7 @@ applied, kept_explicit, line_lifts}`.
 | `--el0-lines` | `extended` | `enforced` | Lines PLEXOS never enforces (`Enforce Limits` = 0 in the XML) get a soft cap, free up to the rating: the operator expands them outside the model.  Hard caps there produced false negative prices at radial buses.  This XML rule is the primary line correction. |
 | `--lift-line-caps` | the shipped CEN line-lift table | the shipped curated list | Secondary, explicit list of the lines PLEXOS runs above their rating (see below). |
 | `--line-losses-mode` | `tangent_signed_flow` | `tangent_signed_flow` | Signed-flow losses: one flow column per line and block, no phantom bidirectional flow and no non-physical losses at zero or negative prices.  Pinned so the profile keeps it if the generic default changes.  `--line-losses-mode piecewise` restores the per-direction PWL family of the PCP runs (the `cen` default before 2026-12). |
-| `--line-losses-pwl` | `centered` | not set (gtopt: `tangent`) | Shape of the signed-flow loss rows: the secants of `c·f²` lowered by `c·w²/8` (`w = F/m`, `m = ⌈K/2⌉` pieces per direction), so the error is `±c·F²/(8m²)` with zero mean and the loss is exact at zero flow — the secant shape without its systematic over-count, half the worst-case error of `tangent` or `secant`.  Same rows as `secant`.  Written only under `tangent_signed_flow`. |
+| `--line-losses-pwl` | `mean_value` | `tangent` | Shape of the signed-flow loss rows: least-squares pieces of `c·f²`, with quadratic nodes (`--line-losses-secant-nodes`, narrow pieces near zero flow): the P2L layout.  On a weekly network UC: aggregate loss error −0.06 %, against +11.5 % with `centered`.  Same rows as `secant`.  Written only under `tangent_signed_flow`. |
 | `--plexos-reserve-ucs` | `drop` | `auto` | Drops the PLEXOS reserve user constraints (the `reserve` family, found by `--plexos-reserve-classification structural`) and, with `--plexos-prune-orphan-dv`, the decision variables only they used; gtopt's native reserves carry the requirements.  The native model's own `<zone>_RequirementCost` links stay.  On a CEN bundle `auto` gives the same result; `drop` pins it. |
 | `--reserve-model` | `native` | `native` | Reserve requirements as hard native `ReserveZone`s (pinned so the profile keeps them if the generic default changes). |
 | `--bess-reserve` | `native` | `native` | BESS reserve rows as native `Battery` reserve fields (pinned likewise). |
@@ -1649,6 +1923,8 @@ CEN-style bundle (static XML plus `Nod_Load`, `Gen_Rating`,
 | `--plexos-rhs-period-resolution {plexos,legacy}` | `plexos` | Scenario / Data File tags of Constraint `RHS Day` / `Hour` / `Custom` / `Week` / `Month` / `Year` rows: rows tagged only with Scenarios outside the Model are dropped; a Data-File-tagged row takes the constraint's value from the file (`NAME` = constraint), and with no row in the file that RHS is not formulated (as PLEXOS; warning).  `legacy` uses every row's static value. |
 | `--plexos-row-resolution {plexos,legacy}` | `plexos` | How `t_data` rows are resolved for static properties, bands, constraint coefficients / Sense / RHS / Penalty Price, `Unit Commitment Optimality`, `Include in ST Schedule` and `Commit` (see [PLEXOS row resolution](#plexos-row-resolution)).  General PLEXOS semantics, the default for every source.  `legacy` reproduces the pre-fix picks (lowest `data_id`, tag-blind coefficients, any tag read as a Scenario). |
 | `--plexos-drop-empty-uc` / `--no-plexos-drop-empty-uc` | on | Constraints with no element term left on the LHS (constant stubs such as `0 <= 0`: inactive / no-limit rows, a gas max-op with nothing linked) are not written; gtopt rejects constant rows.  One warning per dropped row (name + reason); a row infeasible as a constant (`0 >= 5`) is reported as an error, its limits unchanged.  The count is in the conversion funnel and `dropped_empty_user_constraints` in the provenance.  `--no-plexos-drop-empty-uc` keeps the old emission. |
+| `--pricing-nodes` / `--no-pricing-nodes` | on | CEN pricing-node metadata (no LP effect, [input data §3.0b](../input-data.md#30b-pricing-nodes-optional)): `pricing_node_key` (BARRA_TRANSF) on the buses of `gtopt_shared/data/cen_pricing_nodes.csv`, `pricing_node: false` on its auxiliary / fictitious / collector buses; every other bus stays a pricing node by default.  A case with under half of its buses in the map is left untouched |
+| `--pricing-node-map CSV` | — | pricing-node map instead of the bundled one (columns `model_bus`, `pricing_node_key`, `status`; `#` comment lines allowed) |
 
 Conversion rules: active-scenario rows override base rows at the
 same hour; among dated rows the latest `Date From` wins; fuel prices
@@ -1735,6 +2011,9 @@ warning at the end of the conversion.
 | `--lax-uc-refs` | OFF | Downgrade unresolved-ref errors to warnings + silent drop. |
 | `--plexos-reserve-classification {structural,legacy}` | `structural` | Reserve family also by PLEXOS coefficient structure (battery reserve rows, Reserve Units linking rows); `legacy` = names only (§7). |
 | `--[no-]plexos-prune-orphan-dv` | on | Remove the decision variables only the user constraints dropped by `--pampl-uc-mode/-only/-off` referenced. |
+| `--prohibited-zones {all,model,off}` | `all` | PLEXOS Generator `Rough Running Point` / `Rough Running Range` (per band) → `Commitment.prohibited_zones` `{lower: point, upper: point + range}` [MW]; a unit with zones always gets a Commitment.  `all`: every zone whatever its Scenario tag (the zones are physical; the CEN bundles tag them `ForbiddenZonesActivation` / `Escenario_Desactivador`, which `PRGdia_Full_Definitivo` does not always activate); `model`: only the zones the run Model's Scenarios activate, as PLEXOS (`--legacy-profile cen`); `off`: none.  CEN PCP: ANTUCO_U1 60.4 + 19.5 MW, ANTUCO_U2 60.4 + 9.5 MW, PANGUE_U1/U2 21 + 59 MW. |
+| `--auxiliary-ucs {eliminate,keep}` | `eliminate` | PLEXOS helper variables and guard rows of the user constraints. `eliminate`: cost-free decision variables used only by hard rows are projected out (`C >= p_u + L`, `L + C <= 400` becomes `p_u + 2 L <= 400`), rows that the ratings and bounds already satisfy are dropped, and the "no limit" hours (10000 / 100000) of an hourly RHS come down to the row's own size. The optimum does not change; the provenance file (`native_user_constraints`) lists every change. `keep`: written as in PLEXOS (set by `--legacy-profile cen`) |
+| `--battery-schedules {free,fixed}` | `free` | The operator's fixed battery programs (one battery charge / discharge term with an hourly Data-File RHS, PLEXOS `GEN_BAT_*` / `LOAD_BAT_*`, detected by shape): `free` does not formulate them and lets the optimisation decide the battery; `fixed` keeps them as PLEXOS does (`--legacy-profile cen`). A fixed program charges or discharges whatever the price, and it is written for the lossy battery, so `model_options.lossless` cannot hold it. |
 | `--plexos-aux-batteries {drop,keep}` | `drop` | PLEXOS auxiliary batteries (category / signature, never name): `drop` removes them and the rows that only reference them; `keep` = old behaviour (§7). |
 | `--plexos-reserve-ucs {auto,drop,keep}` | `auto` | Drop the PLEXOS `reserve` user-constraint family when native reserves were built (`auto`; else kept with a warning); `--reserve-model uc` keeps them; `--pampl-uc-off` composes; `--pampl-uc-only reserve` keeps them (error with `drop`) (§7). |
 | `--plexos-reserve-uc-scope {terms,row}` | `terms` | What the drop removes: `terms` strips only the reserve terms and keeps a row's non-reserve remainder (line limits, generation bands, state-of-charge bounds, commitment rows); `row` drops the whole row (old behaviour) (§7). |
@@ -1744,10 +2023,14 @@ warning at the end of the conversion.
 | `--reserve-model {native,uc}` | `native` | CEN CPF requirement regressions (`CPF_*Calculation*` + `*MinProvision`) → `ReserveZone` requirement planes with inertia / contingency / load terms, dated coefficients as schedules; CSF/CTF provision-sum rows → fixed zones.  `uc`: legacy UserConstraint emulation.  See §7 "Native reserve requirements". |
 | `--reserve-load-term {exogenous,endogenous}` | `exogenous` | Load term `D` of the native planes: parameter on the RHS (no negative LMPs from reserves) or PLEXOS' endogenous `Generation_SEN` (`load_term = endogenous_generation`). |
 | `--reserve-inertia-term {commitment,exogenous,endogenous}` | `commitment` | Inertia term `I` of the native planes: `H·S` times the unit status through the `Inertia_SEN` provisions (`inertia_term = commitment`), the must-run `H·S` per hour as `system_inertia` (data, conservative), or PLEXOS' dispatch-based provisions (`inertia_term = endogenous`, reconciliation only). |
+| `--reserve-requirement-cost {off,plexos}` | `off` | Cost of the PLEXOS CPF requirement variables (CEN: 10 $/MW): dropped, or kept through `<zone>_RequirementCost` rows (`--legacy-profile cen`) |
+| `--reserve-contingency-cost {off,plexos}` | `off` | Cost of the PLEXOS largest-contingency variables (CEN: `MaxLoad_SEN` 1000 \$/MW, `MaxInjection_SEN` 0.01 \$/MW): dropped with their bounds kept, or kept (`--legacy-profile cen`) |
 | `--reserve-load-factor F\|auto` | `1.05` | Exogenous `D = F × Σ demand lmax`.  `auto`: PLEXOS `Generation_SEN` (or Σ Generator `Generation`) / Σ demand over the converted hours when the RES bundle is present, else the monthly table of the PCP history (`_reserve_load.MONTHLY_LOAD_FACTOR`, 1.022–1.046); the factor is logged and stored in the provenance. |
 | `--reserve-north-special` | off | Emit the `SpecialCPF/CSF/CTFNorth(LW)` rows (`Include in ST Schedule = 0` in CEN PCP) as zones with the scheduled, dated requirement (`alpha` only; the corridor-flow coupling is never emitted). |
 | `--reserve-system-load CSV` | unset | Exogenous `D` per hour from a CSV (`system_load`/`value` [MW] or `generation_sen` [GW], optional `hour`). |
-| `--bess-reserve {uc,native}` | `native` | CEN "BESS SSCC Constraints" (`UP/DOWNStorageBound_<bat>`, `<bat>_CF_{GEN,LOAD}_COMP` + `<bat>_AUX`). `uc`: legacy UserConstraint mapping. `native`: set `Battery.reserve_sustain_hours` (recovered from the storage-bound coefficients), make those four rows inactive provenance stubs, keep `CSF_*_MIN_BAT_*`, and count BESS SSCC provisions at gross value.  It also maps the `Reserve → Battery` `Max Response` / `Max Charge Response` (the row in force at the horizon start — dated sets and timesliced scalar rows resolved per hour — or the `CFdata\…\*_MRU/MRD.csv` data file read from the bundle, aligned by `YEAR,MONTH,DAY,PERIOD` and used only when it covers every horizon hour; a path with a drive, root or `..` is never read; `1e30` = no cap, per hour the physical range Pd + Pc) to `{ur,dr}max_response` / `{ur,dr}max_charge_response` (then `urmax`/`drmax` = Pd + Pc), the `Provision Coefficient` of the reserves on `<bat>_CF_LOAD_COMP` / `_CF_GEN_COMP` (0.3 CSF, 0 CPF/CTF) to each provision's `ur_energy_usage` (`_CF_LOAD_COMP`, raise) / `dr_energy_usage` (`_CF_GEN_COMP`, lower); only positive values are emitted (the split discharge / charge columns are reported under `ReserveProvision/reserve_{up,dn}_{discharge,charge}_sol`), and a dated battery `Capacity` to `emax` (scalar, or a per-block schedule); the `<bat>_AUX` battery is not emitted. The native rows never put reserve energy in a bus balance, so they cannot pin a negative CMg. |
+| `--bess-energy-usage {off,file,static}` | `off` | `--bess-reserve native`: expected deployment energy of the battery reserves (PLEXOS `CF_*_COMP`).  `off`: none; a reserve holds energy (`Battery.reserve_sustain_hours`: `e − (T/η_d)·Σ r_up >= emin`, `e + T·η_c·Σ r_dn <= emax`) and moves neither the state of charge nor the bus balance.  `file` (`--legacy-profile cen`; needs `--bess-reserve native`): the hourly values of `ReserveUsageTxCompensation.csv`; `static`: the `t_data` placeholder (0.3 CSF, 0 CPF/CTF).  Both only for comparison with PLEXOS; see [the formulation](../formulation/mathematical-formulation.md) for why it is off |
+| `--battery-self-discharge {lithium,plexos}` | `lithium` | Self-discharge of a battery without a PLEXOS `Self Discharge Rate`: gtopt's 2 %/month, or the PLEXOS default 0 (`--legacy-profile cen`); see [Battery self-discharge](#battery-self-discharge---battery-self-discharge) |
+| `--bess-reserve {uc,native}` | `native` | CEN "BESS SSCC Constraints" (`UP/DOWNStorageBound_<bat>`, `<bat>_CF_{GEN,LOAD}_COMP` + `<bat>_AUX`). `uc`: legacy UserConstraint mapping. `native`: set `Battery.reserve_sustain_hours` (recovered from the storage-bound coefficients), make those four rows inactive provenance stubs, keep `CSF_*_MIN_BAT_*`, and count BESS SSCC provisions at gross value.  It also maps the `Reserve → Battery` `Max Response` / `Max Charge Response` (the row in force at the horizon start — dated sets and timesliced scalar rows resolved per hour — or the `CFdata\…\*_MRU/MRD.csv` data file read from the bundle, aligned by `YEAR,MONTH,DAY,PERIOD` and used only when it covers every horizon hour; a path with a drive, root or `..` is never read; `1e30` = no cap, per hour the physical range Pd + Pc) to `{ur,dr}max_response` / `{ur,dr}max_charge_response` (then `urmax`/`drmax` = Pd + Pc), the `Provision Coefficient` of the reserves on `<bat>_CF_LOAD_COMP` / `_CF_GEN_COMP` (0.3 CSF, 0 CPF/CTF) — only with `--bess-energy-usage file\|static` — to each provision's `ur_energy_usage` (`_CF_LOAD_COMP`, raise) / `dr_energy_usage` (`_CF_GEN_COMP`, lower); only positive values are emitted (the split discharge / charge columns are reported under `ReserveProvision/reserve_{up,dn}_{discharge,charge}_sol`), and a dated battery `Capacity` to `emax` (scalar, or a per-block schedule); the `<bat>_AUX` battery is not emitted. The native rows never put reserve energy in a bus balance, so they cannot pin a negative CMg. |
 | `--bess-simultaneous-mode {ignore,commitment,envelope}` | `ignore` | PLEXOS Battery property `Simultaneous Charge and Discharge` (boolean: -1 = yes, 0 = no; CEN PCP: 0 on every real battery, -1 on the dropped `*_AUX` buffers). `ignore` keeps the historical behaviour: not mapped, so under negative prices the LP battery may charge and discharge in the same block and burn energy through its losses. `commitment` sets `Battery.commitment` and `exclusive_charge_discharge` on each battery with 0 (exact, two binaries per block). `envelope` turns on `model_options.battery_energy_envelope` (LP single-period facets, global: applies to every battery; needs a gtopt with `battery_energy_envelope`). Batteries out of service all horizon and the 2024 hydro-emulated BESS are not tagged. The `*_Uniq` constraints of the CEN model are thermal / combined-cycle configuration rows and are not involved. |
 
 ### Soft-penalty policy
@@ -1907,25 +2190,29 @@ and the band's cap is dropped so it is not counted twice.
 **Gas future value (`--gas-usable {capacity,full}`).** The PCP is
 solved as a single monolithic LP. Each gas tank whose gas outlives the
 horizon (an LNG tank in `offtake` mode with its deadline beyond the
-horizon, or a band tank) gets its own future-cost variable. This
+horizon, or a band tank) gets its own shortage variable. This
 variable is separate from the hydro boundary cut, which keeps only the
 water values:
 
 ```
-alpha_gas_<tank> + g · reservoir("<tank>").efin >= g · V_usable,
-    for(block in {<last block>});      alpha_gas_<tank> >= 0
+gas_short_<tank> + k · reservoir("<tank>").efin >= k · V_usable,
+    for(block in {<last block>});      gas_short_<tank> >= 0
 ```
 
-`alpha_gas_<tank>` is a DecisionVariable with `raw` cost 1, so it enters
-the objective at face value, with no probability, discount or duration
-weighting. Its future cost is therefore `g · max(0, V_usable − T)`,
-where `T` is the tank volume at the end of the horizon. The value of `g`
+`k` is the energy factor of the tank [MWh per volume unit], `24 / HR` of
+its best unit. `gas_short_<tank>` is a DecisionVariable in MWh with cost
+`g / k` [$/MWh] and `cost_type = "energy"`: it carries the probability and discount of
+the dispatch costs, with no duration. Its future cost is therefore
+`g · max(0, V_usable − T)`, where `T` is the tank volume at the end of the horizon. The value of `g`
 is:
 
 * a manageable band: its price × 24;
 * an INF band or LNG tank: `--lng-inflexible-value`.
 
-Each tank needs its own `α`. With a single shared `α`, a set of cuts
+The shortage is in MWh, like the LP scale of the tank volume (about
+1 MWh per LP unit), and `g` stands only in the objective.
+
+Each tank needs its own variable. With a single shared `α`, a set of cuts
 gives the maximum of the cuts, not their sum. A slope merged into the
 hydro cut would also value every leftover unit, with no saturation.
 
@@ -1935,9 +2222,18 @@ hydro cut would also value every leftover unit, with no saturation.
   × hours from the horizon end to the deadline / gas-week end)`. Gas the
   units cannot burn in time is worth 0. If the deadline is unknown, emax
   is used.
+  The configurations of one combined cycle (a PLEXOS `*_Uniq` group)
+  count once, by the one that burns most.
 * `full`: emax, with no saturation, so every leftover unit is worth `g`.
 
-A tank emptied inside the horizon gets no `α`. The CEN GNL storages
+In both modes `V_usable` is at most the last allotment that arrives
+inside the horizon (the cargo, for an LNG tank): earlier allotments are
+lost at their deadline, so that is all the gas the tank can hold at the
+end. A larger target would charge for gas the tank never receives, a
+constant that does not change the dispatch but makes a relative MIP gap
+look smaller than it is.
+
+A tank emptied inside the horizon gets no variable. The CEN GNL storages
 carry no end target (`End Effects Method = 1`, no End Volume / Target,
 `Hydro_MinVolume` = 0), so no `efin` is set.
 
@@ -2015,12 +2311,13 @@ strict unresolved-reference check still reports it.
 | `--loss-pwl-layout {dynamic,uniform,midpoint,tangent,equal_error}` | `dynamic` | Per-line PWL layout (see §9). |
 | `--loss-error-pct F` | 0.01 (1 %) | Target absolute system-loss-error budget as a fraction of Σ Lmax,i. |
 | `--nseg-losses N` | 10 | Segment-count ceiling of the adaptive rule (rounded up to an even K), or the count for every line with `--loss-error-pct 0`. |
-| `--loss-extend-overload` | OFF | Extend each soft-cap line's PWL envelope across the soft-headroom band. |
+| `--loss-extend-overload` | ON | Extend each soft-cap line's PWL envelope across the soft-headroom band (default since the Coffrin loss mode). |
 | `--loss-tangent-lines NAME,…` | unset | Per-line escape hatch to force `tangent` layout. |
 | `--nseg-tangent` / `--nseg-uniform` | 6 / 4 | Per-layout segment counts. |
-| `--loss-cost-eps EPS` | not set (GTOpt: `0.1`) | $/MWh on line-loss columns (`model_options.loss_cost_eps`); emitted only when passed, `0` disables. |
+| `--loss-thermal-cost EPS` | not set (GTOpt: `0.1`) | $/MWh on line-loss columns (`model_options.loss_thermal_cost`); emitted only when passed, `0` disables. |
 | `--line-losses-mode MODE` | `tangent_signed_flow` | Written to `model_options.line_losses_mode` (`adaptive`, `piecewise`, `bidirectional`, `piecewise_direct`, `tangent_signed_flow`, …).  The `--help` text of this shared flag says "not set", but `plexos2gtopt` passes `tangent_signed_flow`. |
-| `--line-losses-pwl {tangent,secant,centered}` | not set (gtopt: `tangent`; `cen` profile: `centered`) | Written to `model_options.line_losses_pwl`, the PWL shape of the `tangent_signed_flow` loss rows: `tangent` (outer approximation, underestimates `c·f²` by up to `c·(F/K)²`), `secant` (`m = ⌈K/2⌉` secants per direction, overestimates by up to `c·F²/(4m²)`) or `centered` (the secants lowered by `c·w²/8`: error `±c·F²/(8m²)`, zero mean, exact at 0).  Emitted only when set and the mode is `tangent_signed_flow`; the provenance `plexos_loss_model` record carries it as `gtopt_line_losses_pwl`. |
+| `--line-losses-pwl {tangent,secant,centered,mean_value}` | `mean_value` | Written to `model_options.line_losses_pwl`, the PWL shape of the `tangent_signed_flow` loss rows: `tangent` (outer approximation, underestimates `c·f²` by up to `c·(F/K)²`), `secant` (`m = ⌈K/2⌉` secants per direction, overestimates by up to `c·F²/(4m²)`), `centered` (the secants lowered by `c·w²/8`: error `±c·F²/(8m²)`, zero mean, exact at 0) or `mean_value` (lowered by `c·w²/6`: least-squares pieces).  Emitted only when the mode is `tangent_signed_flow`; the provenance `plexos_loss_model` record carries it as `gtopt_line_losses_pwl`. |
+| `--line-losses-secant-nodes {uniform,quadratic}` | `quadratic` with `mean_value`, else not set | Written to `model_options.line_losses_secant_nodes`: breakpoints of the secant-family pieces.  `mean_value` + `quadratic` is P2L. |
 | `--loss-secant-segments S` | unset | L-secant chord segments of the `tangent_signed_flow` upper bracket (`model_options.loss_secant_segments`); also the SOS2 λ-form resolution. |
 | `--loss-sos2-lines NAME,…` | unset | Lines that get the L-secant chord plus SOS2 fill-order enforcement (`loss_use_sos2 = true`); only effective under `tangent_signed_flow`. |
 | `--loss-sos2-auto {off,heavy,all-lossy}` | `off` | Auto-pick SOS2 lines: top quartile by peak loss `R·envelope²` (`heavy`) or every lossy line (`all-lossy`, MIP-heavy).  Union with `--loss-sos2-lines`. |
@@ -2029,7 +2326,7 @@ strict unresolved-reference check still reports it.
 
 | Flag | Default | Effect |
 |---|---|---|
-| `--el0-lines {unenforced,enforced,strict,extended}` | `unenforced` | Lines PLEXOS does not enforce (EL=0, EL=1 below the voltage threshold): not enforced, mirroring PLEXOS (10× rating cap, no penalty); `enforced`/`strict` hard cap at rating; `extended` soft headroom band. |
+| `--el0-lines {unenforced,enforced,strict,extended}` | `enforced` | Lines PLEXOS does not enforce (EL=0, EL=1 below the voltage threshold): `enforced`/`strict` hard cap at the rating (`--lift-line-caps` lifts the known exceptions); `unenforced` (`--legacy-profile cen`) not enforced, mirroring PLEXOS (10× rating cap, no penalty); `extended` soft headroom band. |
 | `--lift-line-caps NAMES` | built-in list of ~35 CEN PCP lines (`DEFAULT_LIFT_LINE_CAPS_PLEXOS`, `gtopt_shared/cli_flags.py`) | Demote to EL=0 with wider free band (4×) + 10× hard cap. Empty string activates a global soft-EL=1 mode. |
 | `--no-lift-lines NAMES` | `PMontt220->Chiloe110` | Lines never lifted, even when they are EL=0 or auto-detected. |
 | `--auto-lift-lines [THR]` | unset | After write, run DC OPF and patch `enforce_level = 0` on lines whose unlifted flow exceeds THR × rating. |
@@ -2046,7 +2343,7 @@ strict unresolved-reference check still reports it.
 
 | Flag | Default | Effect |
 |---|---|---|
-| `--contingency-mode {off,report,preventive}` | `off` | gtopt endogenous N-1 (`model_options.contingency_mode`): `report` = post-contingency check only, `preventive` = lazy N-1 rows.  Monolithic LP only. |
+| `--contingency-mode {off,report,preventive}` | `report` | gtopt endogenous N-1 (`model_options.contingency_mode`): `report` = post-contingency check only, `preventive` = lazy N-1 rows, `off` = neither.  Monolithic LP only. |
 | `--plexos-sd-limits {keep,replace}` | `replace` when `--contingency-mode` is not `off`, else `keep` | PLEXOS `SD_*` N-1 security user constraints (the `security` family): keep them, or drop them so the endogenous N-1 replaces them. |
 | `--contingency-file JSON` | — | Contingency list for `system.contingency_array` (a JSON list or an object with `contingency_array`); without it, `--plexos-sd-limits replace` writes an empty array. |
 
@@ -2056,6 +2353,8 @@ strict unresolved-reference check still reports it.
 |---|---|---|
 | `--lp-relax` | OFF (since 2026-05-23) | Emit `Commitment.relax = true` on every commitment, LP-relaxing the binaries. Default is MIP. |
 | `--uc-relax {auto,plexos,none}` | `auto` | Per-commitment LP relaxation: PLEXOS Linear-Relaxation units (`plexos`) plus cost-free units (`auto`); `none` keeps every commitment integer. See §6 *Which commitments keep an integer status*. |
+| `--uc-fuel-variants {merge,keep}` | `merge` | One configuration commitment per thermal unit for its fuel / contract variants (one integer status, a share per variant); `keep` = one commitment per variant. See §6 *Fuel variants*. |
+| `--uc-config-startup {member,min}` | `member` | Start-up cost of a merged configuration: `member` = each variant's own cost on its member start (`startup_cost_mode = "member"`); `min` = the minimum over the variants, one per start. |
 | `--uc-cycle {none,stage}` | `none` | `stage`: cyclic unit commitment over each stage (typical day / week): commitments get `cycle = "stage"` and no initial state. |
 | `--long-transition {on,off,no_uc}` | unset | With `--uc-cycle stage`: declare `long_transition` on every unit whose minimum up / down time exceeds the typical period (the list is printed); without it GTOpt rejects the case and lists those units. |
 | `--cogen-must-run NAME,…` | unset | Tag these generators `cogen_mode = must_run` (the tag only; `pmin` / `pmax` are not changed).  Detected CEN cogen units default to `dispatched`. |
@@ -2075,7 +2374,7 @@ strict unresolved-reference check still reports it.
 | Flag | Default | Effect |
 |---|---|---|
 | `--drop-batteries` | OFF | Exclude every PLEXOS `Battery`-class object: empty `battery_array`, no battery reserve provisions, battery UC terms dropped as zero contributions. |
-| `--default-storage-loss` | OFF | Write a synthetic standing loss where PLEXOS leaves it unset (batteries 21.5 %/yr, reservoirs 4 %/yr).  Off: such batteries and reservoirs are lossless, the PLEXOS default. |
+| `--default-storage-loss` | OFF | Write a synthetic evaporation / seepage loss (3 %/yr) on reservoirs PLEXOS leaves unset.  Batteries: `--battery-self-discharge`. |
 | `--generation-aux-use {auto,on,off}` | `auto` | Generator auxiliary use (PLEXOS `Aux Fixed` / `Aux Base` [MW], `Aux Incr` [%], from the XML property data).  `auto` follows the Region `Load Metering Point`: applied only when every Region is `Sent Out`.  Applied = approximate `Generator.lossfactor` (see Generator auxiliary use). |
 | `--generation-aux-use-file CSV` | none | Explicit `Name,Value` station service [MW] per generator (e.g. the unbound `Gen_AuxUse.csv`); replaces the XML values, applied unless `--generation-aux-use off`. |
 | `--generation-aux-rating {gross,net}` | `gross` | Rating basis of the applied aux: `gross` (PLEXOS) → `lossfactor = aux / rating`; `net` (CEN `Gen_Rating`) → `aux / (rating + aux)`, pmax raised to gross. |

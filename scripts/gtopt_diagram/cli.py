@@ -8,6 +8,7 @@ writes the output.
 
 from __future__ import annotations
 
+
 import argparse
 import logging
 import sys
@@ -35,7 +36,9 @@ from gtopt_diagram._renderers import (
     render_mermaid,
 )
 from gtopt_diagram._svg_constants import _PALETTE, _PALETTE_COLORBLIND
-from gtopt_shared.json_input import load_json, logical_json_path, resolve_json_path
+from gtopt_shared.case_files import load_case_planning
+from gtopt_shared.json_input import logical_json_path, resolve_json_path
+from gtopt_shared.check_options import parse_args_checked
 
 logger = logging.getLogger(__name__)
 
@@ -348,7 +351,7 @@ Examples (my_case: a plp2gtopt output directory):
     add_version_argument(parser)
     add_log_level_argument(parser)
     add_color_argument(parser)
-    args = parser.parse_args(argv)
+    args = parse_args_checked(parser, argv)
 
     logging.basicConfig(
         level=getattr(logging, args.log_level),
@@ -364,7 +367,7 @@ Examples (my_case: a plp2gtopt output directory):
         if not jp.exists():
             logger.error("File not found: %s", jp)
             return 1
-        planning = load_json(jp)
+        planning = load_case_planning(jp)
         case_name = planning.get("system", {}).get("name", logical_json_path(jp).stem)
 
     fmt = args.format

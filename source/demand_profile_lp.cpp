@@ -73,14 +73,21 @@ bool DemandProfileLP::add_to_lp(const SystemContext& sc,
             });
   }
 
-  return add_profile_to_lp(Element::class_name.full_name(),
-                           scenario,
-                           stage,
-                           lp,
-                           UnservedName,
-                           load_cols,
-                           capacity_col,
-                           stage_capacity);
+  // One profile sets the load asked for; a second one only bounds it.
+  const bool sets_load =
+      demand.load_profile(sc, scenario, stage).profile == this;
+
+  return add_profile_to_lp(
+      Element::class_name.full_name(),
+      scenario,
+      stage,
+      lp,
+      UnservedName,
+      load_cols,
+      capacity_col,
+      stage_capacity,
+      {},
+      sets_load ? &demand.lookup_fail_cols(scenario, stage) : nullptr);
 }
 
 bool DemandProfileLP::add_to_output(OutputContext& out) const

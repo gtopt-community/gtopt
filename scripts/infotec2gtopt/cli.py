@@ -17,6 +17,7 @@ Eléctrico Nacional: keep outputs private, never commit them.
 
 from __future__ import annotations
 
+
 import argparse
 import logging
 from collections.abc import Sequence
@@ -30,6 +31,7 @@ from gtopt_shared.infotecnica import (
     PoliteCache,
     urllib_get,
 )
+from gtopt_shared.check_options import parse_args_checked
 from infotec2gtopt._fetch import LISTS, RawData, fetch
 from infotec2gtopt._network import BuildOptions, build_network
 from infotec2gtopt._quality import Policy, to_json
@@ -206,6 +208,7 @@ def cmd_oppoint(a: argparse.Namespace) -> int:
         fuzzy_min_score=a.fuzzy_min_score,
         radial_factor=a.radial_factor,
         relocate_pockets=not a.no_relocate_pockets,
+        demand_weights=Path(a.demand_weights) if a.demand_weights else None,
         ac_fields=a.ac_fields == "gtopt",
         drop_buses=frozenset(
             ov.a
@@ -423,6 +426,12 @@ def make_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="relocate single buses only, not pockets behind a bridge",
     )
+    p.add_argument(
+        "--demand-weights",
+        default=None,
+        help="CSV bus,block,mw of measured withdrawals per network bus: "
+        "spread each case bus's demand over its nearest measured buses",
+    )
     p.add_argument("-o", "--output", required=True)
     p.add_argument("--start-date", default=None, help="date of the first block")
     p.add_argument("--load-pf", type=float, default=0.98)
@@ -503,7 +512,7 @@ def make_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point."""
-    a = make_parser().parse_args(argv)
+    a = parse_args_checked(make_parser(), argv)
     logging.basicConfig(
         level=logging.DEBUG if a.verbose else logging.INFO,
         format="%(levelname)s %(name)s: %(message)s",

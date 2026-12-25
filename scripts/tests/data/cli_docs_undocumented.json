@@ -1,0 +1,256 @@
+{
+ "ameba2gtopt": [
+  "--candidate-kvl",
+  "--discount-rate",
+  "--min-unit-mw",
+  "--name",
+  "--no-penetration-limits",
+  "--no-reserves",
+  "--non-physical-inflow",
+  "--output",
+  "--output-dir",
+  "--prefix",
+  "--scale-objective",
+  "--verbose"
+ ],
+ "cucdata2gtopt": [
+  "--log-level"
+ ],
+ "cvs2parquet": [
+  "--log-level"
+ ],
+ "gasnet2gtopt": [
+  "--log-level",
+  "--no-strict-names",
+  "--strict-names"
+ ],
+ "gridrecon2gtopt": [
+  "--seed"
+ ],
+ "gtopt-check-system": [
+  "--output",
+  "--verbose",
+  "--warn-bat-e-abs",
+  "--warn-bat-e-over-rel",
+  "--warn-bat-e-under-rel",
+  "--warn-bat-p-abs",
+  "--warn-bat-p-under-rel"
+ ],
+ "gtopt-daily": [
+  "--cuts-from"
+ ],
+ "gtopt-fetch": [
+  "--cache",
+  "--dry-run",
+  "--quiet",
+  "--refresh",
+  "--since",
+  "--until",
+  "--verbose"
+ ],
+ "gtopt-net": [
+  "--corridor-capacity",
+  "--cut-arc",
+  "--fail-on",
+  "--fix-direction",
+  "--json",
+  "--no-schedules",
+  "--pass-through",
+  "--protect-junction",
+  "--ror-mode",
+  "--ror-series",
+  "--show",
+  "--skip",
+  "--verify-map"
+ ],
+ "gtopt2pbi": [
+  "--compression",
+  "--compression-level",
+  "--dry-run"
+ ],
+ "gtopt2pf": [
+  "--log-level",
+  "--no-color"
+ ],
+ "gtopt2pp": [
+  "--log-level",
+  "--no-color"
+ ],
+ "gtopt_check_fingerprint": [
+  "--abs-tol",
+  "--max-lines",
+  "--rel-tol",
+  "--stage"
+ ],
+ "gtopt_check_output": [
+  "--all-levels",
+  "--full"
+ ],
+ "gtopt_check_solvers": [
+  "--keep-work",
+  "--kill-after",
+  "--log-level",
+  "--native-cli",
+  "--no-strict-xpass",
+  "--stall-seconds",
+  "--work-dir"
+ ],
+ "gtopt_check_system": [
+  "--output",
+  "--verbose",
+  "--warn-bat-e-abs",
+  "--warn-bat-e-over-rel",
+  "--warn-bat-e-under-rel",
+  "--warn-bat-p-abs",
+  "--warn-bat-p-under-rel"
+ ],
+ "gtopt_compare": [
+  "--log-level",
+  "--no-color"
+ ],
+ "gtopt_compress_lp": [
+  "--color"
+ ],
+ "gtopt_expand": [
+  "--allow-venting",
+  "--infeasible-rules",
+  "--rule-split-cost",
+  "--rules-mode"
+ ],
+ "gtopt_monitor": [
+  "--log-level",
+  "--no-color"
+ ],
+ "gtopt_node_price": [
+  "--log-level"
+ ],
+ "igtopt": [
+  "--no-ignore-errors",
+  "--no-parse-unexpected-sheets",
+  "--no-pretty",
+  "--no-skip-nulls",
+  "--no-validate",
+  "--no-zip"
+ ],
+ "leap2gtopt": [
+  "--log-level"
+ ],
+ "nrel118_to_gtopt": [
+  "--log-level"
+ ],
+ "nrel2gtopt": [
+  "--log-level"
+ ],
+ "opendss2gtopt-td-decomp": [
+  "--replicate"
+ ],
+ "ose2gtopt": [
+  "--log-level",
+  "--no-unlimited-line-loss-envelope"
+ ],
+ "pf2gtopt": [
+  "--demand-fail-cost",
+  "--dgs",
+  "--frequency",
+  "--input",
+  "--log-level",
+  "--name",
+  "--no-color",
+  "--no-declare-impedance-units",
+  "--no-diagram",
+  "--output-dir",
+  "--sanity-report",
+  "--scale-objective",
+  "--source-version"
+ ],
+ "plexos2gtopt": [
+  "--controllable-pst",
+  "--el1-soft-caps",
+  "--gas-maxopday-last-day",
+  "--gas-maxopday-window",
+  "--infeasible-schedule",
+  "--irrigation-couplings",
+  "--no-el1-soft-caps",
+  "--no-irrigation-couplings",
+  "--no-loss-extend-overload",
+  "--no-pin-agreement-costs",
+  "--no-plexos-prune-orphan-dv",
+  "--no-strict-names",
+  "--no-travel-time-table",
+  "--pin-agreement-costs",
+  "--pst",
+  "--reserve-award-file",
+  "--reserve-award-source",
+  "--reserve-ceiling-margin",
+  "--reserve-offer-granularity",
+  "--reserve-theta-file",
+  "--strict-names"
+ ],
+ "plp2gtopt": [
+  "--no-auto-battery-energy-scale",
+  "--no-auto-reservoir-energy-scale",
+  "--no-auto-water-fail-cost",
+  "--no-clamp-battery-efficiency",
+  "--no-cuts-govern-terminal",
+  "--no-drop-spillway-waterway",
+  "--no-embed-reservoir-constraints",
+  "--no-expand-lng",
+  "--no-expand-ror",
+  "--no-irrigation-couplings",
+  "--no-pin-agreement-costs",
+  "--no-plp-spill-costs",
+  "--no-reservoir-flow-estimate",
+  "--no-soft-storage-bounds",
+  "--no-strict-names",
+  "--no-vrebemb-as-sink",
+  "--pst",
+  "--seepage-orphan-target",
+  "--strict-names"
+ ],
+ "pp2gtopt": [
+  "--ac"
+ ],
+ "psse2gtopt": [
+  "--no-declare-impedance-units"
+ ],
+ "re2gtopt": [
+  "--climatology-stat",
+  "--explorador-solar-label",
+  "--explorador-solar-profile-other",
+  "--explorador-solar-utc-offset",
+  "--explorador-solar-wind-height",
+  "--explorador-solar-z0"
+ ],
+ "rts_gmlc_to_gtopt": [
+  "--log-level"
+ ],
+ "rtsgmlc2gtopt": [
+  "--log-level"
+ ],
+ "run_gtopt": [
+  "--kappa-mode"
+ ],
+ "sddp2gtopt": [
+  "--aperture-order",
+  "--bus-load-factors",
+  "--bus-map-case",
+  "--bus-map-file",
+  "--hydro-first-year",
+  "--inflow-history-from",
+  "--inflow-mode",
+  "--network",
+  "--open-circuits",
+  "--sum-circuits",
+  "--unbused-plants"
+ ],
+ "sienna2gtopt": [
+  "--log-level"
+ ],
+ "sienna_to_gtopt": [
+  "--log-level"
+ ],
+ "tcheby2gtopt": [
+  "--no-strict-names",
+  "--strict-names"
+ ]
+}

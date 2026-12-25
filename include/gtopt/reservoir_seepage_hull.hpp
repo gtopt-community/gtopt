@@ -71,6 +71,34 @@ struct SeepageLine
   }
 };
 
+/// Roundoff constant c of the residual floor `c·eps·flow_scale` (gtopt's
+/// roundoff-floor convention).
+inline constexpr Real seepage_roundoff_c = 1e3;
+
+/// Largest magnitude [m³/s] of the terms `|c| + |s|·V` the curve is
+/// computed from, at least 1 m³/s: the scale of its roundoff.
+[[nodiscard]] Real seepage_flow_scale(
+    std::span<const SeepagePiece> pieces) noexcept;
+
+/// @p line without its roundoff residuals: a slope that moves less than
+/// `c·eps·flow_scale` m³/s over the volumes up to @p vmax [hm³], and a
+/// constant below that floor, become exactly 0.  They are what is left of
+/// a cancellation (`0.0118·660.7034 − 7.7963` = 1e-15, not 0, gave the
+/// Colbún hull a slope of 3e-18), never seepage: with flows of 10 m³/s
+/// the floor is 2e-12 m³/s, far below any LP tolerance.
+[[nodiscard]] SeepageLine seepage_drop_residual(SeepageLine line,
+                                                Real vmax,
+                                                Real flow_scale) noexcept;
+
+/// `seepage_drop_residual` for a line taken from the input data: one of
+/// @p segments, or the per-stage slope / constant (no segments).  Volumes
+/// up to the last break-point (at least 1 hm³) and the flow scale of the
+/// whole curve.  Depends on the data only, so `add_to_lp` and `update_lp`
+/// write the same coefficients.
+[[nodiscard]] SeepageLine seepage_drop_residual(
+    SeepageLine line,
+    std::span<const ReservoirSeepageSegment> segments) noexcept;
+
 /// Shape of the clipped curve over [lo, hi].
 enum class SeepageCurvature : uint8_t
 {
@@ -119,13 +147,16 @@ struct SeepageHull
 
 /// Convex hull of the graph of the curve (see the file comment).  Lines
 /// of zero-length hull edges are dropped; with a single volume (lo ==
-/// hi) the hull is `min q ≤ q ≤ max q` as two flat lines.
+/// hi) the hull is `min q ≤ q ≤ max q` as two flat lines.  Roundoff
+/// residuals are removed (`seepage_drop_residual`), and so are the
+/// repeated lines that leaves.
 [[nodiscard]] SeepageHull seepage_convex_hull(
     std::span<const SeepagePiece> pieces);
 
 /// Big-M pair of piece @p p for `seepage_mode = exact_mip`:
 /// `first` = max over the curve of `C(V) − line_p(V)` (≥ 0), `second` =
-/// max of `line_p(V) − C(V)` (≥ 0), over every piece end-point.
+/// max of `line_p(V) − C(V)` (≥ 0), over every piece end-point.  A value
+/// below the roundoff floor of the curve is exactly 0.
 [[nodiscard]] std::pair<Real, Real> seepage_piece_big_m(
     std::span<const SeepagePiece> pieces, std::size_t p) noexcept;
 

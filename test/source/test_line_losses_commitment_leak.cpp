@@ -120,7 +120,7 @@ struct LeakKnobs
 {
   std::string_view mode = "none";  ///< losses mode of the TARGET line
   std::string_view layout = {};  ///< loss_pwl_layout of the target
-  double loss_cost_eps = 0.0;  ///< global model_options.loss_cost_eps
+  double loss_thermal_cost = 0.0;  ///< global model_options.loss_thermal_cost
   int loss_secant_segments = 1;
   bool loss_use_sos2 = false;
   /// true  → add parallel line l14b (uid 5) as the committed target;
@@ -269,7 +269,7 @@ private:
     opts.model_options.scale_objective = 1000.0;
     opts.model_options.demand_fail_cost = 1000.0;
     // Always explicit: 0 must disable ε (the unset default is 0.1).
-    opts.model_options.loss_cost_eps = knobs.loss_cost_eps;
+    opts.model_options.loss_thermal_cost = knobs.loss_thermal_cost;
     opts.lp_matrix_options.col_with_names = true;
     opts.lp_matrix_options.row_with_names = true;
     opts.lp_matrix_options.col_with_name_map = true;
@@ -605,8 +605,7 @@ TEST_CASE(
   // `ℓ − cap·u ≤ 0` pins ℓ = 0 at u = 0; v needs no gate of its own —
   // with ℓ pinned it feeds only the slack chord row, never a bus
   // balance, so any residual v value is cost-free degenerate freedom
-  // (at ε = 0 the loss_flow_abs_cost pin is off too — do NOT assert on
-  // v here).
+  // (no v exists by default anyway).
   RingFixture fix(LeakKnobs {.mode = "tangent_signed_flow"});
   auto& li = fix.lp();
   auto result = li.resolve();
@@ -645,7 +644,7 @@ TEST_CASE(
   // sizing rule now matters only for the ONLINE channel D
   // (test_line_losses_negative_lmp_kvl.cpp).
   RingFixture fix(
-      LeakKnobs {.mode = "tangent_signed_flow", .loss_cost_eps = 1.0});
+      LeakKnobs {.mode = "tangent_signed_flow", .loss_thermal_cost = 1.0});
   auto& li = fix.lp();
   auto result = li.resolve();
   REQUIRE(result.has_value());
@@ -653,9 +652,9 @@ TEST_CASE(
 
   const auto sol = li.get_col_sol_raw();
   CHECK(std::abs(col_val(li, sol, "line_flows_5_")) <= 1e-6);
-  // With ε > 0 the loss_flow_abs_cost pin also drives v to |f| = 0, so both
-  // halves of the old sink are asserted here.
-  CHECK(col_val(li, sol, "line_flow_abs_5_") <= 1e-4);
+  // The two-sided single piece has no |f| proxy v any more
+  // (drop_abs_proxy): the only sink left is ℓ, asserted below.
+  CHECK(count_cols(li, "line_flow_abs_5_") == 0);
   CHECK(col_val(li, sol, "line_lossp_5_") <= 1e-4);
 
   // Pressure present — the guard is doing real work.
@@ -678,7 +677,7 @@ TEST_CASE(
   // case additionally pins that a threshold-sized ε does not disturb
   // the gated optimum.
   RingFixture fix(
-      LeakKnobs {.mode = "tangent_signed_flow", .loss_cost_eps = 15.0});
+      LeakKnobs {.mode = "tangent_signed_flow", .loss_thermal_cost = 15.0});
   auto& li = fix.lp();
   auto result = li.resolve();
   REQUIRE(result.has_value());
@@ -686,7 +685,7 @@ TEST_CASE(
 
   const auto sol = li.get_col_sol_raw();
   CHECK(std::abs(col_val(li, sol, "line_flows_5_")) <= 1e-6);
-  CHECK(col_val(li, sol, "line_flow_abs_5_") <= 1e-4);
+  CHECK(count_cols(li, "line_flow_abs_5_") == 0);
   CHECK(col_val(li, sol, "line_lossp_5_") <= 1e-4);
 
   // Pressure still present — the guard is doing real work.

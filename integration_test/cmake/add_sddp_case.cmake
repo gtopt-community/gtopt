@@ -8,7 +8,8 @@
 #     [ALLOWED_EXIT_CODES <list>] [LABELS <list>]
 #     [EXTRA_SET <list>]
 #     [CASE_DIR <dir>]       # relative to CASES_DIR, or absolute (external)
-#     [GOLDEN <file_relative_to_case_dir>])  # optional golden ref
+#     [GOLDEN <file_relative_to_case_dir>]  # optional golden ref
+#     [LB_LE_UB])            # validator also requires LB <= UB
 #
 # Registers two CTest tests:
 #   e2e_<case_name>_sddp_solve     - run gtopt in SDDP mode (parquet output
@@ -25,7 +26,7 @@ set(_GTOPT_SDDP_CASE_SCRIPTS_DIR "${CMAKE_CURRENT_LIST_DIR}/../../scripts")
 
 function(add_sddp_case case_name system_json)
   cmake_parse_arguments(
-    ARG "RECOVER"
+    ARG "RECOVER;LB_LE_UB"
     "MAX_ITERATIONS;LOW_MEMORY;TIMEOUT;CASE_DIR;GOLDEN"
     "ALLOWED_EXIT_CODES;LABELS;EXTRA_SET"
     ${ARGN})
@@ -140,6 +141,9 @@ function(add_sddp_case case_name system_json)
       --output-dir "${test_output}"
       --input-json "${input_file}"
       --max-iterations "${ARG_MAX_ITERATIONS}")
+  if(ARG_LB_LE_UB)
+    list(APPEND _validator_args --lb-le-ub)
+  endif()
   if(ARG_GOLDEN)
     set(_golden_path "${case_dir}/${ARG_GOLDEN}")
     list(APPEND _validator_args --golden-json "${_golden_path}")

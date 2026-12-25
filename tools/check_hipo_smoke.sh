@@ -3,9 +3,10 @@
 #
 # check_hipo_smoke.sh -- prove that a gtopt + HiGHS install runs HiPO
 # (HiGHS's parallel interior point) for `algorithm: barrier`, not the
-# serial IPX.  HiPO is shipped since gtopt 1.4.0 (BUILDING.md) as an
-# opt-in: the default barrier is IPX in every method, so
-# the smoke asks for it with solver_options.barrier_solver=hipo.
+# serial IPX.  HiPO is shipped since gtopt 1.4.0 (BUILDING.md): the
+# default barrier of the monolithic method, while SDDP and cascade use IPX
+# (internal #1111), so the smoke asks for it with
+# solver_options.barrier_solver=hipo.
 #
 #   tools/check_hipo_smoke.sh GTOPT CASE_DIR [CASE_JSON]
 #

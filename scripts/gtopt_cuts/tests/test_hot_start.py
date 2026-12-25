@@ -252,6 +252,7 @@ def test_cli_transform_hot_start(tmp_path: Path, fixtures, expected) -> None:
     m = parse_manifest((tmp_path / "hot.csv.manifest.json").read_text(encoding="utf-8"))
     assert m["origin"] == "transform"
     assert m["discount"]["annual_discount_rate"] == 0.08
+    assert m["discount"]["probability_folded"] is False  # unit probability now
     assert [p["uid"] for p in m["horizon"]["phases"]] == [1, 2, 3]
     ops = m["transform"]["operations"]
     assert ops[0] == {"op": "map_phase", "from": 2, "to": 3}

@@ -31,7 +31,7 @@
  * bound in `cycle_basis`, and under `shortest_path` (default) also the
  * shortest path `P_l` between the line ends over EXISTING lines (no
  * candidates, no switchable lines, in service in every block) with edge
- * length `x_τ·F_max + |φ|` (`F_max` from the flow column bounds), plus
+ * length `|x_τ|·F_max + |φ|` (`F_max` from the flow column bounds), plus
  * the line's own `|φ_l|`.  `Line.kvl_big_m` caps it in every mode.
  * Any feasible operating point satisfies `|θ_b − θ_a + φ_l| ≤ P_l`, so
  * the bound never cuts it off (Binato, Pereira, Granville 2001).

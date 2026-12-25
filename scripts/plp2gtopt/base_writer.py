@@ -178,6 +178,9 @@ class BaseWriter(ABC):  # noqa: B024 - shared base, no abstract API
             index_values = np.array(
                 [item[item_key] for item in index_parser.items], dtype=np.int32
             )
+            # Maintenance files may cover a longer horizon than the case
+            # (plpblo / plpeta); PLP ignores what lies beyond it.
+            df = df.loc[df.index.isin(index_values)]
             idx_s = pd.Series(data=index_values, index=index_values, name=index_name)
             df = pd.concat([idx_s, df], axis=1)
 

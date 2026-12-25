@@ -34,6 +34,7 @@
 #include <gtopt/sddp_types.hpp>
 
 #include "cut_oracle_helpers.hpp"
+#include "log_capture.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -358,6 +359,73 @@ TEST_SUITE("sddp_validity")
                                 << it_none << " one_phi=" << it_one);
       CHECK(it_one <= it_none);
       CHECK(one.final_lb == doctest::Approx(one.true_optimum).epsilon(1e-5));
+    }
+  }
+
+  TEST_CASE(  // NOLINT
+      "one_phi - unexchangeable scenes: no LP check, cuts shared by all")
+  {
+    // Common apertures, but a thermal cost of phase 3 that differs for
+    // scene 3 (scenario data no aperture overwrites): the scenes do not
+    // share the same future.  one_phi is the user's choice (PLP-like):
+    // the costly LP comparison never runs under one_phi (a requested
+    // `full` / `sample` / `both` is ignored with a WARNING), nothing is
+    // refused, and every cut is shared across ALL scenes.
+    const auto make_planning = []
+    {
+      auto planning = cut_oracle_one_phi_planning({0.4, 0.3, 0.3},
+                                                  /*with_apertures=*/true);
+      using Vec = std::vector<double>;
+      planning.system.generator_array[1].gcost =
+          TBSTBRealFieldSched {std::vector<std::vector<Vec>> {
+              {{1.0}, {2.0}, {3.0}},
+              {{1.0}, {2.0}, {3.0}},
+              {{1.0}, {2.0}, {9.0}},
+          }};
+      return planning;
+    };
+    auto opts = cut_oracle_one_phi_opts(CutSharingMode::one_phi,
+                                        /*with_apertures=*/true);
+    opts.max_iterations = 4;
+    {
+      // The futures do differ (the comparator, called directly).
+      PlanningLP plp(make_planning());
+      SDDPMethod sddp(plp, opts);
+      REQUIRE(sddp.ensure_initialized().has_value());
+      const auto ex = SddpCutOracle::check_scene_exchangeability(plp, opts);
+      CHECK_FALSE(ex.exchangeable);
+    }
+    for (const auto check : {ExchangeabilityCheck::input,
+                             ExchangeabilityCheck::full,
+                             ExchangeabilityCheck::sample,
+                             ExchangeabilityCheck::both})
+    {
+      CAPTURE(enum_name(check));
+      opts.exchangeability_check = check;
+      PlanningLP plp(make_planning());
+      const test::LogCapture logs;
+      SDDPMethod sddp(plp, opts);
+      REQUIRE(sddp.ensure_initialized().has_value());
+      // No LP comparison under one_phi.
+      CHECK_FALSE(logs.contains("exchangeability LP check"));
+      CHECK(logs.contains("ignored: the LP comparison of the scenes is not "
+                          "run under one_phi")
+            == (check != ExchangeabilityCheck::input));
+    }
+    opts.exchangeability_check = ExchangeabilityCheck::full;
+    PlanningLP plp(make_planning());
+    const auto out = test::cut_oracle_run(plp, opts);
+    REQUIRE(out.solved);
+    // Scene 3 (the odd one) received the cuts of scenes 1-2, and they its.
+    for (const int uid : {1, 2, 3}) {
+      CAPTURE(uid);
+      CHECK(std::ranges::count_if(out.report.records,
+                                  [uid](const CutOracleRecord& r)
+                                  {
+                                    return r.origin == "Sddp:share_cut"
+                                        && r.scene_uid == make_uid<Scene>(uid);
+                                  })
+            > 0);
     }
   }
 

@@ -48,6 +48,8 @@ class LineImpedance:
     c: np.ndarray  # real (n, n) farad
     normamps: float
     emergamps: float
+    # False: the script states no normamps, ``normamps`` is OpenDSS's 400 A.
+    rated: bool = True
 
     def z1(self) -> complex:
         """Positive-sequence equivalent ``Zs - Zm`` (averaged), ohm."""
@@ -240,6 +242,7 @@ def line_impedance(circuit: DssCircuit, line: DssObject, freq: float) -> LineImp
     line_units = _units(line)
     normamps = _float_prop(line, "normamps", 400.0)
     emergamps = _float_prop(line, "emergamps", 600.0)
+    rated = line.get("normamps") is not None
     src = line.zsource or ("linecode" if line.get("linecode") else "seq")
     if src == "linecode":
         code = circuit.get("linecode", (line.get("linecode") or "").strip("\"'"))
@@ -252,6 +255,7 @@ def line_impedance(circuit: DssCircuit, line: DssObject, freq: float) -> LineImp
             length = length * length_factor_m(line_units) / length_factor_m(code_units)
         if line.get("normamps") is None and code.get("normamps") is not None:
             normamps = to_float(code.get("normamps") or "400")
+            rated = True
         if line.get("emergamps") is None and code.get("emergamps") is not None:
             emergamps = to_float(code.get("emergamps") or "600")
     elif src == "geometry":
@@ -265,6 +269,7 @@ def line_impedance(circuit: DssCircuit, line: DssObject, freq: float) -> LineImp
         length = length * length_factor_m(line_units) / MILE_M
         if line.get("normamps") is None and geom.get("normamps") is not None:
             normamps = to_float(geom.get("normamps") or "400")
+            rated = True
     elif src == "matrix":
         n = to_int(line.get("phases") or "3")
         z, c = _from_matrices(line, n)
@@ -277,5 +282,10 @@ def line_impedance(circuit: DssCircuit, line: DssObject, freq: float) -> LineImp
         c = c[:phases, :phases]
         n = phases
     return LineImpedance(
-        nphases=n, z=z * length, c=c * length, normamps=normamps, emergamps=emergamps
+        nphases=n,
+        z=z * length,
+        c=c * length,
+        normamps=normamps,
+        emergamps=emergamps,
+        rated=rated,
     )

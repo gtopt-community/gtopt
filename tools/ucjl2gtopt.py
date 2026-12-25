@@ -1478,7 +1478,7 @@ def convert(  # pylint: disable=too-many-locals,too-many-statements,too-many-bra
         # Battery decays the SoC by ``annual_standing_loss / 8760 · Δt`` per
         # block, so ``annual_standing_loss = λ · 8760 / Δt`` reproduces it
         # exactly.  Without a loss factor UC.jl storage is lossless, so emit
-        # 0 explicitly: gtopt's planning-wide default (0.48 p.u./year) would
+        # 0 explicitly: gtopt's planning-wide default (0.24 p.u./year) would
         # otherwise drain the SoC.  ``annual_standing_loss`` is per stage; a
         # per-hour UC.jl list keeps its first hour.
         loss_factor_raw = sdata.get("Loss factor")

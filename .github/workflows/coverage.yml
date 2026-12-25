@@ -48,7 +48,7 @@ jobs:
     permissions:
       contents: write
       actions: write  # prune superseded ccache snapshots
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # GCC 15 via toolchain PPA
     timeout-minutes: 60
 
     name: Coverage (${{ inputs.compiler || 'gcc' }})
@@ -98,10 +98,10 @@ jobs:
           coinor: 'false'
 
       # Default coverage compiler is the regular g++ (matches local dev and the
-      # main Ubuntu build).  gcc-15 is not in the noble archive, so pull it from
-      # the toolchain PPA.  NOTE: do NOT default this to clang here — the
-      # apt.llvm.org clang pinned for coverage is a GH-sandbox-only toolchain
-      # (clang-21 mis-compiled `views::join | std::ranges::to<...>()`).
+      # main Ubuntu build): gcc-15 via the toolchain PPA.  NOTE: do
+      # NOT default this to clang here — the apt.llvm.org clang pinned for
+      # coverage is a GH-sandbox-only toolchain (clang-21 mis-compiled
+      # `views::join | std::ranges::to<...>()`).
       - name: setup gcc
         if: ${{ (inputs.compiler || 'gcc') == 'gcc' }}
         uses: ./.github/actions/install-gcc
@@ -124,6 +124,9 @@ jobs:
       - name: install HiGHS (pinned)
         id: highs
         uses: ./.github/actions/install-highs
+        with:
+          compiler: g++-15
+          c-compiler: gcc-15
 
       - name: Set up Python with uv
         uses: ./.github/actions/setup-python-uv

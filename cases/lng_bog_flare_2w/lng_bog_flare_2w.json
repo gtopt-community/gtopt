@@ -28,6 +28,7 @@
     "bus_array": [
       {"uid": 1, "name": "b1"}
     ],
+    "gas_node_array": [{"uid": 1, "name": "terminal_gas"}],
     "generator_array": [
       {"uid": 1, "name": "ccgt", "bus": "b1", "gcost": 3, "capacity": 2400},
       {"uid": 2, "name": "renewables", "bus": "b1", "gcost": 0,
@@ -48,6 +49,7 @@
         "delivery_cost": 300,
         "delivery_mode": "arrival",
         "surplus_mode": "flare",
+        "gas_node": "terminal_gas",
         "sendout_max": 1000,
         "use_state_variable": true,
         "generators": [

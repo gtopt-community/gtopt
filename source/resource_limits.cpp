@@ -53,10 +53,21 @@ namespace
   if (!max_bytes.has_value() || !std::filesystem::is_regular_file(path, ec)) {
     return std::nullopt;
   }
+#if GTOPT_USE_ARROW
   const auto content = slurp_text_file(path, max_bytes);
   if (content.ok() || !content.status().IsCapacityError()) {
     return std::nullopt;
   }
+#else
+  // The native reader (issue #1053) reports the cap as a text error with
+  // the same wording; only that specific failure is checked for here.
+  const auto content = read_text_file(path, max_bytes);
+  if (content.has_value()
+      || !content.error().contains("exceeds the input size limit"))
+  {
+    return std::nullopt;
+  }
+#endif
   return std::format(
       "input file '{}' decompresses to more than the limit of {} bytes "
       "(options.resource_limits.max_input_file_size)",

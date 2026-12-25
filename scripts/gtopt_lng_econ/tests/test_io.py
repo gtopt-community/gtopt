@@ -133,7 +133,7 @@ def test_planning_shapes() -> None:
     g = to_planning(cell("lng_econ_gas_congested").case)["system"]
     assert {"gas_node_array", "gas_pipe_array", "gas_supply_array"} <= set(g)
     lo = to_planning(cell("lng_econ_loss_reroute").variants["tsf_eps01"])
-    assert lo["options"]["model_options"]["loss_cost_eps"] == 0.1
+    assert lo["options"]["model_options"]["loss_thermal_cost"] == 0.1
     assert len(lo["system"]["line_array"]) == 2
     co2 = to_planning(cell("lng_econ_co2_switch").case)["system"]
     assert co2["emission_zone_array"][0]["price"] == 50.0
@@ -142,10 +142,19 @@ def test_planning_shapes() -> None:
     res = to_planning(cell("lng_econ_resale").case)["system"]
     assert res["lng_terminal_array"][0]["diversion_value"] == 214.0
     fl = cell("lng_econ_room_flare").case
-    fl.terminals[0].spillway_cost = 2.0
-    fl.terminals[0].spillway_capacity = 50.0
-    fj = to_planning(fl)["system"]["lng_terminal_array"][0]
-    assert fj["spillway_cost"] == 2.0 and fj["spillway_capacity"] == 50.0
+    fl.terminals[0].flare_om = 1.2
+    fl.terminals[0].flare_rate_max = 50.0
+    fs = to_planning(fl)["system"]
+    fj = fs["lng_terminal_array"][0]
+    # Gas-side flare in km³ of gas (0.6 km³/m³ LNG) on its own gas node.
+    assert fj["gas_node"] == "gnl_gas"
+    assert fs["gas_node_array"][0]["name"] == "gnl_gas"
+    assert fj["flare_cost"] == pytest.approx(2.0)
+    assert fj["flare_capacity"] == pytest.approx(30.0)
+    assert "spillway_cost" not in fj and "gas_pipe_array" not in fs
+    # A reroute terminal always carries its net-back.
+    rr = to_planning(cell("lng_econ_room_reroute").case)["system"]
+    assert rr["lng_terminal_array"][0]["diversion_value"] == pytest.approx(197.95)
     ef = to_planning(cell("lng_econ_degenerate_hard").variants["ecost"])
     assert ef["system"]["lng_terminal_array"][0]["ecost"] == 1e-3
     nr = to_planning(cell("lng_econ_hydro_twin").case)
@@ -262,7 +271,7 @@ def test_reader_missing_stream_raises(room_out: tuple[Path, Case, Result]) -> No
     """A required stream that gtopt did not write is an error, not zeros."""
     out, case, _ = room_out
     planning = to_planning(case)
-    with pytest.raises(MissingOutputError, match="LngTerminal/drain_sol"):
+    with pytest.raises(MissingOutputError, match="LngTerminal/flare_sol"):
         read_result(out, planning, fields=("flare",))
     with pytest.raises(MissingOutputError, match="LngTerminal/diversion_sol"):
         read_result(out, planning, require=("release",))

@@ -122,9 +122,14 @@ jobs:
             echo "::error::HiGHS plugin not built against pinned HiGHS ${HIGHS_VERSION}"
             exit 1
           fi
+          if ! grep -qF "Solver plugin: HiGHS DSE fork" configure.log; then
+            echo "::error::HiGHS plugin not built against the gtopt fork ${HIGHS_FORK_TAG}"
+            exit 1
+          fi
         env:
           HIGHS_PREFIX: ${{ steps.highs.outputs.prefix }}
           HIGHS_VERSION: ${{ steps.highs.outputs.version }}
+          HIGHS_FORK_TAG: ${{ steps.highs.outputs.fork-tag }}
 
       - name: build
         run: cmake --build build -j"$(nproc)"

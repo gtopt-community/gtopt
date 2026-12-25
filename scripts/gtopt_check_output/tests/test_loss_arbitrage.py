@@ -140,7 +140,7 @@ def test_loss_inflation_flagged(tmp_path: Path):
 
     overrides = build_overrides(report)
     # ceil(80 / 2 × 1.3) = ceil(52) = 52
-    assert overrides == {"line_array": [{"uid": 1, "loss_cost_eps": 52}]}
+    assert overrides == {"line_array": [{"uid": 1, "loss_thermal_cost": 52}]}
 
 
 def test_idle_line_loss_flagged(tmp_path: Path):
@@ -162,7 +162,9 @@ def test_idle_line_loss_flagged(tmp_path: Path):
     assert d.arbitrage_mwh == 6.0  # 3 MW × 2 h
     assert d.worst_pair_sum == -22.0
     # ceil(22 / 2 × 1.3) = ceil(14.3) = 15
-    assert build_overrides(report) == {"line_array": [{"uid": 1, "loss_cost_eps": 15}]}
+    assert build_overrides(report) == {
+        "line_array": [{"uid": 1, "loss_thermal_cost": 15}]
+    }
 
 
 def test_phantom_circulation_flagged(tmp_path: Path):
@@ -250,7 +252,7 @@ def test_missing_flow_stream_skips(tmp_path: Path):
 
 def test_positive_pair_sum_not_sized(tmp_path: Path):
     """A flagged line whose worst pair-sum is non-negative gets no
-    loss_cost_eps override (no negative-LMP driver)."""
+    loss_thermal_cost override (no negative-LMP driver)."""
     results = tmp_path / "results"
     _write(results / "Line" / "flow_sol.csv", _long([(1, 1, 1, 1, 10.0)]))
     _write(results / "Line" / "loss_sol.csv", _long([(1, 1, 1, 1, 5.0)]))
@@ -334,4 +336,4 @@ def test_main_emit_overrides(tmp_path: Path, capsys):
         main([str(case), "--no-color", "--emit-overrides", str(out_file)])
     capsys.readouterr()
     snippet = json.loads(out_file.read_text())
-    assert snippet == {"line_array": [{"uid": 1, "loss_cost_eps": 52}]}
+    assert snippet == {"line_array": [{"uid": 1, "loss_thermal_cost": 52}]}

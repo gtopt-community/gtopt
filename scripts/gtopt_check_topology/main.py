@@ -52,11 +52,12 @@ from gtopt_check_topology._render import (
     sos1_candidates_payload,
     write_json,
 )
-from gtopt_shared.json_input import load_json
+from gtopt_shared.case_files import load_case_planning
+from gtopt_shared.check_options import parse_args_checked
 
 
 def _load_planning(path: Path) -> dict[str, Any]:
-    data = load_json(path)
+    data = load_case_planning(path)
     if not isinstance(data, dict):
         raise ValueError(f"{path}: top-level JSON is not an object")
     return data
@@ -206,7 +207,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
-    args = parser.parse_args(argv)
+    args = parse_args_checked(parser, argv)
 
     planning_path: Path = args.planning_json
     if not planning_path.exists():

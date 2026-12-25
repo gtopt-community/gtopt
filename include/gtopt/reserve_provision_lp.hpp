@@ -20,6 +20,7 @@
 #include <span>
 
 #include <gtopt/capacitor_lp.hpp>
+#include <gtopt/demand_lp.hpp>
 #include <gtopt/generator_lp.hpp>
 #include <gtopt/reserve_provision.hpp>
 #include <gtopt/reserve_zone_lp.hpp>
@@ -37,6 +38,10 @@ public:
   static constexpr std::string_view DcapacityName {"dcapacity"};
   /// Symmetry row `r_up − r_dn = 0` (`symmetric: true`).
   static constexpr std::string_view SymmetryName {"symmetry"};
+  /// Up reserve of a profiled generator (wind, solar, run-of-river) is
+  /// held from the resource it does not use: `r_up − s ≤ 0`, `s` the
+  /// spillover of its GeneratorProfile (`s = p·C − g`).
+  static constexpr std::string_view UprofileName {"uprofile"};
   /// Rows written by CommitmentLP into this provision's LP (u-gated
   /// reserve limits): offline (cold) up reserve cap and the reserve
   /// headroom under min-up / min-down time.
@@ -75,6 +80,23 @@ public:
   [[nodiscard]] constexpr auto generator_sid() const noexcept
   {
     return GeneratorLPSId {reserve_provision().generator_id()};
+  }
+
+  [[nodiscard]] constexpr auto demand_sid() const noexcept
+  {
+    return DemandLPSId {
+        reserve_provision().demand.value_or(SingleId {unknown_uid})};
+  }
+
+  /// True for an active-power demand reserve provision
+  /// (`ReserveProvision.demand`).
+  [[nodiscard]] bool has_demand() const noexcept { return has_demand_; }
+
+  /// Resolved demand index when `has_demand()` is true.
+  [[nodiscard]] std::optional<ElementIndex<DemandLP>> demand_index()
+      const noexcept
+  {
+    return demand_index_;
   }
 
   [[nodiscard]] bool add_to_lp(const SystemContext& sc,
@@ -137,6 +159,46 @@ public:
     return it->second;
   }
 
+  /// Look up the up-reserve availability row `r_up − s ≤ 0` (`s` the
+  /// spillover of the generator's profile) for (scenario, stage, block).
+  [[nodiscard]] std::optional<RowIndex> lookup_up_profile_row(
+      const ScenarioLP& scenario,
+      const StageLP& stage,
+      BlockUid buid) const noexcept
+  {
+    const auto mit = up_profile_rows_.find({scenario.uid(), stage.uid()});
+    if (mit == up_profile_rows_.end()) {
+      return std::nullopt;
+    }
+    const auto it = mit->second.find(buid);
+    if (it == mit->second.end()) {
+      return std::nullopt;
+    }
+    return it->second;
+  }
+
+  /// True when this provision offers UP reserve from generator @p gen
+  /// (a generator provision, not a demand / capacitor one, with the up
+  /// direction wired).  Read by GeneratorProfileLP, which then keeps the
+  /// profile's spillover column so the up reserve can be bounded by the
+  /// unused resource (`UprofileName`).
+  [[nodiscard]] bool offers_up_from(
+      const ElementIndex<GeneratorLP>& gen) const noexcept
+  {
+    return has_generator_ && !has_demand_ && up.provision_factor.has_value()
+        && generator_index == gen;
+  }
+
+  /// Expected up-reserve deployment priced at the generator SRMC: the
+  /// up `activation_factor` γ at (stage, block) when `ur_activation_cost`
+  /// is unset there, else 0 (also 0 for demand / capacitor provisions).
+  /// A carrier-fuelled unit (diesel / fuel-oil / firewood link, LNG
+  /// terminal, gas turbine) has no fuel in its SRMC — its fuel is priced
+  /// in the carrier network — so its fuel link burns γ·heat_rate·r_up
+  /// from the fuel node instead (`reserve_activation_burn_legs`, #1214).
+  [[nodiscard]] double up_srmc_activation_factor(StageUid suid,
+                                                 BlockUid buid) const;
+
   /// Look up the down-provision row for (scenario, stage, block).
   [[nodiscard]] std::optional<RowIndex> lookup_dn_provision_row(
       const ScenarioLP& scenario,
@@ -184,6 +246,9 @@ public:
     /// Unset `activation_cost` with γ set reads the generator SRMC (up
     /// reserve) instead of 0 (down reserve).
     bool activation_cost_is_srmc {false};
+    /// `ReserveProvision::allow_negative_cost`: a negative `cost` is
+    /// accepted (needs a finite explicit `max`).
+    bool allow_negative_cost {false};
     /// Per-block objective adders [$/MW·h] actually applied, by term —
     /// written ×r as `<dir>_<term>_cost` (only when the term is set).
     STBIndexHolder<double> partload_coefs;
@@ -381,8 +446,15 @@ private:
   STBIndexHolder<RowIndex> ac_rows_;
   /// per (stage, block): S used by the fault-level column
   std::map<StageUid, std::map<BlockUid, double>> fl_rating_;
+  [[nodiscard]] bool add_demand_active_to_lp(const SystemContext& sc,
+                                             const ScenarioLP& scenario,
+                                             const StageLP& stage,
+                                             LinearProblem& lp);
+
   std::optional<ElementIndex<CapacitorLP>> capacitor_index_;
+  std::optional<ElementIndex<DemandLP>> demand_index_;
   bool has_generator_ {true};
+  bool has_demand_ {false};
   bool battery_source_ {false};
   double fault_source_factor_ {5.0};
 
@@ -394,6 +466,8 @@ private:
   bool offline_ {false};
   bool symmetric_ {false};
   STBIndexHolder<RowIndex> symmetry_rows_;
+  /// `r_up − s ≤ 0` rows (`UprofileName`) per (scenario, stage, block).
+  STBIndexHolder<RowIndex> up_profile_rows_;
   /// {discharge side, charge side} cap schedules per direction.
   std::pair<OptTBRealSched, OptTBRealSched> up_response_caps_;
   std::pair<OptTBRealSched, OptTBRealSched> dn_response_caps_;
@@ -421,6 +495,10 @@ static_assert(ReserveProvisionLP::Element::class_name
 ///  - offline (cold) up reserve: ``r_up ≤ urmax·(1 − u)``;
 ///  - PLEXOS Min Provision: the ``urmin`` / ``drmin`` column floors
 ///    become ``r − rmin·u ≥ 0``.
+/// A member of a configuration commitment passes its share u_k in
+/// @p status_cols and the unit's status y in @p unit_status_cols: the
+/// cold up reserve needs the whole unit off (``r_up ≤ urmax·(1 − y)``),
+/// not just this fuel.  nullptr = the unit's status is @p status_cols.
 void gate_reserve_provisions_by_status(
     const SystemContext& sc,
     const ScenarioLP& scenario,
@@ -430,6 +508,7 @@ void gate_reserve_provisions_by_status(
     const BIndexHolder<ColIndex>& status_cols,
     const BIndexHolder<ColIndex>& generation_cols,
     std::optional<ColIndex> gen_capacity_col,
-    const std::function<double(BlockUid, double)>& committed_floor);
+    const std::function<double(BlockUid, double)>& committed_floor,
+    const BIndexHolder<ColIndex>* unit_status_cols = nullptr);
 
 }  // namespace gtopt

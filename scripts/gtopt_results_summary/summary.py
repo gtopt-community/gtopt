@@ -19,14 +19,21 @@ from typing import Any
 import pandas as pd
 
 from gtopt_shared import output_reader
-from gtopt_shared.solution_csv import parse_solution_csv, resolve_objective
+from gtopt_shared.case_reader import TimeGrid
+from gtopt_shared.solution_csv import (
+    method_of,
+    parse_solution_csv,
+    read_run_planning,
+    resolve_objective,
+    run_planning,
+)
 
 
 # Known output file patterns (relative to the output directory) that the
 # summary aggregator understands.  All other files are ignored — callers
 # always get a well-defined KPI dict even when the output is incomplete.
 _GEN_PATH = "Generator/generation_sol"
-_GEN_COST_PATH = "Generator/generation_cost"
+_SRMC_PATH = "Generator/srmc_sol"
 _LOAD_PATH = "Demand/load_sol"
 _FAIL_PATH = "Demand/fail_sol"
 _BAL_DUAL = "Bus/balance_dual"
@@ -39,6 +46,11 @@ _SOLUTION = "solution"
 # frontend may provide a per-generator-uid technology mapping via the
 # optional ``tech_map`` argument.
 _DEFAULT_TECH = "other"
+
+# Index columns of every per-block table.
+_INDEX_COLS = frozenset({"scenario", "stage", "block", "phase", "scene"})
+
+HOURS_PER_YEAR = 8760.0
 
 
 def _sum_numeric(df: pd.DataFrame, skip_cols: set[str]) -> dict[str, float]:
@@ -81,6 +93,84 @@ def _per_uid_totals(df: pd.DataFrame, skip_cols: set[str]) -> dict[str, float]:
         grouped = vals.groupby(df["uid"]).sum()
         return {str(k): float(v) for k, v in grouped.items()}
     return _sum_numeric(df, skip_cols)
+
+
+class _Periods:
+    """Expected hours and discount factor of every output row.
+
+    From the ``simulation`` of the run's ``planning.json``: hours = block
+    duration x scenario probability.  Without it every row counts one hour
+    at probability 1 and the energy totals are sums of MW.
+    """
+
+    def __init__(self, planning: dict[str, Any]) -> None:
+        self.known = bool((planning.get("simulation") or {}).get("block_array"))
+        if not self.known:
+            return
+        grid = TimeGrid.from_planning(planning)
+        total = sum(grid.probabilities)
+        self.prob = {
+            uid: p / total if total > 0 else 1.0
+            for uid, p in zip(grid.scenario_uids, grid.probabilities, strict=True)
+        }
+        self.hours = dict(zip(grid.block_uids, grid.durations, strict=True))
+        sim = planning["simulation"]
+        rate = sim.get("annual_discount_rate")
+        if rate is None:
+            rate = (planning.get("options") or {}).get("annual_discount_rate")
+        self.discount: dict[int, float] = {}
+        start = 0.0
+        for st in grid.stages:
+            years = start / HOURS_PER_YEAR
+            factor = (1.0 + float(rate or 0.0)) ** -years
+            self.discount[st.uid] = factor * st.discount_factor
+            first = st.first_block
+            start += sum(grid.durations[first : first + st.count_block])
+
+    def weights(self, df: pd.DataFrame, *, discount: bool = False) -> pd.Series:
+        """Hours x probability (x discount factor) of each row of *df*."""
+        out = pd.Series(1.0, index=df.index)
+        if not self.known:
+            return out
+        maps = [("scenario", self.prob), ("block", self.hours)]
+        if discount:
+            maps.append(("stage", self.discount))
+        for col, factors in maps:
+            if col in df.columns:
+                out *= pd.to_numeric(df[col]).map(factors).fillna(0.0)
+        return out
+
+
+def _weighted(df: pd.DataFrame, weights: pd.Series) -> pd.DataFrame:
+    """*df* with its element values multiplied by the row *weights*."""
+    out = df.copy()
+    for col in ["value"] if _is_long(df) else _value_cols(df):
+        out[col] = pd.to_numeric(df[col], errors="coerce").fillna(0) * weights
+    return out
+
+
+def _value_cols(df: pd.DataFrame) -> list[str]:
+    return [c for c in df.columns if c not in _INDEX_COLS]
+
+
+def _melted(df: pd.DataFrame) -> pd.DataFrame:
+    """Long frame with a string ``uid`` (accepts both layouts)."""
+    if _is_long(df):
+        return df.assign(uid=df["uid"].astype(str))
+    ids = [c for c in df.columns if c in _INDEX_COLS]
+    out = df.melt(id_vars=ids, var_name="uid", value_name="value")
+    return out.assign(uid=out["uid"].str.split(":").str[-1])
+
+
+def _dispatch_cost(gen: pd.DataFrame, srmc: pd.DataFrame, periods: _Periods) -> float:
+    """``Σ srmc · MW · hours · probability · discount`` of the generators."""
+    left, right = _melted(gen), _melted(srmc)
+    keys = [
+        c for c in ("scenario", "stage", "block", "uid") if c in left and c in right
+    ]
+    both = left.merge(right[[*keys, "value"]], on=keys, suffixes=("", "_srmc"))
+    cost = pd.to_numeric(both["value"]) * pd.to_numeric(both["value_srmc"])
+    return float((cost * periods.weights(both, discount=True)).sum())
 
 
 def _extract_tech_total(
@@ -142,6 +232,7 @@ def summarize_output_dict(
 
     - ``solution``: flat dict (e.g. ``obj_value``, ``status``)
     - ``outputs``: ``{"<parent>/<basename>": {"columns": [...], "data": [...]}}``
+    - ``planning`` (optional): ``simulation`` and ``options`` of the run
 
     Args:
         results: The parsed results dict.
@@ -167,16 +258,23 @@ def summarize_output_dict(
         - ``scale_objective`` (float | None) — objective scale factor
         - ``obj_convention`` (str | None) — how ``obj_value`` was read
           (``column`` / ``physical`` / ``legacy-raw``)
-        - ``total_generation`` (float) — sum of Generator/generation_sol
+        - ``energy_in_mwh`` (bool) — whether the totals below are expected
+          energies [MWh] (MW x block hours x scenario probability); False
+          without ``planning``: they are then plain sums of MW
+        - ``total_generation`` (float) — Generator/generation_sol
         - ``generation_by_tech`` (dict[str, float])
-        - ``total_cost_generation`` (float) — sum of Generator/generation_cost
-        - ``total_load`` (float) — sum of Demand/load_sol
-        - ``total_unserved`` (float) — sum of Demand/fail_sol
+        - ``total_cost_generation`` (float | None) — variable cost of the
+          dispatch, Σ Generator/srmc_sol x energy x stage discount factor
+          [USD]; None without ``srmc_sol``
+        - ``total_load`` (float) — Demand/load_sol
+        - ``total_unserved`` (float) — Demand/fail_sol
         - ``peak_unserved`` (float) — max single-block unserved load
         - ``n_generators`` (int)
         - ``n_buses`` (int)
         - ``n_lines`` (int)
-        - ``lmp_min`` / ``lmp_max`` / ``lmp_mean`` (float | None) — from Bus/balance_dual
+        - ``lmp_min`` / ``lmp_max`` / ``lmp_mean`` (float | None) — from
+          Bus/balance_dual [USD/MWh]; the mean is over the buses, weighted by
+          hours and probability
         - ``n_blocks`` (int) — number of (scenario, stage, block) rows in Generator/generation_sol
     """
     outputs = results.get("outputs", {})
@@ -188,9 +286,10 @@ def summarize_output_dict(
         "obj_value_raw": None,
         "scale_objective": None,
         "obj_convention": None,
+        "energy_in_mwh": False,
         "total_generation": 0.0,
         "generation_by_tech": {},
-        "total_cost_generation": 0.0,
+        "total_cost_generation": None,
         "total_load": 0.0,
         "total_unserved": 0.0,
         "peak_unserved": 0.0,
@@ -211,7 +310,13 @@ def summarize_output_dict(
         summary["obj_convention"] = objective.convention
 
     # Indexing columns present in every per-block CSV.
-    skip_cols = {"scenario", "stage", "block", "phase", "scene"}
+    skip_cols = set(_INDEX_COLS)
+    periods = _Periods(results.get("planning") or {})
+    summary["energy_in_mwh"] = periods.known
+
+    def _energy(df: pd.DataFrame) -> dict[str, float]:
+        """Expected energy per element [MWh]."""
+        return _per_uid_totals(_weighted(df, periods.weights(df)), skip_cols)
 
     def _n_blocks(df: pd.DataFrame) -> int:
         """Distinct block count (long) or row count (wide fallback)."""
@@ -240,32 +345,29 @@ def summarize_output_dict(
     gen = _find_path(outputs, _GEN_PATH)
     if gen is not None:
         df = _rows_to_df(gen)
-        totals = _per_uid_totals(df, skip_cols)
+        totals = _energy(df)
         summary["total_generation"] = float(sum(totals.values()))
         summary["generation_by_tech"] = _extract_tech_total(totals, tech_map)
         summary["n_generators"] = _n_elements(df, totals)
         summary["n_blocks"] = _n_blocks(df)
 
-    # Generation cost
-    gen_cost = _find_path(outputs, _GEN_COST_PATH)
-    if gen_cost is not None:
-        df = _rows_to_df(gen_cost)
-        summary["total_cost_generation"] = float(
-            sum(_per_uid_totals(df, skip_cols).values())
-        )
+        srmc = _find_path(outputs, _SRMC_PATH)
+        if srmc is not None:
+            summary["total_cost_generation"] = _dispatch_cost(
+                df, _rows_to_df(srmc), periods
+            )
 
     # Load
     load = _find_path(outputs, _LOAD_PATH)
     if load is not None:
         df = _rows_to_df(load)
-        summary["total_load"] = float(sum(_per_uid_totals(df, skip_cols).values()))
+        summary["total_load"] = float(sum(_energy(df).values()))
 
     # Unserved demand
     fail = _find_path(outputs, _FAIL_PATH)
     if fail is not None:
         df = _rows_to_df(fail)
-        per_col = _per_uid_totals(df, skip_cols)
-        summary["total_unserved"] = float(sum(per_col.values()))
+        summary["total_unserved"] = float(sum(_energy(df).values()))
         # Peak single-cell unserved across all cells
         vals = _value_series(df)
         summary["peak_unserved"] = float(vals.max()) if not vals.empty else 0.0
@@ -278,7 +380,11 @@ def summarize_output_dict(
         if not vals.empty:
             summary["lmp_min"] = float(vals.min())
             summary["lmp_max"] = float(vals.max())
-            summary["lmp_mean"] = float(vals.mean())
+            hours = periods.weights(df)
+            total = sum(_per_uid_totals(_weighted(df, hours), skip_cols).values())
+            n_cols = 1 if _is_long(df) else len(_value_cols(df))
+            weight = float(hours.sum()) * n_cols
+            summary["lmp_mean"] = float(total / weight) if weight > 0 else None
         summary["n_buses"] = _n_elements(df, _per_uid_totals(df, skip_cols))
 
     # Line count (from flow_sol) if available.  Falls back to the legacy
@@ -344,6 +450,7 @@ def _collect(
 def _read_output_dir(path: Path) -> dict[str, Any]:
     """Walk an output directory and build a dict mimicking _parse_results_zip."""
     results: dict[str, Any] = {"solution": {}, "outputs": {}, "terminal_output": ""}
+    results["planning"] = read_run_planning(path)
     frames: dict[str, list[pd.DataFrame]] = {}
     for full in sorted(path.rglob("*")):
         if not full.is_file():
@@ -352,7 +459,7 @@ def _read_output_dir(path: Path) -> dict[str, Any]:
         try:
             if parts == ["solution.csv"]:
                 results["solution"] = parse_solution_csv(
-                    full.read_text(encoding="utf-8")
+                    full.read_text(encoding="utf-8"), method_of(results["planning"])
                 )
                 continue
             key = _output_key(parts)
@@ -384,6 +491,8 @@ def _read_zip(path: Path) -> dict[str, Any]:
     results: dict[str, Any] = {"solution": {}, "outputs": {}, "terminal_output": ""}
     frames: dict[str, list[pd.DataFrame]] = {}
     with zipfile.ZipFile(path, "r") as zf:
+        plan = next((n for n in zf.namelist() if n.endswith("planning.json")), None)
+        results["planning"] = {} if plan is None else run_planning(zf.read(plan))
         for name in sorted(zf.namelist()):
             parts = [p for p in name.split("/") if p]
             if not parts or name.endswith("/"):
@@ -391,7 +500,7 @@ def _read_zip(path: Path) -> dict[str, Any]:
             try:
                 if parts[-1] == "solution.csv":
                     results["solution"] = parse_solution_csv(
-                        zf.read(name).decode("utf-8")
+                        zf.read(name).decode("utf-8"), method_of(results["planning"])
                     )
                     continue
                 key = _output_key(parts)

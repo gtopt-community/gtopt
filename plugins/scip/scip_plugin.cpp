@@ -7,8 +7,10 @@
  *            see LICENSING.md
  */
 
+#include <atomic>
 #include <cstring>
 
+#include <gtopt/plugin_interrupt.hpp>
 #include <gtopt/solver_backend.hpp>
 #include <scip/scip.h>
 
@@ -49,6 +51,19 @@ gtopt::SolverBackend* gtopt_create_backend(  // NOLINT
     return new gtopt::ScipSolverBackend();  // NOLINT
   }
   return nullptr;
+}
+
+// Solve interrupt (signal manager): remember the host's interrupt words.
+void gtopt_solver_set_interrupt_flag(int* word)  // NOLINT
+{
+  gtopt::plugin_interrupt_slot().store(word, std::memory_order_release);
+}
+
+// The host raised the interrupt word (internal #1115): interrupt every SCIP
+// solve in flight (`SCIPinterruptSolve`, see scip_build_and_solve).
+void gtopt_solver_interrupt_notify()  // NOLINT
+{
+  gtopt::PluginInterruptTargets::instance().notify_all();
 }
 
 double gtopt_solver_infinity(const char* solver_name)  // NOLINT

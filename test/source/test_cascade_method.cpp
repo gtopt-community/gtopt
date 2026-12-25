@@ -6,7 +6,9 @@
  *            see LICENSING.md
  */
 
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -635,7 +637,7 @@ TEST_CASE(  // NOLINT
 
     CascadeLevelMethod level;
     level.stationary_tol = OptReal {0.08};
-    level.stationary_gap_ceiling = OptReal {0.50};
+    level.stationary_lb_tol = OptReal {0.50};
     level.stationary_window = OptInt {2};
     level.elastic_mode = OptName {"multi_cut"};
     level.elastic_penalty = OptReal {750.0};
@@ -643,7 +645,7 @@ TEST_CASE(  // NOLINT
     const auto opts = solver.test_build_level_sddp_opts(level);
 
     CHECK(opts.stationary_tol == doctest::Approx(0.08));
-    CHECK(opts.stationary_gap_ceiling == doctest::Approx(0.50));
+    CHECK(opts.stationary_lb_tol == doctest::Approx(0.50));
     CHECK(opts.stationary_window == 2);
     // ``opts`` is the internal solver ``SDDPOptions`` (sddp_types.hpp),
     // where the field is ``elastic_filter_mode`` (non-optional enum),
@@ -652,6 +654,31 @@ TEST_CASE(  // NOLINT
     // is the boundary that parses the string into the enum.
     CHECK(opts.elastic_filter_mode == ElasticFilterMode::multi_cut);
     CHECK(opts.elastic_penalty == doctest::Approx(750.0));
+  }
+
+  SUBCASE("stationary_stop_with_fcuts: level > cascade-global > base")
+  {
+    const auto level_rule =
+        [](std::optional<bool> base, OptBool global, OptBool level_value)
+    {
+      SDDPOptions b;
+      if (base.has_value()) {
+        b.stationary_stop_with_fcuts = *base;
+      }
+      CascadeOptions cascade;
+      cascade.sddp_options.stationary_stop_with_fcuts = global;
+      const TestableCascade solver(std::move(b), std::move(cascade));
+      CascadeLevelMethod level;
+      level.stationary_stop_with_fcuts = level_value;
+      return solver.test_build_level_sddp_opts(level)
+          .stationary_stop_with_fcuts;
+    };
+    CHECK(level_rule({}, {}, {}));
+    CHECK_FALSE(level_rule(false, {}, {}));
+    CHECK_FALSE(level_rule({}, false, {}));
+    CHECK(level_rule(false, true, {}));
+    CHECK(level_rule({}, false, true));
+    CHECK_FALSE(level_rule({}, true, false));
   }
 
   SUBCASE("cascade-global wins when per-level stationary_tol is absent")
@@ -724,7 +751,7 @@ TEST_CASE(  // NOLINT
 TEST_CASE(  // NOLINT
     "CascadePlanningMethod build_level_sddp_opts level-0 iteration default")
 {
-  //: cascade level 0 builds the global lower bound from
+  // cascade level 0 builds the global lower bound from
   // scratch; with no per-level cap and no global budget it gets a
   // larger default iteration budget than later levels.  The value
   // comes from the [sddp] max-iterations-level0 built-in default.
@@ -976,5 +1003,86 @@ TEST_CASE("cascade_levels.csv: tricky level names round-trip")  // NOLINT
     CHECK(back->at(1, "converged") == "1");
     CHECK(back->at(1, "inherited_lb_check_failed") == "1");
     CHECK(std::stod(back->at(0, "lower_bound")) == doctest::Approx(1.0 / 3.0));
+  }
+}
+
+// ─── aperture_selection_mode: head for SDDP, stride for cascade levels ─────
+//
+// gtopt 1.5.0 (owner 2026-12-17): plain SDDP and every cascade level
+// select `strata` (subsets never drier than the whole hydrology)
+// unless a rule is set by hand.  `make_planning_method` installs the
+// cascade default as the cascade-wide rule
+// (`PlanningOptionsLP::cascade_default_aperture_selection_mode`) and
+// `build_level_sddp_opts` hands it to every level.
+
+TEST_CASE(  // NOLINT
+    "aperture_selection_mode - strata for plain SDDP and cascade levels")
+{
+  SUBCASE("nothing set: SDDP and cascade default strata")
+  {
+    PlanningOptions opts;
+    opts.method = MethodType::cascade;
+    const PlanningOptionsLP lp(std::move(opts));
+    CHECK(lp.sddp_aperture_selection_mode() == ApertureSelectionMode::strata);
+    CHECK(lp.cascade_default_aperture_selection_mode()
+          == std::optional {ApertureSelectionMode::strata});
+    CHECK(SDDPOptions {}.aperture_selection_mode
+          == ApertureSelectionMode::strata);
+  }
+
+  SUBCASE("a rule set by hand anywhere wins: no cascade default")
+  {
+    PlanningOptions global_mode;
+    global_mode.sddp_options.aperture_selection_mode = OptName {"head"};
+    CHECK_FALSE(PlanningOptionsLP {global_mode}
+                    .cascade_default_aperture_selection_mode()
+                    .has_value());
+
+    PlanningOptions global_quantile;
+    global_quantile.sddp_options.aperture_quantile = OptReal {0.1};
+    CHECK_FALSE(PlanningOptionsLP {global_quantile}
+                    .cascade_default_aperture_selection_mode()
+                    .has_value());
+
+    PlanningOptions cascade_mode;
+    cascade_mode.cascade_options.sddp_options.aperture_selection_mode =
+        OptName {"tail"};
+    CHECK_FALSE(PlanningOptionsLP {cascade_mode}
+                    .cascade_default_aperture_selection_mode()
+                    .has_value());
+  }
+
+  SUBCASE("the cascade-wide rule reaches a level without its own")
+  {
+    SDDPOptions base;  // strata
+    base.num_apertures = 2;
+    CascadeOptions cascade;
+    // A cascade-wide rule (make_planning_method installs `strata` there
+    // when nothing is set; `stride` here so the inheritance shows).
+    cascade.sddp_options.aperture_selection_mode = OptName {"stride"};
+    const TestableCascade solver(std::move(base), std::move(cascade));
+
+    const auto inherited = solver.test_build_level_sddp_opts(std::nullopt);
+    CHECK(inherited.aperture_selection_mode == ApertureSelectionMode::stride);
+    CHECK(inherited.num_apertures == std::optional {2});
+
+    CascadeLevelMethod level;
+    level.num_apertures = OptInt {4};
+    const auto no_rule = solver.test_build_level_sddp_opts(level);
+    CHECK(no_rule.aperture_selection_mode == ApertureSelectionMode::stride);
+
+    level.aperture_selection_mode = OptName {"head"};
+    const auto own = solver.test_build_level_sddp_opts(level);
+    CHECK(own.aperture_selection_mode == ApertureSelectionMode::head);
+  }
+
+  SUBCASE("no cascade-wide rule: the base (global) rule stays")
+  {
+    SDDPOptions base;
+    base.aperture_selection_mode = ApertureSelectionMode::tail;
+    const TestableCascade solver(std::move(base), CascadeOptions {});
+    CHECK(
+        solver.test_build_level_sddp_opts(std::nullopt).aperture_selection_mode
+        == ApertureSelectionMode::tail);
   }
 }

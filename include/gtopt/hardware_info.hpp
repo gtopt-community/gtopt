@@ -31,6 +31,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <thread>
 
 namespace gtopt
@@ -41,6 +42,29 @@ namespace gtopt
 /// messages, and the SMT-ratio computation.  Returns
 /// `std::thread::hardware_concurrency()` on non-Linux or parse failure.
 [[nodiscard]] unsigned detected_physical_concurrency() noexcept;
+
+/// Upper bound of an explicit solver `threads` value: the MACHINE's
+/// logical CPUs (SMT included), `max(1, hardware_concurrency(),
+/// detected_physical_concurrency())`.  Never the CPU quota or the test
+/// budget (`physical_concurrency()`, `$GTOPT_TEST_THREADS`): an explicit
+/// value within the hardware is the operator's choice, only an absurd one
+/// is a resource DoS (issue #1079).  The single definition shared by the
+/// option validation, the HiGHS backend and their tests.
+[[nodiscard]] inline int machine_max_threads() noexcept
+{
+  return std::max({
+      1,
+      static_cast<int>(std::thread::hardware_concurrency()),
+      static_cast<int>(detected_physical_concurrency()),
+  });
+}
+
+/// An explicit (positive) `threads` request clamped to
+/// `machine_max_threads()`; a non-positive value (auto) is returned as is.
+[[nodiscard]] inline int clamp_explicit_threads(int requested) noexcept
+{
+  return requested > 0 ? std::min(requested, machine_max_threads()) : requested;
+}
 
 /// Effective physical CPU core count.  Equal to
 /// `detected_physical_concurrency()` unless `set_cpu_quota_pct()` has

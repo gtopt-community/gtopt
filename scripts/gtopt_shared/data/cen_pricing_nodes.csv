@@ -1,0 +1,322 @@
+# CEN pricing nodes (barras de transferencia) of the PLP / PLEXOS model buses.
+#
+# model_bus        bus name in PLP plpbar.dat (plp_2y) / PCP PLEXOS Node (2026-11-09)
+# pricing_node_key CEN BARRA_TRANSF key: billing bar padded with '_' to 14 chars + kV (3 digits)
+# kv               nominal kV of the model bus (from its name)
+# status           exact | rule (abbreviation / prefix) | manual (set or left open by hand)
+#                  | not_pricing_node (aux / fictitious / collector bus: pricing_node false)
+# source           plp, pcp or both bundles that carry the bus
+# note             match rule, CNE bar name, or why a row is open (empty key)
+#
+# Sources (public, CEN):
+#   Plabacom, Balance de Transferencias 2026-10 (Definitivo), "02 Antecedentes de
+#   Calculo_2610_BD01.zip" / 01 Balance Fisico / Barras_export.xlsx (1,451 billing
+#   bars), https://plabacom.coordinador.cl ; Fpen_Reales_Consolidado.tsv of
+#   "03 Bases de Datos_2610_BD01.zip" (keys of 2026-10-01).
+#   Method: Factores de Penalizacion Reales v2,
+#   https://www.coordinador.cl/wp-content/uploads/2025/01/Factores_de_Penalizacion_Reales_V2_20253001.pdf
+#   PCP nodes: https://programa.coordinador.cl/operacion/pcp/bases-modelo (2026-11-09)
+# Built from an automatic name match, then corrected by hand (2026-12-19).
+model_bus,pricing_node_key,kv,status,source,note
+AJahuel110,A.JAHUEL______110,110,exact,pcp+plp,
+AJahuel154,A.JAHUEL______154,154,exact,pcp+plp,
+AJahuel220,A.JAHUEL______220,220,exact,pcp+plp,
+AJahuel500,AJAHUEL_______500,500,exact,pcp+plp,
+Alfalfal220,ALFALFAL______220,220,exact,pcp+plp,
+Alfalfal220_CRCA,ALFALFAL______220,220,exact,pcp+plp,
+Almendros110,L.ALMENDROS___110,110,manual,pcp+plp,Los Almendros 110
+Almendros220,L.ALMENDROS___220,220,manual,pcp+plp,Los Almendros 220
+AltoNorte110,ALTONORTE_____110,110,exact,pcp+plp,
+AMelipilla220,A.MELIP_______220,220,rule,pcp+plp,prefix match (Alto Melipilla 220)
+AnaMaria220,ANA_MARIA_____220,220,exact,plp,
+Ancoa220,ANCOA_________220,220,exact,pcp+plp,
+Ancoa500,ANCOA_________500,500,exact,pcp+plp,
+Ancoa500auxS,,,not_pricing_node,plp,auxiliary model bus
+Andes220,ANDES_SNG_____220,220,rule,pcp+plp,prefix match (Andes 220)
+Andes345,ANDES_SNG_____345,345,rule,pcp+plp,prefix match (Andes 345)
+AndesSolar2_023,,23,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)
+Angamos220,ANGAMOS_______220,220,exact,pcp+plp,
+Antofagasta110,ANTOFAGASTA___110,110,exact,pcp+plp,
+Antuco220,ANTUCO________220,220,exact,pcp+plp,
+Apoquindo110,APOQUINDO_____110,110,exact,pcp+plp,
+Arica066,ARICA_________066,66,exact,pcp+plp,
+ASanta110,A.SANTA_______110,110,exact,pcp+plp,
+ASanta220,A.SANTA_______220,220,exact,pcp+plp,
+Atacama220_BP1,ATACAMA_______220,220,exact,pcp+plp,
+Barriles220,TBARRILES_____220,220,rule,pcp+plp,abbreviation rule (Barriles 220)
+Batuco110,BATUCO________110,110,exact,pcp,
+Bocamina154,BOCAMINA______154,154,exact,pcp,
+Bolero033,,33,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)
+Buin110,BUIN__________110,110,exact,pcp+plp,
+Cachiyuyal220,CACHIYUYAL____220,220,exact,pcp,
+Calama220,CALAMA________220,220,exact,plp,
+Candelaria220,CANDELARIA____220,220,exact,pcp+plp,
+Canutillar220,CANUTILLAR____220,220,exact,pcp+plp,
+Capricornio110,CAPRICORNIO___110,110,exact,pcp+plp,
+Capricornio220,CAPRICORNIO___220,220,exact,pcp+plp,
+Cardones110,CARDONES______110,110,exact,pcp+plp,
+Cardones220,CARDONES______220,220,exact,pcp+plp,
+Cautin220,CAUTIN________220,220,exact,pcp+plp,
+CentralLosLoros023,,23,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)
+CentralSalvador023,,23,manual,pcp+plp,unresolved: no billing bar matched; name suggestion ELSALADO unverified
+CentralSantaMarta023,,23,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)
+Chacaya220,CHACAYA_______220,220,exact,pcp+plp,
+Charrua066,CHARRUA_______066,66,exact,pcp+plp,
+Charrua154,CHARRUA_______154,154,exact,pcp+plp,
+Charrua220,CHARRUA_______220,220,exact,pcp+plp,
+Charrua500,CHARRUA_______500,500,exact,pcp+plp,
+Chena110,C.CHENA_______110,110,manual,pcp+plp,Chena 110
+Chena220,C.CHENA_______220,220,manual,pcp+plp,Chena 220
+Chillan154,CHILLAN_______154,154,exact,pcp+plp,
+Chiloe110,CHILOE________110,110,exact,pcp+plp,
+Chiloe220,CHILOE________220,220,exact,plp,
+Cholguan066,CHOLGUAN______066,66,exact,pcp+plp,
+Cholguan220,CHOLGUAN______220,220,exact,pcp+plp,
+Chonchi110,CHONCHI_______110,110,exact,pcp+plp,
+Chuquicamata100,CHUQUICAMATA__100,100,exact,pcp+plp,
+Chuquicamata220,CHUQUICAMATA__220,220,exact,pcp+plp,
+Cipreses154,CIPRESES______154,154,exact,pcp+plp,
+Ciruelos220,CIRUELOS______220,220,exact,pcp+plp,
+CNavia110,C.NAVIA_______110,110,exact,pcp+plp,
+CNavia220,C.NAVIA_______220,220,exact,pcp+plp,
+CNavia220_Desf,C.NAVIA_______220,220,exact,pcp+plp,
+Cochrane220,COCHRANE______220,220,exact,pcp+plp,
+Colbun220,COLBUN________220,220,exact,pcp+plp,
+Collahuasi220,COLLAHUASI____220,220,exact,pcp+plp,
+Concepcion066,CONCEPCION____066,66,exact,pcp+plp,
+Concepcion154,CONCEPCION____154,154,exact,pcp+plp,
+Conchi220,CONCHI________220,220,exact,pcp+plp,
+Condores220,CONDORES______220,220,exact,pcp+plp,
+Constitucion066,CONSTIT.______066,66,rule,pcp+plp,prefix match (Constitucion 066)
+Copsol033,,33,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)
+Coronel066,CORONEL_______066,66,exact,pcp+plp,
+Coronel154,CORONEL_______154,154,exact,pcp+plp,
+CPinto220,C.PINTO_______220,220,exact,pcp+plp,
+CPinto220_CRCA,C.PINTO_______220,220,exact,plp,
+Cristales033,CRISTALES_____033,33,exact,pcp,
+Crucero220,CRUCERO_______220,220,exact,pcp+plp,
+Cumbre220,CUMBRES_______220,220,rule,plp,prefix match (Cumbre 220)
+Cumbre500,CUMBRES_______500,500,rule,plp,prefix match (Cumbre 500)
+Cumbres500,CUMBRES_______500,500,exact,pcp,
+DAlmagro110,D.ALMAGRO_____110,110,exact,pcp+plp,
+DAlmagro220,D.ALMAGRO_____220,220,exact,pcp+plp,
+DArica066,CD.ARICA______066,66,rule,pcp+plp,abbreviation rule (Arica Diesel 066)
+Degan110,DEGAN_________110,110,exact,pcp+plp,
+Desalant110,DESALANT______110,110,exact,pcp+plp,
+DesiertoAtacama033,,33,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)
+Domeyko220,DOMEYKO_______220,220,exact,pcp+plp,
+DonaAntonia033,,33,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)
+DonaCarmen220,DONA_CARMEN___220,220,exact,pcp+plp,
+DonGoyo220,DON_GOYO______220,220,exact,pcp+plp,
+DonHector220,DON_HECTOR____220,220,exact,pcp+plp,
+DonHumberto033,DONHUMBERTO___033,33,exact,pcp,
+Duqueco220,DUQUECO_______220,220,exact,pcp+plp,
+ElCobre220,ELCOBRE_______220,220,exact,pcp+plp,
+ElevCapricornio033,,33,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)
+ElevPampas033,,33,manual,plp,unresolved: no billing bar matched
+ElLoa220,LOA___________220,220,rule,pcp+plp,abbreviation rule (El Loa 220)
+ElNegro110,EL_NEGRO______110,110,exact,pcp+plp,
+ElPenon110,E.PENON_______110,110,rule,pcp+plp,abbreviation rule (El Peñon 110)
+ElSalto110,EL_SALTO______110,110,exact,pcp+plp,
+ElTesoro220,TESORO________220,220,rule,pcp,abbreviation rule (El Tesoro 220)
+Encuentro220,ENCUENTRO_____220,220,exact,plp,
+EntreRios220,ENTRERIOS_____220,220,exact,pcp+plp,
+EntreRios500,ENTRERIOS_____500,500,exact,pcp+plp,
+Escondida220,ESCONDIDA_____220,220,exact,plp,
+Esmeralda110,ESMERALDA_____110,110,exact,pcp+plp,
+Esmeralda220,ESMERALDA_____220,220,exact,pcp+plp,
+Esperanza220,ESPERANZA_SNG_220,220,rule,pcp,prefix match (Esperanza SING 220)
+EstelaSolar033,ESTELA________033,33,rule,pcp,prefix match (S/E SIN NOMBRE)
+Estepa033,,33,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)
+Farellon220,FARELLON______220,220,exact,plp,
+Florida110,FLORIDA_______110,110,exact,pcp+plp,
+Fopaco154,FOPACO________154,154,exact,pcp+plp,
+Francisco220,,220,manual,pcp,unresolved: no billing bar matched; name suggestion SAN_FRANCISCO unverified
+Frontera220,FRONTERA______220,220,exact,plp,
+FrutillarNorte220,,220,manual,plp,unresolved: no billing bar matched; name suggestion S.FRUTILLAR.N unverified
+Futuro033_CRCA2B,FUTURO________033,33,exact,pcp,
+Futuro033_CRCA3,FUTURO________033,33,exact,pcp,
+Futuro033_CRCA4,FUTURO________033,33,exact,pcp,
+Gabriela033,GABRIELA______033,33,exact,pcp,
+GranjaSolar033,,33,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)
+Guacolda220,GUACOLDA______220,220,exact,pcp+plp,
+Guindo066,,66,manual,plp,unresolved: no billing bar matched; name suggestion NUEVA_GUINDO unverified
+Guindo220,,220,manual,plp,unresolved: no billing bar matched; name suggestion NUEVA_GUINDO unverified
+Horcones066,HORCONES______066,66,exact,pcp+plp,
+Hualpen154,HUALPEN_______154,154,exact,pcp+plp,
+Hualpen220,HUALPEN_______220,220,exact,pcp+plp,
+Huasco110,HUASCO________110,110,exact,pcp+plp,
+HuertosFamiliares033,,33,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)
+Iberelena033,,33,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)
+Illapa220,ILLAPA________220,220,exact,plp,
+IncaOro033,,33,manual,pcp+plp,unresolved: no billing bar matched; name suggestion INCA_DE_ORO unverified
+Itahue154,ITAHUE________154,154,exact,pcp+plp,
+Itahue220,ITAHUE________220,220,exact,plp,
+Jadresic220,JADRESIC______220,220,exact,pcp,
+Jadresic220_BP1,JADRESIC______220,220,exact,plp,
+Jadresic220_BP2,JADRESIC______220,220,exact,plp,
+Jadresic220_II,JADRESIC______220,220,exact,pcp,
+Jadresic500,JADRESIC______500,500,exact,pcp+plp,
+Kallpa033,,33,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)
+Kapatur220_BP1,KAPATUR_______220,220,exact,pcp+plp,
+Kimal220,KIMAL_________220,220,exact,plp,
+Kimal500,KIMAL_________500,500,exact,plp,
+Laberinto220,LABERINTO_____220,220,exact,pcp+plp,
+LaCabana033,,33,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)
+LaCebada220,LA_CEBADA_____220,220,exact,pcp+plp,
+LaCruz220,LACRUZ________220,220,exact,pcp+plp,
+Lagunas220,LAGUNAS_______220,220,exact,pcp+plp,
+Lagunillas154,LAGUNILLAS____154,154,exact,pcp+plp,
+Lagunillas220,LAGUNILLAS____220,220,exact,pcp+plp,
+LaNegra110,NEGRA_________110,110,manual,pcp+plp,La Negra 110 (S/E Tap Off La Negra)
+LasSalinas033,,33,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)
+LasVioletas066,LAS_VIOLETAS__066,66,exact,pcp,
+Lautaro066,LAUTARO_______066,66,exact,pcp+plp,
+Libelula033,,33,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)
+Linares154,LINARES_______154,154,exact,pcp+plp,
+Liqcau110,LIQCAU________110,110,exact,plp,
+Liqcau220,LIQCAU1_______220,220,rule,plp,prefix match (sin_nombre)
+LoAguirre220,LO_AGUIRRE____220,220,exact,pcp+plp,
+LoAguirre500,LO_AGUIRRE____500,500,exact,pcp+plp,
+LoEspejo110,LO_ESPEJO_____110,110,exact,pcp+plp,
+LosChangos220,L.CHANGOS_____220,220,rule,pcp+plp,abbreviation rule (Los Changos 220)
+LosChangos500,L.CHANGOS_____500,500,rule,pcp+plp,abbreviation rule (Los Changos 500)
+LosNotros220,LOS_NOTROS____220,220,exact,pcp+plp,
+LPalmas220,L.PALMAS______220,220,exact,pcp+plp,
+LVegas110,L.VEGAS_______110,110,exact,pcp+plp,
+LVegas110_exp,L.VEGAS_______110,110,exact,pcp+plp,
+LVilos220,L.VILOS_______220,220,exact,pcp+plp,
+Maitencillo110,MAITENCILLO___110,110,exact,pcp+plp,
+Maitencillo220,MAITENCILLO___220,220,exact,pcp+plp,
+Malloa154,MALLOA________154,154,exact,pcp+plp,
+Mantos220,,220,manual,pcp+plp,unresolved: no billing bar matched; name suggestion M.BLANCOS unverified
+Mapal154,MAPAL_________154,154,exact,pcp,
+MariaElena023,,23,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)
+MariaElena220,M.ELENA_______220,220,manual,pcp+plp,Maria Elena 220
+Maule154,MAULE_________154,154,exact,pcp+plp,
+Maule220,MAULE_________220,220,exact,plp,
+Mauro220,,220,manual,pcp+plp,unresolved: no billing bar matched; name suggestion AURORA unverified
+Mejillones110,MEJILLONES____110,110,exact,pcp+plp,
+Mejillones220,MEJILLONES____220,220,exact,pcp+plp,
+Miraflores110,MIRAFLORES____110,110,exact,pcp+plp,
+Miraje220,MIRAJE________220,220,exact,pcp+plp,
+Molinos110,MOLINOS_______110,110,exact,pcp+plp,
+MonteMina220,MONTE_MINA1___220,220,rule,pcp+plp,prefix match (sin_nombre)
+MRedondo220,,220,manual,pcp+plp,unresolved: no billing bar matched; name suggestion TAPMREDON unverified
+Mulchen220,MULCHEN_______220,220,exact,pcp+plp,
+Nogales220,NOGALES_______220,220,exact,pcp+plp,
+Nogales220_aux,,220,not_pricing_node,plp,auxiliary model bus
+Norgener220,NORGENER______220,220,exact,pcp+plp,
+NuevaCentinela220,,220,manual,plp,unresolved: no billing bar matched; name suggestion CENTINELA unverified
+NuevaLagunas220,,220,manual,plp,unresolved: no billing bar matched; name suggestion LAGUNAS unverified
+NuevaLagunas500,,500,manual,plp,unresolved: no billing bar matched
+NvaCardones500,N.CARDONES____500,500,rule,pcp+plp,abbreviation rule (Nueva Cardones 500)
+NvaCauquenes220,,220,manual,plp,unresolved: no billing bar matched; name suggestion NUEVA_CHUQUI unverified
+NvaChuquicamata220,,220,manual,plp,unresolved: no billing bar matched; name suggestion CHUQUICAMATA unverified
+NvaMaitencillo500,N.MAITENCILLO_500,500,rule,pcp+plp,abbreviation rule (Nueva Maitencillo 500)
+NvaNirivilo220,,220,manual,plp,unresolved: no billing bar matched
+NvaPAzucar500,N.P.AZUCAR____500,500,rule,pcp+plp,abbreviation rule (Nueva Pan de Azucar 500)
+NvaVictoria220,N.VICTORIA____220,220,rule,pcp,abbreviation rule (Nueva Victoria 220)
+NvaZaldivar220,N.ZALDIVAR____220,220,rule,pcp+plp,abbreviation rule (Nueva Zaldívar 220)
+Ochagavia110,OCHAGAVIA_____110,110,exact,pcp+plp,
+Oeste220,OESTE_________220,220,exact,pcp+plp,
+OGP1220,OGP1__________220,220,exact,plp,
+Ohiggins220_BP1,OHIGGINS______220,220,exact,pcp+plp,
+Pachacama110,PACHACAMA1____110,110,rule,pcp+plp,prefix match (sin_nombre)
+Paine154,PAINE_________154,154,exact,pcp+plp,
+Palestina220,PALESTINA_____220,220,exact,pcp+plp,
+PAlmonte110,P.ALMONTE_____110,110,exact,pcp+plp,
+PAlmonte220,P.ALMONTE_____220,220,exact,pcp+plp,
+Palpana033,,33,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)
+PAltoCmpc110,,110,manual,pcp+plp,"unresolved: prefix match P.ALTO 110 is Puente Alto (TEC), not certainly the CMPC bus"
+Pampa110,,110,manual,pcp,unresolved: no billing bar matched; name suggestion PALMAR unverified
+Pampas033,,33,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)
+Pangue220,PANGUE________220,220,exact,pcp+plp,
+Paposo220,PAPOSO________220,220,exact,pcp+plp,
+Parral154,PARRAL________154,154,exact,pcp+plp,
+PAzucar110,P.AZUCAR______110,110,exact,pcp+plp,
+PAzucar220,P.AZUCAR______220,220,exact,pcp+plp,
+PAzucar220_aux,,220,not_pricing_node,plp,auxiliary model bus
+PColorada220,P.COLORADA____220,220,exact,pcp+plp,
+PCortes154,P.CORTES1_____154,154,manual,pcp+plp,Punta Cortes 154 (P.CORTES2 is an unnamed second bar)
+Pehuenche220,PEHUENCHE_____220,220,exact,pcp+plp,
+PEQ023_BP1,,23,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)
+PEQ023_BP4-5,,23,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)
+Petroquim154,,154,manual,pcp+plp,unresolved: no billing bar matched; name suggestion ARR.PETROQ. unverified
+Pichirrahue220,PICHIRRAHUE___220,220,exact,pcp+plp,
+Pichirropulli220,N.PICHIRROPUL_220,220,manual,pcp+plp,S/E Nueva Pichirropulli 220
+Pichirropulli220Aux,,,not_pricing_node,plp,auxiliary model bus
+Pichirropulli220AuxS,,,not_pricing_node,plp,auxiliary model bus
+Pid-Pid110,PIDPID________110,110,exact,pcp+plp,
+Pillanlelbun066,PILLANLELBUN__066,66,exact,pcp,
+PMontt220,P.MONTT_______220,220,exact,pcp+plp,
+PNegro220,PTENEGRO______220,220,manual,pcp+plp,Puente Negro 220
+Polpaico220,POLPAICO______220,220,exact,pcp+plp,
+Polpaico500,POLPAICO______500,500,exact,pcp+plp,
+Portada110,,110,manual,pcp,unresolved: no billing bar matched; name suggestion LAPORTADA unverified
+PPeuco110,PPEUCO________110,110,exact,pcp+plp,
+PuntaDeTalca033,,33,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)
+PuntaSierra033,,33,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)
+PuntaSierra220,PUNTA_SIERRA__220,220,exact,pcp+plp,
+Puri220,PURI__________220,220,exact,plp,
+Quillota110,QUILLOTA______110,110,exact,pcp+plp,
+Quillota220,QUILLOTA______220,220,exact,pcp+plp,
+Quintero220,QUINTERO______220,220,exact,pcp+plp,
+Rahue220,RAHUE_________220,220,exact,pcp+plp,
+Ralco220,RALCO_________220,220,exact,pcp+plp,
+Rancagua154,RANCAGUA______154,154,exact,pcp+plp,
+Rapel220,RAPEL_________220,220,exact,pcp+plp,
+Renca110,RENCA_________110,110,exact,pcp+plp,
+RioTolten220,TAP_RIOTOLTEN_220,220,rule,pcp+plp,abbreviation rule (sin_nombre)
+Rucue220,RUCUE_________220,220,exact,pcp,
+S-AA100,,100,not_pricing_node,pcp+plp,fictitious model bus
+S-Km6100,,100,manual,pcp,unresolved: no billing bar matched; name suggestion KM6 unverified
+Salar110,SALAR_________110,110,exact,pcp+plp,
+Salar220,SALAR_________220,220,exact,pcp+plp,
+Salta345,,345,not_pricing_node,pcp+plp,"Argentina (SADI) interconnection model bus, outside the SEN billing"
+SanAndres023,,23,manual,pcp+plp,unresolved: no billing bar matched; name suggestion C.SAN_ANDRES unverified
+SanLuis220,S.LUIS________220,220,rule,pcp+plp,abbreviation rule (San Luis 220)
+SantaElvira066,STA.ELVIRA____066,66,rule,pcp+plp,abbreviation rule (Santa Elvira 066)
+SantaIsabel220,STA_ISABEL____220,220,rule,plp,abbreviation rule (Santa Isabel 220)
+SantaMaria220,,220,manual,pcp+plp,unresolved: no billing bar matched; name suggestion ANA_MARIA unverified
+SantaMarta220,,220,manual,pcp+plp,unresolved: no billing bar matched; name suggestion SANTACLARA unverified
+SantaRita023,,23,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)
+Sauzal110_BP1,,110,manual,pcp+plp,unresolved: billing bars SAUZAL1 (Sauzal 110) / SAUZAL2 (unnamed 110): which BP is which is not documented
+Sauzal110_BP2,,110,manual,pcp+plp,unresolved: billing bars SAUZAL1 (Sauzal 110) / SAUZAL2 (unnamed 110): which BP is which is not documented
+Sauzal154,SAUZAL________154,154,exact,pcp+plp,
+SCristobal110,SAN_CRISTOBAL_110,110,manual,pcp+plp,San Cristobal 110
+SFcoMost066,,66,manual,pcp+plp,unresolved: no billing bar matched; name suggestion S.F.MOSTAZAL unverified
+SJavier066,S.JAVIER______066,66,exact,pcp+plp,
+SMiguel066,S.MIGUEL______066,66,exact,pcp,
+SolAndes033,,33,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)
+Solis033,SOLIS_________033,33,exact,pcp,key absent from the 2026-10-01 Fpen table
+StaRosa110,,110,manual,pcp+plp,unresolved: no billing bar matched; name suggestion SANTA_ROSA_S unverified
+Sulfuros220,SULFUROS______220,220,exact,plp,
+SVicente154,S.VICENTE_____154,154,exact,pcp+plp,
+Taira033,,33,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)
+Talca066,,66,manual,pcp+plp,unresolved: two billing bars TALCA1 (Talca 1 066) / TALCA2 (Talca 2 066); the automatic TALCAHUANO match was wrong
+Talinay220,TAP_TALINAY___220,220,rule,pcp+plp,abbreviation rule (Tap Talinay 220)
+Tamarico033,,33,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)
+Tamaya033,,33,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)
+Tamaya110,CD.TAMAYA_____110,110,rule,pcp+plp,abbreviation rule (Tamaya 110)
+Tarapaca220,TARAPACA______220,220,exact,pcp+plp,
+Temuco066,TEMUCO________066,66,exact,pcp+plp,
+Temuco220,TEMUCO________220,220,exact,pcp+plp,
+Teno154,TENO__________154,154,exact,pcp+plp,
+Tilcoco154,,154,manual,pcp+plp,unresolved: billing bars TILCOCO1 (Tap Tilcoco I 154) / TILCOCO2 (Tap Tilcoco II 154)
+Tineo220,,220,manual,pcp+plp,unresolved: no billing bar matched; name suggestion MINERO unverified
+Tinguiririca154,TINGUIRIRICA__154,154,exact,pcp+plp,
+Tinguiririca220,TINGUIRIRICA__220,220,exact,plp,
+TO_Enlace220,,220,manual,pcp+plp,unresolved: no billing bar matched; name suggestion ENLACE_SNG unverified
+Tocopilla110,TOCOPILLA_____110,110,exact,pcp+plp,
+Tocopilla220_BP1,TOCOPILLA_____220,220,exact,pcp+plp,
+Torquemada110,TORQUEMADA____110,110,exact,pcp+plp,
+Trupan220,TAP_TRUPAN____220,220,rule,pcp+plp,abbreviation rule (Tap Trupan 220)
+Tuniche154_I,TUNICHE1______154,154,manual,pcp+plp,Tap Tuniche I 154
+Tuniche154_II,TUNICHE2______154,154,manual,pcp+plp,Tap Tuniche II 154
+UribeSolar033,,33,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)
+Valdivia220,VALDIVIA______220,220,exact,pcp+plp,
+Ventanas110,VENTANAS______110,110,exact,pcp+plp,
+Ventanas220,VENTANAS______220,220,exact,pcp+plp,
+VictorJara033,,33,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)
+Willka033,,33,not_pricing_node,pcp,PCP 23/33 kV collector bus (model only)

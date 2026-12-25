@@ -646,3 +646,111 @@ def test_relocate_pockets_option(setup: tuple[Path, Path], tmp_path: Path) -> No
         op.OpOptions(radial_factor=0.0),
     )
     assert "relocated_radial" not in none and "relocated_pockets" not in none
+
+
+def test_islanded_unit_goes_to_its_case_bus(
+    setup: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """A matched unit on a bus outside the main island never reaches the AC
+    flow: its energy is placed at its case bus in the main island."""
+    net_dir, case = setup
+    net = json.loads((net_dir / "network.json").read_text(encoding="utf-8"))
+    sys_ = net["system"]
+    bus_of = {int(b["uid"]): b["name"] for b in sys_["bus_array"]}
+    planta = {u for u, n in bus_of.items() if n.startswith("PLANTA")}
+    assert planta
+    sys_["line_array"] = [
+        ln
+        for ln in sys_["line_array"]
+        if int(ln["bus_a"]) not in planta and int(ln["bus_b"]) not in planta
+    ]  # PLANTA becomes an island
+    (net_dir / "network.json").write_text(json.dumps(net), encoding="utf-8")
+    out = tmp_path / "op"
+    rep = op.build(net_dir, case, case.parent / "output", out, op.OpOptions())
+    assert "PLANTA U1" in rep["islanded_matches"]
+    # only the fixture's NOWHERE demand (1 MW) stays unplaced
+    assert rep["unmatched_demand_buses"] == {"NOWHERE": 1.0}
+    assert rep["unplaced_mw_max"] == 1.0
+    assert rep["via_line_buses"]["PLANTA 13.8"] == "NORTE 220"  # two hops
+    units = pd.read_parquet(out / "units.parquet")
+    assert not set(units.bus) & planta
+    inj = pd.read_parquet(out / "injections.parquet")
+    assert not set(inj.bus) & planta
+
+
+def test_demand_split_by_measured_withdrawals(
+    setup: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """A case bus's demand is spread over the measured buses nearest to its
+    mapped bus, by the measured MW of each block; blocks without a
+    measurement keep the mapped placement."""
+    net_dir, case = setup
+    w = tmp_path / "weights.csv"
+    pd.DataFrame(
+        {
+            "bus": ["CENTRO 66", "CENTRO 220", "CENTRO 66", "CENTRO 220"]
+            + ["SUR 13.2", "NO SUCH BUS"],
+            "block": [1, 1, 2, 2, 1, 1],
+            "mw": [1.0, 3.0, -2.0, -2.0, 5.0, 9.0],  # sign ignored
+        }
+    ).to_csv(w, index=False)
+    out = tmp_path / "op"
+    rep = op.build(
+        net_dir,
+        case,
+        case.parent / "output",
+        out,
+        op.OpOptions(demand_weights=w),
+    )
+    split = rep["demand_split"]
+    assert split["CENTRO 66"] == {
+        "buses": 2,
+        "blocks_measured": 2,
+        "max_distance_pu": split["CENTRO 66"]["max_distance_pu"],
+    }
+    assert split["CENTRO 66"]["max_distance_pu"] > 0
+    assert split["SUR 66"]["buses"] == 1 and split["SUR 66"]["blocks_measured"] == 1
+    inj = pd.read_parquet(out / "injections.parquet")
+    s1 = inj[inj.scenario == 1].pivot_table(
+        index="block", columns="bus", values="p_load", aggfunc="sum"
+    )
+    # CENTRO 66 demand 70, 80, 90, 100 MW: 1:3 then 1:1, then all at 66 kV
+    assert s1.loc[1, 3] == pytest.approx(17.5) and s1.loc[1, 2] == pytest.approx(52.5)
+    assert s1.loc[2, 3] == pytest.approx(40.0) and s1.loc[2, 2] == pytest.approx(40.0)
+    assert s1.loc[3, 3] == pytest.approx(90.0) and s1.loc[3, 2] == pytest.approx(0.0)
+    # SUR 66 demand 35 MW: block 1 measured at SUR 13.2 only
+    assert s1.loc[1, 10] == pytest.approx(35.0) and s1.loc[1, 8] == pytest.approx(0.0)
+    assert s1.loc[2, 8] == pytest.approx(35.0)
+    # totals unchanged
+    base = op.build(net_dir, case, case.parent / "output", tmp_path / "op0")
+    assert base["unplaced_mw_max"] == rep["unplaced_mw_max"]
+    inj0 = pd.read_parquet(tmp_path / "op0" / "injections.parquet")
+    assert inj0.p_load.sum() == pytest.approx(inj.p_load.sum())
+
+
+def test_demand_split_helpers() -> None:
+    """Branch |x| in p.u., and buses off the main island or never measured
+    stay out of the split."""
+    assert op._branch_pu({"voltage": 100.0, "reactance": -10.0}) == pytest.approx(0.1)
+    assert op._branch_pu({"reactance": 0.2}) == pytest.approx(0.2)
+    system = {
+        "line_array": [
+            {"bus_a": 1, "bus_b": 2, "voltage": 100.0, "reactance": 1.0},
+            {"bus_a": 2, "bus_b": 3, "voltage": 100.0, "reactance": 1.0},
+            {"bus_a": 3, "bus_b": 9, "voltage": 100.0, "reactance": 1.0},
+        ]
+    }
+    rep: dict[str, object] = {}
+    out = op.demand_split(
+        system,
+        {1, 2, 3},
+        {"A": [1], "B": [3]},
+        {2: np.array([1.0, 0.0]), 9: np.array([1.0, 1.0]), 3: np.zeros(2)},
+        rep,
+    )
+    # bus 2 is as near to A as to B: the first anchor (sorted) wins
+    assert list(out) == ["A"] and out["A"][0] == [2]
+    assert out["A"][1].tolist() == [[1.0], [0.0]]
+    assert rep["demand_split"] == {
+        "A": {"buses": 1, "blocks_measured": 1, "max_distance_pu": 0.01}
+    }

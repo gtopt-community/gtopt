@@ -136,16 +136,6 @@ std::atomic<long> g_thread_cap {-1};
   {
     return static_cast<unsigned>(cores);
   }
-#elifdef __APPLE__
-  // Physical cores (performance + efficiency on Apple silicon; Intel
-  // Macs: without Hyper-Threading siblings).
-  int cores = 0;
-  std::size_t len = sizeof(cores);
-  if (::sysctlbyname("hw.physicalcpu", &cores, &len, nullptr, 0) == 0
-      && cores > 0)
-  {
-    return static_cast<unsigned>(cores);
-  }
 #endif
 
   return std::thread::hardware_concurrency();

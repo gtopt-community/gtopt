@@ -12,6 +12,7 @@
 #include <optional>
 
 #include <daw/json/daw_json_link.h>
+#include <gtopt/json/json_ampl_options.hpp>
 #include <gtopt/json/json_basic_types.hpp>
 #include <gtopt/json/json_cascade_options.hpp>
 #include <gtopt/json/json_enum_option.hpp>
@@ -119,7 +120,8 @@ struct PlanningOptionsConstructor
       const IntegrityOptions& integrity_options,
       gtopt::Array<VariableScale> variable_scales,
       OptName constraint_mode_str,
-      OptName write_out_str) const
+      OptName write_out_str,
+      gtopt::OptAmplOptions ampl) const
   {
     PlanningOptions opts;
     opts.input_directory = std::move(input_directory);
@@ -236,6 +238,7 @@ struct PlanningOptionsConstructor
     if (write_out_str) {
       opts.write_out = gtopt::parse_output_selection(*write_out_str);
     }
+    opts.ampl = std::move(ampl);
     return opts;
   }
 };
@@ -313,7 +316,8 @@ struct json_data_contract<PlanningOptions>
                       gtopt::Array<VariableScale>,
                       VariableScale>,
       json_string_null<"constraint_mode", OptName>,
-      json_string_null<"write_out", OptName>>;
+      json_string_null<"write_out", OptName>,
+      json_ampl_options_null<"ampl">>;
 
   static auto to_json_data(PlanningOptions const& opt)
   {
@@ -380,7 +384,8 @@ struct json_data_contract<PlanningOptions>
         opt.write_out.has_value()
             ? std::optional<std::string> {gtopt::output_selection_to_string(
                   *opt.write_out)}
-            : std::optional<std::string> {});
+            : std::optional<std::string> {},
+        opt.ampl);
   }
 };
 

@@ -236,8 +236,20 @@ def apply_state_to_args(
     #   2. the snapshot's stored values;
     #   3. the dests the operator passed explicitly on this command line.
     merged = argparse.Namespace(**vars(cli_ns))
+    known = vars(cli_ns)
+    unknown = sorted(k for k in state_args if k not in known)
+    if unknown:
+        # A snapshot key that is no option of this parser (an option
+        # removed since, or an edited file) must not become an attribute
+        # nobody validates: report and drop it.
+        logger.warning(
+            "--from-state: ignoring %d unknown key(s): %s",
+            len(unknown),
+            ", ".join(unknown),
+        )
     for key, value in state_args.items():
-        setattr(merged, key, value)
+        if key in known:
+            setattr(merged, key, value)
     for dest in explicit:
         if hasattr(cli_ns, dest):
             setattr(merged, dest, getattr(cli_ns, dest))

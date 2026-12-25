@@ -1,0 +1,13 @@
+uid,valor,texto
+1,1.5Ñ,number_then_enye
+2,3.14Colbún,number_then_name
+3,-2.5e-3Río,sci_then_name
+4,1e5ñ,exp_then_enye
+5,Ñ1.5,enye_then_number
+6,1,5Peñuelas,comma_then_name
+7,2.2250738585072014e-308Charrúa,subnormal_then_name
+8,1e999Colbún,overflow_then_name
+9,4.9406564584124654e-324ñ,minsub_then_enye
+10,0.1Ü,umlaut_suffix
+11,-.5Güemes,leading_dot_name
+12,1.7976931348623157e308Á, max_then_accent

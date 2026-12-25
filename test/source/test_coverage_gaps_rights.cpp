@@ -213,13 +213,14 @@ TEST_CASE(
 
   const auto& ext_cols = vr_lp.extraction_cols_at(s, t);
   REQUIRE(ext_cols.size() == 1);
-  const auto ext_col = ext_cols.begin()->second;
+  const auto cap_row = vr_lp.find_rule_cap_row(s, t);
+  REQUIRE(cap_row.has_value());
+  const auto row = cap_row.value_or(RowIndex {0});
 
   // add_to_lp evaluates the rule at the reservoir's eini; the rule
-  // yields a volume [hm3] that caps the extraction RATE spread over the
-  // whole stage (`rule_rate_cap`).
-  CHECK(li.get_col_upp()[ext_col]
-        == doctest::Approx(vr_lp.rule_rate_cap(kEini, t)));
+  // yields a volume [hm3] that caps the STAGE volume drawn (one row per
+  // stage, `rule_cap`).
+  CHECK(li.get_row_upp()[row] == doctest::Approx(kEini));
 
   auto r1 = li.resolve();
   REQUIRE(r1.has_value());
@@ -234,12 +235,11 @@ TEST_CASE(
   // The rule reads the STAGE-START volume (PLP VarMaulePrev / VolIni),
   // not the (vini + vfin) / 2 average: the drained vfin must not move
   // the bound.
-  const double expected =
-      vr_lp.rule_rate_cap(evaluate_bound_rule(identity_rule(), vini), t);
+  const double expected = evaluate_bound_rule(identity_rule(), vini);
 
   const auto updated = system_lp.update_lp();
   CHECK(updated >= 1);
-  CHECK(li.get_col_upp()[ext_col] == doctest::Approx(expected));
+  CHECK(li.get_row_upp()[row] == doctest::Approx(expected));
 
   SUBCASE("a second update with an unchanged bound re-applies it")
   {
@@ -247,18 +247,18 @@ TEST_CASE(
     REQUIRE(r2.has_value());
     // The stage-start volume and therefore the bound are identical.  update_lp
     // deliberately does not short-circuit (under low_memory the LP is
-    // rebuilt from the snapshot with build-time bounds), so the column
-    // is rewritten with the same value.
+    // rebuilt from the snapshot with build-time bounds), so the cap
+    // row is rewritten with the same value.
     CHECK(system_lp.elements<VolumeRightLP>().front().update_lp(system_lp, s, t)
           == 1);
-    CHECK(li.get_col_upp()[ext_col] == doctest::Approx(expected));
+    CHECK(li.get_row_upp()[row] == doctest::Approx(expected));
   }
 }
 
 // Regression for a defect found by the 2026-11-22 coverage audit:
-// `VolumeRightLP::add_to_lp` clamps the extraction column to
-// `min(fmax, rule_rate_cap)`; `update_lp` must re-apply the same `fmax`
-// cap instead of writing the raw rule bound after the first SDDP update.
+// `VolumeRightLP::add_to_lp` bounds the extraction column by `fmax`
+// (the rule caps the stage sum through its own row); `update_lp` must
+// never write the raw rule bound on the column after an SDDP update.
 TEST_CASE("VolumeRightLP::update_lp keeps the fmax cap on extraction")
 {
   constexpr double fmax_cap = 10.0;
@@ -536,7 +536,7 @@ TEST_CASE(
       "uid": 7, "name": "vr_rt", "reservoir": 1, "emax": 500.0,
       "eini": 12.5, "efin": 3.0, "demand": 10.0, "fail_cost": 100.0,
       "use_state_variable": true, "reset_month": "april",
-      "reset_value": 400.0,
+      "reset_at_start": true, "reset_value": 400.0,
       "bound_rule": {"reservoir": 1, "cap": 900.0,
                      "segments": [{"volume": 0.0, "slope": 0.0,
                                    "constant": 570.0},
@@ -555,6 +555,7 @@ TEST_CASE(
     CHECK(back.efin.value_or(-1.0) == doctest::Approx(3.0));
     CHECK(back.use_state_variable.value_or(false));
     CHECK(back.reset_month.value_or(MonthType::january) == MonthType::april);
+    CHECK(back.reset_at_start.value_or(false));
     CHECK(back.reset_value.value_or(-1.0) == doctest::Approx(400.0));
     REQUIRE(back.bound_rule.has_value());
     const auto rule = back.bound_rule.value_or(RightBoundRule {});

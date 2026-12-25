@@ -187,5 +187,10 @@ def test_convert_passes_option(tmp_path: Path, order: str) -> None:
             "aperture_order": order,
         }
     )
-    sim = json.loads(case_json.read_text(encoding="utf-8"))["simulation"]
+    planning = json.loads(case_json.read_text(encoding="utf-8"))
+    sim = planning["simulation"]
     assert all(("apertures" in p) == (order == "wettest") for p in sim["phase_array"])
+    # gtopt ranks the lists itself (``sddp_options.aperture_order = auto``,
+    # the default for every case); the converter never writes the option,
+    # so its output still loads in gtopt 1.4.0.
+    assert "aperture_order" not in planning["options"].get("sddp_options", {})

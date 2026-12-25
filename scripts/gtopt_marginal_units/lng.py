@@ -45,9 +45,19 @@ LNG_COMBUSTION_CO2 = 1.268
 LNG_CH4_CONTENT = 0.414
 #: GWP100 of fossil CH4 [tCO2e/tCH4] (IPCC AR6 WG1 Table 7.15).
 CH4_GWP100 = 29.8
-#: Default flare factors of gtopt [t per m³_LNG flared].
+#: Default flare factors of gtopt [t per m³_LNG flared] (gtopt's input
+#: is per km³ of gas: 2.04 tCO2 and 0.01383 tCH4 per km³ at 0.6 km³/m³).
 FLARE_CO2 = 1.224
 FLARE_CH4 = 0.0083
+#: Gas per m³ of LNG regasified [km³/m³] (LngTerminal::default_regas_factor).
+REGAS_FACTOR = 0.6
+#: Flare O&M [USD/m³_LNG] (LngTerminal::default_flare_cost × 0.6).
+FLARE_COST = 1.1
+#: Vaporizer fuel CO2 / burner slip [t per km³ fuel gas] and terminal
+#: fugitive methane [tCH4 per km³ regasified] (LngTerminal defaults).
+REGAS_CO2 = 0.0561 * (22.6 / REGAS_FACTOR) * 0.9986
+REGAS_CH4 = 0.0014 * (LNG_CH4_CONTENT / REGAS_FACTOR)
+REGAS_FUGITIVE = 0.00018 * (LNG_CH4_CONTENT / REGAS_FACTOR)
 
 
 class Boundary(str, Enum):
@@ -140,10 +150,34 @@ class TankLink:  # pylint: disable=too-many-instance-attributes
     terminal_uid: int
     heat_rate: float  # m³_LNG/MWh
     combustion: float = LNG_COMBUSTION_CO2  # tCO2/m³_LNG
-    flare_cost: float | None = None  # USD/m³ (flare outlet only)
+    flare_cost: float | None = None  # USD/m³_LNG (flare outlet only)
     flare: FlareFactors = FlareFactors()
     reroute_cost: float | None = None  # USD/m³ net (reroute outlet only)
     purchase_costs: tuple[float, ...] = ()  # spot / efin cost, USD/m³
+    own_use: float = 0.0  # vaporizer fuel share α
+    regas_rate: float = 0.0  # tCO2e per m³_LNG vaporized (fuel + fugitive)
+
+    @property
+    def draw(self) -> float:
+        """LNG drawn per MWh [m³/MWh]: ``hr / (1 − α)``."""
+        return self.heat_rate / (1.0 - self.own_use)
+
+
+def regas_rate_of(
+    regas_factor: float = REGAS_FACTOR,
+    own_use: float = 0.0,
+    *,
+    co2: float = REGAS_CO2,
+    ch4: float = REGAS_CH4,
+    fugitive: float = REGAS_FUGITIVE,
+) -> float:
+    """Regasification CO2e [tCO2e per m³_LNG vaporized].
+
+    gtopt's ``regas_*`` emissions per km³ regasified, ``α · co2 + GWP ·
+    (α · ch4 + fugitive)``, times ``regas_factor`` km³/m³.
+    """
+    per_km3 = own_use * co2 + CH4_GWP100 * (own_use * ch4 + fugitive)
+    return regas_factor * per_km3
 
 
 def _ref_uid(ref: object, by_name: dict[str, int]) -> int | None:
@@ -157,6 +191,11 @@ def _ref_uid(ref: object, by_name: dict[str, int]) -> int | None:
         if ref.startswith("uid:"):
             return int(ref.split(":", 1)[1])
     return None
+
+
+def _opt(value: object, default: float) -> float:
+    v = _scalar(value)
+    return default if v is None else v
 
 
 def _scalar(value: object) -> float | None:
@@ -180,24 +219,27 @@ def tank_links_from_planning(planning: dict) -> list[TankLink]:
     }
     links: list[TankLink] = []
     for term in system.get("lng_terminal_array", []):
+        # gtopt's schema: the outlet is ``surplus_mode`` only (unset =
+        # hard); the flare is on the gas side, its cost and factors per
+        # km³ of gas (× regas_factor → per m³ of LNG).
         mode = term.get("surplus_mode")
-        flare_on = mode == "flare" or (
-            mode is None
-            and (
-                term.get("spillway_cost") is not None
-                or float(term.get("spillway_capacity") or 0.0) > 0.0
-            )
-        )
-        reroute_on = mode == "reroute" or (
-            mode is None
-            and (
-                term.get("diversion_cost") is not None
-                or term.get("diversion_value") is not None
-            )
-        )
+        rho = _scalar(term.get("regas_factor")) or REGAS_FACTOR
+        alpha = _scalar(term.get("regas_fuel_share")) or 0.0
+        flare_on = mode == "flare" and _scalar(term.get("flare_capacity")) != 0.0
+        reroute_on = mode == "reroute"
+        f_co2 = _scalar(term.get("flare_co2_factor"))
+        f_ch4 = _scalar(term.get("flare_ch4_factor"))
         flare = FlareFactors(
-            co2=float(term.get("flare_co2_factor", FLARE_CO2)),
-            ch4=float(term.get("flare_ch4_factor", FLARE_CH4)),
+            co2=FLARE_CO2 if f_co2 is None else f_co2 * rho,
+            ch4=FLARE_CH4 if f_ch4 is None else f_ch4 * rho,
+        )
+        f_cost = _scalar(term.get("flare_cost"))
+        regas = regas_rate_of(
+            rho,
+            alpha,
+            co2=_opt(term.get("regas_co2_factor"), REGAS_CO2),
+            ch4=_opt(term.get("regas_ch4_factor"), REGAS_CH4),
+            fugitive=_opt(term.get("regas_fugitive_factor"), REGAS_FUGITIVE),
         )
         purchases = tuple(
             v
@@ -206,7 +248,9 @@ def tank_links_from_planning(planning: dict) -> list[TankLink]:
         )
         reroute = None
         if reroute_on:
-            reroute = (_scalar(term.get("diversion_cost")) or 3.21) - (
+            # Net release cost c − v (gtopt: diversion_cost default 0,
+            # diversion_value required, v ≥ c).
+            reroute = (_scalar(term.get("diversion_cost")) or 0.0) - (
                 _scalar(term.get("diversion_value")) or 0.0
             )
         for link in term.get("generators", []):
@@ -223,11 +267,15 @@ def tank_links_from_planning(planning: dict) -> list[TankLink]:
                         term.get("combustion_co2_factor", LNG_COMBUSTION_CO2)
                     ),
                     flare_cost=(
-                        float(term.get("spillway_cost", 1.1)) if flare_on else None
+                        (FLARE_COST if f_cost is None else f_cost * rho)
+                        if flare_on
+                        else None
                     ),
                     flare=flare,
                     reroute_cost=reroute,
                     purchase_costs=purchases,
+                    own_use=alpha,
+                    regas_rate=regas,
                 )
             )
     return links
@@ -258,12 +306,15 @@ def outlet_tank_value(
     [USD/m³] = −∂cost/∂V.  The outlet whose cost it matches is where one
     more m³ would go under the cost dispatch:
 
-    * ``−flare_cost``: flared → the flare CO2e;
+    * ``−flare_cost``: flared (vaporized first: gas-side flare) → the
+      flare CO2e + the regasification rate;
     * ``−reroute_cost``: rerouted → 0 (national) / combustion (global);
     * a purchase cost (spot, terminal value): it replaces a purchase → 0;
-    * ``(c_m − c_link)/hr`` of a unit ``m``: burnt in the linked plant
-      displacing ``m`` → ``(e_own − e_m)/hr`` (a forced burn against
-      free renewables gives the combustion factor);
+    * 0: the tank is slack, the m³ stays in it to the horizon end → 0;
+    * ``(c_m − c_link)/draw`` of a unit ``m``: burnt in the linked plant
+      displacing ``m`` → ``(e_own − e_m)/draw`` + the regasification
+      rate (a forced burn against free renewables gives the combustion
+      factor), ``draw = hr / (1 − α)``;
     * otherwise ``None`` (no override: the plant keeps its own rate).
     """
 
@@ -271,17 +322,19 @@ def outlet_tank_value(
         return abs(a - b) <= max(abs_tol, rel_tol * max(abs(a), abs(b)))
 
     if link.flare_cost is not None and near(value, -link.flare_cost):
-        return link.flare.co2e
+        return link.flare.co2e + link.regas_rate
     if link.reroute_cost is not None and near(value, -link.reroute_cost):
         return reroute_tank_value(boundary, link.combustion)
     if any(near(value, c) for c in link.purchase_costs):
         return 0.0
+    if near(value, 0.0):
+        return 0.0  # a free m³: left in the tank at the horizon end
     link_cost = next((u.cost for u in units if u.uid == link.gen_uid), None)
     if link_cost is None:
         return None
     for u in units:
-        if u.uid != link.gen_uid and near(value, (u.cost - link_cost) / link.heat_rate):
-            return (own_rate - u.rate) / link.heat_rate
+        if u.uid != link.gen_uid and near(value, (u.cost - link_cost) / link.draw):
+            return (own_rate - u.rate) / link.draw + link.regas_rate
     return None
 
 
@@ -290,14 +343,15 @@ def tank_fed_rates(
     lam_by_cell: dict[CellKey, dict[int, float]],
     own_rate_by_uid: dict[int, float],
     *,
-    own_use: float = 0.0,
-    regas_rate: float = 0.0,
+    own_use: float | None = None,
+    regas_rate: float | None = None,
 ) -> dict[CellKey, dict[int, float]]:
     """Consequential rate of every tank-fed unit per cell.
 
     ``lam_by_cell[cell][terminal_uid]`` is λ [tCO2e/m³]; a unit whose
     terminal has no λ in a cell is left out (it keeps its own rate).
-    The own rate defaults to ``heat_rate × combustion``.
+    The own rate defaults to ``heat_rate × combustion``; ``own_use`` /
+    ``regas_rate`` override the link's (planning) values.
     """
     out: dict[CellKey, dict[int, float]] = {}
     for cell, lams in lam_by_cell.items():
@@ -313,8 +367,8 @@ def tank_fed_rates(
                 own,
                 link.heat_rate,
                 lam,
-                regas_rate=regas_rate,
-                own_use=own_use,
+                regas_rate=link.regas_rate if regas_rate is None else regas_rate,
+                own_use=link.own_use if own_use is None else own_use,
             )
         if rates:
             out[cell] = rates

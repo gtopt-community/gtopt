@@ -49,11 +49,15 @@
 
 #include <gtopt/active_ref.hpp>
 #include <gtopt/allowance_pool_lp.hpp>
+#include <gtopt/coal_generator_link_lp.hpp>
 #include <gtopt/commitment_lp.hpp>
 #include <gtopt/cost_helper.hpp>
+#include <gtopt/diesel_generator_link_lp.hpp>
 #include <gtopt/emission_lp.hpp>
 #include <gtopt/emission_source_lp.hpp>
 #include <gtopt/emission_zone_lp.hpp>
+#include <gtopt/firewood_generator_link_lp.hpp>
+#include <gtopt/fuel_oil_generator_link_lp.hpp>
 #include <gtopt/generator_lp.hpp>
 #include <gtopt/linear_problem.hpp>
 #include <gtopt/logging.hpp>
@@ -134,7 +138,14 @@ bool EmissionSourceLP::add_to_lp(const SystemContext& sc,
   const auto fuel_rate = param_fuel_rate(stage.uid()).value_or(0.0);
   const auto upstream_fuel =
       param_upstream_fuel_rate(stage.uid()).value_or(0.0);
-  if (rate + upstream == 0.0 && fuel_rate + upstream_fuel == 0.0) {
+  // Generator-link basis: the legs are the link's fuel draw, each with
+  // the factors of its fuel / grade (resolved per block below).
+  const bool link_basis = src.diesel_generator_link.has_value()
+      || src.fuel_oil_generator_link.has_value()
+      || src.coal_generator_link.has_value()
+      || src.firewood_generator_link.has_value();
+  if (!link_basis && rate + upstream == 0.0 && fuel_rate + upstream_fuel == 0.0)
+  {
     return true;
   }
 
@@ -281,6 +292,54 @@ bool EmissionSourceLP::add_to_lp(const SystemContext& sc,
   }
 
   const bool fuel_basis = (fuel_rate + upstream_fuel) != 0.0;
+
+  // Link-basis draw legs of this (scenario, stage), per block.
+  const BIndexHolder<std::vector<FuelDrawLeg>>* link_legs = nullptr;
+  if (const auto& l = src.diesel_generator_link) {
+    link_legs =
+        &sc.element<DieselGeneratorLinkLP>(DieselGeneratorLinkLPSId {*l})
+             .emission_legs_at(scenario, stage);
+  } else if (const auto& f = src.fuel_oil_generator_link) {
+    link_legs =
+        &sc.element<FuelOilGeneratorLinkLP>(FuelOilGeneratorLinkLPSId {*f})
+             .emission_legs_at(scenario, stage);
+  } else if (const auto& c = src.coal_generator_link) {
+    link_legs = &sc.element<CoalGeneratorLinkLP>(CoalGeneratorLinkLPSId {*c})
+                     .emission_legs_at(scenario, stage);
+  } else if (const auto& w = src.firewood_generator_link) {
+    link_legs =
+        &sc.element<FirewoodGeneratorLinkLP>(FirewoodGeneratorLinkLPSId {*w})
+             .emission_legs_at(scenario, stage);
+  }
+  // Factor of this source's pollutant on a draw leg [t per fuel unit]:
+  // (combustion, upstream), from the leg's own table (a coal grade) when
+  // it lists the pollutant, else from its fallback (the link's `fuel`).
+  // Resolved per pollutant: a grade with only SO₂ must not zero the CO₂
+  // of the link fuel, and a CH₄ upstream factor on the link still
+  // applies beside a grade's CO₂.
+  const auto find_factor = [&](const Array<FuelEmissionFactor>* factors)
+      -> std::optional<std::pair<double, double>>
+  {
+    if (factors == nullptr) {
+      return std::nullopt;
+    }
+    for (const auto& fef : *factors) {
+      if (same_emission(fef.emission, src_emission, emissions, as_emission)) {
+        return std::pair {
+            resolve_stage_scalar(fef.combustion, stage_index).value_or(0.0),
+            resolve_stage_scalar(fef.upstream, stage_index).value_or(0.0)};
+      }
+    }
+    return std::nullopt;
+  };
+  const auto factor_of =
+      [&](const FuelDrawLeg& leg) -> std::pair<double, double>
+  {
+    if (const auto f = find_factor(leg.factors)) {
+      return *f;
+    }
+    return find_factor(leg.fallback).value_or(std::pair {0.0, 0.0});
+  };
   // No-load fuel (`Commitment.noload_fuel · u`) joins the fuel-basis
   // legs; CommitmentLP is built before EmissionSourceLP.
   const CommitmentLP* noload_cmt =
@@ -341,6 +400,14 @@ bool EmissionSourceLP::add_to_lp(const SystemContext& sc,
            generator_fuel_burn_legs(gen, noload_cmt, scenario, stage, buid))
       {
         add_rate(col, fuel_rate * burn, upstream_fuel * burn);
+      }
+    }
+    if (link_legs != nullptr) {
+      if (const auto it = link_legs->find(buid); it != link_legs->end()) {
+        for (const auto& leg : it->second) {
+          const auto [comb, upstr] = factor_of(leg);
+          add_rate(leg.col, comb * leg.coef, upstr * leg.coef);
+        }
       }
     }
     if (rates.empty()) {

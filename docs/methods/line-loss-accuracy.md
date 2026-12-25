@@ -34,7 +34,7 @@ default (4 since 1.2.0, was 1) and plp2gtopt's `--single-tramo-segments`.
   - LMP error: MAPE of the bus duals against the AC-OPF LMPs.
   - LP size: rows and columns added per line over the lossless LP (one
     block).
-- gtopt defaults otherwise (`loss_cost_eps = 0.1`).
+- gtopt defaults otherwise (`loss_thermal_cost = 0.1`).
   `bidirectional` and `adaptive` build the same LP as `piecewise` on these
   fixed lines, and `equal_error` builds the same LP as `uniform` (an alias,
   see `LinePwlLayout`), so these are not listed.
@@ -124,13 +124,13 @@ Every loss model books its loss as withdrawals `ℓ ≥ 0`.  The lossless
 optimum `V(d)` is convex in the withdrawals `d`, with the LMPs `λ` as a
 subgradient, so `V(ℓ) ≥ V(0) + λᵀℓ ≥ V(0)` whenever the lossless LMPs are
 non-negative.  On such a network no mode, segment count, layout or
-`loss_cost_eps` may return an objective below the lossless one.  A
+`loss_thermal_cost` may return an objective below the lossless one.  A
 negative (signed) loss booking breaks this: on IEEE 300, an AC-check loss
 correction without an LP loss model went negative and produced phantom
 generation, an LMP of −20.7 $/MWh and an objective below the lossless
 optimum.  `test/source/test_line_losses_lossless_bound.cpp` checks the
 bound for 7 modes × K ∈ {1, 2, 3, 4, 8, 12} × 4 layouts × two
-`loss_cost_eps` values.  It also checks that the net booked loss stays
+`loss_thermal_cost` values.  It also checks that the net booked loss stays
 ≥ 0 under negative and counter-flow prices, where the objective bound
 does not apply.
 

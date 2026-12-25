@@ -13,6 +13,7 @@
  *  - `Battery.source_generator` (before `System::expand_batteries()`),
  *    or, after the expansion, the generators on the battery's internal
  *    charge bus `<battery>_int_bus`;
+ *  - `Battery.charge_source` (native `charge ≤ generation` row);
  *  - the user constraints the converters emit for a co-located charge
  *    source, matched on the expression text:
  *      plp2gtopt     `demand('<bat>_dem').load - generator('<src>')
@@ -119,8 +120,9 @@ struct ChargeSource
 }
 
 /// Charge sources of battery @p battery in @p system: its
-/// `source_generator`, the generators on `<battery>_int_bus` (after
-/// `expand_batteries()`), and the recognised user constraints.
+/// `source_generator`, its `charge_source`, the generators on
+/// `<battery>_int_bus` (after `expand_batteries()`), and the recognised
+/// user constraints.
 /// `SystemT` is `System` (a template only to keep this header light).
 template<typename SystemT, typename BatteryT>
 [[nodiscard]] std::vector<ChargeSource> find_charge_sources(
@@ -142,6 +144,11 @@ template<typename SystemT, typename BatteryT>
   };
   if (battery.source_generator) {
     if (auto n = name_of_gen(*battery.source_generator)) {
+      out.push_back(ChargeSource {.generator = std::move(*n)});
+    }
+  }
+  if (battery.charge_source) {
+    if (auto n = name_of_gen(*battery.charge_source)) {
       out.push_back(ChargeSource {.generator = std::move(*n)});
     }
   }

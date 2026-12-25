@@ -187,6 +187,38 @@ def test_cascade_options_presets() -> None:
         vc.cascade_options("nope")
 
 
+@pytest.mark.parametrize("preset", sorted(vc.CASCADE_PRESETS))
+@pytest.mark.parametrize("case_lossless", [False, True])
+def test_cascade_levels_state_lossless(preset: str, case_lossless: bool) -> None:
+    """Levels inherit model_options cumulatively: each states lossless.
+
+    The lossless relaxation levels (``line_losses_mode = none``) are
+    lossless; the levels that keep the line losses follow the case.
+    """
+    levels = vc.cascade_options(preset, reduced_file="r.json", lossless=case_lossless)[
+        "level_array"
+    ]
+    for lv in levels:
+        mo = lv["model_options"]
+        relaxation = mo["line_losses_mode"] == "none"
+        assert mo["lossless"] is (True if relaxation else case_lossless), lv["name"]
+    assert levels[-1]["model_options"]["lossless"] is case_lossless
+    default = vc.cascade_options(preset, reduced_file="r.json")["level_array"]
+    assert default[-1]["model_options"]["lossless"] is False
+
+
+def test_main_cascade_follows_case_lossless(tmp_path: Path) -> None:
+    src = tmp_path / "peak.json"
+    case = _peak_case()
+    case["options"]["model_options"]["lossless"] = True
+    src.write_text(json.dumps(case), encoding="utf-8")
+    out = tmp_path / "case.json"
+    assert vc.main([str(src), "-o", str(out), "--cascade", "three"]) == 0
+    pl = json.loads(out.read_text(encoding="utf-8"))
+    levels = pl["options"]["cascade_options"]["level_array"]
+    assert [lv["model_options"]["lossless"] for lv in levels] == [True, True, True]
+
+
 def test_sddp_options() -> None:
     so = vc.sddp_options(7, 1e-2)
     assert so["max_iterations"] == 7 and so["integer_cuts_mode"] == "strengthened"

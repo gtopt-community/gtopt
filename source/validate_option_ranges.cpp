@@ -33,6 +33,7 @@
 #include <gtopt/hardware_info.hpp>
 #include <gtopt/json/json_parse_policy.hpp>
 #include <gtopt/logging.hpp>
+#include <gtopt/solver_options_visit.hpp>
 #include <gtopt/validate_option_ranges.hpp>
 
 namespace gtopt
@@ -221,6 +222,7 @@ sddp_extra_ranges()
       {"barrier_eps", {.range = positive}},
       {"mip_gap", {.range = non_negative}},
       {"mip_gap_abs", {.range = non_negative}},
+      {"integrality_tolerance", {.range = non_negative}},
       {"time_limit", {.range = non_negative}},
       {"mip_heuristic_effort", {.range = defaults_range::unit_interval}},
   };
@@ -353,53 +355,22 @@ std::vector<std::string> check_option_ranges(
 
 void clamp_solver_threads(PlanningOptions& options)
 {
-  const int max_threads = std::max({
-      1,
-      static_cast<int>(std::thread::hardware_concurrency()),
-      static_cast<int>(detected_physical_concurrency()),
-  });
-  const auto clamp = [max_threads](SolverOptions& so, std::string_view where)
-  {
-    if (so.threads > max_threads) {
-      SPDLOG_WARN(
-          "{}.threads = {} exceeds the {} logical CPUs of this machine: "
-          "clamped to {}",
-          where,
-          so.threads,
-          max_threads,
-          max_threads);
-      so.threads = max_threads;
-    }
-  };
-  const auto clamp_opt =
-      [&clamp](std::optional<SolverOptions>& so, std::string_view where)
-  {
-    if (so) {
-      clamp(*so, where);
-    }
-  };
-  clamp(options.solver_options, "solver_options");
-  clamp_opt(options.monolithic_options.solver_options,
-            "monolithic_options.solver_options");
-  clamp_opt(options.sddp_options.forward_solver_options,
-            "sddp_options.forward_solver_options");
-  clamp_opt(options.sddp_options.backward_solver_options,
-            "sddp_options.backward_solver_options");
-  auto& levels = options.cascade_options.level_array;
-  for (std::size_t i = 0; i < levels.size(); ++i) {
-    auto& method = levels[i].sddp_options;
-    if (!method) {
-      continue;
-    }
-    clamp_opt(method->forward_solver_options,
-              std::format("cascade_options.level_array.{}.sddp_options."
-                          "forward_solver_options",
-                          i));
-    clamp_opt(method->backward_solver_options,
-              std::format("cascade_options.level_array.{}.sddp_options."
-                          "backward_solver_options",
-                          i));
-  }
+  const int max_threads = machine_max_threads();
+  for_each_solver_options(
+      options,
+      [max_threads](SolverOptions& so, std::string_view where)
+      {
+        if (so.threads > max_threads) {
+          SPDLOG_WARN(
+              "{}.threads = {} exceeds the {} logical CPUs of this machine: "
+              "clamped to {}",
+              where,
+              so.threads,
+              max_threads,
+              max_threads);
+          so.threads = max_threads;
+        }
+      });
 }
 
 }  // namespace gtopt

@@ -15,7 +15,9 @@
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <format>
+#include <optional>
 #include <ranges>
 #include <set>
 #include <stdexcept>
@@ -251,8 +253,12 @@ std::expected<CutTable, std::string> parse_cut_csv(std::string_view text)
   int meta_scene = -1;
   int meta_type = -1;
   int meta_rhs = -1;
-  std::size_t nmeta = 0;
-  for (std::size_t i = 0; i < header.size(); ++i) {
+  // A leading `name` column (cut identifier) is read and ignored, as the
+  // boundary-cut loader does (sddp_boundary_cuts.cpp).
+  const std::size_t first_meta =
+      (!header.empty() && header.front() == "name") ? 1 : 0;
+  std::size_t nmeta = first_meta;
+  for (std::size_t i = first_meta; i < header.size(); ++i) {
     const auto& h = header[i];
     const auto idx = static_cast<int>(i);
     if (h == "phase" && meta_phase < 0) {
@@ -273,7 +279,7 @@ std::expected<CutTable, std::string> parse_cut_csv(std::string_view text)
   if (meta_rhs < 0) {
     return std::unexpected(
         "cut CSV: the header must start with the metadata columns "
-        "[phase,][iteration,][scene,][type,]rhs");
+        "[name,][phase,][iteration,][scene,][type,]rhs");
   }
   t.has_phase = meta_phase >= 0;
   t.has_iteration = meta_iter >= 0;
@@ -584,6 +590,44 @@ std::filesystem::path manifest_path_for(const std::filesystem::path& cuts)
 std::filesystem::path signature_path_for(const std::filesystem::path& cuts)
 {
   return std::filesystem::path {manifest_path_for(cuts).string()
+                                + std::string {signature_suffix}};
+}
+
+namespace
+{
+/// @p cuts without a trailing `.gz` / `.zst` (nullopt when it has none).
+std::optional<std::filesystem::path> uncompressed_cut_name(
+    const std::filesystem::path& cuts)
+{
+  const auto ext = cuts.extension();
+  if (ext != ".zst" && ext != ".gz") {
+    return std::nullopt;
+  }
+  auto plain = cuts;
+  plain.replace_extension();
+  return plain;
+}
+}  // namespace
+
+std::filesystem::path find_manifest_path_for(const std::filesystem::path& cuts)
+{
+  auto own = manifest_path_for(cuts);
+  std::error_code ec;
+  if (std::filesystem::is_regular_file(own, ec)) {
+    return own;
+  }
+  if (const auto plain = uncompressed_cut_name(cuts)) {
+    auto shared = manifest_path_for(*plain);
+    if (std::filesystem::is_regular_file(shared, ec)) {
+      return shared;
+    }
+  }
+  return own;
+}
+
+std::filesystem::path find_signature_path_for(const std::filesystem::path& cuts)
+{
+  return std::filesystem::path {find_manifest_path_for(cuts).string()
                                 + std::string {signature_suffix}};
 }
 
@@ -1147,7 +1191,7 @@ CutVerifyReport verify_cut_file(const std::filesystem::path& path,
   r.format = contents->format;
   r.payload_sha256 = payload_sha256(contents->table);
 
-  const auto mpath = manifest_path_for(path);
+  const auto mpath = find_manifest_path_for(path);
   if (!contents->manifest_text) {
     r.problems.push_back(
         std::format("no provenance manifest ({}{}): the file is unaudited",
@@ -1193,7 +1237,7 @@ CutVerifyReport verify_cut_file(const std::filesystem::path& path,
                st.coefficient_unit);
   }
 
-  const auto spath = signature_path_for(path);
+  const auto spath = find_signature_path_for(path);
   if (!contents->signature_text) {
     r.problems.push_back(
         std::format("unsigned: no signature {}{}",
@@ -1906,33 +1950,22 @@ std::expected<SplicePlan, std::string> plan_splice(const CutTable& table,
     }
   }
   if (automatic && !ov.scale) {
-    // probability folding: per-scene alpha carries the scene probability
-    if (manifest != nullptr && manifest->probability_folded
-        && !manifest->scenes.empty() && !target.scenes.empty())
-    {
-      const auto norm = [](const std::vector<CutSceneInfo>& v)
-      {
-        double tot = 0.0;
-        for (const auto& s : v) {
-          tot += s.probability;
-        }
-        std::map<int, double> out;
-        for (const auto& s : v) {
-          out[s.uid] = tot > 0.0 ? s.probability / tot : 0.0;
-        }
-        return out;
-      };
-      const auto ps = norm(manifest->scenes);
-      const auto pt = norm(target.scenes);
-      for (const auto& [uid, p] : ps) {
-        const auto it = pt.find(uid);
-        if (it != pt.end() && p > 0.0 && it->second != p) {
-          plan.scene_factor[uid] = it->second / p;
+    // Probability folding: a manifest with `probability_folded` holds
+    // cuts weighted by their source scene's probability p_s.  Spliced
+    // cuts are written at UNIT probability (the loaders weigh them by
+    // the probability the scene has in the target run), so the source
+    // weight is divided out: factor 1/p_s.  Unfolded cuts (PLP, PLEXOS,
+    // gtopt since cut schema v5) pass as they are.
+    if (manifest != nullptr && manifest->probability_folded) {
+      for (const auto& s : manifest->scenes) {
+        if (s.probability > 0.0 && s.probability != 1.0) {
+          plan.scene_factor[s.uid] = 1.0 / s.probability;
         }
       }
       if (!plan.scene_factor.empty()) {
         plan.log.push_back(
-            std::format("scene probability re-weighting on {} scene(s)",
+            std::format("scene probability divided out on {} scene(s) "
+                        "(cuts to unit probability)",
                         plan.scene_factor.size()));
       }
     }

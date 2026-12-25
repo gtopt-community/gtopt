@@ -182,7 +182,9 @@ def test_scene_structure() -> None:
     assert "3 scenario(s) vs 1" in groups.reasons[0]
 
 
-def test_apply_writes_groups_and_falls_back(caplog: pytest.LogCaptureFixture) -> None:
+def test_apply_writes_groups_and_keeps_one_phi(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     plan = _planning()
     plan["options"]["sddp_options"]["cut_sharing_mode"] = "one_phi"
     plan["simulation"]["phase_array"][1]["hydro_dependent"] = True
@@ -194,17 +196,21 @@ def test_apply_writes_groups_and_falls_back(caplog: pytest.LogCaptureFixture) ->
         2,
     ]
     assert groups.num_groups == 3
-    assert plan["options"]["sddp_options"]["cut_sharing_mode"] == "multicut"
+    assert plan["options"]["sddp_options"]["cut_sharing_mode"] == "one_phi"
     assert "hydro-dependent (FDesh) apertures" in caplog.text
-    assert "using multicut" in caplog.text
+    assert "keeping one_phi (user choice)" in caplog.text
+    assert "approximation (PLP-like)" in caplog.text
 
 
-def test_apply_one_phi_falls_back_to_exchangeable() -> None:
+def test_apply_one_phi_kept_over_two_groups(caplog: pytest.LogCaptureFixture) -> None:
     plan = _planning()
     plan["options"]["sddp_options"].update(cut_sharing_mode="one_phi", apertures=[])
     plan["simulation"]["scenario_array"][1]["hydrology"] = 0
-    apply_exchange_groups(plan)
-    assert plan["options"]["sddp_options"]["cut_sharing_mode"] == "exchangeable"
+    with caplog.at_level(logging.WARNING):
+        groups = apply_exchange_groups(plan)
+    assert groups.num_groups == 2
+    assert plan["options"]["sddp_options"]["cut_sharing_mode"] == "one_phi"
+    assert "not all exchangeable (2 groups" in caplog.text
 
 
 def test_apply_keeps_one_phi_on_one_group(caplog: pytest.LogCaptureFixture) -> None:

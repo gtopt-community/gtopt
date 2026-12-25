@@ -35,7 +35,7 @@ def write_planning(
 ) -> Path:
     """Write a gtopt planning dict to ``output_path`` (parents created).
 
-    Sanitises Inf / -Inf / NaN sentinels via
+    Sanitises Inf / -Inf sentinels (and rejects NaN) via
     :func:`gtopt_shared.json_utils.sanitize_inf` and strips converter-
     internal bookkeeping keys via
     :func:`gtopt_shared.json_utils.strip_internal_keys` before

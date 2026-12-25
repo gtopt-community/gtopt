@@ -9,6 +9,8 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -31,6 +33,16 @@ std::optional<std::size_t> find_invalid_utf8(std::string_view text) noexcept
     const unsigned c = byte(i);
     if (c < 0x80U) {
       ++i;
+      // the ASCII text that follows, eight bytes at a time
+      constexpr std::uint64_t high_bits = 0x8080808080808080U;
+      std::uint64_t word = 0;
+      while (n - i >= sizeof(word)) {
+        std::memcpy(&word, text.data() + i, sizeof(word));
+        if ((word & high_bits) != 0) {
+          break;
+        }
+        i += sizeof(word);
+      }
       continue;
     }
     if (c >= 0xC2U && c <= 0xDFU) {

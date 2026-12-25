@@ -133,7 +133,12 @@ TEST_CASE("PlanningOptions defaults: probe_parquet_codec accepts snappy")
   // uncompressed).  This is the exact code path that masked the
   // `resolve_parquet_codec` bug: the probe said snappy was OK, but
   // the resolver later returned UNCOMPRESSED.
+#if GTOPT_USE_ARROW
   CHECK(probe_parquet_codec("snappy") == "snappy");
+#else
+  // CSV output only: snappy is no CSV codec, gzip replaces it.
+  CHECK(probe_parquet_codec("snappy") == "gzip");
+#endif
 }
 
 TEST_CASE(
@@ -154,8 +159,13 @@ TEST_CASE("PlanningOptions defaults: output_format default is parquet")
 {
   const PlanningOptions opts;
   const PlanningOptionsLP wrapper(opts);
+#if GTOPT_USE_ARROW
   CHECK(wrapper.output_format_enum() == DataFormat::parquet);
   CHECK(wrapper.output_format() == "parquet");
+#else
+  CHECK(wrapper.output_format_enum() == DataFormat::csv);
+  CHECK(wrapper.output_format() == "csv");
+#endif
 }
 
 TEST_CASE("PlanningOptions defaults: output_format explicit csv propagates")

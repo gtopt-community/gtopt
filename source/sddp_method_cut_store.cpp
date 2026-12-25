@@ -536,7 +536,7 @@ auto SDDPMethod::load_scene_cuts_from_directory(const std::string& directory)
   {
     return std::unexpected(std::move(*err));
   }
-  //: record the loaded cuts in the store so a `replace`
+  // record the loaded cuts in the store so a `replace`
   // save and the cascade transition keep them.  Not under `append`: the
   // combined file already holds them and the append sibling would repeat
   // them.

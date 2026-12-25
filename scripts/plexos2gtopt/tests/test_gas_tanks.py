@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,7 @@ import pytest
 
 from plexos2gtopt import _gas_tanks as GT
 from plexos2gtopt import parsers as P
+from plexos2gtopt.gtopt_writer import build_decision_variable_array
 from plexos2gtopt.entities import FuelSpec, GeneratorSpec, PlexosCase
 from plexos2gtopt.main import make_parser
 from plexos2gtopt.tests.cov_parsers_kit import bundle
@@ -158,6 +160,8 @@ def test_build_period_mode(caplog: pytest.LogCaptureFixture) -> None:
     assert fut["gastank_GA"].value == pytest.approx(4800.0)
     assert fut["gastank_GA"].hours_after == 93.0
     assert fut["gastank_GA"].cap_end == 12.5
+    # The first 100 are lost at hour 3: only the last 200 can be left.
+    assert fut["gastank_GA"].reachable == pytest.approx(200.0 / 24.0)
     # GX: its only sub-period ends inside the horizon ⇒ worthless after.
     assert "gastank_GX" not in fut
     assert res["gastank_GX"].emax_profile[-1] == 0.0
@@ -254,24 +258,79 @@ def test_gas_future_value_usable() -> None:
     assert GT.GasFutureValue("T", 1.0, 5.0, 1.0, -3.0).usable() == 0.0
 
 
+def test_gas_future_value_stops_at_the_reachable_gas() -> None:
+    """Gas the tank never receives is no shortage, in either mode."""
+    fv = GT.GasFutureValue("T", 10.0, 100.0, 2.0, 30, reachable=25.0)
+    assert fv.usable() == fv.usable("full") == 25.0
+    # Units that cannot burn all of it before the deadline still bind.
+    assert replace(fv, burn_rate=0.5).usable() == 15.0
+    assert replace(fv, hours_after=None).usable() == 25.0
+    # Nothing arrives: no variable, no row.
+    assert GT.gas_future_cost_specs((replace(fv, reachable=0.0),), last_block=1) == (
+        (),
+        (),
+    )
+
+
+def test_tank_burn_rate_counts_exclusive_units_once() -> None:
+    """Configurations of one combined cycle burn as the largest of them."""
+    gens = (
+        _gen("CC_TG", "G", pmax=100.0, hr=12.0),
+        _gen("CC_TGTV", "G", pmax=200.0, hr=7.2),
+        _gen("OTHER", "G", pmax=10.0, hr=24.0),
+        _gen("PROF", "G", hr=24.0, pmax_profile=(50.0, 1.0)),
+    )
+    assert GT.tank_burn_rate(gens) == pytest.approx(50.0 + 60.0 + 10.0 + 1.0)
+    groups = (frozenset({"CC_TG", "CC_TGTV", "ABSENT"}), frozenset({"NONE"}))
+    assert GT.tank_burn_rate(gens, groups) == pytest.approx(60.0 + 10.0 + 1.0)
+
+
+def test_last_allotment() -> None:
+    """Only the last allotment is left at the end; a ramp may be cut short."""
+    periods = ((1, 100.0, 72), (73, 200.0, 240))
+    assert GT._last_allotment(periods[:1], 72) == 100.0
+    assert GT._last_allotment(periods, 168) == 200.0
+    assert GT._last_allotment(periods, 168, 24) == 200.0
+    assert GT._last_allotment(periods, 78, 24) == pytest.approx(50.0)
+
+
 def test_gas_future_cost_specs() -> None:
-    """One alpha (raw cost 1, >= 0) and one last-block cut per valued tank."""
+    """One shortage (cost g, >= 0) and one last-block row per valued tank."""
     values = (
-        GT.GasFutureValue("A", 5.0, cap_end=10.0, burn_rate=1.0, hours_after=4),
+        GT.GasFutureValue("A", 5.0, 10.0, 1.0, 4, energy_factor=2.5),
         GT.GasFutureValue("Z", 0.0, cap_end=10.0),
         GT.GasFutureValue("E", 5.0, cap_end=10.0, burn_rate=1.0, hours_after=0),
     )
     dvs, ucs = GT.gas_future_cost_specs(values, last_block=24)
-    assert [(d.name, d.lower_bound, d.cost) for d in dvs] == [("alpha_gas_A", 0.0, 1.0)]
-    assert ucs[0].name == "alpha_gas_A_cut"
+    assert [(d.name, d.lower_bound, d.cost) for d in dvs] == [("gas_short_A", 0.0, 2.0)]
+    assert dvs[0].cost_type == "energy"
+    assert build_decision_variable_array(tuple(dvs))[0]["cost_type"] == "energy"
+    assert ucs[0].name == "gas_short_A_row"
     assert ucs[0].expression == (
-        'decision_variable("alpha_gas_A").value + 5 * reservoir("A").efin '
-        ">= 20, for(block in {24})"
+        'decision_variable("gas_short_A").value + 2.5 * reservoir("A").efin '
+        ">= 10, for(block in {24})"
     )
     dvs, ucs = GT.gas_future_cost_specs(values, last_block=24, mode="full")
-    assert len(dvs) == 2 and "50, for" in ucs[1].expression
+    assert len(dvs) == 2 and ">= 10, for" in ucs[1].expression
     with pytest.raises(ValueError, match="unknown gas-usable"):
         GT.gas_future_cost_specs(values, last_block=1, mode="x")
+
+
+def test_gas_energy_factor() -> None:
+    """MWh per volume unit of the best unit; 1 when no heat rate is known."""
+    assert GT.gas_energy_factor([8.0, 6.0, 0.0]) == 4.0
+    assert GT.gas_energy_factor([0.0]) == GT.gas_energy_factor([]) == 1.0
+
+
+@pytest.mark.parametrize("k", [1.0, 128.0])
+@pytest.mark.parametrize("left", [0.0, 2.5, 4.0, 9.0])
+def test_gas_shortage_cost_is_the_future_value(k: float, left: float) -> None:
+    """Cheapest feasible shortage costs g*max(0, V_usable - T) for any k."""
+    fv = GT.GasFutureValue("A", 5.0, 10.0, 1.0, 4, energy_factor=k)
+    dvs, ucs = GT.gas_future_cost_specs((fv,), last_block=1)
+    rhs = float(ucs[0].expression.split(">=")[1].split(",")[0])
+    short = max(dvs[0].lower_bound or 0.0, rhs - k * left)
+    assert dvs[0].cost * short == pytest.approx(5.0 * max(0.0, 4.0 - left))
 
 
 def test_extract_case_lng_tank_supersedes_band(

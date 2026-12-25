@@ -1,0 +1,57 @@
+{
+  "options": {
+    "annual_discount_rate": 0.0,
+    "output_format": "csv",
+    "output_compression": "uncompressed",
+    "model_options": {
+      "use_single_bus": true,
+      "scale_objective": 1.0,
+      "demand_fail_cost": 10000
+    }
+  },
+  "simulation": {
+    "block_array": [{"uid": 1, "duration": 1}],
+    "stage_array": [{"uid": 1, "first_block": 0, "count_block": 1}],
+    "scenario_array": [{"uid": 1, "probability_factor": 1}]
+  },
+  "system": {
+    "name": "coal_partial_emissions",
+    "bus_array": [{"uid": 1, "name": "b1"}],
+    "demand_array": [
+      {"uid": 1, "name": "d1", "bus": "b1", "lmin": 30, "lmax": 30}
+    ],
+    "generator_array": [
+      {"uid": 1, "name": "coal_unit", "bus": "b1", "pmax": 40,
+       "capacity": 40, "gcost": 2},
+      {"uid": 2, "name": "gas_unit", "bus": "b1", "pmax": 40,
+       "capacity": 40, "gcost": 60}
+    ],
+    "emission_array": [
+      {"uid": 1, "name": "co2"},
+      {"uid": 2, "name": "so2"}
+    ],
+    "emission_zone_array": [
+      {"uid": 1, "name": "co2_zone", "emissions": [{"emission": "co2"}],
+       "cap": 20, "price": 10},
+      {"uid": 2, "name": "so2_zone", "emissions": [{"emission": "so2"}],
+       "price": 100}
+    ],
+    "fuel_array": [
+      {"uid": 1, "name": "coal_fuel",
+       "emission_factors": [{"emission": "co2", "combustion": 2.0}]}
+    ],
+    "coal_grade_array": [
+      {"uid": 1, "name": "low_s", "heating_value": 20,
+       "emission_factors": [{"emission": "so2", "combustion": 0.02}]}
+    ],
+    "coal_node_array": [{"uid": 1, "name": "yard", "grade": "low_s"}],
+    "coal_supply_array": [
+      {"uid": 1, "name": "rail", "coal_node": "yard", "fmax": 1000,
+       "cost": 40}
+    ],
+    "coal_generator_link_array": [
+      {"uid": 1, "name": "coal_burn", "generator": "coal_unit",
+       "coal_node": "yard", "heat_rate": 10, "fuel": "coal_fuel"}
+    ]
+  }
+}

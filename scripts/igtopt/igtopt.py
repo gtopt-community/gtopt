@@ -61,6 +61,7 @@ from gtopt_shared.parquet import (  # noqa: E402,F401  pylint: disable=wrong-imp
     DEFAULT_COMPRESSION as _DEFAULT_COMPRESSION,
     probe_parquet_codec as _probe_parquet_codec,
 )
+from gtopt_shared.check_options import parse_args_checked  # noqa: E402  pylint: disable=wrong-import-position
 
 # Sheets of the ``simulation`` / ``system`` sections: the ``*_array``
 # members of ``json_data_contract<Simulation>`` / ``<System>``, read from
@@ -1174,7 +1175,7 @@ def main(argv: list[str] | None = None) -> None:
             help="Disable coloured output.",
         )
 
-        args = parser.parse_args(argv)
+        args = parse_args_checked(parser, argv)
 
         logging.basicConfig(
             level=getattr(logging, args.log_level),

@@ -61,6 +61,8 @@ struct CommodityStorage
   OptReal eini {};  ///< Initial stored energy [energy]
   OptReal efin {};  ///< Minimum terminal stored energy [energy]
   OptReal efin_cost {};  ///< Penalty per unit of efin shortfall [$/energy]
+  OptName efin_mode {};  ///< "hard" | "soft" (#1104); unset: soft
+                         ///< when efin_cost > 0, else hard
 
   OptTBRealFieldSched soft_emin {};  ///< Soft minimum level [energy]
   OptTBRealFieldSched soft_emin_cost {};  ///< Penalty on soft-emin shortfall

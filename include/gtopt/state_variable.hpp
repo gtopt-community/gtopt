@@ -189,9 +189,13 @@ public:
                                    ColIndex col,
                                    double var_scale,
                                    LpContext context,
-                                   double energy_equivalent_factor = 0.0)
+                                   double energy_equivalent_factor = 0.0,
+                                   bool elastic_relax = true,
+                                   double elastic_unit_cost = 0.0)
       : LPVariable(lp_key, col)
       , m_energy_equivalent_factor_(energy_equivalent_factor)
+      , m_elastic_unit_cost_(elastic_unit_cost)
+      , m_elastic_relax_(elastic_relax)
       , m_var_scale_(var_scale)
       , m_context_(std::move(context))
   {
@@ -199,14 +203,44 @@ public:
 
   /// Energy-equivalent factor [MWh per physical state unit] of the
   /// element that registered this state (`energy_equivalent_factor`
-  /// filled by validation).  0 = not an energy state (AllowancePool,
-  /// VolumeRight, CapacityObject, FlowLP, EmissionZone, DecisionVariable).
-  /// The elastic slacks of the state are priced at VOLL
-  /// (`demand_fail_cost`) × this factor (`StateVarLink::value_cost`); a
-  /// state with factor 0 takes the phase's mean energy price.
+  /// filled by validation).  0 = no energy conversion.  The elastic slacks of
+  /// the state are priced at VOLL (`demand_fail_cost`) × this factor
+  /// (`StateVarLink::value_cost`); a relaxable state with factor 0 takes
+  /// the phase's mean energy price.
   [[nodiscard]] constexpr auto energy_equivalent_factor() const noexcept
   {
     return m_energy_equivalent_factor_;
+  }
+
+  /// Direct money price of the state's elastic slack, in PHYSICAL
+  /// objective units per physical state unit (the units of
+  /// `SparseCol::cost`, NOT ÷ scale_objective); 0 = none (the slack is
+  /// priced from VOLL × `energy_equivalent_factor`).  A `capainst` state
+  /// carries the expansion cost of one MW as the LP books it in its
+  /// stage (owner decision 2026-12-19: "la capacidad ya tiene su costo
+  /// de inversión"): `annual capcost (+ fixed O&M) / 8760 ×
+  /// probability × discount × stage duration`, the `capacost`
+  /// objective coefficient times the `capacost` row coefficient of one
+  /// MW of `expmod`.  It bypasses the VOLL × factor formula and the α
+  /// blend (`StateVarLink::direct_price`).
+  [[nodiscard]] constexpr double elastic_unit_cost() const noexcept
+  {
+    return m_elastic_unit_cost_;
+  }
+
+  /// Whether the SDDP elastic clones may relax this state with slacks.
+  /// false (owner decision 2026-12-19) for the states without an energy
+  /// meaning: `attr_prev` cross-phase links, coarse DecisionVariable
+  /// `state`s, the FlowLP AR inflow lag, EmissionZone / AllowancePool and
+  /// `capacost` — their dependent column stays fixed at the trial value
+  /// in every elastic clone (no slack).  The feasibility and elastic
+  /// value cuts still carry the state, with the reduced cost of that fixed
+  /// column (`pinned_link_terms`, owner decision 2026-12-23).  Also false
+  /// for the `capainst` of a capacity without investment cost (a fixed,
+  /// non-expandable capacity is not a decision).
+  [[nodiscard]] constexpr bool elastic_relax() const noexcept
+  {
+    return m_elastic_relax_;
   }
 
   /// Physical-to-LP scale: physical = LP × var_scale.
@@ -406,6 +440,8 @@ public:
 
 private:
   double m_energy_equivalent_factor_ {0.0};
+  double m_elastic_unit_cost_ {0.0};
+  bool m_elastic_relax_ {true};
   // mutable: synced post-flatten from `LinearInterface::get_col_scale`
   // (see `set_var_scale`).
   mutable double m_var_scale_ {1.0};

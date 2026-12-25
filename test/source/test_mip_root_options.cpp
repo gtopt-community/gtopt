@@ -153,6 +153,68 @@ TEST_CASE("mip_heuristic_effort: every value keeps the MIP optimum")  // NOLINT
   }
 }
 
+TEST_CASE("basis_lu and mip_root_diving keep the MIP optimum")  // NOLINT
+{
+  for (const std::string solver : {"highs", "cplex"}) {
+    if (!have_mip_solver(solver)) {
+      continue;
+    }
+    for (const auto lu : {BasisLu::automatic, BasisLu::native, BasisLu::gtlu}) {
+      for (const auto dive :
+           {
+               MipRootDiving::automatic,
+               MipRootDiving::off,
+               MipRootDiving::early,
+               MipRootDiving::late,
+           })
+      {
+        CAPTURE(solver);
+        CAPTURE(enum_name(lu));
+        CAPTURE(enum_name(dive));
+        LinearInterface li(solver);
+        add_root_option_mip(li, /*integer=*/true);
+        const auto res = li.initial_solve(SolverOptions {
+            .threads = 2,
+            .mip_root_diving = dive,
+            .basis_lu = lu,
+        });
+        REQUIRE(res.has_value());
+        CHECK(li.get_obj_value() == doctest::Approx(-13.25));
+      }
+    }
+  }
+}
+
+TEST_CASE("basis_lu: both LUs agree on an LP and its warm re-solve")  // NOLINT
+{
+  if (!have_mip_solver("highs")) {
+    return;
+  }
+  const auto solve_twice = [](BasisLu lu)
+  {
+    LinearInterface li("highs");
+    add_root_option_mip(li, /*integer=*/false);
+    const SolverOptions opts {
+        .algorithm = LPAlgo::dual,
+        .threads = 1,
+        .basis_lu = lu,
+    };
+    REQUIRE(li.initial_solve(opts).has_value());
+    const double first = li.get_obj_value();
+    li.set_col_upp(ColIndex {0}, 0.5);
+    REQUIRE(li.resolve(opts).has_value());
+    return std::array<double, 2> {
+        first,
+        li.get_obj_value(),
+    };
+  };
+  const auto native = solve_twice(BasisLu::native);
+  const auto gtlu = solve_twice(BasisLu::gtlu);
+  CHECK(gtlu[0] == doctest::Approx(native[0]));
+  CHECK(gtlu[1] == doctest::Approx(native[1]));
+  CHECK(native[1] > native[0]);
+}
+
 TEST_CASE("MIP root options are ignored by an LP")  // NOLINT
 {
   for (const std::string solver : {"highs", "cplex"}) {

@@ -531,8 +531,16 @@ TEST_CASE(  // NOLINT
           // MIP to commit at exactly pmin in EVERY block (OFF would
           // strand 10 MW at the $1000 fail cost).
           CHECK(n_on == static_cast<int>(samples.size()));
-          for (const auto& s : samples) {
-            CHECK(s.gen == doctest::Approx(kScPmin).epsilon(1e-3));
+          // Exactly pmin is the CONVERGED policy (hydro then serves the
+          // rest).  After one iteration the first cut — strengthened
+          // for an integer-bearing cell under integer_cuts = none — may
+          // value water above its later level and save it, leaving
+          // thermal above pmin in some blocks: still off-or-min (checked
+          // above), just not the converged dispatch.
+          if (iters == 4) {
+            for (const auto& s : samples) {
+              CHECK(s.gen == doctest::Approx(kScPmin).epsilon(1e-3));
+            }
           }
         }
 

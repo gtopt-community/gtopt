@@ -21,6 +21,7 @@
 namespace daw::json
 {
 
+using gtopt::ElementOriginRecord;
 using gtopt::HourBlockEntry;
 using gtopt::Planning;
 using gtopt::PlanningOptions;
@@ -54,6 +55,21 @@ struct json_data_contract<gtopt::Provenance>
 };
 
 template<>
+struct json_data_contract<ElementOriginRecord>
+{
+  using type =
+      json_member_list<json_string<"array", Name>,
+                       json_number_null<"uid", OptUid>,
+                       json_string_null<"name", OptName>,
+                       json_array_null<"files", std::vector<Name>, Name>>;
+
+  [[nodiscard]] constexpr static auto to_json_data(ElementOriginRecord const& r)
+  {
+    return std::forward_as_tuple(r.array, r.uid, r.name, r.files);
+  }
+};
+
+template<>
 struct json_data_contract<Planning>
 {
   using type = json_member_list<
@@ -63,7 +79,10 @@ struct json_data_contract<Planning>
       json_array_null<"hour_block_map",
                       std::optional<gtopt::Array<HourBlockEntry>>,
                       HourBlockEntry>,
-      json_class_null<"provenance", std::optional<gtopt::Provenance>>>;
+      json_class_null<"provenance", std::optional<gtopt::Provenance>>,
+      json_array_null<"element_origins",
+                      std::optional<gtopt::Array<ElementOriginRecord>>,
+                      ElementOriginRecord>>;
 
   [[nodiscard]] constexpr static auto to_json_data(Planning const& planning)
   {
@@ -71,7 +90,8 @@ struct json_data_contract<Planning>
                                  planning.simulation,
                                  planning.system,
                                  planning.hour_block_map,
-                                 planning.provenance);
+                                 planning.provenance,
+                                 planning.element_origins);
   }
 };
 }  // namespace daw::json

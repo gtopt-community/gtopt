@@ -34,7 +34,11 @@ struct json_data_contract<Plant>
       json_number_null<"pmax", OptReal>,
       json_number_null<"n_units", OptInt>,
       json_array_null<"commit_coeffs", Array<Real>, json_number_no_name<Real>>,
-      json_bool_null<"uniq_mutex", OptBool>>;
+      json_bool_null<"uniq_mutex", OptBool>,
+      json_variant_null<"ramp_up", OptTBRealFieldSched, jvtl_TBRealFieldSched>,
+      json_variant_null<"ramp_down",
+                        OptTBRealFieldSched,
+                        jvtl_TBRealFieldSched>>;
 
   constexpr static auto to_json_data(Plant const& plant)
   {
@@ -45,7 +49,9 @@ struct json_data_contract<Plant>
                                  plant.pmax,
                                  plant.n_units,
                                  plant.commit_coeffs,
-                                 plant.uniq_mutex);
+                                 plant.uniq_mutex,
+                                 plant.ramp_up,
+                                 plant.ramp_down);
   }
 };
 

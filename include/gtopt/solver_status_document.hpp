@@ -75,6 +75,7 @@ struct StatusApertureSummary
   int infeasible {};
   int failed {};
   int dropped_last_iteration {};
+  int fcuts_last_iteration {};
   int fcuts {};
   int fcut_fallbacks {};
   int fcut_switched {};
@@ -82,6 +83,25 @@ struct StatusApertureSummary
   int skipped_cuts {};
   /// Renormalised (possibly invalid) expected cuts installed.
   int renormalised_cuts {};
+};
+
+/// `"risk_measure"`: a risk-averse SDDP run (`model_options.risk_measure
+/// = "cvar"`, the nested mean-CVaR of the backward pass; experimental).
+/// Present only in such runs.  `lower_bound` is then the risk-adjusted
+/// value of the policy and `upper_bound` the simulated EXPECTED cost: two
+/// different objectives, so `gap` (top level and history) is null.
+struct StatusRiskMeasure
+{
+  std::string measure {};  ///< "cvar"
+  double alpha {};  ///< CVaR tail level α
+  double weight {};  ///< λ of ρ = (1 − λ)·E + λ·CVaR_α
+  /// Meaning of the document's `lower_bound`: "risk_adjusted".
+  std::string lower_bound {};
+  /// Meaning of the document's `upper_bound`: "expected_cost" (the
+  /// simulated expected cost of the policy, not a bound).
+  std::string upper_bound {};
+  /// What stops the run: "stationary_or_max_iterations".
+  std::string stop_rule {};
 };
 
 /// `"boundary"` of a history entry: boundary-cut gap accounting.  The
@@ -227,6 +247,8 @@ struct SolverStatusDocument
   std::optional<StatusAsync> async {};
   std::optional<StatusLpTaskStats> lp_task_stats {};
   std::optional<StatusApertureSummary> aperture_summary {};
+  /// Risk-averse SDDP run (see `StatusRiskMeasure`); empty otherwise.
+  std::optional<StatusRiskMeasure> risk_measure {};
   std::optional<std::vector<StatusHistoryEntry>> history {};
   std::optional<StatusPhaseGrid> phase_grid {};
   std::optional<double> pool_memory_percent {};

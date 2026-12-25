@@ -1,6 +1,6 @@
 # Reduction equivalents: PTDF fit and loop shifts
 
-. `gtopt-net reduce` replaces each set of lines between two
+#1017.  `gtopt-net reduce` replaces each set of lines between two
 bus groups by one equivalent line whose reactance is the parallel of its
 members (`series-parallel`).  That keeps capacities and group KCL, but
 not the full network's flow split: with injections `p` of the full

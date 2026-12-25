@@ -19,7 +19,9 @@
  *     `contingency_max_rows_per_round`, one per monitored line) become
  *     rows C81 `−F^c_ba ≤ f_m + Σ Γ_{m,k} f_k ≤ F^c_ab` (soft with a
  *     penalty), the LP is re-solved with dual simplex, and the loop
- *     repeats until no violation or `contingency_max_rounds`.
+ *     repeats until no violation or `contingency_max_rounds`.  On a MIP
+ *     these LP rounds run with the commitment fixed and only collect
+ *     rows; the MIP is then re-solved with them, and checked again.
  *
  * A final check always runs (cheap) and reports the residual violations.
  * See docs/formulation/mathematical-formulation.md ("Preventive N-1
@@ -47,12 +49,15 @@ enum class ContingencyMode : std::uint8_t
   off,
   report,
   preventive,
+  corrective,
 };
 
 enum class ContingencyAuto : std::uint8_t
 {
   none,  ///< `contingency_array` only
   lines,  ///< plus every AC branch (`contingency_min_kv` filter)
+  generators,  ///< plus every generator (`Contingency.generators`)
+  all,  ///< plus every AC branch and every generator
 };
 
 enum class ContingencyScreening : std::uint8_t
@@ -73,6 +78,7 @@ enum class ContingencyIslanding : std::uint8_t
 {
   skip,  ///< warn and leave the contingency out of the block
   error,  ///< fail the run
+  shed,  ///< corrective only: per-island balance + demand_fail_cost slack
 };
 
 /// Parsed and validated `contingency_*` model options.
@@ -89,10 +95,15 @@ struct ContingencyConfig
   int max_rounds {20};
   double lodf_threshold {1e-4};
   ContingencyIslanding islanding {ContingencyIslanding::skip};
+  /// Corrective redispatch window τ [min]: 0 = reserve-only recourse
+  /// (Arroyo & Galiana), > 0 = immediate STE check + ramp-capped recourse
+  /// (NTSyCS Art. 5-30, e.g. 15 min).
+  double corrective_minutes {0.0};
+  /// Post-window rating in corrective mode (lte when τ > 0, else rating).
+  ContingencyRating post_rating {ContingencyRating::ste};
 
   /// Parse the options; the error names the offending option and its
-  /// valid values (also rejects the reserved `corrective` mode and
-  /// `contingency_islanding = shed`).
+  /// valid values (rejects `contingency_islanding = shed`).
   [[nodiscard]] static std::expected<ContingencyConfig, std::string> from(
       const ModelOptions& mo);
 };
@@ -109,6 +120,7 @@ struct ContingencyStats
   int contingencies {0};  ///< resolved contingencies (explicit + auto)
   int monitored {0};  ///< monitored lines
   int rounds {0};  ///< re-solves
+  int mip_resolves {0};  ///< `preventive` on a MIP: re-solves of the MIP
   int rows_added {0};
   int islanding_skipped {0};  ///< (contingency, topology) pairs skipped
   int topologies {0};  ///< distinct factorised topologies
@@ -116,16 +128,35 @@ struct ContingencyStats
   int residual_violations {0};  ///< violations of the final check
   double max_residual {0.0};  ///< MW, largest final overload
   double max_initial {0.0};  ///< MW, largest first-check overload
-  bool converged {true};  ///< no residual violation above tolerance
+  /// `report` blocks not screened: a series-compensated (negative
+  /// reactance) branch in service, unsupported by the LODF screening
+  /// (#1129; `preventive` refuses such a case)
+  int unscreened_blocks {0};
+  /// no residual violation above tolerance and no unscreened block
+  bool converged {true};
+  /// `preventive` on a MIP: the last MIP re-solve stopped at a limit with
+  /// an incumbent (its message); the dispatch is not proven optimal.
+  /// Empty otherwise.
+  std::string incumbent_stop {};
 };
 
 /// The screening loop of one (scene, phase) LP after its solve (no-op
 /// with `contingency_mode = off`).  An error for invalid options, an
 /// unknown or non-AC contingency branch, an islanding contingency under
 /// `contingency_islanding = error`, a failed re-solve (e.g. hard rows
-/// infeasible: give a `contingency_penalty`), or a MIP in `preventive`
-/// mode (Phase 1).
+/// infeasible: give a `contingency_penalty`).
 [[nodiscard]] std::expected<ContingencyStats, Error> contingency_refine(
     SystemLP& system, const SolverOptions& solver_options);
+
+/// Corrective N-1 redispatch (`contingency_mode = "corrective"`):
+/// adds per-contingency post-outage generation / load deltas bounded by
+/// the scheduled spinning reserves and post-outage DC bus balances and
+/// line ratings (Arroyo & Galiana 2005; Ribeiro et al. 2025), re-solves
+/// the monolithic LP once and writes the contingency flows, redispatch
+/// and nodal security prices (`ps_b = Σ_k π_{k,b}`, `pe_b = π_{0,b} + ps_b`).
+[[nodiscard]] std::expected<ContingencyStats, Error>
+contingency_corrective_refine(SystemLP& system,
+                              const SolverOptions& solver_options,
+                              const ContingencyConfig& cfg);
 
 }  // namespace gtopt

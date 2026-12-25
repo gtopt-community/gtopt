@@ -772,11 +772,27 @@ class TestMauleInvernadaBalance:
         assert storage["uvalue"] == pytest.approx(-1500.0)
 
     def test_invernada_bypass_use_value(self):
-        writer = MauleWriter({**self._rule_cfg(), "rules_mode": "legacy"})
+        """PLP CostoNoEmbalsar under invernada_relaxation = plp."""
+        writer = MauleWriter(
+            {
+                **self._rule_cfg(),
+                "rules_mode": "legacy",
+                "irrigation_options": {"invernada_relaxation": "plp"},
+            }
+        )
         bypass = next(
             fr for fr in writer.flow_rights if fr["name"] == "invernada_no_embalsar"
         )
         assert bypass["uvalue"] == pytest.approx(-1000.0)
+
+    def test_invernada_bypass_free_when_elastic(self):
+        """invernada_relaxation = elastic (agreement default): releasing
+        more than the inflow is allowed by 1947 art. 8, no cost."""
+        writer = MauleWriter({**self._rule_cfg(), "rules_mode": "legacy"})
+        bypass = next(
+            fr for fr in writer.flow_rights if fr["name"] == "invernada_no_embalsar"
+        )
+        assert "uvalue" not in bypass
 
     def test_invernada_hard_first_drops_steering_costs(self):
         """hard_first (default): CostoEmbalsar / CostoNoEmbalsar dropped."""
@@ -861,6 +877,7 @@ class TestMaulePamplGeneration:
         import tempfile
 
         cfg = _minimal_maule_config()
+        cfg["irrigation_options"] = {"maule_zone_thresholds": "plp"}
         writer = MauleWriter(cfg)
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

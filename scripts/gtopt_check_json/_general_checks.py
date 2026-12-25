@@ -358,50 +358,30 @@ def check_cascade_solver_type(planning: dict[str, Any]) -> list[Finding]:
 def _build_state_variable_names(
     planning: dict[str, Any],
 ) -> set[str]:
-    """Return the set of element names that are SDDP state variables.
+    """Return the names a boundary-cut column can resolve to.
 
-    State variables come from:
-    - Junctions referenced by reservoirs whose ``use_state_variable``
-      is not explicitly ``false``.
-    - Batteries (always state variables when present).
+    Mirrors the name map of ``source/sddp_boundary_cuts.cpp``: a column
+    names a Reservoir (unless ``use_state_variable`` is ``false``), a
+    Battery or a VolumeRight.  A Junction name is not a state variable:
+    the loader resolves it to the Junction class, which registers no
+    end-of-horizon state, so its coefficient is dropped (unless a
+    reservoir has the same name, which wins).
     """
     sys = planning.get("system", {})
-
-    # Build junction uid -> name map
-    junction_name: dict[Any, str] = {}
-    for junc in sys.get("junction_array", []):
-        uid = junc.get("uid")
-        name = junc.get("name", "")
-        if uid is not None and name:
-            junction_name[uid] = name
-
-    # Build junction name -> name (for name-based reservoir references)
-    junction_by_name: set[str] = set(junction_name.values())
-
     state_names: set[str] = set()
-
     for res in sys.get("reservoir_array", []):
         if res.get("use_state_variable") is False:
             continue
-        # Reservoir references a junction by uid or name
-        junc_ref = res.get("junction")
-        if junc_ref is None:
-            # Reservoir name is itself the state variable
-            name = res.get("name", "")
-            if name:
-                state_names.add(name)
-            continue
-        if isinstance(junc_ref, str):
-            if junc_ref in junction_by_name:
-                state_names.add(junc_ref)
-        elif junc_ref in junction_name:
-            state_names.add(junction_name[junc_ref])
-
-    for bat in sys.get("battery_array", []):
-        name = bat.get("name", "")
+        name = res.get("name", "")
         if name:
             state_names.add(name)
-
+    for key in ("battery_array", "volume_right_array"):
+        for elem in sys.get(key, []):
+            if key == "volume_right_array" and elem.get("use_state_variable") is False:
+                continue
+            name = elem.get("name", "")
+            if name:
+                state_names.add(name)
     return state_names
 
 
@@ -459,7 +439,7 @@ def check_future_cost_aliases(planning: dict[str, Any]) -> list[Finding]:
             action=(
                 "Move the setting onto system.future_cost_array[0] "
                 "(FutureCost: cuts_file, mode, sharing, mean_shift, "
-                "iteration_limit, missing_cut_var_mode, valuation)"
+                "iteration_limit, cut_filter, missing_cut_var_mode, valuation)"
             ),
         )
         for msg in report.warnings
@@ -603,7 +583,9 @@ def check_boundary_cuts(
         )
         return findings
 
-    unknown = [n for n in csv_state_names if n not in known]
+    # ``Class:Name`` headers resolve by the element name (the class only
+    # filters), as in the C++ loader.
+    unknown = [n for n in csv_state_names if n.split(":", 1)[-1] not in known]
     if unknown:
         names_str = ", ".join(unknown)
         findings.append(

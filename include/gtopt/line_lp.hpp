@@ -32,6 +32,8 @@
 #include <gtopt/line.hpp>
 #include <gtopt/line_direction.hpp>
 #include <gtopt/line_dlr_lp.hpp>
+#include <gtopt/line_losses.hpp>
+#include <gtopt/linear_problem.hpp>
 #include <gtopt/system_context.hpp>
 
 namespace gtopt
@@ -77,6 +79,11 @@ public:
   /// Mixed per-zone model: power-factor band and |Q| of a boundary branch.
   static constexpr std::string_view BoundaryQName {"bndq"};
   static constexpr std::string_view BoundaryQAbsName {"bndqabs"};
+  /// Import / export split of a boundary branch's flow into the
+  /// LinDistFlow zone (p⁺ / p⁻ columns of a signed flow, split row).
+  static constexpr std::string_view BoundaryPinName {"bndpin"};
+  /// Import / export binary of a boundary branch and its guard rows.
+  static constexpr std::string_view BoundaryDirName {"bnddir"};
   static constexpr std::string_view QLossDirName {"qlossdir"};
   static constexpr std::string_view QLossSegName {"qlossseg"};
   static constexpr std::string_view TapSelName {"tapsel"};
@@ -194,6 +201,9 @@ public:
   static constexpr std::string_view PhaseShiftAbsName {"phase_shift_abs"};
   static constexpr std::string_view PhaseShiftAbsPName {"phase_shift_absp"};
   static constexpr std::string_view PhaseShiftAbsNName {"phase_shift_absn"};
+  /// `Line.angle_max_deg` row on the net flow, where the limit is not a
+  /// bound of one direction (`add_angle_max_rows`).
+  static constexpr std::string_view AngleMaxName {"angle_max"};
   /// ``≥`` half of the disjunctive KVL pair of a candidate line
   /// (``model_options.candidate_line_kvl_disjunctive``).
   static constexpr std::string_view ThetaMinusName {"theta_minus"};
@@ -206,6 +216,14 @@ public:
   static constexpr std::string_view OverloadpName {"overloadp"};
   /// B→A counterpart of ``overloadp``.
   static constexpr std::string_view OverloadnName {"overloadn"};
+  /// The ONE overload column of a signed flow (``tangent_signed_flow``,
+  /// lossless lines): ``max(0, f − N_ab, −f − N_ba)``, with the rows
+  /// ``overloadp`` / ``overloadn``.
+  static constexpr std::string_view OverloadName {"overload"};
+  /// Own cap ``f_dir + a·ℓ_dir ≤ soft + ratio·soft`` of the direction with
+  /// the lower ratio bound (asymmetric ``tmax_normal`` on a signed flow).
+  static constexpr std::string_view OverloadCappName {"overload_capp"};
+  static constexpr std::string_view OverloadCapnName {"overload_capn"};
   /// Dynamic line rating (``Line.dlr``) names.  ``span_thermalp`` /
   /// ``span_thermaln`` label the per-span rows of ``span_mode = rows``
   /// (block context carries the span position).  The output stems are
@@ -310,7 +328,7 @@ public:
   /// active (its bus / junction / node ends).  `add_to_lp` builds
   /// nothing when this is false, and the UserConstraint resolver's
   /// activity probe reads it, so a term on such an element is an
-  /// implicit 0 (active audit; ).
+  /// implicit 0 (active audit; extends internal #937).
   [[nodiscard]] bool is_built(const SystemContext& sc,
                               const StageLP& stage) const;
 
@@ -386,6 +404,37 @@ public:
     }
     return it->second;
   }
+
+  /// Flow terms of one block for the three-phase coupling
+  /// (`ldf_phase_model = coupled`; recorded only for lines with
+  /// `ldf_phase`): the signed active-flow columns, the reactive-flow
+  /// column, and the line's `1/V²` and `1/v0²` factors.
+  struct LdfPhaseTerms
+  {
+    std::vector<std::pair<ColIndex, double>> pterms {};
+    ColIndex qcol {};
+    double inv_v2 {1.0};
+    double inv_v02 {1.0};
+    double rx_abs {0.0};  ///< |r| + |x| of the line [Ω]
+    bool tie {false};
+  };
+  /// nullptr when the line recorded no phase terms for the block.
+  [[nodiscard]] const LdfPhaseTerms* ldf_phase_terms(const ScenarioLP& scenario,
+                                                     const StageLP& stage,
+                                                     BlockUid buid) const
+  {
+    const auto it = m_ldf_phase_.find({scenario.uid(), stage.uid(), buid});
+    return it == m_ldf_phase_.end() ? nullptr : &it->second;
+  }
+  /// Three-phase LinDistFlow (`ldf_phase_model = coupled`): add the
+  /// partner phases' flows of `Line.ldf_mutual_lines` to this line's
+  /// drop rows (and loop-row angle drops) of every block.  Runs after
+  /// every line of the (scenario, stage) has its rows.  Returns the
+  /// number of drop rows changed.
+  std::size_t add_ldf_phase_coupling(const SystemContext& sc,
+                                     const ScenarioLP& scenario,
+                                     const StageLP& stage,
+                                     LinearProblem& lp);
 
   /// Data of one block for the in-process AC check (recorded only when
   /// `model_options.ldf_ac_check` is on; see `lindistflow_ac.hpp`).
@@ -574,7 +623,8 @@ public:
     return find_or_empty_inner(thermaln_rows, scenario, stage);
   }
 
-  /// Overload-slack column accessors.  Return a reference to a static
+  /// Overload-slack column accessors.  On a signed flow both directions
+  /// return the SAME ``overload`` column.  Return a reference to a static
   /// empty BIndexHolder when the soft-cap feature is not active for
   /// this `(scenario, stage)` (no `tmax_normal_*` + positive
   /// `overload_penalty` resolved here).  Mirrors the missing-key
@@ -651,7 +701,7 @@ public:
         }
         double d = 0.0;
         if (r.is_row) {
-          d = dual(RowIndex {r.index});
+          d = dual(RowIndex {r.index}) / r.coef;
         } else {
           const auto col = ColIndex {r.index};
           const double p = primal(col);
@@ -883,9 +933,32 @@ public:
     return reactance.at(s);
   }
   [[nodiscard]] auto param_voltage(StageUid s) const { return voltage.at(s); }
+  /// @name Reliability data (`reliability_radial.hpp`)
+  /// @{
+  /// Yearly failure rate of the section, `failure_rate · length`
+  /// [1/yr]; nullopt when the line has no `failure_rate`.
+  [[nodiscard]] std::optional<double> param_failure_rate_yr(StageUid s) const
+  {
+    const auto rate = failure_rate.at(s);
+    if (!rate) {
+      return std::nullopt;
+    }
+    return *rate * line().length.value_or(1.0);
+  }
+  /// Mean time to repair [h] (0 when unset).
+  [[nodiscard]] double param_repair_time(StageUid s) const
+  {
+    return repair_time.at(s).value_or(0.0);
+  }
+  /// Switching (isolation) time [h] (0 when unset).
+  [[nodiscard]] double param_switching_time(StageUid s) const
+  {
+    return switching_time.at(s).value_or(0.0);
+  }
+  /// @}
 
   /// Impedance base V² [kV² on 1 MVA, i.e. Ω per p.u. of a 1 MVA base]
-  /// of the line's R / X in the DC LP: `voltage²` when
+  /// of the line's R / X in the DC LP (internal #968): `voltage²` when
   /// the line has a voltage (R / X in Ω), else @p pu_base_mva, the
   /// impedance base of a per-unit line
   /// (`PlanningOptionsLP::line_pu_base_mva`: the system base under
@@ -900,11 +973,24 @@ public:
     return v.has_value() ? *v * *v : pu_base_mva;
   }
 
+  /// The columns whose signed sum is the flow [MW] (A→B positive) of a
+  /// block, whichever the loss mode built; empty when the block has none.
+  [[nodiscard]] std::vector<std::pair<ColIndex, double>> signed_flow_terms(
+      const ScenarioLP& scenario, const StageLP& stage, BlockUid buid) const;
+
+  /// `line_losses::analytic_loss` of this line: its own resistance /
+  /// voltage / lossfactor, input data that no update of a built LP changes
+  /// (a dynamic rating moves the flow limits only).  0 for a line that
+  /// states it has no losses (`use_line_losses = false`,
+  /// `line_losses_mode = "none"`) and for a lossless zero-impedance tie.
+  [[nodiscard]] line_losses::AnalyticLoss analytic_loss_at(
+      const SystemContext& sc, const StageLP& stage, BlockUid buid) const;
+
   /// KVL treatment of the line at stage @p s (AC / zero-impedance tie /
   /// DC link): `PlanningOptionsLP::classify_line_reactance` on `X` and
   /// the line voltage, V = 1 on a per-unit line, so the tie floor reads
   /// `X` in p.u. (the classification is NOT on the `impedance_v2` base,
-  ///). The ONE call of every consumer — LP KVL emitters,
+  /// internal #968).  The ONE call of every consumer — LP KVL emitters,
   /// contingency LODF, the AC check branch / tie-merge set — so the LP
   /// tie set and the AC merge set cannot drift apart.
   [[nodiscard]] LineKvlKind kvl_kind(StageUid s,
@@ -1081,7 +1167,35 @@ private:
   OptTRealSched phase_shift_min_deg;
   OptTRealSched phase_shift_max_deg;
   OptTRealSched phase_shift_cost;
+  OptTRealSched failure_rate;
+  OptTRealSched repair_time;
+  OptTRealSched switching_time;
   bool m_pst_controllable_ {false};
+  /// The line gets a DC KVL row (`θ_a − θ_b = x_τ·f + φ`) in @p stage:
+  /// Kirchhoff on, not a DC link, not a LinDistFlow branch.
+  [[nodiscard]] bool has_dc_kvl(const SystemContext& sc,
+                                const StageLP& stage) const;
+  /// `Line.angle_max_deg` δ as flow limits [MW].  With
+  /// `θ_a − θ_b = x_τ·f + φ`, `|θ_a − θ_b| ≤ δ` is
+  /// `|f + φ/x_τ| ≤ δ/|x_τ|`.
+  struct AngleLimit
+  {
+    double cap_ab {LinearProblem::DblMax};  ///< on +f (< 0: |φ| > δ)
+    double cap_ba {LinearProblem::DblMax};  ///< on −f (< 0: |φ| > δ)
+    double span {LinearProblem::DblMax};  ///< δ/|x_τ|
+    double alpha_coef {0.0};  ///< (π/180)/x_τ [MW/deg] of the PST angle α
+  };
+  [[nodiscard]] AngleLimit angle_limit(const SystemContext& sc,
+                                       const StageLP& stage) const;
+  /// The part of `Line.angle_max_deg` that no bound of one flow direction
+  /// can hold: `|f + α/x_τ| ≤ δ/|x_τ|` of a controllable PST, and the
+  /// one-sided row that forces a flow against a fixed shift `|φ| > δ`.
+  void add_angle_max_rows(const SystemContext& sc,
+                          const ScenarioLP& scenario,
+                          const StageLP& stage,
+                          LinearProblem& lp,
+                          const AngleLimit& limit,
+                          bool may_be_unbuilt) const;
   /// Emit the controllable-PST angle columns α of one (scenario, stage)
   /// (and the optional |α| cost columns); no-op for a fixed-angle line.
   void add_phase_shift_cols(const SystemContext& sc,
@@ -1103,6 +1217,9 @@ private:
   STIndexHolder<ColIndex> m_ldf_switch_cols_;  ///< `switchable` status
   /// Angle drops for the loop rows (filled only when they are on).
   std::map<std::tuple<ScenarioUid, StageUid, BlockUid>, LdfAngle> m_ldf_angle_;
+  /// Flow terms for the three-phase coupling (filled only when on).
+  std::map<std::tuple<ScenarioUid, StageUid, BlockUid>, LdfPhaseTerms>
+      m_ldf_phase_;
   /// Relaxed drop rows of a replacement alternative (`ldf_big_m =
   /// circuit`), re-scaled by the replaced line as alternatives register.
   struct LdfAltRows
@@ -1218,6 +1335,9 @@ private:
   /// The LinDistFlow "ldf_q_loss_segments needs a finite rating" warning
   /// was logged for this line (once per line, not per block).
   bool m_ldf_q_loss_unrated_logged_ {false};
+  /// The "boundary band without a finite rating: no export guard"
+  /// warning was logged for this line (once per line).
+  bool m_ldf_boundary_unrated_logged_ {false};
 };
 
 // Defined after the class: the deduced `param_*` accessors must be

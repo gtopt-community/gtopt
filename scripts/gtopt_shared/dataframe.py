@@ -160,23 +160,20 @@ def to_long_layout(df: pd.DataFrame) -> Optional[pd.DataFrame]:
     value_vars = [c for c in df.columns if c not in id_vars]
     if not id_vars or not value_vars:
         return None
-    uid_map: dict[Any, int] = {}
-    for col in value_vars:
-        uid = column_to_uid(str(col))
-        if uid is None:
-            return None
-        uid_map[col] = uid
-    long_df = df.melt(
-        id_vars=id_vars,
-        value_vars=value_vars,
-        var_name="_col",
-        value_name="value",
-    )
-    long_df["uid"] = long_df["_col"].map(uid_map).astype(np.int32)
-    long_df = long_df.drop(columns="_col")
-    for col in id_vars:
-        long_df[col] = long_df[col].astype(np.int32)
-    return long_df[[*id_vars, "uid", "value"]]
+    uids = [column_to_uid(str(col)) for col in value_vars]
+    if any(uid is None for uid in uids):
+        return None
+    # numpy instead of DataFrame.melt: a discharge table has tens of
+    # millions of cells, and melt builds a label column of that length.
+    rows = len(df)
+    position = [i for i, c in enumerate(df.columns) if c not in INDEX_COLS]
+    long: dict[str, Any] = {
+        col: np.tile(df[col].to_numpy().astype(np.int32), len(position))
+        for col in id_vars
+    }
+    long["uid"] = np.repeat(np.array(uids, dtype=np.int32), rows)
+    long["value"] = np.concatenate([df.iloc[:, i].to_numpy() for i in position])
+    return pd.DataFrame(long)
 
 
 def to_wide_layout(df: pd.DataFrame) -> Optional[pd.DataFrame]:

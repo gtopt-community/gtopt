@@ -5,11 +5,14 @@
  *            loop compensation, Newton–Raphson)
  */
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <complex>
+#include <cstddef>
 #include <limits>
 #include <numbers>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -1355,5 +1358,381 @@ TEST_CASE("AC power flow: voltage sensitivities")  // NOLINT
       CHECK(pruned[t].terms.size() <= all[t].terms.size());
       CHECK_FALSE(pruned[t].terms.empty());
     }
+  }
+}
+
+TEST_CASE("sparse LU threshold: AC power flow Newton converges")  // NOLINT
+{
+  // a 4x4 meshed grid, two PV buses: the Newton Jacobian factored with
+  // threshold pivoting gives the static order's voltages
+  const int side = 4;
+  const int nb = side * side;
+  acpf::Network net;
+  net.slack = 0;
+  net.s_load.assign(static_cast<std::size_t>(nb), {0.03, 0.01});
+  net.b_shunt.assign(static_cast<std::size_t>(nb), 0.0);
+  net.v_set.assign(static_cast<std::size_t>(nb),
+                   std::numeric_limits<double>::quiet_NaN());
+  net.v_set[5] = 1.02;
+  net.v_set[10] = 1.01;
+  net.s_load[5] = {-0.2, 0.0};
+  for (int r = 0; r < side; ++r) {
+    for (int c = 0; c < side; ++c) {
+      const int i = (r * side) + c;
+      if (c + 1 < side) {
+        net.branches.push_back({.from = i, .to = i + 1, .r = 0.01, .x = 0.05});
+      }
+      if (r + 1 < side) {
+        net.branches.push_back(
+            {.from = i, .to = i + side, .r = 0.01, .x = 0.05});
+      }
+    }
+  }
+  acpf::Options o;
+  o.method = acpf::Method::newton;
+  acpf::NewtonWorkspace ws_static;
+  o.workspace = &ws_static;
+  const auto r0 = acpf::solve(net, o);
+  REQUIRE(r0.converged);
+  for (const auto ord :
+       {sparse_lu::Ordering::natural, sparse_lu::Ordering::btf})
+  {
+    CAPTURE(sparse_lu::ordering_name(ord));
+    sparse_lu::Options lu;
+    lu.pivoting = sparse_lu::Pivoting::threshold;
+    lu.ordering = ord;
+    lu.threshold_u = 0.1;
+    lu.scaling = sparse_lu::Scaling::max;
+    acpf::NewtonWorkspace ws(sparse_lu::Backend::builtin, lu);
+    o.workspace = &ws;
+    const auto r1 = acpf::solve(net, o);
+    REQUIRE(r1.converged);
+    CHECK(ws.dense_fallbacks == 0);
+    for (int i = 0; i < nb; ++i) {
+      CHECK(std::abs(r1.v[static_cast<std::size_t>(i)]
+                     - r0.v[static_cast<std::size_t>(i)])
+            <= 1e-9);
+    }
+  }
+}
+
+namespace acpf_test
+{
+namespace
+{
+
+/// A meshed 6-bus network whose bus 1 has a cancelling admittance
+/// diagonal: a line to the slack (b = 10) and two series-compensated
+/// branches (x < 0, b = −5 each), so Y_11 = 0 and, at a flat start, the
+/// Newton pivots dP_1/dθ_1 and dQ_1/d|V|_1 are exactly 0.  Bus 1 has the
+/// least degree (2, the slack left out), so the minimum-degree order
+/// eliminates it first and the builtin static order fails on it.  The
+/// paths through bus 1 keep a nonzero net reactance: the system is
+/// regular.
+acpf::Network cancelling_diagonal()
+{
+  return acpf::Network {
+      .slack = 0,
+      .v_slack = 1.0,
+      .s_load =
+          {
+              Complex {},
+              Complex {0.05, 0.01},
+              Complex {0.2, 0.05},
+              Complex {0.2, 0.05},
+              Complex {0.1, 0.02},
+              Complex {0.1, 0.02},
+          },
+      .b_shunt = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
+      .branches =
+          {
+              {.from = 0, .to = 1, .r = 0.0, .x = 0.1},
+              {.from = 1, .to = 2, .r = 0.0, .x = -0.2},
+              {.from = 1, .to = 3, .r = 0.0, .x = -0.2},
+              {.from = 0, .to = 2, .r = 0.0, .x = 0.15},
+              {.from = 0, .to = 3, .r = 0.0, .x = 0.15},
+              {.from = 2, .to = 3, .r = 0.0, .x = 0.3},
+              {.from = 2, .to = 4, .r = 0.0, .x = 0.2},
+              {.from = 3, .to = 4, .r = 0.0, .x = 0.2},
+              {.from = 4, .to = 5, .r = 0.0, .x = 0.2},
+              {.from = 2, .to = 5, .r = 0.0, .x = 0.25},
+              {.from = 3, .to = 5, .r = 0.0, .x = 0.25},
+          },
+  };
+}
+
+}  // namespace
+}  // namespace acpf_test
+
+TEST_CASE("AC power flow: newton_step re-pivots only where it can")  // NOLINT
+{
+  using sparse_lu::Backend;
+  using sparse_lu::Pivoting;
+  sparse_lu::Options st;
+  CHECK_FALSE(acpf::refactor_repivots(Backend::builtin, st));
+  // the builtin static order with the fallback re-pivots inside gtopt-lu
+  st.threshold_fallback = true;
+  CHECK_FALSE(acpf::refactor_repivots(Backend::builtin, st));
+  sparse_lu::Options th;
+  th.pivoting = Pivoting::threshold;
+  CHECK(acpf::refactor_repivots(Backend::builtin, th));
+  for (const auto b : {Backend::klu, Backend::superlu, Backend::eigen}) {
+    CAPTURE(std::string {sparse_lu::backend_name(b)});
+    CHECK(acpf::refactor_repivots(b, sparse_lu::Options {}));
+    CHECK(acpf::refactor_repivots(b, th));
+  }
+}
+
+TEST_CASE(
+    "AC power flow: a failed static order re-pivots before the dense LU")  // NOLINT
+{
+  const auto net = acpf_test::cancelling_diagonal();
+  const acpf::Options base {
+      .method = acpf::Method::newton,
+      .tolerance = 1e-11,
+  };
+  // reference: every builtin pivot flagged, the dense LU solves each step
+  sparse_lu::Options dense_only;
+  dense_only.pivot_tolerance = 1e9;
+  acpf::NewtonWorkspace wd {sparse_lu::Backend::builtin, dense_only};
+  auto od = base;
+  od.workspace = &wd;
+  const auto ref = acpf::solve(net, od);
+  REQUIRE(ref.converged);
+  REQUIRE(wd.dense_fallbacks > 0);
+  REQUIRE(wd.solves == 0);
+
+  SUBCASE("threshold fallback on (the AC check default)")
+  {
+    sparse_lu::Options o;
+    o.threshold_fallback = true;
+    acpf::NewtonWorkspace ws {sparse_lu::Backend::builtin, o};
+    auto opts = base;
+    opts.workspace = &ws;
+    const auto r = acpf::solve(net, opts);
+    REQUIRE(r.converged);
+    REQUIRE(ws.numeric.has_value());
+    // the static order failed and gtopt-lu re-pivoted: no dense LU, and
+    // no newton_step re-pivot either (the builtin does it itself)
+    CHECK(ws.numeric->stats().threshold_fallbacks >= 1);
+    CHECK(ws.dense_fallbacks == 0);
+    CHECK(ws.repivots == 0);
+    CHECK(ws.solves > 0);
+    CHECK(r.iterations == ref.iterations);
+    CHECK(acpf_test::max_dv(r, ref) < 1e-9);
+  }
+
+  SUBCASE("threshold fallback off: straight to the dense LU")
+  {
+    acpf::NewtonWorkspace ws {sparse_lu::Backend::builtin,
+                              sparse_lu::Options {}};
+    REQUIRE_FALSE(ws.lu_options.threshold_fallback);
+    auto opts = base;
+    opts.workspace = &ws;
+    const auto r = acpf::solve(net, opts);
+    REQUIRE(r.converged);
+    CHECK(ws.dense_fallbacks >= 1);
+    CHECK(ws.repivots == 0);
+    if (ws.numeric) {
+      CHECK(ws.numeric->stats().threshold_fallbacks == 0);
+    }
+    CHECK(r.iterations == ref.iterations);
+    CHECK(acpf_test::max_dv(r, ref) < 1e-9);
+  }
+}
+
+TEST_CASE("AC power flow: the IEEE 14 Jacobian on the pinned LU")  // NOLINT
+{
+  // the converged Newton Jacobian of IEEE 14 (PV buses, meshed), factored
+  // afresh with the library defaults: the static order factors it, no
+  // fallback, a backward-stable solve
+  const auto net = acpf_test::ieee14();
+  acpf::NewtonWorkspace ws {sparse_lu::Backend::builtin};
+  const auto r = acpf::solve(net,
+                             {
+                                 .method = acpf::Method::newton,
+                                 .tolerance = 1e-11,
+                                 .workspace = &ws,
+                             });
+  REQUIRE(r.converged);
+  REQUIRE(ws.symbolic);
+  const auto& p = ws.symbolic->pattern();
+  const auto n = static_cast<std::size_t>(p.n);
+  auto sym = sparse_lu::analyze(sparse_lu::Backend::builtin, p);
+  REQUIRE(sym.has_value());
+  sparse_lu::Numeric num(*sym);
+  REQUIRE(num.factor(ws.values).has_value());
+  CHECK(num.stats().threshold_fallbacks == 0);
+  CHECK(num.stats().last_growth < 10.0);
+  // b = J·1, x = J⁻¹ b
+  std::vector<double> b(n, 0.0);
+  double amax = 0.0;
+  std::vector<double> rowsum(n, 0.0);
+  for (Index c = 0; c < p.n; ++c) {
+    for (Index q = p.col_ptr[c]; q < p.col_ptr[c + 1]; ++q) {
+      const auto row = static_cast<std::size_t>(p.row_idx[q]);
+      b[row] += ws.values[q];
+      rowsum[row] += std::abs(ws.values[q]);
+    }
+  }
+  for (const double s : rowsum) {
+    amax = std::max(amax, s);
+  }
+  auto x = b;
+  REQUIRE(num.solve(x).has_value());
+  std::vector<double> res = b;
+  double xmax = 0.0;
+  for (Index c = 0; c < p.n; ++c) {
+    const auto uc = static_cast<std::size_t>(c);
+    xmax = std::max(xmax, std::abs(x[uc]));
+    for (Index q = p.col_ptr[c]; q < p.col_ptr[c + 1]; ++q) {
+      res[static_cast<std::size_t>(p.row_idx[q])] -= ws.values[q] * x[uc];
+    }
+  }
+  double rmax = 0.0;
+  double bmax = 0.0;
+  for (std::size_t i = 0; i < n; ++i) {
+    rmax = std::max(rmax, std::abs(res[i]));
+    bmax = std::max(bmax, std::abs(b[i]));
+  }
+  CHECK(rmax / ((amax * xmax) + bmax) < 1e-14);
+}
+
+TEST_CASE(  // NOLINT
+    "AC power flow: the dense fallback solves the original mismatch "
+    "(#1214)")
+{
+  // J = [[d, 1], [1, d]], d = 1e-200, on the builtin static order with no
+  // pivot test and no growth limit: the factor takes the pivot d and the
+  // sparse solve overflows (l_10 * f_0 = 1e400), leaving a non-finite x
+  // in f.  The dense LU must solve the ORIGINAL f = (1e200, 0):
+  // x = (-1, 1e200) up to d^2.
+  constexpr double d = 1e-200;
+  sparse_lu::Options o;
+  o.pivot_tolerance = 0.0;
+  o.growth_limit = 0.0;
+  acpf::NewtonWorkspace ws {sparse_lu::Backend::builtin, o};
+  const sparse_lu::Pattern p {
+      .n = 2,
+      .col_ptr = {0, 2, 4},
+      .row_idx = {0, 1, 0, 1},
+  };
+  auto sym = sparse_lu::analyze(sparse_lu::Backend::builtin, p, o);
+  REQUIRE(sym.has_value());
+  ws.symbolic = *sym;
+  ws.numeric.emplace(ws.symbolic);
+  ws.values = {d, 1.0, 1.0, d};
+
+  std::vector<double> f {1e200, 0.0};
+  std::string why;
+  REQUIRE(acpf::detail::newton_linear_solve(ws, f, -1, why));
+  CHECK(ws.dense_fallbacks == 1);
+  CHECK(ws.solves == 0);
+  CAPTURE(ws.lu_error);
+  REQUIRE(std::isfinite(f[0]));
+  REQUIRE(std::isfinite(f[1]));
+  CHECK(f[0] == doctest::Approx(-1.0));
+  CHECK(f[1] == doctest::Approx(1e200));
+
+  SUBCASE("a NaN in J: no re-pivot, and the dense LU refuses it")
+  {
+    // threshold pivoting re-pivots a failed refactor
+    // (refactor_repivots), but not one that failed on a NaN in J
+    sparse_lu::Options th;
+    th.pivoting = sparse_lu::Pivoting::threshold;
+    acpf::NewtonWorkspace wt {sparse_lu::Backend::builtin, th};
+    REQUIRE(acpf::refactor_repivots(wt.backend, wt.lu_options));
+    auto st = sparse_lu::analyze(sparse_lu::Backend::builtin, p, th);
+    REQUIRE(st.has_value());
+    wt.symbolic = *st;
+    wt.numeric.emplace(wt.symbolic);
+    wt.values = {2.0, 1.0, 1.0, 2.0};
+    std::vector<double> g {3.0, 3.0};
+    std::string why_ok;
+    REQUIRE(acpf::detail::newton_linear_solve(wt, g, -1, why_ok));
+    CHECK(g[0] == doctest::Approx(1.0));
+    wt.values = {std::numeric_limits<double>::quiet_NaN(), 1.0, 1.0, 2.0};
+    g = {3.0, 3.0};
+    std::string why_nan;
+    CHECK_FALSE(acpf::detail::newton_linear_solve(wt, g, -1, why_nan));
+    CHECK(wt.repivots == 0);
+    CHECK(why_nan.find("dense LU") != std::string::npos);
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "AC power flow: the dense LU rejects relatively singular and "
+    "non-finite systems (#1214)")
+{
+  SUBCASE("a well-conditioned system solves")
+  {
+    std::vector<double> a {
+        4.0,
+        1.0,
+        2.0,
+        3.0,
+    };
+    std::vector<double> b {
+        6.0,
+        8.0,
+    };
+    REQUIRE(acpf::detail::dense_lu_solve(a, b, 2));
+    CHECK(b[0] == doctest::Approx(1.0));
+    CHECK(b[1] == doctest::Approx(2.0));
+  }
+  SUBCASE("a pivot 1e-16 relative to max|A| is singular")
+  {
+    // rows 1e10 * (1, 1) and (1, 1 + 1e-6): kappa ~ 1e16; the second
+    // pivot 1e-6 passed the old absolute 1e-300 floor.
+    std::vector<double> a {
+        1e10,
+        1e10,
+        1.0,
+        1.0 + 1e-6,
+    };
+    std::vector<double> b {
+        1.0,
+        1.0,
+    };
+    CHECK_FALSE(acpf::detail::dense_lu_solve(a, b, 2));
+  }
+  SUBCASE("a NaN in b or A is refused, never a non-finite x")
+  {
+    std::vector<double> a {
+        1.0,
+        0.0,
+        0.0,
+        1.0,
+    };
+    std::vector<double> b {
+        std::numeric_limits<double>::quiet_NaN(),
+        1.0,
+    };
+    CHECK_FALSE(acpf::detail::dense_lu_solve(a, b, 2));
+    std::vector<double> an {
+        1.0,
+        std::numeric_limits<double>::infinity(),
+        0.0,
+        1.0,
+    };
+    std::vector<double> bn {
+        1.0,
+        1.0,
+    };
+    CHECK_FALSE(acpf::detail::dense_lu_solve(an, bn, 2));
+  }
+  SUBCASE("an overflowing x is refused")
+  {
+    std::vector<double> a {
+        1e-300,
+        0.0,
+        0.0,
+        1e-300,
+    };
+    std::vector<double> b {
+        1e300,
+        1.0,
+    };
+    CHECK_FALSE(acpf::detail::dense_lu_solve(a, b, 2));
   }
 }

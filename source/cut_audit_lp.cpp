@@ -301,6 +301,14 @@ CutTable stored_cuts_to_table(std::span<const StoredCut> cuts,
     std::vector<std::pair<std::size_t, double>> coeffs;
   };
   std::vector<Pending> pending;
+  // Written at UNIT probability (`probability_folded = false`): a scene's
+  // cut carries its probability p_s (the LP weighs its costs by p_s), so
+  // rhs and coefficients are divided by it; the reader multiplies by the
+  // probability the scene has in its own run.
+  std::map<int, double> scene_prob;
+  for (const auto& scene : sim.scenes()) {
+    scene_prob[static_cast<int>(scene.uid())] = scene.probability_factor();
+  }
   for (const auto& cut : cuts) {
     if (cut.type != CutType::Optimality) {
       ++skipped;
@@ -324,6 +332,11 @@ CutTable stored_cuts_to_table(std::span<const StoredCut> cuts,
     if (nalpha != 1 || alpha == 0.0) {
       ++skipped;
       continue;
+    }
+    if (const auto sp = scene_prob.find(static_cast<int>(cut.scene_uid));
+        sp != scene_prob.end() && sp->second > 0.0)
+    {
+      alpha *= sp->second;
     }
     Pending p;
     p.row.phase = puid;
@@ -407,6 +420,7 @@ CutManifest build_cut_manifest(std::span<const StoredCut> cuts,
   m.payload_sha256 = payload_sha256(table);
   m.num_cuts = table.rows.size();
   m.cut_layout = "per_scene";
+  m.probability_folded = false;  // rows at unit probability
   m.lineage = CutLineage::instance().lineage_for(payload_path);
   return m;
 }
@@ -590,6 +604,9 @@ struct LoadAudit
 {
   CutManifest tm = manifest.value_or(CutManifest {});
   tm.origin = "transform";
+  // The splice writes unit-probability rows: the source weight (if
+  // folded) was divided out, so a later splice must not divide again.
+  tm.probability_folded = false;
   tm.status = "uncertified";
   tm.payload_file = out.filename().string();
   tm.payload_sha256 = payload_sha256(spliced);
@@ -975,6 +992,19 @@ std::expected<std::vector<StoredCut>, std::string> table_to_stored_cuts(
         }
         // file: alpha >= rhs + coef . x  <=>  alpha - coef . x >= rhs
         cut.coefficients.emplace_back(*col, -c);
+      }
+      // The table is at unit probability; a StoredCut is the LP row of
+      // its scene, which weighs its costs by p_s: rhs and every non-α
+      // coefficient times p_s (`save_cuts_parquet` divides it back out).
+      if (const double p = sim.scenes()[si].probability_factor();
+          !feas && p != 1.0)
+      {
+        cut.rhs *= p;
+        for (auto& [col, coeff] : cut.coefficients) {
+          if (!alpha_col || col != *alpha_col) {
+            coeff *= p;
+          }
+        }
       }
       out.push_back(std::move(cut));
     }

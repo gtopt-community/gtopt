@@ -38,13 +38,17 @@ from gtopt_expand._template_engine import (
     _TEMPLATE_DIR,
     render_tson,
 )
-
+from gtopt_expand.operation_table_lp import keep_unused_rights
 
 # ── Hydrological-calendar utilities (shared by Laja and Maule) ──────
 #
 # PLP's irrigation data is keyed by HYDROLOGICAL months (1 = April ..
 # 12 = March; genpdmaule.f:1860, leelajam.f), while gtopt stage months
 # are calendar (1 = January .. 12 = December).
+
+#: PLP's DINFTY rights-flow bounds (FijaMaule), as a finite cap [m3/s].
+#: The flows stay capped by their physical anchor (the turbine arc).
+PLP_UNBOUNDED_FLOW = 1.0e4
 
 #: Hydro month (index 0 = hydro 1 = April) → calendar month number.
 HYDRO_TO_CALENDAR = [4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 2, 3]
@@ -103,6 +107,15 @@ class _RightsAgreementBase:
         # the earlier output).  Exposed to the .tampl renderer too.
         self._rules = irrigation_model.resolve_rules(config)
         self._cfg["rules_mode_resolved"] = self._rules.mode
+        # State / objective sign form (``irrigation_sign_form``; unset:
+        # balance_cost under a cascade method, else legacy).
+        self._sign_form = irrigation_model.resolve_sign_form(config)
+        self._cfg["irrigation_sign_form_resolved"] = self._sign_form
+        #: Objective constants dropped by the balance_cost inversions
+        #: (``v * D`` of a reward rewritten as a shortfall cost), one dict
+        #: per term; never in the LP, written to
+        #: ``<artifact>_sign_form.json``.
+        self.sign_form_constants: list[dict[str, Any]] = []
         #: Decision log of the hard-first screen (one dict per rule).
         self.rules_report: list[dict[str, Any]] = []
         self._stage_parser = stage_parser
@@ -120,8 +133,44 @@ class _RightsAgreementBase:
         self.flow_rights: list[dict[str, Any]] = []
         self.volume_rights: list[dict[str, Any]] = []
         self.user_constraints: list[dict[str, Any]] = []
+        self.operation_tables: list[dict[str, Any]] = []
 
         self._build()
+        if self.balance_cost:
+            self._check_balance_cost()
+
+    @property
+    def balance_cost(self) -> bool:
+        """True under ``irrigation_sign_form = balance_cost``."""
+        return self._sign_form == irrigation_model.BALANCE_COST
+
+    #: VolumeRights exempt from the balance_cost up-counter check
+    #: (documented known exceptions).
+    _SIGN_FORM_EXEMPT: tuple[str, ...] = ()
+
+    def _check_balance_cost(self) -> None:
+        """Enforce the balance_cost invariants on the rendered entities."""
+        irrigation_model.check_balance_cost_entities(
+            self._ARTIFACT,
+            self.flow_rights,
+            self.volume_rights,
+            exempt_volume_rights=self._SIGN_FORM_EXEMPT,
+            keep_unused=self._variant["unused_rights"] == "keep",
+        )
+        for term in self.sign_form_constants:
+            if float(term.get("constant_usd", 0.0)) < 0.0:
+                raise ValueError(
+                    f"{self._ARTIFACT}: negative objective constant {term}"
+                )
+
+    def _rights_forfeit(self) -> bool:
+        """Free disposal of the depletion ledgers.
+
+        Unconditional under balance_cost (primal-neutral, and without it
+        the cap vertex gives wrong-sign state duals); otherwise the
+        ``unused_rights`` item decides.
+        """
+        return self.balance_cost or self._variant["unused_rights"] == "forfeit"
 
     # -------------------------------------------------------- template naming
 
@@ -146,6 +195,8 @@ class _RightsAgreementBase:
         rules_mode: str | None = None,
         infeasible_rules: str | None = None,
         rule_split_cost: float | None = None,
+        irrigation_sign_form: str | None = None,
+        method: str | None = None,
     ) -> _RightsAgreementBase:
         """Load the canonical JSON file and construct an agreement instance.
 
@@ -157,7 +208,9 @@ class _RightsAgreementBase:
         ``irrigation_model`` / ``irrigation_options`` (CLI) replace the
         model and are merged over the per-item overrides of the file;
         ``rules_mode`` / ``infeasible_rules`` / ``rule_split_cost`` (CLI
-        ``--rules-mode`` ...) replace the file's.
+        ``--rules-mode`` ...) replace the file's, and so do
+        ``irrigation_sign_form`` / ``method`` (the method picks the sign
+        form when none is given).
         """
         with open(json_path, "r", encoding="utf-8") as fh:
             cfg = json.load(fh)
@@ -171,6 +224,8 @@ class _RightsAgreementBase:
             ("rules_mode", rules_mode),
             ("infeasible_rules", infeasible_rules),
             ("rule_split_cost", rule_split_cost),
+            ("irrigation_sign_form", irrigation_sign_form),
+            ("method", method),
         ):
             if value is not None:
                 cfg[key] = value
@@ -330,11 +385,20 @@ class _RightsAgreementBase:
     # ---------------------------------------------------------- entity build
 
     def _assign_uids(self) -> None:
-        """Assign unique UIDs to all entities after template rendering."""
+        """Assign unique UIDs to all entities after template rendering.
+
+        Also writes ``reset_at_start`` on the seasonal ledgers under
+        ``first_stage_reset = provision``.
+        """
+        if self._variant["first_stage_reset"] == "provision":
+            for right in self.volume_rights:
+                if right.get("reset_month") is not None:
+                    right["reset_at_start"] = True
         for entity_list in (
             self.flow_rights,
             self.volume_rights,
             self.user_constraints,
+            self.operation_tables,
         ):
             for entity in entity_list:
                 entity["uid"] = self._next_uid()
@@ -352,7 +416,29 @@ class _RightsAgreementBase:
         self.volume_rights = entities.get("volume_right_array", [])
         self.user_constraints = entities.get("user_constraint_array", [])
 
+        self._apply_operation_tables()
         self._assign_uids()
+
+    def _apply_operation_tables(self) -> None:
+        """Emit the tables of the agreement, cut to the stages of the case."""
+        self.operation_tables = self._operation_tables()
+        if not self.operation_tables:
+            return
+        keep_unused_rights(
+            self.volume_rights, priced=self._variant["unused_rights"] == "keep"
+        )
+        stages = self._options.get("case_stages")
+        if stages:
+            for table in self.operation_tables:
+                for name, values in table.get("per_stage", {}).items():
+                    table["per_stage"][name] = values[: int(stages)]
+
+    def _operation_tables(self) -> list[dict[str, Any]]:
+        """Operation tables of the agreement (``operation_tables = tables``).
+
+        Subclasses point the rendered rights at the outputs they use.
+        """
+        return []
 
     # -------------------------------------------------------------- emission
 
@@ -406,6 +492,45 @@ class _RightsAgreementBase:
             fh.write("\n")
         return path
 
+    def write_sign_form_report(self, output_dir: Path) -> Path:
+        """Write ``<artifact>_sign_form.json`` (balance_cost metadata).
+
+        Lists the objective constants of the rewards rewritten as
+        shortfall costs.  They are NOT in the LP objective: add
+        ``objective_constant_usd`` to a gtopt objective (undiscounted,
+        not probability-weighted, per scenario; ``..._discounted`` with
+        the stage discount factors when known) to compare it with PLP's.
+        """
+        output_dir = Path(output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        path = output_dir / f"{self._ARTIFACT}_sign_form.json"
+        total = sum(float(t["constant_usd"]) for t in self.sign_form_constants)
+        report: dict[str, Any] = {
+            "irrigation_sign_form": self._sign_form,
+            "objective_constant_usd": total,
+        }
+        if any("constant_usd_discounted" in t for t in self.sign_form_constants):
+            report["objective_constant_usd_discounted"] = sum(
+                float(t.get("constant_usd_discounted", t["constant_usd"]))
+                for t in self.sign_form_constants
+            )
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(
+                {
+                    **report,
+                    "note": (
+                        "constant of the rewards rewritten as shortfall"
+                        " costs (v*q = v*D - v*(D-q)); not in the LP"
+                        " objective; undiscounted, per scenario"
+                    ),
+                    "terms": self.sign_form_constants,
+                },
+                fh,
+                indent=1,
+            )
+            fh.write("\n")
+        return path
+
     def to_json_dict(
         self,
         output_dir: Path | None = None,
@@ -421,11 +546,15 @@ class _RightsAgreementBase:
         """
         if output_dir is not None and self.rules_report:
             self.write_rules_report(output_dir)
+        if output_dir is not None and self.balance_cost:
+            self.write_sign_form_report(output_dir)
         result: dict[str, Any] = {}
         if self.flow_rights:
             result["flow_right_array"] = self.flow_rights
         if self.volume_rights:
             result["volume_right_array"] = self.volume_rights
+        if self.operation_tables:
+            result["operation_table_array"] = self.operation_tables
         if self.user_constraints:
             if output_dir is not None:
                 result["user_constraint_file"] = self.generate_pampl(output_dir)

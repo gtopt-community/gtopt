@@ -72,6 +72,14 @@ namespace
       r.errors, [needle](const std::string& m) { return m.contains(needle); });
 }
 
+[[nodiscard]] bool vge_has_warning(const ValidationResult& r,
+                                   std::string_view needle)
+{
+  return std::ranges::any_of(r.warnings,
+                             [needle](const std::string& m)
+                             { return m.contains(needle); });
+}
+
 }  // namespace
 
 TEST_CASE("validate_planning - gas elements")  // NOLINT
@@ -110,6 +118,27 @@ TEST_CASE("validate_planning - gas elements")  // NOLINT
     p.system.gas_pipe_array[0].linepack_pressure_ref = 0.0;
     CHECK(vge_has_error(validate_planning(p),
                         "GasPipe 'S_T' (uid 1): linepack_pressure_ref"));
+  }
+
+  SUBCASE("bidirectional radial pipe is rejected")
+  {
+    // #1157: the tangents hold for a -> b only.
+    p.system.gas_pipe_array[0].bidirectional = true;
+    CHECK(vge_has_error(validate_planning(p),
+                        "GasPipe 'S_T' (uid 1): bidirectional"));
+    p.system.gas_pipe_array[0].weymouth_mode = Name {"linearized"};
+    CHECK_FALSE(vge_has_error(validate_planning(p), "GasPipe"));
+    p.system.gas_pipe_array[0].weymouth_mode = Name {"none"};
+    CHECK_FALSE(vge_has_error(validate_planning(p), "GasPipe"));
+  }
+
+  SUBCASE("compressor maintenance cost cannot be negative")
+  {
+    p.system.gas_compressor_array[0].vom_cost = -0.1;
+    CHECK(vge_has_error(validate_planning(p),
+                        "GasCompressor 'C1': vom_cost = -0.1"));
+    p.system.gas_compressor_array[0].vom_cost = 0.1;
+    CHECK_FALSE(vge_has_error(validate_planning(p), "GasCompressor"));
   }
 
   SUBCASE("bidirectional compressor needs ratio 1 and no fuel")
@@ -205,5 +234,93 @@ TEST_CASE("validate_planning - gas physics divisors")  // NOLINT
     p.system.gas_turbine_array[0].pressure_band = 2.0;
     p.system.gas_turbine_array[0].min_pressure = 30.0;
     CHECK_FALSE(vge_has_error(validate_planning(p), "GasTurbine"));
+  }
+}
+
+TEST_CASE("validate_planning - one-way gas pipes")  // NOLINT
+{
+  // #1157: a `none` pipe is a -> b only.  Warn when its network
+  // is fed at more than one node or has a loop, there is no reverse arc
+  // and `bidirectional` is unset.
+  auto p = vge_gas_planning();
+  p.system.gas_compressor_array.clear();
+  p.system.gas_pipe_array[0].weymouth_mode = Name {"none"};
+  p.system.gas_supply_array = {
+      {
+          .uid = Uid {1},
+          .name = "SS",
+          .gas_node = Uid {1},
+      },
+  };
+  constexpr std::string_view kMsg = "GasPipe: 1 weymouth_mode none pipe(s)";
+
+  SUBCASE("radial network fed at one node: no warning")
+  {
+    CHECK_FALSE(vge_has_warning(validate_planning(p), "weymouth_mode none"));
+  }
+
+  SUBCASE("fed at two nodes")
+  {
+    p.system.gas_supply_array.push_back({
+        .uid = Uid {2},
+        .name = "ST",
+        .gas_node = Name {"T"},
+    });
+    const auto r = validate_planning(p);
+    CHECK(vge_has_warning(r, kMsg));
+    CHECK(vge_has_warning(r, "'S_T' (uid 1)"));
+
+    SUBCASE("bidirectional set (true or false) silences it")
+    {
+      p.system.gas_pipe_array[0].bidirectional = true;
+      CHECK_FALSE(vge_has_warning(validate_planning(p), "weymouth_mode none"));
+      p.system.gas_pipe_array[0].bidirectional = false;
+      CHECK_FALSE(vge_has_warning(validate_planning(p), "weymouth_mode none"));
+    }
+
+    SUBCASE("a reverse arc silences it")
+    {
+      auto rev = p.system.gas_pipe_array[0];
+      rev.uid = Uid {2};
+      rev.name = "T_S";
+      rev.gas_node_a = Uid {2};
+      rev.gas_node_b = Name {"S"};
+      p.system.gas_pipe_array.push_back(rev);
+      CHECK_FALSE(vge_has_warning(validate_planning(p), "weymouth_mode none"));
+    }
+
+    SUBCASE("non-none pipes are not flagged")
+    {
+      p.system.gas_pipe_array[0].weymouth_mode = Name {"linearized"};
+      CHECK_FALSE(vge_has_warning(validate_planning(p), "weymouth_mode none"));
+    }
+  }
+
+  SUBCASE("meshed network fed at one node")
+  {
+    p.system.gas_node_array.push_back({
+        .uid = Uid {3},
+        .name = "U",
+        .pmin = 30.0,
+        .pmax = 60.0,
+    });
+    auto tu = p.system.gas_pipe_array[0];
+    tu.uid = Uid {2};
+    tu.name = "T_U";
+    tu.gas_node_a = Uid {2};
+    tu.gas_node_b = Uid {3};
+    tu.bidirectional = true;
+    auto us = tu;
+    us.uid = Uid {3};
+    us.name = "U_S";
+    us.gas_node_a = Uid {3};
+    us.gas_node_b = Uid {1};
+    p.system.gas_pipe_array.push_back(tu);
+    p.system.gas_pipe_array.push_back(us);
+    const auto r = validate_planning(p);
+    // Only S_T has bidirectional unset.
+    CHECK(vge_has_warning(r, kMsg));
+    CHECK(vge_has_warning(r, "'S_T' (uid 1)"));
+    CHECK_FALSE(vge_has_warning(r, "'T_U'"));
   }
 }

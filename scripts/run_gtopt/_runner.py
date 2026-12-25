@@ -21,7 +21,9 @@ from gtopt_shared.solution_csv import (
     GTOPT_VERSION,
     default_scale_objective,
     format_gtopt_build,
+    planning_method,
     resolve_objective,
+    total_objective,
 )
 from gtopt_shared.json_input import (
     find_json_file,
@@ -43,42 +45,173 @@ from ._process import (
     run_paths,
     shell_exit_code,
 )
+from ._paths import options_block
 
 log = logging.getLogger(__name__)
 
 
-def _extract_runpath(so_path: Path) -> list[str]:
-    """Extract RUNPATH/RPATH entries from a shared library via readelf."""
+#: Seconds one ``readelf -d`` / ``ldconfig -p`` may take (a hung NFS mount
+#: must not hang run_gtopt before gtopt even starts).
+READELF_TIMEOUT_S = 30.0
+
+
+def _readelf_dynamic(so_path: Path) -> tuple[list[str], list[str]]:
+    """``(NEEDED sonames, RUNPATH/RPATH entries)`` of *so_path* via readelf.
+
+    RUNPATH entries are returned verbatim (``$ORIGIN`` included, empty
+    entries dropped); ``([], [])`` when readelf is missing.
+    """
+    needed: list[str] = []
+    runpath: list[str] = []
     try:
         result = subprocess.run(  # noqa: S603 - argument list, no shell
             ["readelf", "-d", str(so_path)],  # noqa: S607 - tool resolved on PATH
             capture_output=True,
             text=True,
             check=False,
+            timeout=READELF_TIMEOUT_S,
         )
-        for line in result.stdout.splitlines():
-            if "RUNPATH" in line or "RPATH" in line:
-                # Format: ... Library runpath: [/opt/coinor/lib:/usr/local/lib]
-                start = line.find("[")
-                end = line.find("]")
-                if 0 <= start < end:
-                    paths = line[start + 1 : end].split(":")
-                    return [p for p in paths if p and p != "$ORIGIN"]
     except FileNotFoundError:
-        pass
-    return []
+        return needed, runpath
+    except subprocess.TimeoutExpired:
+        log.warning("readelf -d %s timed out after %ss", so_path, READELF_TIMEOUT_S)
+        return needed, runpath
+    for line in result.stdout.splitlines():
+        start = line.find("[")
+        end = line.find("]")
+        if not 0 <= start < end:
+            continue
+        value = line[start + 1 : end]
+        if "(NEEDED)" in line:
+            needed.append(value)
+        elif "RUNPATH" in line or "RPATH" in line:
+            if not runpath:
+                runpath = [p for p in value.split(":") if p]
+    return needed, runpath
+
+
+def _expand_runpath(runpath: list[str], so_path: Path) -> list[Path]:
+    origin = str(so_path.resolve().parent)
+    return [
+        Path(p.replace("${ORIGIN}", origin).replace("$ORIGIN", origin)) for p in runpath
+    ]
+
+
+def _system_sonames() -> set[str]:
+    """Sonames the dynamic loader finds on its own (``ldconfig -p`` cache)."""
+    try:
+        result = subprocess.run(  # noqa: S603 - argument list, no shell
+            ["ldconfig", "-p"],  # noqa: S607 - tool resolved on PATH
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=READELF_TIMEOUT_S,
+        )
+    except FileNotFoundError:
+        try:
+            result = subprocess.run(  # noqa: S603 - argument list, no shell
+                ["/sbin/ldconfig", "-p"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=READELF_TIMEOUT_S,
+            )
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            return set()
+    except subprocess.TimeoutExpired:
+        return set()
+    return {
+        line.split()[0]
+        for line in result.stdout.splitlines()
+        if line.startswith(("\t", " ")) and "=>" in line
+    }
+
+
+def _transitive_dep_dirs(
+    so_path: Path, searched: list[Path], system: set[str]
+) -> tuple[set[Path], list[str]]:
+    """Directories the plugin's dependencies need from ``LD_LIBRARY_PATH``.
+
+    A plugin's RUNPATH serves only its own NEEDED entries: a dependency
+    found there (``libCbc`` in the plugin's RUNPATH dir) looks up ITS
+    dependencies (``libClp``) through its own RUNPATH, ``LD_LIBRARY_PATH``
+    and the loader cache only.  For every dependency the plugin's RUNPATH
+    resolves, each NEEDED soname not found through those (*searched* =
+    the ``LD_LIBRARY_PATH`` directories, *system* = the loader cache) is
+    looked up next to the dependency and in the plugin's RUNPATH dirs;
+    returns ``(directories to export, sonames found nowhere)``.
+    """
+    plugin_dirs = _expand_runpath(_readelf_dynamic(so_path)[1], so_path)
+    out: set[Path] = set()
+    missing: list[str] = []
+    queue = sorted(_plugin_resolutions(so_path).items())
+    seen = {name for name, _ in queue}
+    while queue:
+        soname, where = queue.pop(0)
+        dep = where / soname
+        needed, runpath = _readelf_dynamic(dep)
+        own = _expand_runpath(runpath, dep)
+        for sub in needed:
+            if sub in seen:
+                continue
+            seen.add(sub)
+            if sub in system:
+                continue
+            found = next(
+                (
+                    d.resolve()
+                    for d in (*own, *searched, *sorted(out))
+                    if (d / sub).exists()
+                ),
+                None,
+            )
+            if found is None:
+                found = next(
+                    (
+                        d.resolve()
+                        for d in (dep.resolve().parent, *plugin_dirs)
+                        if (d / sub).exists()
+                    ),
+                    None,
+                )
+                if found is None:
+                    missing.append(f"{sub} (needed by {soname})")
+                    continue
+                out.add(found)
+            queue.append((sub, found))
+    return out, missing
+
+
+def _plugin_resolutions(so_path: Path) -> dict[str, Path]:
+    """Where *so_path*'s own RUNPATH resolves each of its NEEDED sonames.
+
+    ``$ORIGIN`` expands to the plugin's directory.  Sonames its RUNPATH
+    does not provide (system libraries) are left out.
+    """
+    needed, runpath = _readelf_dynamic(so_path)
+    dirs = _expand_runpath(runpath, so_path)
+    found: dict[str, Path] = {}
+    for soname in needed:
+        for d in dirs:
+            if (d / soname).exists():
+                found[soname] = d.resolve()
+                break
+    return found
 
 
 def _build_ld_library_path(gtopt_bin: str) -> str:
-    """Build LD_LIBRARY_PATH from the gtopt binary and its plugins.
+    """Build LD_LIBRARY_PATH for gtopt: its own tree, never the plugins' RUNPATHs.
 
-    Adds directories where solver plugins and their shared-library
-    dependencies are expected to live, mirroring the search order used
-    by ``SolverRegistry::discover_default_paths`` in the C++ code.
+    Adds gtopt's own library / plugin directories next to the binary,
+    mirroring the search order of ``SolverRegistry::discover_default_paths``.
 
-    Also extracts RUNPATH entries from discovered plugin .so files so
-    that solver-specific library directories (e.g. /opt/coinor/lib,
-    /opt/cplex/lib) are included without manual LD_LIBRARY_PATH setup.
+    The solver plugins' RUNPATHs are NOT merged in (#1114): each plugin's
+    RUNPATH already applies when gtopt dlopens it, while a directory in
+    ``LD_LIBRARY_PATH`` overrides every RUNPATH, so one plugin's directory
+    (e.g. ``~/.local/lib`` with a stale ``libhighs.so.1``) would shadow
+    another plugin's own dependency.  For the same reason a directory of
+    gtopt's tree is dropped when it holds a soname that some plugin's
+    RUNPATH resolves elsewhere.
     """
     exe_dir = Path(gtopt_bin).resolve().parent
     candidates = [
@@ -87,24 +220,100 @@ def _build_ld_library_path(gtopt_bin: str) -> str:
         exe_dir / "plugins",
         exe_dir / ".." / "plugins",
         exe_dir,
-        Path("/usr/local/lib/gtopt/plugins"),
-        Path("/usr/local/lib"),
     ]
-    lib_dirs: list[str] = [str(p.resolve()) for p in candidates if p.is_dir()]
-
-    # Extract RUNPATH from plugin .so files to pick up solver lib dirs.
+    dirs: list[Path] = []
     for cand in candidates:
-        if cand.is_dir():
-            for so_file in cand.glob("libgtopt_solver_*.so"):
-                for rp in _extract_runpath(so_file):
-                    rp_resolved = str(Path(rp).resolve())
-                    if rp_resolved not in lib_dirs:
-                        lib_dirs.append(rp_resolved)
+        if cand.is_dir() and cand.resolve() not in dirs:
+            dirs.append(cand.resolve())
+
+    # soname -> directories some plugin's own RUNPATH resolves it from.
+    resolved: dict[str, set[Path]] = {}
+    for d in dirs:
+        for so_file in sorted(d.glob("libgtopt_solver_*.so")):
+            for soname, where in _plugin_resolutions(so_file).items():
+                resolved.setdefault(soname, set()).add(where)
+
+    lib_dirs: list[str] = []
+    for d in dirs:
+        shadows = sorted(
+            soname
+            for soname, where in resolved.items()
+            if (d / soname).exists() and d not in where
+        )
+        if shadows:
+            log.debug(
+                "LD_LIBRARY_PATH: leaving out %s (its %s would shadow a "
+                "plugin's RUNPATH)",
+                d,
+                ", ".join(shadows),
+            )
+            continue
+        lib_dirs.append(str(d))
 
     existing = os.environ.get("LD_LIBRARY_PATH", "")
+    lib_dirs.extend(_transitive_lib_dirs(dirs, lib_dirs, existing, resolved))
     if existing:
         lib_dirs.append(existing)
     return ":".join(lib_dirs)
+
+
+def _transitive_lib_dirs(
+    dirs: list[Path],
+    lib_dirs: list[str],
+    existing: str,
+    resolved: dict[str, set[Path]],
+) -> list[str]:
+    """Directories of the plugins' indirect dependencies to export.
+
+    f137cc6e6d stopped exporting the plugin RUNPATHs (#1114), but a
+    dependency without its own RUNPATH (``libCbc`` -> ``libClp``) then no
+    longer finds its dependencies.  Exported: only the directories of the
+    plugins' *resolved* dependencies that hold such an indirect dependency
+    the loader would not find otherwise, and never one that holds a
+    soname some plugin's RUNPATH resolves from another directory (the
+    #1114 shadowing); those, and unfound sonames, are reported.
+    """
+    searched = [Path(d) for d in lib_dirs] + [Path(p) for p in existing.split(":") if p]
+    system: set[str] | None = None
+    extra: list[str] = []
+    for d in dirs:
+        for so_file in sorted(d.glob("libgtopt_solver_*.so")):
+            if system is None:
+                system = _system_sonames()
+            need, missing = _transitive_dep_dirs(so_file, searched, system)
+            for where in sorted(need):
+                shadows = sorted(
+                    soname
+                    for soname, owners in resolved.items()
+                    if (where / soname).exists() and where not in owners
+                )
+                if shadows:
+                    log.warning(
+                        "%s: an indirect dependency lives in %s, which is not "
+                        "exported because its %s would shadow another plugin's "
+                        "RUNPATH; the plugin may fail to load (add the "
+                        "directory to the dependency's RUNPATH or "
+                        "LD_LIBRARY_PATH)",
+                        so_file.name,
+                        where,
+                        ", ".join(shadows),
+                    )
+                    continue
+                if str(where) not in extra and str(where) not in lib_dirs:
+                    log.debug(
+                        "LD_LIBRARY_PATH: adding %s (indirect dependency of %s)",
+                        where,
+                        so_file.name,
+                    )
+                    extra.append(str(where))
+            for what in missing:
+                log.warning(
+                    "%s: indirect dependency %s not found by the loader; the "
+                    "plugin may fail to load",
+                    so_file.name,
+                    what,
+                )
+    return extra
 
 
 def run_plp2gtopt(
@@ -256,7 +465,7 @@ def _resolve_log_dir_candidates(
     if json_path is not None:
         try:
             data = load_json(json_path)
-            opts = data.get("options") or {}
+            opts = options_block(data)
             if isinstance(opts.get("output_directory"), str):
                 output_dir = opts["output_directory"]
             if isinstance(opts.get("log_directory"), str):
@@ -875,7 +1084,7 @@ def check_solution(
     ``scale_objective`` and, for outputs that record it, ``gtopt_build``
     (the writing gtopt as ``gtopt --version`` prints it), or empty if the
     file is not found / unparseable.
-    ``objective`` is the first cell's ``obj_value`` in physical cost units
+    ``objective`` is the total cost of the run in physical cost units
     (see :mod:`gtopt_shared.solution_csv`); *fallback_scale* is only used
     for legacy outputs that do not record their ``scale_objective``.  Both the CSV and Parquet
     paths now route through PyArrow so quoted CSV fields and
@@ -916,7 +1125,11 @@ def check_solution(
 
         df = table.to_pandas()
         result: dict = {"status": int(df["status"].iloc[0])}
-        first_row = {str(c): str(df[c].iloc[0]) for c in df.columns}
+        cells = [
+            {str(k): str(v) for k, v in rec.items()} for rec in df.to_dict("records")
+        ]
+        total = total_objective(cells, planning_method(results_dir))
+        first_row = {**cells[0], "obj_value": "" if total is None else repr(total)}
         objective = resolve_objective(first_row, fallback_scale=fallback_scale)
         if objective is not None:
             result["objective"] = objective.value
@@ -1127,7 +1340,7 @@ def _compute_energy_indicators(
             block_uids = [b["uid"] for b in blocks]
 
             # Annual discount rate from options (same lookup as C++)
-            opts = data.get("options", {})
+            opts = options_block(data)
             annual_rate = opts.get("annual_discount_rate", 0.0) or 0.0
             model_rate = opts.get("model_options", {}).get("annual_discount_rate", 0.0)
             if annual_rate == 0.0 and model_rate:

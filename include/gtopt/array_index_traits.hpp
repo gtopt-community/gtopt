@@ -147,7 +147,7 @@ class SystemContext;
 /// @p policy (`input_options.missing_rows`): `warn` logs a warning naming
 /// the file and an example element, `error` throws std::runtime_error,
 /// `zero` skips the check.
-void check_long_table_holes(const arrow::Table& table,
+void check_long_table_holes(const TableRef& table,
                             MissingRowsPolicy policy,
                             std::string_view cname,
                             std::string_view fname);

@@ -30,6 +30,12 @@ def test_allowlist_entries_are_live() -> None:
         assert crf.scan_cpp(rel, src), f"stale ALLOWED entry: {rel}"
 
 
+def test_layer_entries_exist() -> None:
+    """A moved / renamed layer file leaves no dead LAYER entry behind."""
+    missing = [rel for rel in crf.LAYER if not (ROOT / rel).is_file()]
+    assert not missing, f"LAYER names missing files: {missing}"
+
+
 def test_every_allowlist_entry_has_a_reason() -> None:
     """A reason is mandatory."""
     assert all(reason.strip() for reason in crf.ALLOWED.values())
@@ -44,6 +50,7 @@ def test_every_allowlist_entry_has_a_reason() -> None:
         "auto s = arrow::io::FileOutputStream::Open(path);",
         "auto s = sandbox_open_output(path);",
         "const int fd = ::open(p, O_WRONLY | O_CREAT, 0644);",
+        "fd = platform::open_fd(p, platform::o_wronly | platform::o_creat);",
         'gzFile g = gzopen(p, "wb");',
         "std::fstream f(p);",
     ],

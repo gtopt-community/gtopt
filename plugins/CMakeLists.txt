@@ -254,6 +254,21 @@ if(highs_FOUND OR HIGHS_FOUND)
          OR EXISTS "${_highs_libdir}/libhighs_extras.dylib"
          OR EXISTS "${_highs_libdir}/highs_extras.dll")
         set(GTOPT_HIGHS_HAS_HIPO ON)
+        # A shared libopenblas.so.0 next to libhighs (a HiGHS built before
+        # tools/build_highs_hipo.sh kept OpenBLAS private to
+        # libhighs_extras.so) shares its soname with the distro OpenBLAS:
+        # once HiPO is loaded, the CLP/CBC plugin fails (liblapack.so.3:
+        # undefined symbol: sgetrs_N_parallel).
+        file(GLOB _highs_shared_openblas "${_highs_libdir}/libopenblas.so*")
+        if(_highs_shared_openblas)
+          message(WARNING
+              "HiGHS at ${_highs_libdir} ships a shared libopenblas.so "
+              "(HiPO's BLAS): it clashes with the system OpenBLAS (the "
+              "CLP/CBC plugin can fail to load after HiGHS).  Rebuild it "
+              "with `bash tools/build_highs_hipo.sh --fork pinned --prefix "
+              "<new prefix>`, which links OpenBLAS privately into "
+              "libhighs_extras.so.")
+        endif()
       else()
         set(_highs_hipo_why "no libhighs_extras next to ${HIGHS_LIBRARY}")
       endif()
@@ -284,8 +299,9 @@ if(highs_FOUND OR HIGHS_FOUND)
   else()
     message(STATUS "Solver plugin: HiGHS enabled${_highs_hipo_tag}")
   endif()
-  if(GTOPT_HIGHS_DSE)
-    message(STATUS "Solver plugin: HiGHS DSE fork (dual steepest-edge carry-over build)")
+  if(GTOPT_HIGHS_IS_DSE)
+    message(STATUS "Solver plugin: HiGHS DSE fork (gtopt-community/HiGHS-dse) "
+                   "${HIGHS_LIBRARY}")
   endif()
   add_subdirectory(highs)
 else()

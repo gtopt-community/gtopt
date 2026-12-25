@@ -7,6 +7,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from gtopt_shared.check_options import parse_args_checked
 
 from ._case import add_case_subcommands
 from ._manifest import (
@@ -658,7 +659,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     add_case_subcommands(p_case.add_subparsers(dest="case_command", required=True))
 
-    args = parser.parse_args(argv)
+    args = parse_args_checked(parser, argv)
 
     commands = {
         "compute": _cmd_compute,

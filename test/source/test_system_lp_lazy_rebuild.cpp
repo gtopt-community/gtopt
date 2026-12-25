@@ -332,17 +332,37 @@ TEST_CASE(  // NOLINT
     "SystemLP under compress: default drop keeps unplanned and "
     "aperture-updatable types resident")
 {
-  // Defaults: `output_plan = capture` and `aperture_resident_collections
-  // = true`.  The drop frees only the types the captured plan replays
-  // (GeneratorLP here); a type whose output reads solution values
-  // (ReservoirLP) is not planned and stays resident, so write-out
-  // visits it live.  The aperture-updatable types (FlowLP, profiles)
-  // stay too, so the aperture pass needs no rebuild.
+  // `aperture_resident_collections = true` (default): the
+  // aperture-updatable types (FlowLP, profiles) stay, so the aperture
+  // pass needs no rebuild.  ReservoirLP is not aperture-updatable (its
+  // `update_aperture` is none; the apertures rewrite the inflow FlowLPs).
+  // Under `compress` the unset `output_plan` is `rebuild` (0f8e852950):
+  // no plan, every disposable type is dropped, ReservoirLP included.  An
+  // explicit `capture` frees only the types the plan replays
+  // (GeneratorLP here); ReservoirLP, whose output reads solution values,
+  // is not planned and stays resident for the write-out.
   LpMatrixOptions flat_opts;
   flat_opts.low_memory_mode = LowMemoryMode::compress;
 
-  SUBCASE("defaults")
+  SUBCASE("defaults: rebuild plan under compress")
   {
+    PlanningLP planning_lp(make_single_phase_reservoir_planning(), flat_opts);
+    auto& sys = planning_lp.system(first_scene_index(), first_phase_index());
+
+    CHECK(sys.output_plan() == nullptr);
+    CHECK(sys.elements<GeneratorLP>().empty());
+    CHECK(sys.elements<ReservoirLP>().empty());
+    CHECK(sys.aperture_collections_resident());
+
+    // update_lp touches only resident types: no rehydration.
+    CHECK(sys.update_lp() >= 0);
+    CHECK(sys.elements<GeneratorLP>().empty());
+    CHECK(sys.aperture_collections_resident());
+  }
+
+  SUBCASE("explicit capture keeps the unplanned types")
+  {
+    flat_opts.output_plan = OutputPlanMode::capture;
     PlanningLP planning_lp(make_single_phase_reservoir_planning(), flat_opts);
     auto& sys = planning_lp.system(first_scene_index(), first_phase_index());
 

@@ -1,11 +1,88 @@
 # What's New in GTOpt
 
 An overview of the capabilities added since October 2026 (releases
-1.1.0, 1.2.0, 1.3.0 and 1.4.0), with links to the pages that document
-them.  The first section summarises the 1.4.0 line; the sections after
-it are grouped by area and cover all four releases.  The authoritative
-list of changes, including behaviour changes and fixes, is the
-[Changelog](../CHANGELOG.md).
+1.1.0 to 1.5.0), with links to the pages that document them.  The first
+two sections summarise the 1.5.0 and 1.4.0 lines; the sections after
+them are grouped by area and cover the earlier releases.  The
+authoritative list of changes, including behaviour changes and fixes,
+is the [Changelog](../CHANGELOG.md).
+
+## New in 1.5.0
+
+> **Upgrading:** some 1.4.0 inputs need an edit (`loss_cost_eps` is now
+> `loss_thermal_cost`, among others).  See "Upgrading from 1.4.0" in the
+> [Changelog](../CHANGELOG.md).
+
+- **Sparse LU as a library.**  The builtin sparse LU is now
+  [gtopt-lu](https://github.com/gtopt-community/gtopt-lu) 0.4.0 (MIT OR
+  Apache-2.0), with threshold pivoting, BTF + minimum-degree ordering,
+  power-of-two equilibration and condition estimates; the AC check
+  re-pivots a failed Newton factor before the dense fallback
+  (`ac_check_lu_threshold_fallback`).  See
+  [Planning options](planning-options.md) ("Threshold pivoting").
+- **Operation tables.**  `operation_table_array` computes numbers at the
+  start of each stage from the state and the inflows, with plain
+  expressions.  Flow rights take them as bounds, volume rights as
+  stage-start balances and user constraints as right-hand sides
+  (`operation_table('table').output`).  The Laja and Maule agreements use
+  them to do what PLP does between stages.  See
+  [Input data](input-data.md#346-operation-table).
+- **Pinned HiGHS fork with HiPO everywhere.**  Release tarballs, the
+  Windows zip, sealed packages, `install.sh` and CI build HiGHS
+  `gtopt-1.16.1-dse.8` with HiPO; OpenBLAS is linked into
+  `libhighs_extras.so` with hidden symbols (prefix
+  `highs-1.16.1-dse.8-b2`), so it no longer clashes with the CLP/CBC
+  plugin.  `gtopt --version` / `--solvers` name the build of each solver
+  library, and `solver_options.dse_carry_over` keeps DSE weights across
+  added cut rows.  See [Solvers](solvers.md#solver-version-pin-highs).
+- **Corrective N-1 security.**  `contingency_mode = "corrective"`
+  redispatches generation and load after each outage, with generator
+  contingencies, an optional NTSyCS 15-minute window, nodal security
+  prices and demand-side reserves (`ReserveProvision.demand`); blocks a
+  series-compensated branch cannot screen are counted in
+  `unscreened_blocks`.  See
+  [Contingency](elements/network.md#contingency-contingency_array).
+- **Options catalogue and `--check-options`.**  Every option of gtopt
+  and its Python tools is catalogued from the code
+  ([reference](reference/options-catalog.md)); `--check-options`
+  validates them without solving, and `gtopt_manifest.json` carries
+  `model` / `result` / `config` signatures.  See [Usage](usage.md).
+- **Fuel carriers.**  Diesel, fuel oil N°6 (experimental), coal,
+  firewood, LPG and kerosene chains with cargo arrivals, routes, tanks
+  and stockpiles, blends, useful-heat demand and
+  `Generator.fuel_schedule`.  See [Carriers](elements/carriers.md).
+- **SDDP forward sampling and cut validity.**  `forward_sampling_mode =
+  "apertures"` draws forward states from the backward aperture list
+  (#1112); under `resampled` every cut now lands on the column of the
+  realization it was built from, and cuts without data of their own are
+  dropped and counted (`foreign_cuts_dropped`).  **1.4.0 resampled
+  studies must be rerun** (#1113).  `exchangeable` does not share cuts
+  between scenes whose LP coefficients depend on the reservoir volume
+  (#1006); `one_phi` warns and still shares across all scenes (the
+  user's choice, an approximation as in PLP).  See [SDDP §4.2](methods/sddp.md#42-forward-pass).
+- **LNG flare v2 (experimental, breaking).**  The flare is a gas-side
+  column (`flare_cost`, `flare_capacity`, `flare_sol`);
+  `spillway_cost` / `spillway_capacity` are removed, `surplus_mode`
+  unset means `hard`, and boil-off pays `boil_off_handling_cost`.  See
+  [Gas and LNG](elements/gas.md#lng-terminal-lng_terminal_array).
+- **Model fixes that change results.**  A Flow with `discharge` and
+  `fcost` is a priced band `[0, discharge]` (#1161); a `ReserveProvision`
+  cap without a factor provides at factor 1 (#1155); expansion ceilings
+  come from the accumulated offers and an expandable storage starts no
+  fuller than what is built (#1152, #1153); a rated LinDistFlow
+  `pf_band` boundary can export and becomes a MIP (#1044).
+- **Unit commitment controls.**  `skip_commitment` (SDDP without UC, as
+  gtopt-daily's LP levels use it), `uc_nonchronological_data`
+  (warn / error / ignore commitment data a non-chronological stage
+  drops) and `solver_options.integrality_tolerance` (big-M KVL leaks,
+  #1167).  A MIP stopped at a limit keeps its incumbent (status `6` /
+  `limit_incumbent` in `solution.csv`).  See
+  [Unit commitment](unit-commitment.md).
+- **New converters and benchmarks.**  `ameba2gtopt`, `almeida2gtopt`,
+  `pdftables2gtopt`, five IEEE DataPort reserve / expansion datasets
+  (`ercsv2gtopt`, `pbcep2gtopt`, `sc3002gtopt`, `ccucpdf2gtopt`,
+  `dcfreq2gtopt`), `gtopt --solve-mps` and the
+  `gtopt_check_solvers --corpus` matrix ([solver corpus](solver-corpus.md)).
 
 ## New in 1.4.0
 
@@ -185,7 +262,7 @@ list of changes, including behaviour changes and fixes, is the
   (`--timeout`) and reports a timeout explicitly, keeps presolve on
   (`--no-presolve`) and runs a parallel barrier (`--threads`);
   `gtopt_check_output` warns on every negative LMP, attributes it to
-  KVL coupling or an actionable cause, and adds the loss-eps exposure
+  KVL coupling or an actionable cause, and adds the loss-thermal-cost exposure
   and battery simultaneity checks.  See
   [gtopt_check_lp](scripts-guide.md#gtopt_check_lp) and
   [gtopt_check_output](scripts-guide.md#gtopt_check_output).
@@ -299,7 +376,7 @@ list of changes, including behaviour changes and fixes, is the
   (`tie_line_losses = false`) and force equal bus angles.
 - **Loss model safeguards**: ordered-fill bounds on piecewise loss
   segments (`loss_segment_bound`), small loss costs
-  (`loss_cost_eps`, `loss_flow_abs_cost`) and the overflow price past a
+  (`loss_thermal_cost`, `loss_flow_abs_cost`) and the overflow price past a
   loss envelope (`loss_overflow_cost`).
 - **Four loss segments by default** (`loss_segments`, was 1): the single
   secant booked 2-3× the AC loss.  Accuracy of every loss mode against

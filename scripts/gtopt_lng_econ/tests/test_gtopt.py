@@ -17,6 +17,7 @@ import pytest
 
 from gtopt_lng_econ.cells import NO_SURPLUS, all_cells, cell, with_mode
 from gtopt_lng_econ.checks import no_surplus_violations, violations
+from gtopt_lng_econ.marginal import fill_dual, finite_difference, mismatches
 from gtopt_lng_econ.model import to_planning
 from gtopt_lng_econ.outputs import objective, read_result
 from gtopt_lng_econ.runner import (
@@ -150,3 +151,17 @@ def test_no_surplus_modes(name: str, method: str, tmp_path: Path) -> None:
         for note in cmp.notes:
             warnings.warn(f"{name} {mode}: SDDP price outside the monolithic {note}")
         assert not no_surplus_violations(case, got), mode
+
+
+#: Cells whose dual rule may read another face of a degenerate optimum.
+LMEF_TIES = {"lng_econ_sddp_flare"}
+
+
+@pytest.mark.parametrize("c", CELLS, ids=[c.name for c in CELLS])
+def test_lmef_from_gtopt(c, tmp_path: Path) -> None:
+    """gtopt_marginal_units' rule on the gtopt output = the scipy LMEF."""
+    ref, got, _, _ = check_cell_case(c.case, tmp_path, ("lmp",), solver=SOLVER)
+    if ref.status != "optimal" or got.status != "optimal":
+        return
+    m = fill_dual(c.case, got, finite_difference(c.case, ref))
+    assert not mismatches(m, 1e-2 if c.name in LMEF_TIES else 1e-3)

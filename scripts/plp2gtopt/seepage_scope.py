@@ -208,3 +208,55 @@ def scope_seepage_mode(
         model_opts["seepage_mode"] = mode
         model_opts["seepage_mode_reservoirs"] = list(selected)
     return selected
+
+
+def exclude_hull_reservoirs(planning: dict[str, Any], names: list[str]) -> list[str]:
+    """Keep the reservoirs @p names on gtopt's ``convex_hull`` seepage.
+
+    ``--seepage-hull-reservoirs`` (default ``CIPRESES``): when a seepage
+    mode other than ``convex_hull`` is set (``--seepage-mode``, the auto
+    scope or ``--legacy-profile cen``), ``seepage_mode_reservoirs`` is
+    narrowed so those reservoirs fall back to the built-in default.  CEN
+    CIPRESES: the frozen steep segment 2 (1.337 m3/s per hm3 from 4.716
+    hm3) caps the end-of-stage volume at 19.75 hm3 whenever a stage
+    starts below 13 hm3 (Ojos de Agua carries 20.1 m3/s), infeasible in
+    PLP too.  Returns the reservoirs moved to ``convex_hull``.
+    """
+    wanted = {n.strip().upper() for n in names if n.strip()}
+    model_opts = (planning.get("options") or {}).get("model_options") or {}
+    mode = model_opts.get("seepage_mode")
+    if not wanted or not mode or mode == "convex_hull":
+        return []
+    system = planning.get("system", {})
+    reservoirs = system.get("reservoir_array", [])
+    with_seepage: list[str] = []
+    for seep in system.get("reservoir_seepage_array", []):
+        rsv = _find(reservoirs, seep.get("reservoir"))
+        if rsv is None:
+            continue
+        rname = str(rsv.get("name", rsv.get("uid")))
+        if rname not in with_seepage:
+            with_seepage.append(rname)
+    scoped = model_opts.get("seepage_mode_reservoirs")
+    if not scoped or "all" in [str(x) for x in scoped]:
+        current = list(with_seepage)
+    else:
+        current = [str(x) for x in scoped]
+    moved = [n for n in current if n.upper() in wanted]
+    if not moved:
+        return []
+    keep = [n for n in current if n.upper() not in wanted]
+    if keep:
+        model_opts["seepage_mode_reservoirs"] = keep
+    else:
+        model_opts.pop("seepage_mode", None)
+        model_opts.pop("seepage_mode_reservoirs", None)
+    for n in moved:
+        _logger.warning(
+            "Reservoir '%s': seepage kept on convex_hull "
+            "(--seepage-hull-reservoirs; seepage_mode %s applies to %s).",
+            n,
+            mode,
+            keep or "no reservoir",
+        )
+    return moved

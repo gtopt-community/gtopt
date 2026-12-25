@@ -239,13 +239,10 @@ TEST_CASE("HiGHS barrier thread counts give the same optimum")  // NOLINT
     load_barrier_face_lp(*b);
     b->apply_options(barrier_opts(CrossoverMode::automatic, threads));
     b->initial_solve();
-    const int machine = std::max({
-        1,
-        static_cast<int>(std::thread::hardware_concurrency()),
-        static_cast<int>(detected_physical_concurrency()),
-    });
-    const auto expected = std::min(threads, machine);
-    CHECK(b->get_threads() == expected);
+    CHECK(b->get_threads() == clamp_explicit_threads(threads));
+    if (threads <= 2) {
+      CHECK(b->get_threads() == threads);  // a small request is never cut
+    }
     check_barrier_face_optimum(*b, 1e-7);
   }
 }

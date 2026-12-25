@@ -81,7 +81,7 @@ namespace
 /// rather than guess — the MindOpt plugin does the same.
 /// Reset Gurobi parameter @p name to its default.  Undoes the keys of
 /// the `gurobi_warmstart.prm` sibling before a cold solve on a reused env,
-/// as the CPLEX (CPXsetdefaults) and HiGHS plugins do.
+/// as the CPLEX (CPXsetdefaults) and HiGHS plugins do (#973).
 void reset_gurobi_param(GRBenv* env, const std::string& name)
 {
   switch (GRBgetparamtype(env, name.c_str())) {
@@ -150,13 +150,21 @@ void apply_options_to_env(GRBenv* env, const SolverOptions& opts)
   // Target relative MIP optimality gap (`MIPGap`).  Ignored for
   // continuous LPs.  Gurobi documents the parameter as a fraction
   // (e.g. 0.01 = 1 %).
-  if (const auto gap = opts.mip_gap; gap && *gap > 0) {
+  if (const auto gap = opts.mip_gap; gap && *gap >= 0.0) {
     GRBsetdblparam(env, GRB_DBL_PAR_MIPGAP, *gap);
   }
   // Target absolute MIP gap (`MIPGapAbs`), already in raw (scaled)
   // objective units — LinearInterface divides by `scale_objective`.
-  if (const auto gap_abs = opts.mip_gap_abs; gap_abs && *gap_abs > 0.0) {
+  if (const auto gap_abs = opts.mip_gap_abs; gap_abs && *gap_abs >= 0.0) {
     GRBsetdblparam(env, GRB_DBL_PAR_MIPGAPABS, *gap_abs);
+  }
+  // MIP integrality tolerance (`IntFeasTol`, range [1e-9, 0.1], default
+  // 1e-5): a big-M row leaks `M · IntFeasTol` (#1167).
+  if (const auto eps_int = opts.integrality_tolerance;
+      eps_int && *eps_int >= 0.0)
+  {
+    GRBsetdblparam(
+        env, GRB_DBL_PAR_INTFEASTOL, std::clamp(*eps_int, 1e-9, 0.1));
   }
   if (const auto sols = opts.mip_solution_limit; sols && *sols > 0) {
     GRBsetintparam(env, GRB_INT_PAR_SOLUTIONLIMIT, *sols);
@@ -180,6 +188,14 @@ void apply_options_to_env(GRBenv* env, const SolverOptions& opts)
       GRBsetintparam(env, GRB_INT_PAR_METHOD, GRB_METHOD_BARRIER);
       // Gurobi crossover: -1 = automatic (on), 0 = disabled.  Gurobi has no
       // primal/dual selector, so any non-none mode maps to automatic.
+      GRBsetintparam(env,
+                     GRB_INT_PAR_CROSSOVER,
+                     opts.crossover == CrossoverMode::none ? 0 : -1);
+      break;
+    case LPAlgo::automatic:
+      // Explicit request for Gurobi's own choice (Method -1, which may run
+      // barrier or concurrent): crossover as for barrier.
+      GRBsetintparam(env, GRB_INT_PAR_METHOD, GRB_METHOD_AUTO);
       GRBsetintparam(env,
                      GRB_INT_PAR_CROSSOVER,
                      opts.crossover == CrossoverMode::none ? 0 : -1);
@@ -1615,9 +1631,7 @@ std::optional<double> GurobiSolverBackend::get_mip_gap_abs() const
 std::optional<double> GurobiSolverBackend::get_kappa() const
 {
   // kappa_mode: estimate = `Kappa`, exact = `KappaExact`, off = none.
-  const auto mode = m_prep_.options.has_value()
-      ? m_prep_.options->effective_kappa_mode()
-      : KappaMode::estimate;
+  const auto mode = m_prep_.kappa_mode();
   if (mode == KappaMode::off) {
     return std::nullopt;
   }

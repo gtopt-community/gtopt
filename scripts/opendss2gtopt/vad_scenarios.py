@@ -42,9 +42,8 @@ Without a link the tree is the product ``p_t x p_r`` (independence).
 indexed by (scenario, stage, block)):
 
 * demand: ``lmax`` becomes ``L x max_s m_s`` and a ``DemandProfile``
-  caps the served load at ``L x m_s`` in scenario ``s``.  gtopt then
-  charges the gap ``L (max m - m_s)`` as unserved energy: a constant
-  that :func:`climate_offset` returns and the reports remove;
+  sets the load at ``L x m_s`` in scenario ``s``; only what is missing
+  from it counts as unserved energy;
 * generator profiles are multiplied row by row (existing profiles only);
 * line ratings use ``Line.dlr`` with one critical span whose
   precomputed ``rating`` [MW] is ``tmax_ab x m`` and ``limit_mode =
@@ -390,38 +389,6 @@ def apply_climate(
                 {"rating": [_rows(counts, base * m[s]) for s in range(ns)]}
             ],
         }
-
-
-def climate_offset(
-    planning: dict[str, Any], counts: list[int], weights: list[float]
-) -> float:
-    """Constant unserved cost of the climate demand profiles.
-
-    *weights* is ``duration x discount`` of every VAD block.
-    """
-    system = planning["system"]
-    scen = planning["simulation"].get("scenario_array") or [{"probability_factor": 1}]
-    p = np.asarray([float(s.get("probability_factor", 1.0)) for s in scen])
-    p = p / p.sum()
-    default_fc = float(
-        planning.get("options", {})
-        .get("model_options", {})
-        .get("demand_fail_cost", 1000.0)
-    )
-    w = np.asarray(weights, dtype=float)
-    dem = {str(d["name"]): d for d in system.get("demand_array", [])}
-    total = 0.0
-    for pr in system.get("demand_profile_array", []):
-        if not str(pr["name"]).endswith(CLIMATE_TAG):
-            continue
-        d = dem[str(pr["demand"])]
-        lmax = _sched(d["lmax"], counts)
-        fc = _sched(d["fcost"], counts) if "fcost" in d else np.full(len(w), default_fc)
-        cap = float(d["capacity"])
-        for s, ps in enumerate(p):
-            served = cap * _flat(pr["profile"][s], counts)
-            total += float(ps) * float((w * fc * np.maximum(0.0, lmax - served)).sum())
-    return total
 
 
 def features(cs: ClimateSet, scen: list[JointScenario]) -> np.ndarray:

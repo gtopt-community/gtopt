@@ -119,6 +119,40 @@ def test_block_level(handmade: Path) -> None:
     assert b2["energy_mwh"] == pytest.approx((0.25 * 2 + 0.75 * 4) * 20)
 
 
+RISK = (
+    "scene,phase,scenario,probability,cost,eta,excess,dual,"
+    "risk_probability,risk_factor,alpha,weight\n"
+)
+
+
+def test_cvar_duals_become_physical_prices(handmade: Path) -> None:
+    """[regresión] The risk-weighted duals of a CVaR run were averaged as if
+    they were prices.
+
+    Block 1, bus 1: duals 11 and 21 USD/MWh with pi / p = 0.5 / 0.25 = 2 and
+    0.5 / 0.75 = 2/3, so the prices are 5.5 and 31.5 and their mean is
+    0.25 x 5.5 + 0.75 x 31.5 = 25 USD/MWh (18.5 for the raw duals).
+    """
+    planning, out = load_case(handmade / "planning.json")
+    risk = out / "risk_measure.csv"
+    risk.write_text(
+        RISK + f"0,0,1,0.25,1,1,0,0.25,0.5,2,0.5,0.5\n"
+        f"0,0,2,0.75,1,1,0,0,0.5,{2 / 3},0.5,0.5\n",
+        encoding="utf-8",
+    )
+    row = expected_nodal_cmg(planning, out).to_pylist()[0]
+    assert row["cmg_mean"] == pytest.approx(25.0)
+    # sqrt(0.25 x 19.5^2 + 0.75 x 6.5^2)
+    assert row["cmg_std"] == pytest.approx(math.sqrt(126.75))
+    # scenario 1 outside the tail, all the weight on the tail: no price
+    risk.write_text(
+        RISK + "0,0,1,0.25,1,1,0,0,0,0,0.5,1\n0,0,2,0.75,1,1,0,1,1,1.3333,0.5,1\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match=r"scenarios \[1\] have no weight"):
+        expected_nodal_cmg(planning, out)
+
+
 def test_stage_level(handmade: Path) -> None:
     planning, results = load_case(handmade / "planning.json", handmade / "out")
     rows = expected_nodal_cmg(

@@ -318,6 +318,30 @@ def case_bench_itdep_synthetic_solve_and_summarize(ctx: CliRun) -> None:
 
 
 # ---------------------------------------------------------------------------
+# opendss2gtopt-bench-dep: Jooshaki 2022 multistage DEP validation builder
+# ---------------------------------------------------------------------------
+
+
+@e2e("opendss2gtopt-bench-dep", needs_gtopt=True)
+def case_bench_dep_synthetic_solve_and_summarize(ctx: CliRun) -> None:
+    """Synthetic DEP workbook -> LinDistFlow expansion -> gtopt -> summary."""
+    # pylint: disable-next=import-outside-toplevel,import-error
+    from opendss2gtopt.tests.dep_fixture import write_workbook
+
+    book = write_workbook(ctx.tmp_path / "dep.xlsx")
+    out = ctx.tmp_path / "out"
+    ctx.run([book, "-o", out, "--name", "syn", "--system", "24"])
+    case = out / "syn.json"
+    pl = assert_planning_json(case)
+    assert pl["options"]["model_options"]["network_model"] == "lindistflow"
+    sol = ctx.run_gtopt(case)
+    assert_solved(sol)
+    res = ctx.run([book, "-o", out, "--name", "syn", "--system", "24",
+                   "--summarize", sol])  # fmt: skip
+    assert "inv + op" in res.stdout and "plan:" in res.stdout
+
+
+# ---------------------------------------------------------------------------
 # opendss2gtopt-bench-tsodso: Moradi-Sepahvand T&D replication builder
 # ---------------------------------------------------------------------------
 

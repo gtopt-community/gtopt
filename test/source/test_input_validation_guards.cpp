@@ -328,3 +328,26 @@ TEST_CASE("unit expressions: nesting depth and length are capped")  // NOLINT
   CHECK(longer.error().code == UnitErrorCode::syntax);
   CHECK(longer.error().message.contains("longer than"));
 }
+
+TEST_CASE(
+    "Stage with an empty block span is rejected at the LP build")  // NOLINT
+{
+  // count_block = 0 selects no block.  validate_planning rejects it; a
+  // planning built through the library API without validation must not
+  // reach the elements' unguarded stage.blocks().front() / .back() reads
+  // (UB on an empty span): the LP build throws, naming the stage.
+  auto p = ivg_planning();
+  p.simulation.stage_array.front().count_block = 0;
+  CHECK(ivg_has_error(validate_planning(p), "count_block"));
+
+  const auto info = ivg_build_error(p);
+  CHECK(info.class_name == "Stage");
+  CHECK(info.field == "count_block");
+  CHECK(info.detail.contains("selects no blocks"));
+
+  // The one-block stage builds.
+  auto ok = ivg_planning();
+  const PlanningOptionsLP options(ok.options);
+  SimulationLP simulation_lp(ok.simulation, options);
+  CHECK_NOTHROW([&] { const SystemLP built(ok.system, simulation_lp); }());
+}

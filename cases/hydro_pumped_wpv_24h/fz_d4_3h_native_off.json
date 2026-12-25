@@ -1,0 +1,115 @@
+{
+ "options": {
+  "annual_discount_rate": 0.0,
+  "output_format": "csv",
+  "output_compression": "uncompressed",
+  "model_options": {
+   "use_single_bus": true,
+   "scale_objective": 1000,
+   "demand_fail_cost": 1000,
+   "use_prohibited_zones": false
+  }
+ },
+ "simulation": {
+  "block_array": [
+   {
+    "uid": 1,
+    "duration": 1.0
+   },
+   {
+    "uid": 2,
+    "duration": 1.0
+   },
+   {
+    "uid": 3,
+    "duration": 1.0
+   }
+  ],
+  "stage_array": [
+   {
+    "uid": 1,
+    "first_block": 0,
+    "count_block": 1,
+    "chronological": true
+   },
+   {
+    "uid": 2,
+    "first_block": 1,
+    "count_block": 1,
+    "chronological": true
+   },
+   {
+    "uid": 3,
+    "first_block": 2,
+    "count_block": 1,
+    "chronological": true
+   }
+  ],
+  "scenario_array": [
+   {
+    "uid": 1,
+    "probability_factor": 1
+   }
+  ]
+ },
+ "system": {
+  "name": "fz_d4_3h_native_off",
+  "bus_array": [
+   {
+    "uid": 1,
+    "name": "b1"
+   }
+  ],
+  "demand_array": [
+   {
+    "uid": 1,
+    "name": "load",
+    "bus": 1,
+    "lmax": [
+     [
+      60.0
+     ],
+     [
+      120.0
+     ],
+     [
+      100.0
+     ]
+    ]
+   }
+  ],
+  "generator_array": [
+   {
+    "uid": 1,
+    "name": "grid",
+    "bus": 1,
+    "gcost": 50.0,
+    "capacity": 1000.0
+   },
+   {
+    "uid": 2,
+    "name": "D4",
+    "bus": 1,
+    "gcost": 10.0,
+    "capacity": 210.0
+   }
+  ],
+  "commitment_array": [
+   {
+    "uid": 1,
+    "name": "uc_D4",
+    "generator": "D4",
+    "prohibited_zones": [
+     {
+      "lower": 56.0,
+      "upper": 64.0
+     },
+     {
+      "lower": 112.0,
+      "upper": 136.0
+     }
+    ]
+   }
+  ]
+ }
+}

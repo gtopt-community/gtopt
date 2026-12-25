@@ -24,8 +24,10 @@
 #include <stdexcept>
 #include <variant>
 
-#include <arrow/api.h>
-#include <arrow/io/api.h>
+#if GTOPT_USE_ARROW
+#  include <arrow/api.h>
+#  include <arrow/io/api.h>
+#endif
 #include <gtopt/ac_check.hpp>
 #include <gtopt/ac_network.hpp>
 #include <gtopt/ac_opf_system.hpp>
@@ -334,6 +336,7 @@ public:
                            std::string_view format,
                            std::string_view compression) const
   {
+#if GTOPT_USE_ARROW
     std::vector<std::shared_ptr<arrow::Field>> fields;
     std::vector<std::shared_ptr<arrow::Array>> arrays;
     for (std::size_t c = 0; c < m_cols_.size(); ++c) {
@@ -365,6 +368,50 @@ public:
     }
     const auto table = arrow::Table::Make(arrow::schema(fields), arrays);
     return write_output_table(format, stem, table, compression).ok();
+#else
+    std::vector<Field> fields;
+    std::vector<std::shared_ptr<ColumnArray>> arrays;
+    for (std::size_t c = 0; c < m_cols_.size(); ++c) {
+      std::shared_ptr<ColumnArray> arr;
+      std::visit(
+          [&](const auto& col)
+          {
+            using T = std::decay_t<decltype(col)>::value_type;
+            if constexpr (std::is_same_v<T, int>) {
+              Int32Builder b;
+              b.reserve(col.size());
+              for (const auto v : col) {
+                b.append(v);
+              }
+              arr = b.finish();
+              fields.push_back(
+                  {.name = m_names_[c], .type = ColumnType::int32});
+            } else if constexpr (std::is_same_v<T, double>) {
+              DoubleBuilder b;
+              b.reserve(col.size());
+              for (const auto v : col) {
+                b.append(v);
+              }
+              arr = b.finish();
+              fields.push_back(
+                  {.name = m_names_[c], .type = ColumnType::float64});
+            } else {
+              StringBuilder b;
+              b.reserve(col.size());
+              for (const auto& v : col) {
+                b.append(v);
+              }
+              arr = b.finish();
+              fields.push_back(
+                  {.name = m_names_[c], .type = ColumnType::string});
+            }
+          },
+          m_cols_[c]);
+      arrays.push_back(std::move(arr));
+    }
+    const auto table = make_table(std::move(fields), std::move(arrays));
+    return write_output_table(format, stem, table, compression).has_value();
+#endif
   }
 
 private:

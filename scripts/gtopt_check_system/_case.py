@@ -17,8 +17,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from gtopt_shared.case_files import load_case_planning
 from gtopt_shared.field_sched import StageSchedResolver
-from gtopt_shared.json_input import load_json
 
 #: System base of the per-unit values of the report [MVA].
 BASE_MVA = 100.0
@@ -180,7 +180,7 @@ def _bus_name(ref: Any, by_uid: dict[int, str]) -> str:
 def load_case(path: str | Path) -> SystemCase:
     """Read a gtopt planning JSON (and its input tables)."""
     p = Path(path)
-    planning = load_json(p)
+    planning = load_case_planning(p)
     if not isinstance(planning, dict) or not isinstance(planning.get("system"), dict):
         raise ValueError(f"{p}: not a gtopt planning JSON (no 'system')")
     return case_from_planning(planning, p)

@@ -1,0 +1,31 @@
+{
+  "pbcep_ieee118": {
+    "description": "modified IEEE 118-bus power-based GEP (DataPort 10.21227/rekw-2362), 24 h expansion + UC + reserve MIP at solver_options.mip_gap = 0.01: objective [USD/day] within 1.2 % of the tight-gap CPLEX reference 9 627 528.87 (HiGHS 1 % gap: 9 656 439.52; CPLEX 1 % gap: 9 627 528.87), zero unserved load and zero reserve shortage",
+    "objective": 9627528.866162756,
+    "rtol": 0.012,
+    "atol": 1e-06,
+    "checks": [
+      {
+        "file": "Demand/fail_sol",
+        "uid": 1,
+        "stage": 1,
+        "max": 0.0,
+        "note": "zero unserved load in every block and unit (missing rows = 0)"
+      },
+      {
+        "file": "ReserveZone/urshortage_sol",
+        "uid": 1,
+        "stage": 1,
+        "max": 0.0,
+        "note": "2.5 % up secondary reserve fully covered"
+      },
+      {
+        "file": "ReserveZone/drshortage_sol",
+        "uid": 1,
+        "stage": 1,
+        "max": 0.0,
+        "note": "2.5 % down secondary reserve fully covered"
+      }
+    ]
+  }
+}

@@ -17,6 +17,7 @@
 #include <vector>
 
 #include <gtopt/solver_backend.hpp>
+#include <gtopt/solver_backend_prep.hpp>
 #include <gtopt/solver_options.hpp>
 
 // Gurobi opaque types (forward declared — real defs are typedef struct ...)
@@ -33,13 +34,7 @@ namespace gtopt
 /// MindOptPrep: clone() and load_problem() paths read this cache and
 /// apply its fields to the new (env,model) pair so backend state
 /// survives a deep-copy clone or a load_problem() cycle.
-struct GurobiPrep
-{
-  std::optional<SolverOptions> options {};
-  std::string log_filename {};
-  int log_level {0};
-  std::string prob_name {};
-};
+using GurobiPrep = SolverBackendPrep;
 
 /**
  * @brief Solver backend using the Gurobi C API.

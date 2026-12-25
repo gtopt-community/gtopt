@@ -64,17 +64,24 @@ TEST_CASE("time_limit budget bounds the algorithm fallback cycle")
     return li.solver_stats().fallback_solves - before;
   };
 
-  SUBCASE("no time_limit: full fallback cycle")
+  // The dual simplex proves it and one fallback (primal, presolve off)
+  // confirms it; a presolve verdict of "infeasible or unbounded" (CPLEX)
+  // takes the second fallback too.
+  SUBCASE("no time_limit: one confirming fallback")
   {
-    CHECK(run(true) == 2);
-    CHECK(run(false) == 2);
+    const auto first = run(true);
+    CHECK((first == 1 || first == 2));
+    const auto second = run(false);
+    CHECK((second == 1 || second == 2));
   }
 
   SUBCASE("ample time_limit: fallbacks run on the remaining budget")
   {
     opts.time_limit = 3600.0;
-    CHECK(run(true) == 2);
-    CHECK(run(false) == 2);
+    const auto first = run(true);
+    CHECK((first == 1 || first == 2));
+    const auto second = run(false);
+    CHECK((second == 1 || second == 2));
   }
 
   SUBCASE("budget below the minimum retry slice: no fallback attempted")

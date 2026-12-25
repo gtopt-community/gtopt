@@ -9,6 +9,7 @@ import logging
 import sys
 from pathlib import Path
 from typing import Any
+from gtopt_shared.check_options import parse_args_checked
 
 from .canonical import CutFormatError, write_cut_csv
 from .emit import output_format, write_cut_file
@@ -276,6 +277,12 @@ def cmd_transform(args: argparse.Namespace) -> int:
             "origin": (parent or {}).get("origin", "unknown"),
         }
     ]
+    if args.auto and plan.manual_scale is None:
+        # the automatic splice divided out any folded source probability
+        # (scene_factor = 1/p_s): the rows are now at unit probability,
+        # and a later splice must not divide them again
+        m["discount"] = dict(m.get("discount", {}))
+        m["discount"]["probability_folded"] = False
     if args.auto and plan.hot_start:
         m["discount"] = dict(m.get("discount", {}))
         m["discount"]["annual_discount_rate"] = target.annual_discount_rate
@@ -447,7 +454,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     """Entry point."""
-    args = build_parser().parse_args(argv)
+    args = parse_args_checked(build_parser(), argv)
     logging.basicConfig(
         level=logging.INFO if args.verbose else logging.WARNING,
         format="%(levelname)s %(message)s",

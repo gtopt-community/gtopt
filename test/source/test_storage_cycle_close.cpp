@@ -335,7 +335,19 @@ TEST_CASE("Battery cycle_close per-stage schedule")  // NOLINT
     const auto dflt = scc_solve(scc_battery());
     CHECK(run.numrows + 1 == dflt.numrows);
     REQUIRE(run.optimal);
-    CHECK(run.efin[1] == doctest::Approx(run.eini[1]));
+    // One cycle over both stages: stage 2 closes back to the start of
+    // stage 1 (the run of `none` stages), not to its own start.
+    CHECK(run.eini[1] == doctest::Approx(run.efin[0]));
+    CHECK(run.efin[1] == doctest::Approx(run.eini[0]));
+  }
+  SUBCASE("none then le: the cycle spans both stages")
+  {
+    const auto run = scc_solve(scc_battery(OptCycleCloseSched {
+        CycleCloseSched {std::vector<Name> {"none", "le"}}}));
+    CHECK_FALSE(run.close[0].has_value());
+    CHECK(scc_is_le(run.close[1]));
+    REQUIRE(run.optimal);
+    CHECK(run.efin[1] <= run.eini[0] + 1e-7);
   }
   SUBCASE("equal where charging is impossible stays infeasible")
   {
@@ -807,12 +819,16 @@ namespace
 }  // namespace
 
 TEST_CASE(
-    "cycle_close mixed horizon: none carries the SoC, equal "
-    "closes")  // NOLINT
+    "cycle_close mixed horizon: none carries the SoC, equal closes the "
+    "run")  // NOLINT
 {
-  // Stages 1-3 `none`: the battery charges 40 MWh on cheap energy in
-  // stage 1 and serves the 20 MWh loads of stages 2 and 3; stages 4-5
-  // `equal` close on themselves (peaker only).
+  // Stages 1-3 `none` carry the SoC; the `equal` close of stage 4 ends
+  // that run, so it returns to the START OF THE RUN (stage 1's eini = 0),
+  // not to stage 4's own start (3f0340dd68: `none ... none equal` is one
+  // cycle over stages 1-4).  Stage 5 `equal` closes on itself.  The
+  // battery fills to emax (50 MWh) on cheap energy in stage 1 and serves
+  // 50 of the 60 MWh load of stages 2-4; the peaker serves the other 10
+  // and all of stage 5.
   Planning base;
   base.merge(parse_planning_json(
       scc_mixed_json(R"(["none", "none", "none", "equal", "equal"])", "")));
@@ -822,8 +838,8 @@ TEST_CASE(
   REQUIRE(result.has_value());
   const auto& sys = planning_lp.systems().front().front();
   const auto& li = sys.linear_interface();
-  // Stage 1: 20 load + 40 charge at 10; stages 4-5: 40 at 100.
-  CHECK(li.get_obj_value() == doctest::Approx((60.0 * 10.0) + (40.0 * 100.0)));
+  // Stage 1: 20 load + 50 charge at 10; stages 2-5: 10 + 20 at 100.
+  CHECK(li.get_obj_value() == doctest::Approx((70.0 * 10.0) + (30.0 * 100.0)));
 
   const auto& bat = sys.elements<BatteryLP>().front();
   const auto& sc0 = sys.scene().scenarios().front();
@@ -838,13 +854,22 @@ TEST_CASE(
   for (std::size_t t = 0; t < 3; ++t) {
     CHECK_FALSE(bat.find_close_row(sc0, stages[t]).has_value());
   }
-  CHECK(sol[bat.efin_col_at(sc0, stages[0])] == doctest::Approx(40.0));
-  CHECK(sol[bat.efin_col_at(sc0, stages[2])] == doctest::Approx(0.0));
+  CHECK(sol[bat.efin_col_at(sc0, stages[0])] == doctest::Approx(50.0));
+  // Where the peaker's 10 MWh fall within stages 2-4 is degenerate:
+  // the level after stage 3 is anywhere in [10, 20].
+  const double e3 = sol[bat.efin_col_at(sc0, stages[2])];
+  CHECK(e3 >= 10.0 - 1e-7);
+  CHECK(e3 <= 20.0 + 1e-7);
   for (std::size_t t = 3; t < 5; ++t) {
     CHECK(bat.find_close_row(sc0, stages[t]).has_value());
-    CHECK(sol[bat.efin_col_at(sc0, stages[t])]
-          == doctest::Approx(sol[bat.eini_col_at(sc0, stages[t])]));
   }
+  // Stage 4 closes the run: back to the level at the start of stage 1.
+  CHECK(sol[bat.efin_col_at(sc0, stages[3])]
+        == doctest::Approx(sol[bat.eini_col_at(sc0, stages[0])]));
+  CHECK(sol[bat.efin_col_at(sc0, stages[3])] == doctest::Approx(0.0));
+  // Stage 5 closes on its own start.
+  CHECK(sol[bat.efin_col_at(sc0, stages[4])]
+        == doctest::Approx(sol[bat.eini_col_at(sc0, stages[4])]));
 
   // Default (equal everywhere): no energy moves between stages.
   Planning dflt;

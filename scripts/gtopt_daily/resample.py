@@ -10,7 +10,9 @@ Rules (documented in docs/scripts/gtopt_daily.md):
   (e.g. ``Line/active``) are rounded back to integers.
 * **stage-indexed** tables (``stage``, no ``block``): the value of a new
   stage is the base value of the base stage that contains its *last*
-  hour (end-of-stage storage bounds).
+  hour (end-of-stage storage bounds).  In the ``months`` layout only the
+  storage classes (:data:`STAGE_END_CLASSES`) keep that rule; the others
+  (costs, line status) take the hour-weighted mean of the base stages.
 * tables without a ``stage`` column are copied unchanged.
 * **deterministic stages** (phase 0): rows of scenario-indexed tables in
   those stages are replaced by the probability-weighted scenario mean,
@@ -33,9 +35,12 @@ import pyarrow.parquet as pq
 from gtopt_shared.dataframe import int32_table
 
 from gtopt_daily.base import BaseCase
-from gtopt_daily.calendar import Layout
+from gtopt_daily.calendar import MODE_MONTHS, Layout
 
 _INDEX_COLS = ("scenario", "stage", "block")
+
+#: Classes whose per-stage values are bounds at the end of the stage.
+STAGE_END_CLASSES = frozenset({"Battery", "Reservoir", "VolumeRight"})
 
 
 @dataclass
@@ -52,6 +57,10 @@ class Resampler:
     base_block_uids: np.ndarray
     base_stage_uids: np.ndarray
     deterministic_stage_uids: frozenset[int] = field(default_factory=frozenset)
+    #: hour counts, shape (n_base_stages, n_new_stages): per-stage values
+    #: other than storage bounds are hour-weighted means (``months``
+    #: layout); None = every per-stage value is the last hour's
+    stage_weights: np.ndarray | None = None
 
     @property
     def n_new_blocks(self) -> int:
@@ -81,6 +90,12 @@ def make_resampler(
     det_uids = frozenset(
         s_idx + 1 for s_idx, st in enumerate(layout.stages) if st.phase in det
     )
+    stage_weights = None
+    if layout.mode == MODE_MONTHS:
+        stage_weights = np.zeros((len(base.stage_uids()), len(layout.stages)))
+        for s_idx, st in enumerate(layout.stages):
+            for b in st.blocks:
+                np.add.at(stage_weights[:, s_idx], base.hour_stage[list(b)], 1.0)
     return Resampler(
         n_base_blocks=n_base,
         weights=weights,
@@ -89,6 +104,7 @@ def make_resampler(
         base_block_uids=np.array(base.block_uids(), dtype=np.int64),
         base_stage_uids=np.array(base.stage_uids(), dtype=np.int64),
         deterministic_stage_uids=det_uids,
+        stage_weights=stage_weights,
     )
 
 
@@ -136,6 +152,22 @@ def _resample_stages(df: pd.DataFrame, rs: Resampler) -> pd.DataFrame:
     return pd.concat(parts, ignore_index=True)
 
 
+def _mean_stages(df: pd.DataFrame, rs: Resampler, weights: np.ndarray) -> pd.DataFrame:
+    """Hour-weighted mean of the base stages that have a row."""
+    keys = [c for c in df.columns if c not in ("stage", "value")]
+    pos = {int(u): i for i, u in enumerate(rs.base_stage_uids)}
+    row = df["stage"].map(pos).to_numpy(dtype=np.int64)
+    parts = []
+    for s_new in range(weights.shape[1]):
+        w = weights[row, s_new]
+        sel = df[w > 0].assign(_w=w[w > 0])
+        sel["_wv"] = sel["value"].to_numpy(dtype=float) * sel["_w"]
+        agg = sel.groupby(keys, sort=True)[["_wv", "_w"]].sum().reset_index()
+        agg["value"] = agg["_wv"] / agg["_w"]
+        parts.append(agg[keys + ["value"]].assign(stage=s_new + 1))
+    return pd.concat(parts, ignore_index=True)
+
+
 def _deterministic(
     df: pd.DataFrame, rs: Resampler, scenario_weights: Mapping[int, float]
 ) -> pd.DataFrame:
@@ -162,8 +194,9 @@ def resample_frame(
     df: pd.DataFrame,
     rs: Resampler,
     scenario_weights: Mapping[int, float] | None = None,
+    cls: str | None = None,
 ) -> pd.DataFrame:
-    """Resample one long-format schedule table."""
+    """Resample one long-format schedule table of class *cls*."""
     if "stage" not in df.columns:
         return df
     if "value" not in df.columns:
@@ -172,9 +205,12 @@ def resample_frame(
             f"got columns {list(df.columns)}"
         )
     is_int = pd.api.types.is_integer_dtype(df["value"])
-    out = (
-        _resample_blocks(df, rs) if "block" in df.columns else _resample_stages(df, rs)
-    )
+    if "block" in df.columns:
+        out = _resample_blocks(df, rs)
+    elif rs.stage_weights is not None and cls not in STAGE_END_CLASSES:
+        out = _mean_stages(df, rs, rs.stage_weights)
+    else:
+        out = _resample_stages(df, rs)
     out = _deterministic(out, rs, scenario_weights or {})
     if is_int:
         out["value"] = np.rint(out["value"]).astype(df["value"].dtype)
@@ -193,7 +229,7 @@ def resample_file(
     """Resample *src* parquet into *dst*; return the row count written."""
     table = pq.read_table(src)
     df = table.to_pandas()
-    out = resample_frame(df, rs, scenario_weights)
+    out = resample_frame(df, rs, scenario_weights, src.parent.name)
     schema = pa.Schema.from_pandas(out, preserve_index=False)
     # keep the source column types where the column survives
     fields = []

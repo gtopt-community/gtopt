@@ -2,6 +2,8 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -11,6 +13,7 @@
 #include <gtopt/bus_lp.hpp>
 #include <gtopt/capacity_object_lp.hpp>
 #include <gtopt/demand.hpp>
+#include <gtopt/demand_loss_estimate.hpp>
 #include <gtopt/index_holder.hpp>
 #include <gtopt/linear_interface.hpp>  // ScaledView
 
@@ -158,7 +161,7 @@ public:
   /// span that `OutputContext::col_sol_span` wraps); callers pass it
   /// in to avoid per-call re-fetch.  Used by
   /// `SystemLP::accumulate_convergence_indicators` to track
-  /// `unserved_demand`.
+  /// `unserved_demand`.  A profiled block reads its `fail` column.
   [[nodiscard]] double fail_sol_at(const ScenarioLP& scenario,
                                    const StageLP& stage,
                                    const BlockLP& block,
@@ -176,6 +179,45 @@ public:
     return lookup_inner(block_lmax_values_, scenario, stage, buid);
   }
 
+  /// Load [MW] asked for in (scenario, stage, block): `lmax`, and under
+  /// a load profile no more than `profile × capacity` (at the upper bound
+  /// of an expandable capacity).  nullopt when the block has no load path.
+  [[nodiscard]] std::optional<double> requested_load_at(
+      const ScenarioLP& scenario,
+      const StageLP& stage,
+      BlockUid buid) const noexcept
+  {
+    if (const auto profiled =
+            lookup_inner(profiled_load_values_, scenario, stage, buid))
+    {
+      return profiled;
+    }
+    return block_lmax_at(scenario, stage, buid);
+  }
+
+  /// The profile that sets the load asked for in @p stage: the first
+  /// active `DemandProfile`, else the first active `CapacityProfile` of
+  /// this demand; `profile` is null without one.
+  struct LoadProfile
+  {
+    const void* profile {nullptr};  ///< identity of the profile element
+    std::function<std::optional<double>(BlockUid)> value {};
+  };
+  [[nodiscard]] LoadProfile load_profile(const SystemContext& sc,
+                                         const ScenarioLP& scenario,
+                                         const StageLP& stage) const;
+
+  /// Unserved-load columns `fail` [MW] of a profiled demand, priced at the
+  /// failure cost; empty when the failure is substituted
+  /// (`fail = lmax − load`).  `add_to_lp` leaves them unbounded and in no
+  /// row: the profile (`ProfileObjectLP::add_profile_to_lp`), which also
+  /// rewrites them for every aperture, ties them to the load.
+  [[nodiscard]] const BIndexHolder<ColIndex>& lookup_fail_cols(
+      const ScenarioLP& scenario, const StageLP& stage) const noexcept
+  {
+    return find_or_empty_inner(fail_cols_, scenario, stage);
+  }
+
   /// Constant offset of the served load over its LP column:
   /// `load = col + offset`.  Non-zero only under the Option C failure
   /// substitution (the column then carries `load − lmax`).
@@ -187,11 +229,61 @@ public:
         .value_or(0.0);
   }
 
+  /// Served-load floor [MW] of (scenario, stage, block):
+  /// `max(lmin, firm × lmax, forced ? lmax : 0)`, the least load the
+  /// LP may serve there (0 when the block has no load path).  The
+  /// curtailment a demand can offer as up reserve is `served − floor`.
+  [[nodiscard]] double served_floor_at(const ScenarioLP& scenario,
+                                       const StageLP& stage,
+                                       BlockUid buid) const noexcept
+  {
+    return lookup_inner(block_floor_values_, scenario, stage, buid)
+        .value_or(0.0);
+  }
+
+  /// Physical served load of (scenario, stage, block) as LP terms:
+  /// `served = Σ col_k + offset` — every tranche column of a stepwise
+  /// failure curve (K ≥ 2, else the single `load` column) plus the
+  /// Option C offset (`lmax`, else 0).  Empty `cols` when the block has
+  /// no load column.  Rows that stamp the served load must use this,
+  /// never the bare `load_cols` entry (tranche 1 only, and `load − lmax`
+  /// under Option C).
+  struct ServedLoadTerms
+  {
+    std::vector<ColIndex> cols;
+    double offset {0.0};
+  };
+  [[nodiscard]] ServedLoadTerms served_load_terms(const ScenarioLP& scenario,
+                                                  const StageLP& stage,
+                                                  BlockUid buid) const
+  {
+    ServedLoadTerms out;
+    const auto& lcols = lookup_load_cols(scenario, stage);
+    const auto it = lcols.find(buid);
+    if (it == lcols.end()) {
+      return out;
+    }
+    out.offset = load_col_offset(scenario, stage, buid);
+    if (const auto segs = load_segment_cols(scenario, stage, buid);
+        !segs.empty())
+    {
+      out.cols.assign(segs.begin(), segs.end());
+    } else {
+      out.cols.push_back(it->second);
+    }
+    return out;
+  }
+
   /// @name Parameter accessors for user constraint resolution
   /// @{
   [[nodiscard]] auto param_lmax(StageUid s, BlockUid b) const
   {
     return lmax.at(s, b);
+  }
+  /// Customers served [customers] (`Demand.customers`; 0 when unset).
+  [[nodiscard]] double param_customers(StageUid s) const
+  {
+    return customers.at(s).value_or(0.0);
   }
   /// Reactive load at full lmax [MVAr] (`Demand::qload`).
   [[nodiscard]] auto param_qload(StageUid s, BlockUid b) const
@@ -202,9 +294,17 @@ public:
   {
     return fcost.at(s, b);
   }
-  [[nodiscard]] auto param_lossfactor(StageUid s, BlockUid b) const
+  /// Loss factor of the withdrawal: the demand's own `lossfactor` plus,
+  /// on a cascade level with `demand_loss_estimate`, the analytic network
+  /// loss factor of the block.
+  [[nodiscard]] std::optional<double> param_lossfactor(StageUid s,
+                                                       BlockUid b) const
   {
-    return lossfactor.at(s, b);
+    const auto own = lossfactor.at(s, b);
+    if (!m_loss_estimate_) {
+      return own;
+    }
+    return own.value_or(0.0) + m_loss_estimate_->factor(s, b);
   }
   /// @}
 
@@ -216,6 +316,18 @@ public:
     return capacity_rows;
   }
 
+  /// True when a Converter or Pump writes rows on this demand's load
+  /// column (cached on first use): a battery-charge or pump load, not a
+  /// consumer.  Such loads never use Option C and never get the
+  /// `demand_loss_estimate` factor.
+  [[nodiscard]] bool is_coupled_load(const SystemContext& sc);
+
+  /// Load [MW] this demand withdraws as LP terms, its loss factor
+  /// excluded: `served_load_terms` plus the `emin_mode = "lman"` extra load.
+  [[nodiscard]] ServedLoadTerms withdrawn_load_terms(const ScenarioLP& scenario,
+                                                     const StageLP& stage,
+                                                     BlockUid buid) const;
+
 private:
   // The bus reference, built once: `ObjectSingleId<BusLP> {demand().bus}`
   // per call copied the `SingleId` (a `Name` string for name-referenced
@@ -223,10 +335,6 @@ private:
   // (`object()`, not `demand()`: a deduced-return member cannot be used
   // in a default member initializer of its own class.)
   ObjectSingleId<BusLP> m_bus_sid_ {object().bus};
-
-  /// True when a Converter or Pump writes rows on this demand's load
-  /// column (cached on first use).  Such loads never use Option C.
-  [[nodiscard]] bool is_coupled_load(const SystemContext& sc);
 
   /// Window of the served-load `emin` rows: `none` under
   /// `emin_mode = "lman"`, else `Demand.emin_period` (unset = `stage`).
@@ -260,6 +368,9 @@ private:
   OptTBRealSched lmax;
   OptTBRealSched lmin;
   OptTBRealSched lossfactor;
+  /// Network loss factor of the cascade level (`demand_loss_estimate`),
+  /// set by `add_to_lp`; null without one and for a coupled load.
+  std::shared_ptr<const DemandLossEstimate> m_loss_estimate_ {};
   OptTBRealSched fcost;
   OptTBRealSched qload;  ///< reactive load at full lmax [MVAr]
   /// `Demand.sink_price`: set → optional sink, no failure variable.
@@ -267,6 +378,7 @@ private:
 
   OptTRealSched emin;
   OptTRealSched ecost;
+  OptTRealSched customers;  ///< `Demand.customers` (reliability indices)
 
   /// Own stepwise failure curve (`Demand.fail_segments`): resolved
   /// widths (fractions of lmax) + firm remainder, and the per-segment
@@ -284,6 +396,10 @@ private:
 
   STBIndexHolder<ColIndex> load_cols;
   STBIndexHolder<RowIndex> capacity_rows;
+
+  /// Explicit unserved load and load asked for, profiled blocks only.
+  STBIndexHolder<ColIndex> fail_cols_;
+  STBIndexHolder<double> profiled_load_values_;
 
   /// Stage-level emin-balance constraint row index (one per
   /// (scenario, stage) when emin is active).  Post-collapse this
@@ -316,6 +432,10 @@ private:
   /// `fail = −col_primal`) from the forced/non-substituted path where
   /// the column already represents `load` directly.
   STBIndexHolder<double> block_offset_values_;
+
+  /// Served-load floor `max(lmin, firm × lmax, forced ? lmax : 0)` per
+  /// (scenario, stage, block) of the load path (see `served_floor_at`).
+  STBIndexHolder<double> block_floor_values_;
 
   /// True once any (scenario, stage, block) cell carries a strictly
   /// positive failure cost (effective `fcost` after the global

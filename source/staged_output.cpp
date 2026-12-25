@@ -23,21 +23,28 @@
 #include <tuple>
 #include <utility>
 
-#include <arrow/io/file.h>
-#include <arrow/io/interfaces.h>
-#include <arrow/io/memory.h>
-#include <arrow/result.h>
-#include <arrow/status.h>
+#if GTOPT_USE_ARROW
+#  include <arrow/io/file.h>
+#  include <arrow/io/interfaces.h>
+#  include <arrow/io/memory.h>
+#  include <arrow/result.h>
+#  include <arrow/status.h>
+#endif
 #include <fcntl.h>
 #include <gtopt/atomic_file.hpp>
 #include <gtopt/logging.hpp>
 #include <gtopt/output_hash_registry.hpp>
 #include <gtopt/path_sandbox.hpp>
-#include <gtopt/path_sandbox_arrow.hpp>
+#if GTOPT_USE_ARROW
+#  include <gtopt/path_sandbox_arrow.hpp>
+#endif
 #include <gtopt/platform/file_ops.hpp>
 #include <gtopt/platform/posix_io.hpp>
 #include <gtopt/staged_output.hpp>
 #include <gtopt/temp_registry.hpp>
+#if !GTOPT_USE_ARROW
+#  include <cstring>
+#endif
 #include <unistd.h>
 
 namespace gtopt
@@ -99,11 +106,12 @@ namespace
   return fd;
 }
 
+#if GTOPT_USE_ARROW
+
 /// The output stream of @p path, writing to @p disk_path (the final name,
 /// or its staging name) while the policy, sealing role and certificate
 /// entry follow @p path, updated to the final file name.
-std::expected<std::shared_ptr<arrow::io::OutputStream>, std::string>
-staged_open_output_at(
+std::expected<OutputStreamPtr, std::string> staged_open_output_at(
     std::string& path,
     bool confidential,
     std::string& disk_path,
@@ -156,6 +164,176 @@ staged_open_output_at(
   }
   return hook->seal(std::move(hashed), plain_path);
 }
+
+#else  // GTOPT_USE_ARROW — the native sinks (issue #1053)
+
+namespace
+{
+
+/// A sink that writes to an owned fd (the no-Arrow stand-in for Arrow's
+/// FileOutputStream over a descriptor).
+class FdOutputSink final : public OutputSink
+{
+public:
+  explicit FdOutputSink(int fd) noexcept
+      : m_fd_(fd)
+  {
+  }
+  FdOutputSink(const FdOutputSink&) = delete;
+  FdOutputSink& operator=(const FdOutputSink&) = delete;
+  FdOutputSink(FdOutputSink&&) = delete;
+  FdOutputSink& operator=(FdOutputSink&&) = delete;
+  ~FdOutputSink() override
+  {
+    if (m_fd_ >= 0) {
+      std::ignore = ::close(m_fd_);
+    }
+  }
+
+  auto write(std::string_view bytes)
+      -> std::expected<void, std::string> override
+  {
+    if (m_fd_ < 0) {
+      return std::unexpected(std::string {"write on a closed sink"});
+    }
+    std::size_t done = 0;
+    while (done < bytes.size()) {
+      const auto n = ::write(m_fd_, bytes.data() + done, bytes.size() - done);
+      if (n < 0) {
+        if (errno == EINTR) {
+          continue;
+        }
+        return std::unexpected(
+            std::format("write failed: {}", std::strerror(errno)));
+      }
+      done += static_cast<std::size_t>(n);
+    }
+    return {};
+  }
+
+  auto close() -> std::expected<void, std::string> override
+  {
+    if (m_fd_ >= 0) {
+      if (::close(m_fd_) < 0) {
+        m_fd_ = -1;
+        return std::unexpected(
+            std::format("close failed: {}", std::strerror(errno)));
+      }
+      m_fd_ = -1;
+    }
+    m_closed_ = true;
+    return {};
+  }
+
+  void abort() noexcept override
+  {
+    if (m_fd_ >= 0) {
+      std::ignore = ::close(m_fd_);
+      m_fd_ = -1;
+    }
+    m_closed_ = true;
+  }
+
+  [[nodiscard]] auto closed() const noexcept -> bool override
+  {
+    return m_closed_;
+  }
+
+private:
+  int m_fd_;
+  bool m_closed_ {false};
+};
+
+/// A sink that accepts and discards bytes (an omitted output).
+class DiscardSink final : public OutputSink
+{
+public:
+  auto write(std::string_view /*bytes*/)
+      -> std::expected<void, std::string> override
+  {
+    return {};
+  }
+  auto close() -> std::expected<void, std::string> override
+  {
+    m_closed_ = true;
+    return {};
+  }
+  void abort() noexcept override { m_closed_ = true; }
+  [[nodiscard]] auto closed() const noexcept -> bool override
+  {
+    return m_closed_;
+  }
+
+private:
+  bool m_closed_ {false};
+};
+
+/// Open @p disk_path for writing through the sandbox; the sink owns the fd.
+[[nodiscard]] auto sandbox_open_sink(const std::string& disk_path)
+    -> std::expected<OutputStreamPtr, std::string>
+{
+  const int flags = O_WRONLY | O_CREAT | O_TRUNC;
+  auto fd = sandbox_open_fd(disk_path, flags, SandboxAccess::write);
+  if (!fd) {
+    return std::unexpected(fd.error());
+  }
+  return std::make_shared<FdOutputSink>(*fd);
+}
+
+}  // namespace
+
+std::expected<OutputStreamPtr, std::string> staged_open_output_at(
+    std::string& path,
+    bool confidential,
+    std::string& disk_path,
+    std::shared_ptr<const StagedOutputStream::AnonymousFile>* anonymous)
+{
+  const auto* hook = output_seal_hook();
+  const auto policy = hook != nullptr ? hook->policy(path, confidential)
+                                      : StagedOutputPolicy::plain;
+  if (policy == StagedOutputPolicy::omitted) {
+    // A price-revealing output with `confidential_audit = omit`: the
+    // bytes go nowhere.
+    disk_path.clear();
+    return std::make_shared<DiscardSink>();
+  }
+  const bool sealed = policy == StagedOutputPolicy::sealed;
+  const std::string plain_path = path;
+  if (sealed) {
+    path += hook->sealed_suffix;
+  }
+  disk_path = staging_path_of(path).string();
+  std::expected<OutputStreamPtr, std::string> file {
+      std::unexpected(std::string {"not opened"})};
+  if (anonymous != nullptr) {
+    // Anonymous staging: an O_TMPFILE inode in the target directory,
+    // named only at the commit.  Our descriptor is kept for the link; the
+    // sink owns a dup.
+    if (const int fd = staged_open_anonymous(path); fd >= 0) {
+      *anonymous =
+          std::make_shared<const StagedOutputStream::AnonymousFile>(fd);
+      const int dupfd = platform::dup_fd_cloexec(fd);
+      if (dupfd < 0) {
+        anonymous->reset();
+      } else {
+        file = std::make_shared<FdOutputSink>(dupfd);
+      }
+    }
+  }
+  if (!file) {
+    file = sandbox_open_sink(disk_path);
+  }
+  if (!file) {
+    return std::unexpected(std::move(file.error()));
+  }
+  auto hashed = output_cert::hashing_stream(std::move(*file), disk_path);
+  if (!sealed) {
+    return hashed;
+  }
+  return hook->seal(std::move(hashed), plain_path);
+}
+
+#endif  // GTOPT_USE_ARROW
 
 }  // namespace
 
@@ -255,7 +433,11 @@ std::expected<void, std::string> commit_staged_output(
 void abandon_staged_output(const StagedOutputStream& out) noexcept
 {
   if (out.stream && !out.stream->closed()) {
+#if GTOPT_USE_ARROW
     std::ignore = out.stream->Close();
+#else
+    std::ignore = out.stream->close();
+#endif
   }
   if (out.staging.empty()) {
     return;

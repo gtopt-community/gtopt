@@ -70,6 +70,7 @@
 #include <gtopt/sddp_types.hpp>
 #include <gtopt/utils.hpp>
 
+#include "log_capture.hpp"
 #include "require_value.hpp"
 #include "sddp_helpers.hpp"
 #include "solver_test_helpers.hpp"
@@ -123,10 +124,12 @@ void ex_set_scenario_inflows(Planning& planning, double q_wet, double q_dry)
 /// 2-scene 3-phase expansion fixture (see the file header).  With
 /// `integer_module = true` the candidate's expmod column is integer —
 /// the MIP-gated subcase.
-[[nodiscard]] Planning ex_make_planning(double q_wet,
-                                        double q_dry,
-                                        bool integer_module = false,
-                                        const std::string& solver = {})
+[[nodiscard]] Planning ex_make_planning(
+    double q_wet,
+    double q_dry,
+    bool integer_module = false,
+    const std::string& solver = {},
+    std::vector<double> expmod = std::vector<double> {1.0, 0.0, 0.0})
 {
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   planning.system.demand_array[0].capacity = kExDemand;
@@ -136,9 +139,10 @@ void ex_set_scenario_inflows(Planning& planning, double q_wet, double q_dry)
 
   // Candidate peaker: buildable at stage 0 only (expmod schedule),
   // priced above thermal so it runs only against the fail cost.
-  // `capmax` must be pinned explicitly: its per-stage default is
-  // `capacity + expcap·expmod`, which collapses to 0 on stages 1-2
-  // (expmod 0 there) and would destroy the built capacity.
+  // `capmax` pins the ceiling at one module.  (Its default used to be the
+  // stage's own `capacity + expcap·expmod`, 0 on stages 1-2, which
+  // destroyed the built capacity; since #1152 the default is
+  // the largest offer up to the stage, here the same one module.)
   planning.system.generator_array.push_back(Generator {
       .uid = kExCandidateUid,
       .name = "candidate_gen",
@@ -146,7 +150,7 @@ void ex_set_scenario_inflows(Planning& planning, double q_wet, double q_dry)
       .gcost = 60.0,
       .capacity = 0.0,
       .expcap = kExExpCap,
-      .expmod = std::vector<double> {1.0, 0.0, 0.0},
+      .expmod = std::move(expmod),
       .capmax = kExExpCap,
       .annual_capcost = 8760.0,  // 1 $/MW-h
       .integer_expmod = integer_module,
@@ -165,9 +169,11 @@ void ex_set_scenario_inflows(Planning& planning, double q_wet, double q_dry)
 /// 3 stages in ONE phase (the monolithic/Benders-equivalence truth for
 /// the identical-scene gates).  @p inflow applies to stages 1-2;
 /// stage 0 keeps the fixture's phase-0 inflow.
-[[nodiscard]] Planning ex_make_extensive_planning(double inflow,
-                                                  bool integer_module,
-                                                  const std::string& solver)
+[[nodiscard]] Planning ex_make_extensive_planning(
+    double inflow,
+    bool integer_module,
+    const std::string& solver,
+    std::vector<double> expmod = std::vector<double> {1.0, 0.0, 0.0})
 {
   auto block_array =
       make_uniform_blocks(static_cast<std::size_t>(kExNumPhases)
@@ -226,7 +232,7 @@ void ex_set_scenario_inflows(Planning& planning, double q_wet, double q_dry)
           .gcost = 60.0,
           .capacity = 0.0,
           .expcap = kExExpCap,
-          .expmod = std::vector<double> {1.0, 0.0, 0.0},
+          .expmod = std::move(expmod),
           .capmax = kExExpCap,  // see ex_make_planning: keep stages 1-2
           .annual_capcost = 8760.0,
           .integer_expmod = integer_module,
@@ -335,11 +341,14 @@ void ex_set_scenario_inflows(Planning& planning, double q_wet, double q_dry)
 }
 
 /// Monolithic objective of the extensive form (LP or MIP).
-[[nodiscard]] double ex_extensive_value(double inflow,
-                                        bool integer_module,
-                                        const std::string& solver)
+[[nodiscard]] double ex_extensive_value(
+    double inflow,
+    bool integer_module,
+    const std::string& solver,
+    std::vector<double> expmod = std::vector<double> {1.0, 0.0, 0.0})
 {
-  auto planning = ex_make_extensive_planning(inflow, integer_module, solver);
+  auto planning = ex_make_extensive_planning(
+      inflow, integer_module, solver, std::move(expmod));
   PlanningLP plp(std::move(planning));
   auto status = plp.resolve();
   REQUIRE(status.has_value());
@@ -731,6 +740,76 @@ TEST_CASE(  // NOLINT
                 v_mip,
                 " final LB=",
                 results->back().lower_bound);
+      });
+  if (!ran) {
+    MESSAGE("MIP solver license unavailable — integer-module tier skipped");
+  }
+}
+
+// ═════════════════════════════════════════════════════════════════════════
+// 5b. Integer module under the DEFAULT `integer_cuts = none`: an
+// integer-bearing backward cell gets the strengthened cut as well (a cut
+// from the MIP re-solve is a flat `α ≥ z_MIP(v̂)` that can overshoot
+// V_MIP away from v̂ and lift the LB over the UB).  The same LB gate as
+// the explicit `strengthened` run above, and the one WARN that says so.
+// ═════════════════════════════════════════════════════════════════════════
+
+TEST_CASE(  // NOLINT
+    "SDDP expansion sharing — integer module with integer_cuts=none builds "
+    "strengthened cuts: LB ≤ the monolithic MIP optimum")
+{
+  const auto mip_solver = solver_test::first_mip_solver();
+  if (mip_solver.empty()) {
+    MESSAGE("no exact MIP solver loaded — skipping integer-module tier");
+    return;
+  }
+
+  const bool ran = solver_test::run_or_skip_license(
+      [&]
+      {
+        // The module is also buildable at stage 1, so phase 1 — a
+        // backward target — carries the integer expmod column (with the
+        // stage-0-only schedule only phase 0 is integer, and phase 0 is
+        // never a backward target).
+        const std::vector<double> expmod {1.0, 1.0, 0.0};
+        auto planning = ex_make_planning(kExDryInflow,
+                                         kExDryInflow,
+                                         /*integer_module=*/true,
+                                         mip_solver,
+                                         expmod);
+        PlanningLP plp(std::move(planning));
+
+        auto opts = ex_sddp_opts(CutSharingMode::multicut,
+                                 /*max_iterations=*/12,
+                                 /*convergence_tol=*/1.0e-6);
+        REQUIRE(opts.integer_cuts == IntegerCutsMode::none);
+        const test::LogCapture logs {std::size_t {1} << 12U,
+                                     spdlog::level::warn};
+        SDDPMethod sddp(plp, opts);
+        auto results = sddp.solve();
+        REQUIRE(results.has_value());
+        REQUIRE_FALSE(results->empty());
+        CHECK(logs.contains("builds strengthened cuts"));
+
+        const double v_mip = ex_extensive_value(kExDryInflow,
+                                                /*integer_module=*/true,
+                                                mip_solver,
+                                                expmod);
+        REQUIRE(v_mip > 0.0);
+        const double tol = 2.0 * ex_tol(std::abs(v_mip));
+        for (const auto& ir : *results) {
+          INFO("iter=",
+               static_cast<int>(ir.iteration_index),
+               " LB=",
+               ir.lower_bound,
+               " UB=",
+               ir.upper_bound,
+               " v_mip=",
+               v_mip);
+          CHECK(ir.lower_bound <= v_mip + tol);
+        }
+        const auto& last = results->back();
+        CHECK(last.lower_bound <= last.upper_bound + tol);
       });
   if (!ran) {
     MESSAGE("MIP solver license unavailable — integer-module tier skipped");

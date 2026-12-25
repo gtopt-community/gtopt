@@ -197,8 +197,10 @@ Infanger–Morton correction only within one cell (`dual_shared`,
 Lemma AP2, disabled under AR).  A9 (i) also fails after the first
 forward pass whenever volume-dependent coefficients (`update_lp`:
 production factor, seepage, discharge limit) re-linearise each scene's
-LP at its own trial state; the start-up check cannot see it and only
-warns (V§7.1 "Limits").
+LP at its own trial state; the input check lists such elements and
+warns under `one_phi` (the cuts are still shared across all scenes, an
+approximation as in PLP) / gives `exchangeable` one group per scene
+(#1006, V§7.1 "Limits").
 
 **T4 (convergence).**  *(a) Literature: for linear multistage problems
 with finitely supported stagewise-independent noise, SDDP converges in
@@ -235,7 +237,7 @@ vertex the solver returns.  With one dry forward path and a soft
 river-flow penalty all cuts are valid but $LB$ stays at $-1189.84$ USD
 against an optimum of 40.21 USD: no cut is ever built at the states the
 wet apertures reach, and the α floor `box_min` extrapolates the one cut
-there. (Branch `fix/sddp-alpha-floor-lb`, not in this
+there.  (Branch `fix/sddp-alpha-floor-lb`, #947, not in this
 branch: with `alpha_floor_mode = auto` the same case reaches 36.81 USD,
 still below the optimum.)  *Why one phi helps in practice*: by T1(c) each
 common function receives $N$ trial points per iteration instead of one

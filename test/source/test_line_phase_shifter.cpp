@@ -383,7 +383,7 @@ TEST_CASE("Controllable PST - fixed mode is unchanged")  // NOLINT
 
 TEST_CASE("Controllable PST - per-unit base change is a rescaling")  // NOLINT
 {
-  //: the same network as declared p.u. on S_base (X =
+  // the same network as declared p.u. on S_base (X =
   // kX·S_base) must give the same optimum and PST angle as the V = 1
   // fixture (X = kX rad/MW): a PST range in degrees is one physical
   // angle on any base.  (A 100x PST effect here was the regression of

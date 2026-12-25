@@ -51,6 +51,7 @@ HR = 0.3
 E_CCGT = plant_rate(HR)  # 0.3804 tCO2/MWh
 E_COAL = 0.95
 E_DIESEL = 0.75
+REGAS_FACTOR = 0.6  # km³ of gas per m³ of LNG (gtopt default)
 FLARE = FlareFactors()
 
 
@@ -75,7 +76,11 @@ class Tank:  # pylint: disable=too-many-instance-attributes
     mode: str = "hard"  # hard | flare | reroute
     flare_cost: float = 1.1  # USD/m³
     flare: FlareFactors = field(default_factory=FlareFactors)
-    reroute_cost: float = 3.21  # USD/m³
+    # Net release cost diversion_cost − diversion_value [USD/m³]; gtopt
+    # requires the net-back to cover the cost (≤ 0).  −5: a 5 USD/m³
+    # net-back, above burning against free solar (−VOM/HR = −10) and far
+    # below displacing coal (123 USD/m³), so only the surplus leaves.
+    reroute_cost: float = -5.0
     reroute_rate: float = 0.0  # tCO2e/m³ counted for rerouted gas
     spot_volume: float = 0.0
     spot_max: float = 0.0
@@ -256,6 +261,24 @@ def room(mode: str, solar_mw: float, **kw: object) -> Case:
     )
 
 
+def reroute_room(reroute_rate: float = 0.0) -> Case:
+    """Room case sold at a net-back, with 20 000 m³ kept for the horizon end.
+
+    A net-back sale is taken whenever the gas has no better use, so
+    without the end-of-horizon floor the whole cargo would be rerouted
+    and the margin would be the gas left in the tank.  With the floor the
+    sale is interior (10 040 ≤ rerouted ≤ 19 880 m³) and the extra MWh
+    burns gas that would have been rerouted.
+    """
+    return room(
+        "reroute",
+        200.0,
+        reroute_rate=reroute_rate,
+        efin=20000.0,
+        efin_cost=214.0,
+    )
+
+
 def ship() -> Case:
     """lng_econ_short_diesel: one cargo saved for the diesel week."""
     return Case(
@@ -340,7 +363,7 @@ def test_flare_low_destruction_sensitivity() -> None:
 def test_reroute_boundaries(boundary: Boundary) -> None:
     """Rerouted gas: national +0.3804, global ≈ 0 tCO2/MWh."""
     lam = reroute_tank_value(boundary)
-    case = room("reroute", 200.0, reroute_rate=lam)
+    case = reroute_room(lam)
     hand = tank_fed_rate(E_CCGT, HR, lam)
     assert scipy_lmef(case, 0) == pytest.approx(hand, abs=1e-6)
     expected = E_CCGT if boundary is Boundary.NATIONAL else 0.0
@@ -404,15 +427,22 @@ def _planning(case: Case) -> dict:
             if g.tank_hr
         ],
     }
+    gas_nodes: list[dict] = []
     if t.mode == "flare":
+        # Gas-side flare at the terminal's gas node, per km³ of gas
+        # (0.6 km³/m³_LNG); the factors per m³ of LNG are divided by ρ.
+        gas_nodes = [{"uid": 1, "name": "gnl_gas"}]
         term |= {
-            "spillway_cost": t.flare_cost,
-            "spillway_capacity": 1.0e6,
-            "flare_co2_factor": t.flare.co2,
-            "flare_ch4_factor": t.flare.ch4,
+            "gas_node": "gnl_gas",
+            "flare_cost": t.flare_cost / REGAS_FACTOR,
+            "flare_capacity": 1.0e6,
+            "flare_co2_factor": t.flare.co2 / REGAS_FACTOR,
+            "flare_ch4_factor": t.flare.ch4 / REGAS_FACTOR,
         }
     if t.mode == "reroute":
-        term["diversion_cost"] = t.reroute_cost
+        if t.reroute_cost > 0.0:
+            raise ValueError("gtopt reroute needs diversion_value >= cost")
+        term |= {"diversion_cost": 0.0, "diversion_value": -t.reroute_cost}
     if t.spot_volume:
         term |= {
             "spot_cargo_volume": t.spot_volume,
@@ -456,6 +486,7 @@ def _planning(case: Case) -> dict:
                 }
             ],
             "generator_array": gens,
+            **({"gas_node_array": gas_nodes} if gas_nodes else {}),
             "lng_terminal_array": [term],
         },
     }
@@ -519,7 +550,7 @@ def _gtopt_emissions(exe: Path, case: Case, work: Path) -> float:
         (coal_marginal, 0),
         (lambda: room("hard", 300.0), 0),
         (lambda: room("flare", 200.0), 0),
-        (lambda: room("reroute", 200.0), 0),
+        (reroute_room, 0),
         (ship, 1),
     ],
 )

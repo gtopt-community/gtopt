@@ -7,7 +7,8 @@
 # link-map name; gdb opens that path in ITS OWN process, where the fd is
 # its event pipe, and blocked forever).
 #
-#   tools/check_gdb_debuggable.sh GTOPT       # exit 0 ok, 77 no gdb, 1 fail
+#   tools/check_gdb_debuggable.sh GTOPT  # exit 0 ok, 1 fail, 77 skipped
+#                                        # (no gdb, or a sanitizer build)
 #
 # 1. live: gdb runs `gtopt --solvers` to _exit, prints a backtrace with
 #    gtopt's main and the shared library list, and writes a core;
@@ -17,6 +18,18 @@ set -uo pipefail
 
 gtopt=${1:?usage: check_gdb_debuggable.sh GTOPT}
 command -v gdb > /dev/null || { echo "check_gdb_debuggable: no gdb, skipped"; exit 77; }
+# A sanitizer build maps tens of TB of shadow memory (22 TB for ASan,
+# nightly 2026-12-18): gdb's generate-core-file walks it and cannot finish
+# in 60 s, so the check would report a hang that is not gtopt's.  The
+# check is about plugin link-map names, the same in the plain build.
+if command -v readelf > /dev/null \
+  && san=$(readelf --dyn-syms -W "$gtopt" 2> /dev/null \
+    | grep -oE ' __(asan|tsan|msan|hwasan)_init$' | head -n 1) \
+  && [ -n "$san" ]; then
+  echo "check_gdb_debuggable: sanitizer build (${san# }), skipped:" \
+    "a core of its shadow address space cannot be written in 60 s"
+  exit 77
+fi
 base=${TMPDIR:-$HOME/tmp}
 mkdir -p "$base"
 work=$(mktemp -d -p "$base" gdb-debuggable.XXXXXX)

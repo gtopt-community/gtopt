@@ -31,6 +31,8 @@ from ._cli import (
 )
 from ._config import (
     DEFAULT_CONFIG_PATH,
+    conf_bool,
+    conf_number,
     get_global,
     get_section,
     load_config,
@@ -43,6 +45,8 @@ __all__ = [
     "add_common_arguments",
     "add_log_level_argument",
     "add_version_argument",
+    "conf_bool",
+    "conf_number",
     "configure_logging",
     "get_global",
     "get_section",

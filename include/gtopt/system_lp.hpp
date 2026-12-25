@@ -28,6 +28,13 @@
 #include <gtopt/capacity_profile_lp.hpp>
 #include <gtopt/carrier_converter_lp.hpp>
 #include <gtopt/carrier_process_lp.hpp>
+#include <gtopt/coal_demand_lp.hpp>
+#include <gtopt/coal_generator_link_lp.hpp>
+#include <gtopt/coal_grade_lp.hpp>
+#include <gtopt/coal_node_lp.hpp>
+#include <gtopt/coal_route_lp.hpp>
+#include <gtopt/coal_stockpile_lp.hpp>
+#include <gtopt/coal_supply_lp.hpp>
 #include <gtopt/collection.hpp>
 #include <gtopt/commitment_lp.hpp>
 #include <gtopt/commodity_demand_lp.hpp>
@@ -36,14 +43,31 @@
 #include <gtopt/converter_lp.hpp>
 #include <gtopt/datacenter_lp.hpp>
 #include <gtopt/decision_variable_lp.hpp>
+#include <gtopt/demand_loss_estimate.hpp>
 #include <gtopt/demand_lp.hpp>
 #include <gtopt/demand_profile_lp.hpp>
+#include <gtopt/diesel_demand_lp.hpp>
+#include <gtopt/diesel_generator_link_lp.hpp>
+#include <gtopt/diesel_node_lp.hpp>
+#include <gtopt/diesel_route_lp.hpp>
+#include <gtopt/diesel_supply_lp.hpp>
+#include <gtopt/diesel_tank_lp.hpp>
 #include <gtopt/emission_lp.hpp>
 #include <gtopt/emission_source_lp.hpp>
 #include <gtopt/emission_zone_lp.hpp>
+#include <gtopt/firewood_demand_lp.hpp>
+#include <gtopt/firewood_generator_link_lp.hpp>
+#include <gtopt/firewood_node_lp.hpp>
+#include <gtopt/firewood_supply_lp.hpp>
 #include <gtopt/flow_lp.hpp>
 #include <gtopt/flow_right_lp.hpp>
 #include <gtopt/fuel_lp.hpp>
+#include <gtopt/fuel_oil_demand_lp.hpp>
+#include <gtopt/fuel_oil_generator_link_lp.hpp>
+#include <gtopt/fuel_oil_node_lp.hpp>
+#include <gtopt/fuel_oil_route_lp.hpp>
+#include <gtopt/fuel_oil_supply_lp.hpp>
+#include <gtopt/fuel_oil_tank_lp.hpp>
 #include <gtopt/future_cost_lp.hpp>
 #include <gtopt/gas_compressor_lp.hpp>
 #include <gtopt/gas_demand_lp.hpp>
@@ -59,19 +83,28 @@
 #include <gtopt/inertia_provision_lp.hpp>
 #include <gtopt/inertia_zone_lp.hpp>
 #include <gtopt/junction_lp.hpp>
+#include <gtopt/kerosene_demand_lp.hpp>
+#include <gtopt/kerosene_node_lp.hpp>
+#include <gtopt/kerosene_supply_lp.hpp>
 #include <gtopt/line_commitment_lp.hpp>
 #include <gtopt/line_lp.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/lng_terminal_lp.hpp>
 #include <gtopt/lp_fingerprint.hpp>
 #include <gtopt/lp_matrix_options.hpp>
+#include <gtopt/lpg_demand_lp.hpp>
+#include <gtopt/lpg_node_lp.hpp>
+#include <gtopt/lpg_supply_lp.hpp>
 #include <gtopt/mip_start.hpp>
+#include <gtopt/operating_map_lp.hpp>
+#include <gtopt/operation_runner.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/output_plan.hpp>
 #include <gtopt/phase_lp.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/plant_lp.hpp>
 #include <gtopt/pump_lp.hpp>
+#include <gtopt/reliability_zone_lp.hpp>
 #include <gtopt/reserve_market_lp.hpp>
 #include <gtopt/reserve_provision_lp.hpp>
 #include <gtopt/reserve_zone_lp.hpp>
@@ -86,6 +119,7 @@
 #include <gtopt/solver_options.hpp>
 #include <gtopt/system.hpp>
 #include <gtopt/system_context.hpp>
+#include <gtopt/thermal_demand_lp.hpp>
 #include <gtopt/thermal_node_lp.hpp>
 #include <gtopt/thermal_storage_lp.hpp>
 #include <gtopt/turbine_lp.hpp>
@@ -217,11 +251,23 @@ static_assert(AddToLP<HydrogenDemandLP>);
 static_assert(AddToLP<DataCenterLP>);
 static_assert(AddToLP<AmmoniaNodeLP>);
 static_assert(AddToLP<AmmoniaStorageLP>);
+static_assert(AddToLP<DieselNodeLP>);
+static_assert(AddToLP<DieselTankLP>);
+static_assert(AddToLP<DieselRouteLP>);
+static_assert(AddToLP<DieselSupplyLP>);
+static_assert(AddToLP<DieselDemandLP>);
+static_assert(!AddToLP<CoalGradeLP>);
+static_assert(AddToLP<CoalNodeLP>);
+static_assert(AddToLP<CoalStockpileLP>);
+static_assert(AddToLP<CoalRouteLP>);
+static_assert(AddToLP<CoalSupplyLP>);
+static_assert(AddToLP<CoalDemandLP>);
 static_assert(AddToLP<CarrierConverterLP>);
 static_assert(AddToLP<CommodityNodeLP>);
 static_assert(AddToLP<CommodityStorageLP>);
 static_assert(AddToLP<CommodityDemandLP>);
 static_assert(AddToLP<CarrierProcessLP>);
+static_assert(AddToLP<OperatingMapLP>);
 static_assert(AddToLP<AllowancePoolLP>);
 static_assert(AddToLP<ConverterLP>);
 static_assert(AddToLP<ReserveZoneLP>);
@@ -242,7 +288,27 @@ static_assert(AddToLP<FuelLP>);
 static_assert(AddToLP<EmissionZoneLP>);
 static_assert(AddToLP<EmissionSourceLP>);
 static_assert(AddToLP<CommitmentLP>);
+static_assert(AddToLP<DieselGeneratorLinkLP>);
+static_assert(AddToLP<CoalGeneratorLinkLP>);
+static_assert(AddToLP<FuelOilNodeLP>);
+static_assert(AddToLP<FuelOilTankLP>);
+static_assert(AddToLP<FuelOilRouteLP>);
+static_assert(AddToLP<FuelOilSupplyLP>);
+static_assert(AddToLP<FuelOilDemandLP>);
+static_assert(AddToLP<FuelOilGeneratorLinkLP>);
+static_assert(AddToLP<FirewoodNodeLP>);
+static_assert(AddToLP<FirewoodSupplyLP>);
+static_assert(AddToLP<FirewoodDemandLP>);
+static_assert(AddToLP<LpgNodeLP>);
+static_assert(AddToLP<LpgSupplyLP>);
+static_assert(AddToLP<LpgDemandLP>);
+static_assert(AddToLP<KeroseneNodeLP>);
+static_assert(AddToLP<KeroseneSupplyLP>);
+static_assert(AddToLP<KeroseneDemandLP>);
+static_assert(AddToLP<ThermalDemandLP>);
+static_assert(AddToLP<FirewoodGeneratorLinkLP>);
 static_assert(AddToLP<InertiaZoneLP>);
+static_assert(AddToLP<ReliabilityZoneLP>);
 static_assert(AddToLP<InertiaProvisionLP>);
 
 static_assert(AddToLP<JunctionLP>);
@@ -294,6 +360,18 @@ static_assert(HasAddCellCols<UserModelLP>);
 // pre-pass right before the first UserConstraintLP of each (scenario,
 // stage), so standalone constraints can reference them.
 static_assert(lp_type_index_v<UserModelLP> > lp_type_index_v<UserConstraintLP>);
+
+// OperatingMapLP (an internal design note §7.2): after its
+// hosts (CarrierProcessLP activity columns; TurbineLP / PumpLP conversion
+// rows, ReservoirLP eini / efin of the hydro hosts) and before
+// UserConstraintLP (PAMPL `operating_map(...).ratio_N` params).
+static_assert(
+    lp_type_index_v<OperatingMapLP> > lp_type_index_v<CarrierProcessLP>);
+static_assert(lp_type_index_v<OperatingMapLP> > lp_type_index_v<TurbineLP>);
+static_assert(lp_type_index_v<OperatingMapLP> > lp_type_index_v<PumpLP>);
+static_assert(lp_type_index_v<OperatingMapLP> > lp_type_index_v<ReservoirLP>);
+static_assert(lp_type_index_v<OperatingMapLP>
+              < lp_type_index_v<UserConstraintLP>);
 
 // FutureCostLP is a planning-level element: GLOBAL-scope build + output, with
 // NO per-(scenario, stage) add_to_lp.  It satisfies HasAddToPlanning +
@@ -475,6 +553,27 @@ public:
                                    Collection<HydrogenDemandLP>,
                                    Collection<AmmoniaNodeLP>,
                                    Collection<AmmoniaStorageLP>,
+                                   Collection<DieselNodeLP>,
+                                   Collection<DieselTankLP>,
+                                   Collection<DieselRouteLP>,
+                                   Collection<DieselSupplyLP>,
+                                   Collection<DieselDemandLP>,
+                                   Collection<CoalGradeLP>,
+                                   Collection<CoalNodeLP>,
+                                   Collection<CoalStockpileLP>,
+                                   Collection<CoalRouteLP>,
+                                   Collection<CoalSupplyLP>,
+                                   Collection<CoalDemandLP>,
+                                   Collection<FirewoodNodeLP>,
+                                   Collection<FirewoodSupplyLP>,
+                                   Collection<FirewoodDemandLP>,
+                                   Collection<LpgNodeLP>,
+                                   Collection<LpgSupplyLP>,
+                                   Collection<LpgDemandLP>,
+                                   Collection<KeroseneNodeLP>,
+                                   Collection<KeroseneSupplyLP>,
+                                   Collection<KeroseneDemandLP>,
+                                   Collection<ThermalDemandLP>,
                                    Collection<CarrierConverterLP>,
                                    Collection<CommodityNodeLP>,
                                    Collection<CommodityStorageLP>,
@@ -484,6 +583,21 @@ public:
                                    Collection<ReserveZoneLP>,
                                    Collection<ReserveProvisionLP>,
                                    Collection<CommitmentLP>,
+                                   Collection<DieselGeneratorLinkLP>,
+                                   Collection<CoalGeneratorLinkLP>,
+                                   Collection<FirewoodGeneratorLinkLP>,
+                                   // Fuel-oil family: nodes first, the
+                                   // generator link last and BEFORE
+                                   // FuelLP / EmissionSourceLP, whose
+                                   // build reads the link's emission
+                                   // legs (same contract as the diesel /
+                                   // coal / firewood links above).
+                                   Collection<FuelOilNodeLP>,
+                                   Collection<FuelOilTankLP>,
+                                   Collection<FuelOilRouteLP>,
+                                   Collection<FuelOilSupplyLP>,
+                                   Collection<FuelOilDemandLP>,
+                                   Collection<FuelOilGeneratorLinkLP>,
                                    Collection<FuelLP>,
                                    Collection<EmissionLP>,
                                    Collection<EmissionZoneLP>,
@@ -492,6 +606,7 @@ public:
                                    Collection<ConverterLP>,
                                    Collection<InertiaZoneLP>,
                                    Collection<InertiaProvisionLP>,
+                                   Collection<ReliabilityZoneLP>,
                                    Collection<JunctionLP>,
                                    Collection<WaterwayLP>,
                                    Collection<FlowLP>,
@@ -511,6 +626,7 @@ public:
                                    Collection<GasCompressorLP>,
                                    Collection<GasTurbineLP>,
                                    Collection<DecisionVariableLP>,
+                                   Collection<OperatingMapLP>,
                                    Collection<PlantLP>,
                                    Collection<ReserveMarketLP>,
                                    Collection<UserConstraintLP>,
@@ -606,6 +722,25 @@ public:
   /// expected failure mode.
   void accumulate_convergence_indicators(SceneIndex scene_index,
                                          PhaseIndex phase_index);
+
+  /// Store the analytic line losses and the served demand of the last
+  /// solution, one cell per (scenario, stage, block) (cascade
+  /// `demand_loss_estimate`).  Reads the `DemandLossPlan` recorded at
+  /// construction and the primal, never the element collections, which
+  /// SDDP / cascade cells drop after the build.  Each call replaces the
+  /// last; the cells outlive a release of the backend.  Throws
+  /// `std::logic_error` when the LP was built without a plan.
+  void capture_demand_losses();
+  /// The recorded plan; nullptr when this LP was built without one.
+  [[nodiscard]] const DemandLossPlan* demand_loss_plan() const noexcept
+  {
+    return m_demand_loss_plan_.get();
+  }
+  [[nodiscard]] const std::vector<DemandLossCell>& demand_loss_cells()
+      const noexcept
+  {
+    return m_demand_loss_cells_;
+  }
 
   /// Objective contribution [physical $, the space of
   /// `linear_interface().get_obj_value()`] of the water-rights REWARD
@@ -818,6 +953,12 @@ public:
     std::size_t fallback {0};
     std::size_t bytes {0};  ///< plan bytes in RAM at capture
     std::size_t spilled_bytes {0};  ///< plan bytes on disk at capture
+    /// Cells with a usable plan whose collection drop kept the types the
+    /// plan cannot replay (counted once per plan).
+    std::size_t kept_cells {0};
+    /// Summed approximate bytes (count x sizeof + element heap) of the
+    /// types those drops kept resident for the write-out.
+    std::size_t kept_bytes {0};
   };
   [[nodiscard]] static OutputPlanStats output_plan_stats() noexcept;
 
@@ -855,54 +996,26 @@ public:
   /// value, else the planning option).
   [[nodiscard]] ResidentStorage aperture_storage() const noexcept;
 
-  /// `aperture_resident_storage = compressed | disk`: read the packed
-  /// aperture state back into the aperture-resident element objects
-  /// before an aperture visit / sampled realization / write-out (no-op
-  /// when not freed).  Not thread-safe per cell: call it before the
-  /// cell's aperture tasks are dispatched.
-  /// @throws MemoryChecksumError on a corrupted buffer or blob.
+  /// `aperture_resident_storage = compressed | disk`: rebuild the element
+  /// objects of the aperture-resident types (`FlowLP`, profiles) from the
+  /// `System` input and read their packed index state back, before an
+  /// aperture visit / sampled realization / write-out (no-op when not
+  /// freed).  Not thread-safe per cell: call it before the cell's
+  /// aperture tasks are dispatched.
+  /// @throws MemoryChecksumError on a corrupted buffer or blob (the cell
+  ///         then stays packed).
   void restore_aperture_state();
 
-  /// Free the aperture state again after the visit (the packed copy is
+  /// Drop those element objects again after the visit (the packed copy is
   /// kept: `update_aperture` does not change it).  No-op unless packed and
   /// restored.
   void release_aperture_state() noexcept;
 
-  /// Whether the aperture state is currently freed (packed only).
+  /// Whether the aperture state is currently freed (packed only): the
+  /// aperture-resident element objects are dropped, ~0 bytes live.
   [[nodiscard]] bool aperture_state_freed() const noexcept
   {
     return m_aperture_state_freed_;
-  }
-
-  /// A column whose bounds `pin_cols` fixed, with the raw bounds it had
-  /// before (restored by `unpin_cols`).
-  struct ColPin
-  {
-    ColIndex col {};
-    double low_raw {0.0};
-    double upp_raw {0.0};
-  };
-
-  /// Fix each column of @p cols to the physical value of the same index in
-  /// @p phys_values (lo = hi), keeping its original bounds so `unpin_cols`
-  /// can put them back.  The SDDP simulation pass pins the outgoing state
-  /// columns of a phase to the last training forward trajectory
-  /// (`simulation_state_mode = training`).  Re-pinning a pinned column
-  /// keeps the bounds saved by the first pin.  The pins live on the cell
-  /// (not on the SDDP method) because the LP can outlive the method that
-  /// set them (cascade levels reuse it); every solve that must see the
-  /// original bounds calls `unpin_cols` first.
-  void pin_cols(std::span<const ColIndex> cols,
-                std::span<const double> phys_values);
-
-  /// Restore the bounds saved by `pin_cols`.  Returns the number of columns
-  /// restored (0, and no LP mutation, when nothing is pinned).
-  std::size_t unpin_cols();
-
-  /// The currently pinned columns (empty when none).
-  [[nodiscard]] std::span<const ColPin> pinned_cols() const noexcept
-  {
-    return m_col_pins_;
   }
 
   /// The packed aperture state (empty under `memory`).
@@ -914,6 +1027,25 @@ public:
   /// Approximate bytes of the resident aperture-updatable elements
   /// (`FlowLP` / profile `aperture_state_bytes`).
   [[nodiscard]] std::size_t aperture_resident_bytes() const noexcept;
+
+  /// One resident element type of this cell, for the memory breakdown.
+  struct CollectionBytes
+  {
+    std::string_view name {};  ///< element class name
+    std::size_t count {0};  ///< resident elements
+    /// The objects (`count × sizeof`) plus the heap their
+    /// `approx_heap_bytes()` hook reports (types without one: objects
+    /// only, a lower bound).
+    std::size_t bytes {0};
+  };
+
+  /// Every non-empty collection of this cell except the aperture-updatable
+  /// types (those are `aperture_resident_bytes`).
+  [[nodiscard]] std::vector<CollectionBytes> resident_collection_bytes() const;
+
+  /// Approximate heap bytes of the LP fingerprint this cell keeps
+  /// (templates, incidence, value classes, digests).
+  [[nodiscard]] std::size_t fingerprint_bytes() const noexcept;
 
   /// The cell's output plan (`output_plan = capture`), null when none
   /// was recorded or it was released after the write.
@@ -959,6 +1091,14 @@ public:
     return m_output_skipped_;
   }
   constexpr void set_output_skipped(bool v) noexcept { m_output_skipped_ = v; }
+
+  /// The cell is a MIP whose last LP is optimal, but whose plan the gas SLP
+  /// could not confirm: `solution.csv` must not call it optimal.
+  [[nodiscard]] constexpr bool mip_unsettled() const noexcept
+  {
+    return m_mip_unsettled_;
+  }
+  constexpr void set_mip_unsettled(bool v) noexcept { m_mip_unsettled_ = v; }
 
   /// The mean-CVaR construct of this cell (`model_options.risk_measure =
   /// cvar`), or empty for the expected-cost objective.
@@ -1025,6 +1165,10 @@ private:
   /// Post-solve CVaR values, captured by `write_out` while the solution
   /// is still resident (read by `PlanningLP::write_out`).
   std::optional<CvarSolution> m_cvar_solution_ {};
+  /// See `capture_demand_losses` (empty unless the cascade asks for it).
+  std::vector<DemandLossCell> m_demand_loss_cells_ {};
+  /// Null unless `PlanningOptionsLP::capture_demand_losses`.
+  std::unique_ptr<const DemandLossPlan> m_demand_loss_plan_ {};
   std::optional<ObjectSingleId<BusLP>> m_single_bus_id_ {};
   /// Report of the last MIP-start pipeline run (`last_mip_start_report`).
   std::optional<MipStartReport> m_last_mip_start_report_ {};
@@ -1079,6 +1223,9 @@ private:
   /// output.
   bool m_output_skipped_ {false};
 
+  /// See `mip_unsettled()`.
+  bool m_mip_unsettled_ {false};
+
   /// When true, `release_backend()` also drops the disposable XLP
   /// collection wrappers (`clear_disposable_collections()`), bounding the
   /// resident-collections footprint to the active working set instead of
@@ -1112,6 +1259,9 @@ private:
   /// for cross-phase boundaries.  nullptr when phase == 0 or not set.
   const SystemLP* m_prev_phase_sys_ {nullptr};
 
+  /// Operation tables of the cell (`System.operation_table_array`).
+  std::unique_ptr<OperationRunner> m_operation_runner_ {};
+
   /// `output_plan = capture`: the element output streams recorded at the
   /// first build (see `output_plan.hpp`).  Its per-type `planned` flags
   /// also tell `clear_disposable_collections()` which disposable types
@@ -1119,14 +1269,13 @@ private:
   std::unique_ptr<OutputPlan> m_output_plan_ {};
 
   /// `aperture_resident_storage = compressed | disk`: the packed index
-  /// state of the aperture-resident element types, and whether it is
-  /// currently freed from the element objects (`release_aperture_state`)
-  /// or restored into them (`restore_aperture_state`).
+  /// state of the aperture-resident element types, whether it was packed,
+  /// and whether it is currently freed -- the element objects of those
+  /// types dropped (`release_aperture_state`) -- or restored into freshly
+  /// built ones (`restore_aperture_state`).
   PackedState m_aperture_state_ {};
+  bool m_aperture_state_packed_ {false};
   bool m_aperture_state_freed_ {false};
-
-  /// Columns fixed by `pin_cols`, with their original raw bounds.
-  std::vector<ColPin> m_col_pins_ {};
 
   /// Serialize (first time) and free the aperture state of the
   /// aperture-resident types (`clear_disposable_collections`).
@@ -1136,6 +1285,8 @@ private:
 
   /// Record `m_output_plan_` (ctor, right after `create_lp`).
   void capture_output_plan();
+  /// Record `m_demand_loss_plan_` from the live collections.
+  void record_demand_loss_plan();
 
   /// Feed the aperture-resident accounting (ctor, after the drop).
   void account_aperture_resident_collections() const noexcept;
@@ -1145,6 +1296,21 @@ private:
   std::size_t visit_with_output_plan(OutputContext& oc);
 
 public:
+  /// Runner of the system's operation tables; nullptr without tables.
+  [[nodiscard]] const OperationRunner* operation_runner() const noexcept
+  {
+    return m_operation_runner_.get();
+  }
+
+  /// Record what the next stage's operation tables read of this solution
+  /// (physical units).  No-op without tables.
+  void capture_operation_solution(const ScaledView& sol)
+  {
+    if (m_operation_runner_ != nullptr) {
+      m_operation_runner_->capture_solution(sol);
+    }
+  }
+
   /// Set the previous phase's SystemLP (nullptr for phase 0).
   constexpr void set_prev_phase_sys(const SystemLP* prev_sys) noexcept
   {

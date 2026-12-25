@@ -203,8 +203,10 @@ an old one.  They are exposed by:
 | `strict` | refuse a file without a manifest, a payload hash mismatch, a missing or bad signature, or a key that is not trusted |
 
 Trusted public keys are minisign `.pub` files in
-`integrity_options.cut_trust_dir`.  When that option is unset, gtopt uses
-`$GTOPT_CUT_TRUST_DIR`, then `/etc/gtopt/cut_keys.d`.  A key file that is
+`--set integrity_options.cut_trust_dir=DIR`.  When that option is unset,
+gtopt uses `$GTOPT_CUT_TRUST_DIR`, then `/etc/gtopt/cut_keys.d`.  A value
+in the planning JSON is ignored with a warning: a case cannot choose the
+keys it is checked against.  A key file that is
 group- or world-writable, or owned by someone other than the user or
 root, is refused, and so is a key file that is a symlink.  On Windows,
 which has no POSIX owner to compare with, the owner / permission check
@@ -430,7 +432,8 @@ gtopt-cuts transform cuts.csv -o hot.csv --auto --target case.json --role hot-st
 ## Cascade hand-off files
 
 Between cascade levels the optimality cuts travel in a private Parquet
-file.  With `integrity_options.cascade_cut_seal` (default on):
+file (CSV in a build without Arrow, `GTOPT_USE_ARROW=OFF`, where only the
+`file` digest below is available).  With `integrity_options.cascade_cut_seal` (default on):
 
 - the file is written in the cascade's private `mkdtemp` directory (0700)
   with mode 0600, through a temporary file, `fsync` and `rename`, so no

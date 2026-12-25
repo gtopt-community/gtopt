@@ -4,7 +4,9 @@
  * @brief     ForwardSamplingMode wiring + deterministic-draw unit tests
  * @date      2026-07-08
  *
- * Covers the `forward_sampling_mode` option (persistent | resampled):
+ * Covers the `forward_sampling_mode` option (persistent | resampled |
+ * apertures), including the simulation pass of a deterministic
+ * one-aperture level (it keeps that aperture's hydrology):
  *
  *  * `sample_weighted_index` — the deterministic splitmix64-based
  *    probability-weighted draw: pure function of the key, empirical
@@ -26,6 +28,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -39,6 +42,7 @@
 #include <gtopt/sddp_options.hpp>
 #include <gtopt/sddp_types.hpp>
 
+#include "aperture_data_cache.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -179,6 +183,10 @@ struct FsTrial
   std::size_t scene {};
   std::size_t phase {};
   int drawn {-1};
+  /// Phase objective including α (`forward_full_obj_physical`: the
+  /// forward solve, refreshed by the backward target re-solve at the
+  /// same trial state).
+  double obj {};
   std::vector<double> trials;
 };
 
@@ -189,7 +197,7 @@ struct FsRun
   std::vector<FsTrial> trials;
 };
 
-///: resampled forward pass on HETEROGENEOUS scenes (wet /
+/// resampled forward pass on HETEROGENEOUS scenes (wet /
 /// dry inflow), so the drawn realization changes the forward LP data.
 [[nodiscard]] auto fs_run_resampled(LowMemoryMode low_memory,
                                     bool aperture_resident) -> FsRun
@@ -239,6 +247,7 @@ struct FsRun
                 .phase = p,
                 .drawn =
                     st.sampled_scene ? static_cast<int>(*st.sampled_scene) : -1,
+                .obj = st.forward_full_obj_physical,
                 .trials = {},
             };
             for (const auto& link : st.outgoing_links) {
@@ -262,25 +271,64 @@ struct FsRun
   return run;
 }
 
+/// Compress and off must run the same process: equal bounds every
+/// iteration, equal draws, and along each forward path the same LPs.
+///
+/// A phase whose incoming state agrees in both runs solves the same LP,
+/// so its optimal objective must agree too.  Its trial values (the
+/// optimal vertex) need not: on a degenerate LP the live solver object
+/// (off) and a rebuilt one (compress) can stop at different optimal
+/// vertices of equal cost (HiGHS keeps the scale and solver data of
+/// the live object; internal #1128).  A trial-value difference at an
+/// equal objective is such an alternative optimum; the later phases of
+/// that path then start from different states and are compared only
+/// through the bounds.
 void fs_check_same(const FsRun& ref, const FsRun& got)
 {
   REQUIRE(got.lower.size() == ref.lower.size());
+  REQUIRE(got.upper.size() == ref.upper.size());
   for (std::size_t i = 0; i < ref.lower.size(); ++i) {
     CAPTURE(i);
     CHECK(got.lower[i] == doctest::Approx(ref.lower[i]).epsilon(1.0e-9));
     CHECK(got.upper[i] == doctest::Approx(ref.upper[i]).epsilon(1.0e-9));
   }
   REQUIRE(got.trials.size() == ref.trials.size());
+  // Entries come per (iteration, scene) in phase order: a path whose
+  // trial values parted at an alternative optimum stays parted until
+  // the next (iteration, scene).
+  bool in_sync = true;
   for (std::size_t i = 0; i < ref.trials.size(); ++i) {
     const auto& a = ref.trials[i];
     const auto& b = got.trials[i];
     CAPTURE(a.iteration);
     CAPTURE(a.scene);
     CAPTURE(a.phase);
+    REQUIRE(b.iteration == a.iteration);
+    REQUIRE(b.scene == a.scene);
+    REQUIRE(b.phase == a.phase);
+    if (a.phase == 0) {
+      in_sync = true;
+    }
     CHECK(b.drawn == a.drawn);
     REQUIRE(b.trials.size() == a.trials.size());
-    for (std::size_t k = 0; k < a.trials.size(); ++k) {
-      CHECK(b.trials[k] == doctest::Approx(a.trials[k]).epsilon(1.0e-9));
+    if (!in_sync) {
+      continue;
+    }
+    CHECK(b.obj == doctest::Approx(a.obj).epsilon(1.0e-9));
+    const bool same_vertex =
+        std::ranges::equal(a.trials,
+                           b.trials,
+                           [](double x, double y)
+                           { return x == doctest::Approx(y).epsilon(1.0e-9); });
+    if (!same_vertex) {
+      MESSAGE("alternative optimum at iteration ",
+              a.iteration,
+              " scene ",
+              a.scene,
+              " phase ",
+              a.phase,
+              " (equal objective, different trial values)");
+      in_sync = false;
     }
   }
 }
@@ -317,6 +365,201 @@ TEST_CASE(  // NOLINT
   {
     fs_check_same(
         ref, fs_run_resampled(LowMemoryMode::off, /*aperture_resident=*/false));
+  }
+}
+
+// `forward_sampling_mode = apertures` with apertures whose data live only
+// in `aperture_directory` (source scenarios 101 / 102 are not simulation
+// scenarios): the backward pass reads them from the cache, so the
+// forward draw must too.  Before, they were given weight 0 and the
+// forward pass stayed persistent without a word.
+TEST_CASE(  // NOLINT
+    "SDDP forward sampling — apertures draws the aperture_directory "
+    "apertures")
+{
+  const aperture_test_helpers::TmpDir tmp("test_fs_cache_apertures");
+  {
+    std::vector<int32_t> stages;
+    std::vector<int32_t> blocks;
+    for (int32_t st = 1; st <= 3; ++st) {
+      for (int32_t b = 1; b <= 4; ++b) {
+        stages.push_back(st);
+        blocks.push_back(((st - 1) * 4) + b);
+      }
+    }
+    aperture_test_helpers::write_test_parquet(
+        tmp.path / "Flow" / "inflow.parquet",
+        stages,
+        blocks,
+        {
+            {101, std::vector<double>(stages.size(), 12.0)},
+            {102, std::vector<double>(stages.size(), 3.0)},
+        });
+  }
+
+  auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
+  planning.simulation.aperture_array = Array<Aperture> {
+      Aperture {
+          .uid = Uid {1},
+          .source_scenario = Uid {101},
+          .probability_factor = 0.5,
+      },
+      Aperture {
+          .uid = Uid {2},
+          .source_scenario = Uid {102},
+          .probability_factor = 0.5,
+      },
+  };
+  for (auto& phase : planning.simulation.phase_array) {
+    phase.apertures = {
+        Uid {1},
+        Uid {2},
+    };
+  }
+  planning.options.sddp_options.aperture_directory =
+      OptName {tmp.path.string()};
+  PlanningLP plp(std::move(planning));
+
+  SDDPOptions opts;
+  opts.max_iterations = 2;
+  opts.convergence_tol = 1.0e-9;
+  opts.stationary_tol = 0.0;
+  opts.forward_sampling = ForwardSamplingMode::apertures;
+  opts.enable_api = false;
+
+  int drawn = 0;
+  int foreign_uid = 0;
+  SDDPMethod sddp(plp, opts);
+  sddp.set_iteration_callback(
+      [&](const SDDPIterationResult& /*ir*/)
+      {
+        for (const auto& scene_states : sddp.all_scene_phase_states()) {
+          for (const auto& st : scene_states) {
+            if (!st.sampled_aperture_scenario.has_value()) {
+              continue;
+            }
+            ++drawn;
+            const auto uid = static_cast<int>(*st.sampled_aperture_scenario);
+            if (uid != 101 && uid != 102) {
+              ++foreign_uid;
+            }
+          }
+        }
+        return false;
+      });
+  auto results = sddp.solve();
+  REQUIRE(results.has_value());
+  REQUIRE_FALSE(results->empty());
+  // Phases 1 and 2 of both scenes draw one of the two cache apertures.
+  CHECK(drawn > 0);
+  CHECK(foreign_uid == 0);
+}
+
+// The simulation pass evaluates the model that was iterated.  A level
+// whose `apertures` draw table holds one aperture per phase is a
+// deterministic, one-scenario Benders on that aperture's hydrology: its
+// simulation keeps that hydrology (aperture 1, source 101, inflow 12)
+// instead of the scene's own (inflow 8).  With two drawable apertures
+// the draw is stochastic and the simulation keeps each scene's own data.
+TEST_CASE(  // NOLINT
+    "SDDP forward sampling — the simulation keeps a deterministic "
+    "aperture's hydrology")
+{
+  const aperture_test_helpers::TmpDir tmp("test_fs_sim_det_aperture");
+  {
+    std::vector<int32_t> stages;
+    std::vector<int32_t> blocks;
+    for (int32_t st = 1; st <= 3; ++st) {
+      for (int32_t b = 1; b <= 4; ++b) {
+        stages.push_back(st);
+        blocks.push_back(((st - 1) * 4) + b);
+      }
+    }
+    aperture_test_helpers::write_test_parquet(
+        tmp.path / "Flow" / "inflow.parquet",
+        stages,
+        blocks,
+        {
+            {101, std::vector<double>(stages.size(), 12.0)},
+            {102, std::vector<double>(stages.size(), 3.0)},
+        });
+  }
+
+  // Runs training + simulation and returns, per scene, the aperture
+  // source left on phases 1 and 2 by the simulation pass (0 = the
+  // scene's own data).
+  const auto run = [&](const std::vector<Uid>& phase_apertures)
+  {
+    auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
+    planning.simulation.aperture_array = Array<Aperture> {
+        Aperture {
+            .uid = Uid {1},
+            .source_scenario = Uid {101},
+            .probability_factor = 0.5,
+        },
+        Aperture {
+            .uid = Uid {2},
+            .source_scenario = Uid {102},
+            .probability_factor = 0.5,
+        },
+    };
+    for (auto& phase : planning.simulation.phase_array) {
+      phase.apertures = phase_apertures;
+    }
+    planning.options.sddp_options.aperture_directory =
+        OptName {tmp.path.string()};
+    PlanningLP plp(std::move(planning));
+
+    SDDPOptions opts;
+    opts.max_iterations = 3;
+    opts.convergence_tol = 1.0e-9;
+    opts.stationary_tol = 0.0;
+    opts.forward_sampling = ForwardSamplingMode::apertures;
+    opts.enable_api = false;
+
+    SDDPMethod sddp(plp, opts);
+    auto results = sddp.solve();
+    REQUIRE(results.has_value());
+    REQUIRE_FALSE(results->empty());
+
+    std::vector<std::vector<int>> left;
+    for (const auto& scene_states : sddp.all_scene_phase_states()) {
+      auto& row = left.emplace_back();
+      // Phase 0 is never re-drawn: only phases 1 and 2 are compared.
+      for (const auto& st : scene_states | std::views::drop(1)) {
+        row.push_back(st.sampled_aperture_scenario.has_value()
+                          ? static_cast<int>(*st.sampled_aperture_scenario)
+                          : 0);
+      }
+    }
+    return left;
+  };
+
+  SUBCASE("one aperture per phase: the simulation stays on it")
+  {
+    const auto left = run({
+        Uid {1},
+    });
+    REQUIRE(left.size() == 2);
+    for (const auto& row : left) {
+      REQUIRE(row.size() == 2);
+      CHECK(row[0] == 101);
+      CHECK(row[1] == 101);
+    }
+  }
+
+  SUBCASE("two apertures: the simulation restores the scene's own data")
+  {
+    const auto left = run({
+        Uid {1},
+        Uid {2},
+    });
+    REQUIRE(left.size() == 2);
+    for (const auto& row : left) {
+      REQUIRE(row.size() == 2);
+      CHECK(row[0] == 0);
+      CHECK(row[1] == 0);
+    }
   }
 }
 

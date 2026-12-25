@@ -42,6 +42,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+from gtopt_shared.check_options import parse_args_checked
 
 from .td_decomp import (
     EXP,
@@ -969,7 +970,7 @@ def relax(planning: dict[str, Any]) -> dict[str, Any]:
 
 def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-locals
     """CLI entry point."""
-    args = make_parser().parse_args(argv)
+    args = parse_args_checked(make_parser(), argv)
     planning = json.loads(args.case.read_text(encoding="utf-8"))
     if args.replicate > 1:
         planning = replicate_distribution(planning, args.replicate)

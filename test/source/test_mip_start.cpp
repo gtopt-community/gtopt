@@ -17,8 +17,10 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <optional>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -771,6 +773,105 @@ TEST_CASE("dive helpers restore bounds and objective after a throw")  // NOLINT
   REQUIRE(after.size() == obj0.size());
   for (std::size_t j = 0; j < obj0.size(); ++j) {
     CHECK(after[j] == doctest::Approx(obj0[j]));
+  }
+}
+
+// ── inject.root_basis: the relaxation basis bounds the MIP ────────────────
+
+TEST_CASE("MipStartInject root_basis default, JSON and merge")  // NOLINT
+{
+  MipStartInject inject;
+  // Unset: on for HiGHS only (the measured backend), off elsewhere.
+  CHECK(inject.root_basis_for("highs"));
+  CHECK_FALSE(inject.root_basis_for("cplex"));
+  CHECK_FALSE(inject.root_basis_for("cbc"));
+  inject.root_basis = false;
+  CHECK_FALSE(inject.root_basis_for("highs"));
+  inject.root_basis = true;
+  CHECK(inject.root_basis_for("cplex"));
+
+  MipStartOptions opts;
+  opts.inject.root_basis = false;
+  const auto back =
+      daw::json::from_json<MipStartOptions>(daw::json::to_json(opts));
+  CHECK(back.inject.root_basis.value_or(true) == false);
+  const auto unset = daw::json::from_json<MipStartOptions>(
+      daw::json::to_json(MipStartOptions {}));
+  CHECK_FALSE(unset.inject.root_basis.has_value());
+
+  // merge: a set value overrides, an unset one keeps the base
+  MipStartInject base {.root_basis = true};
+  base.merge(MipStartInject {});
+  CHECK(base.root_basis.value_or(false) == true);
+  base.merge(MipStartInject {.root_basis = false});
+  CHECK(base.root_basis.value_or(true) == false);
+}
+
+namespace
+{
+/// min x + y, 2x + 2y >= 3, x - y <= 0.5, x, y integer in [0, 5]:
+/// relaxation 1.5, MIP optimum 2.
+struct TwoIntMip
+{
+  ColIndex x;
+  ColIndex y;
+};
+
+TwoIntMip add_two_int_mip(LinearInterface& li)
+{
+  const auto x = li.add_col(SparseCol {.lowb = 0.0, .uppb = 5.0, .cost = 1.0});
+  const auto y = li.add_col(SparseCol {.lowb = 0.0, .uppb = 5.0, .cost = 1.0});
+  li.set_integer(x);
+  li.set_integer(y);
+  const auto r1 =
+      li.add_row(SparseRow {.lowb = 3.0, .uppb = SparseRow::DblMax});
+  li.set_coeff(r1, x, 2.0);
+  li.set_coeff(r1, y, 2.0);
+  const auto r2 =
+      li.add_row(SparseRow {.lowb = -SparseRow::DblMax, .uppb = 0.5});
+  li.set_coeff(r2, x, 1.0);
+  li.set_coeff(r2, y, -1.0);
+  return {.x = x, .y = y};
+}
+}  // namespace
+
+TEST_CASE(  // NOLINT
+    "apply_mip_start: root_basis hands the relaxation basis to the HiGHS MIP")
+{
+  if (!SolverRegistry::instance().has_solver("highs")) {
+    MESSAGE("Skipping — no HiGHS plugin");
+    return;
+  }
+  const auto solve = [](std::optional<bool> root_basis)
+  {
+    LinearInterface li("highs");
+    const auto cols = add_two_int_mip(li);
+    MipStartOptions opts;
+    opts.enabled = true;
+    opts.inject.root_basis = root_basis;
+    const auto rep = apply_mip_start(li, SolverOptions {.log_level = 0}, opts);
+    REQUIRE(rep.has_value());
+    CHECK(rep->relaxation_feasible);
+    CHECK(rep->relax_obj.value_or(-1.0) == doctest::Approx(1.5));
+    CHECK(li.is_integer(cols.x));
+    CHECK(li.is_integer(cols.y));
+    const bool handed = rep->root_basis_set;
+    REQUIRE(li.resolve(SolverOptions {.log_level = 0}).has_value());
+    REQUIRE(li.is_optimal());
+    return std::pair {handed, li.get_obj_value()};
+  };
+
+  SUBCASE("default (unset) on HiGHS: handed over, same optimum")
+  {
+    const auto [handed, obj] = solve(std::nullopt);
+    CHECK(handed);
+    CHECK(obj == doctest::Approx(2.0));
+  }
+  SUBCASE("explicit false: not handed over, same optimum")
+  {
+    const auto [handed, obj] = solve(false);
+    CHECK_FALSE(handed);
+    CHECK(obj == doctest::Approx(2.0));
   }
 }
 

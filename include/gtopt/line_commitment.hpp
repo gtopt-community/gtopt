@@ -20,10 +20,13 @@
  *
  * LineCommitment constraints are only enforced on stages marked as
  * chronological.  On non-chronological stages (e.g. duration-weighted
- * representative blocks) the commitment is silently skipped and the
- * line behaves as if no LineCommitment row existed — matching the
- * convention of the existing ``Commitment`` element for generators
- * (see commitment.hpp:14).
+ * representative blocks) nothing is built and the line behaves as if no
+ * LineCommitment row existed (closed in every block; fixed_status,
+ * must_run and costs ignored).  Unlike ``Commitment``, which builds a
+ * per-block formulation there, the element is dropped whole;
+ * ``validate_planning`` reports it under
+ * ``model_options.uc_nonchronological_data`` (warn / error / ignore,
+ * #1181).
  *
  * Method gate: OTS is rejected on the SDDP and cascade methods.  The
  * mathematical reason is in issue #509 §"Why monolithic only, not
@@ -58,6 +61,9 @@
  */
 
 #pragma once
+
+#include <algorithm>
+#include <cmath>
 
 #include <gtopt/commitment.hpp>  // for StartsScope / OptStartsScope
 #include <gtopt/enum_option.hpp>
@@ -148,9 +154,10 @@ struct LineCommitment
 
   /// Per-(stage, block) forced commitment status — pins ``u_l`` to a
   /// specific value at every (stage, block) where it is set.  ``1.0``
-  /// ⇒ pinned closed, ``0.0`` ⇒ pinned open; blocks where the
-  /// schedule has no entry, or a value outside ``[0, 1]`` (e.g. the
-  /// ``-1`` un-pinned marker), leave ``u_l`` free.  Mirrors
+  /// ⇒ pinned closed, ``0.0`` ⇒ pinned open; a value outside
+  /// ``[0, 1]`` (e.g. the ``-1`` un-pinned marker) leaves ``u_l`` free.
+  /// An absent row of a long input file reads as 0 (pinned open): write
+  /// ``-1`` rows for the free blocks.  Mirrors
   /// ``Commitment.fixed_status`` semantics for line topology
   /// scheduling.  Overrides ``must_run`` per block when both are
   /// set.  When the underlying ``Line.in_service`` schedule resolves
@@ -316,14 +323,44 @@ struct LineCommitment
   OptReal cold_start_time {};  ///< Warm/cold boundary [hours]
   /// @}
 
-  /// Hours offline before the stage starts (pre-stage state).
-  /// A line open since before the horizon has been open
-  /// ``initial_hours`` + the in-horizon hours before block ``t``; that
-  /// sizes the C9/C10 hot/warm windows at every block until the first
-  /// in-horizon close.  Defaults to a large sentinel (``1e6``) so an
-  /// unset value means "the breaker has been open forever" (⇒ every
-  /// first close is cold).
+  /// Hours the breaker has already spent in ``initial_status`` at the
+  /// horizon start t = 0 [h]: hours closed when ``initial_status = 1``,
+  /// hours open when 0 (non-negative; a negative value is read as its
+  /// magnitude).  Two uses, both only with the u/v/w decomposition
+  /// (``startup_cost`` / ``shutdown_cost`` set, the gate of the min up /
+  /// down rows):
+  ///
+  ///  * min up / down carry-over (same rule as
+  ///    ``Commitment.initial_hours``): a closed line with
+  ///    ``initial_hours < min_up_time`` stays closed (u = 1) over the
+  ///    first ``min_up_time − initial_hours`` hours of the horizon, an
+  ///    open one with ``initial_hours < min_down_time`` stays open
+  ///    (u = 0) over the first ``min_down_time − initial_hours`` hours;
+  ///    a block that starts inside the window is fixed whole.  Explicit
+  ///    data wins (``fixed_status`` / ``must_run`` against open,
+  ///    ``fixed_status = 0`` or an out-of-service block against closed):
+  ///    the window ends at that block, with a warning.  First stage of
+  ///    the horizon only (every LineCommitment stage restarts from
+  ///    ``initial_status``); never on cyclic lines.
+  ///  * C9/C10 hot/warm windows of a line open since before the horizon
+  ///    (open ``initial_hours`` + the in-horizon hours before block t).
+  ///    Unset there means "open forever" (every first close is cold).
   OptReal initial_hours {};
+
+  /// Length of the min up / down carry-over window [h] (see
+  /// ``initial_hours``); 0 when unset, served, or cyclic.
+  [[nodiscard]] double initial_carry_hours() const noexcept
+  {
+    if (!initial_hours || !initial_status || is_cyclic()) {
+      return 0.0;
+    }
+    const bool on = *initial_status >= 0.5;
+    const auto min_time = on ? min_up_time : min_down_time;
+    if (!min_time) {
+      return 0.0;
+    }
+    return std::max(0.0, *min_time - std::abs(*initial_hours));
+  }
 
   /// Cyclic line commitment: `"none"` (default, chronological from
   /// `initial_status`) or `"stage"` — the stage is a typical day / week

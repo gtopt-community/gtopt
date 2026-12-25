@@ -16,7 +16,8 @@ from typing import Any
 import pandas as pd
 
 from gtopt_shared import output_reader
-from gtopt_shared.json_input import json_files_in, load_json, logical_json_path
+from gtopt_shared.case_files import load_case_planning
+from gtopt_shared.json_input import json_files_in, logical_json_path
 
 
 def _long(results: Path, stem: str) -> pd.DataFrame:
@@ -111,7 +112,7 @@ def find_case_json(case_dir: Path) -> Path:
 def validate(case_dir: Path, results: Path) -> dict[str, Any]:
     """Per-block / per-feeder summary (JSON-serialisable)."""
     case_json = find_case_json(case_dir)
-    planning = load_json(case_json)
+    planning = load_case_planning(case_json)
     sysd = planning["system"]
     bus_uid = {b["uid"]: b for b in sysd["bus_array"]}
     vmin = {b["uid"]: b.get("vmin_pu", 0.0) for b in sysd["bus_array"]}

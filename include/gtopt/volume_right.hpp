@@ -135,6 +135,8 @@ struct VolumeRight
   OptReal efin_cost {};  ///< Penalty cost per unit of `efin` shortfall
                          ///< [$/hm³].  Mirrors `Reservoir.efin_cost`
                          ///< — see storage_lp.hpp for semantics.
+  OptName efin_mode {};  ///< "hard" | "soft" (#1104); unset: soft
+                         ///< when efin_cost > 0, else hard
 
   OptTBRealFieldSched soft_emin {};  ///< Soft minimum volume [hm³] —
                                      ///< per-(stage, block); accepts a
@@ -203,7 +205,8 @@ struct VolumeRight
       annual_standing_loss {};  ///< Annual fractional loss [p.u./year]
 
   /// Calendar month at which rights are re-provisioned.
-  /// When the stage's month matches reset_month, eini is set to:
+  /// At the first stage of that month (with weekly stages, only the first
+  /// week), eini is set to:
   ///   - reset_value if set (explicit provision, e.g. 0 for the PLP
   ///     IVGAF anticipado up-counter reset at INICIOANTIC)
   ///   - evaluate_bound_rule(reservoir_volume) if bound_rule is set
@@ -212,7 +215,16 @@ struct VolumeRight
   ///   - emax if no bound_rule (simple full reprovision)
   /// This implements seasonal accounting (e.g., Laja irrigation
   /// rights re-provisioned each December for the Dec-Apr season).
+  /// The first stage of the horizon keeps its ``eini`` (see
+  /// ``reset_at_start``).
   std::optional<MonthType> reset_month {};
+
+  /// Re-provision also when the horizon STARTS in ``reset_month``.
+  /// Unset: false when ``eini`` is given (the case state already is the
+  /// state of that date; PLP resets only for ``IEta > 1``,
+  /// genpdlajam.f / genpdmaule.f), true without an ``eini`` (there is no
+  /// state to keep).  Needs ``reset_month``.
+  OptBool reset_at_start {};
 
   /// Reset at EVERY stage that starts a new calendar month (PLP:
   /// ``TipoEtaDE != INTRAETA``, genpdmaule.f:937 — the monthly
@@ -244,6 +256,17 @@ struct VolumeRight
   /// `volume_right_array` (same constraint as `right_reservoir`).
   OptSingleId reset_debit_right {};
 
+  /// How the `reset_debit_right` state enters the reset row (requires
+  /// `reset_debit_right`; unset = `spent`):
+  ///   - `spent`:     `eini + debit.eini = provision` (debit = up-counter
+  ///                  of early spending g, reset to 0; PLP IVGAF);
+  ///   - `remaining`: `eini − debit.eini = provision − A` (debit =
+  ///                  remaining allowance a = A − g, reset to A, where A
+  ///                  is the DEBIT right's `emax` at the stage's first
+  ///                  block).  Same feasible set as `spent`; the state
+  ///                  has the reservoir sign in SDDP cuts.
+  std::optional<ResetDebitMode> reset_debit_mode {};
+
   /// Credit reference for the reset provisioning (PLP compensation
   /// recompute at INICIOANO, genpdmaule.f:942-957):
   ///
@@ -263,12 +286,55 @@ struct VolumeRight
 
   /// Volume-dependent bound rule for dynamic extraction adjustment.
   /// Serves two purposes:
-  /// 1. Per-block: caps extraction rate to min(fmax, rule_value)
+  /// 1. Per stage: caps the stage volume drawn,
+  ///    sum_b fcr x dur_b x extraction_b <= max(rule_value, 0) [hm3]
+  ///    (one row per stage; the blocks keep only `fmax`)
   /// 2. At reset_month: provisions eini = rule_value (annual quota)
   /// Both evaluated from the referenced reservoir's current volume
   /// via a piecewise-linear function.  Implements PLP cushion zone
   /// logic (Laja/Maule).
   std::optional<RightBoundRule> bound_rule {};
+
+  /// Energy-equivalent factor of the right's volume [MWh/hm³]: prices the
+  /// SDDP elastic slack of the accumulated-volume state (VOLL × factor).
+  /// Unset = filled by validation from the downstream hydro chain of the
+  /// source `reservoir` (of the first right up the `right_reservoir`
+  /// chain that has one) / `flow_conversion_rate`; left unset (no energy
+  /// conversion) for a pure ledger without a reservoir or without a plant
+  /// downstream (energy_equivalent_factor.hpp).
+  OptReal energy_equivalent_factor {};
+
+  /// Operation-table outputs (`table.output`, see OperationTable) that set
+  /// the balance the stage starts from, as PLP does between stages:
+  ///
+  ///     start = set   when `start_set_if` is nonzero (or absent),
+  ///             incoming balance otherwise;   then + `start_add`
+  ///
+  /// A set start does not depend on the incoming balance, so SDDP cuts get
+  /// a zero slope on it.  `set` is clamped to [0, emax].  Not combinable
+  /// with `reset_month` / `reset_monthly`.
+  ///
+  /// With `reset_debit_right` (and `reset_debit_mode`) a set start is
+  /// max(set - used, 0), `used` being what the debit right has spent.  Its
+  /// incoming balance enters the row of the stage, so cuts see its slope.
+  OptName start_set_if {};
+  OptName start_set {};
+  OptName start_add {};
+
+  /// Slope of `start_set` with the volume of a reservoir, for the SDDP cuts.
+  /// A start computed from a lake volume (a right granted from the lake) is
+  /// a constant of the stage LP: without these two fields the cut of the
+  /// stage leaves out d(start)/dV and is not valid at other volumes.
+  /// With them the start enters the balance as
+  ///
+  ///     set(V0) + slope x (V - V0)
+  ///
+  /// V being the initial volume column of `start_set_volume` (a reservoir
+  /// name) and V0 its current value: same LP solution, right cut slope.
+  /// `start_set_slope` is a table output [hm³/hm³], taken as 0 where the
+  /// start is clamped.  Give both or neither.
+  OptName start_set_volume {};
+  OptName start_set_slope {};
 };
 
 }  // namespace gtopt

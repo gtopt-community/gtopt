@@ -136,6 +136,16 @@ function(gtopt_limit_executable_exports target)
                      "-DMODE=${_mode}"
                      "-DALLOWED=${_allowed}" -P
                      "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/CheckExecutableExports.cmake")
-    set_tests_properties(${target}.dynamic_exports PROPERTIES TIMEOUT 60)
+    # Not a hang: the check reads `readelf -rW` of the whole binary.  The
+    # sanitizer build of gtoptTests is 5 GB with 3.6 M relocations (a
+    # 308 MB listing): ~10 s on an idle server, past 60 s under the
+    # nightly's ctest -j16 ASan load (2026-12-18 Timeout).  Sanitizer
+    # builds get 300 s; the plain builds keep the 60 s guard.
+    set(_timeout 60)
+    if(USE_SANITIZER)
+      set(_timeout 300)
+    endif()
+    set_tests_properties(${target}.dynamic_exports
+                         PROPERTIES TIMEOUT ${_timeout})
   endif()
 endfunction()

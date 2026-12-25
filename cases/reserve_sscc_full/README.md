@@ -18,8 +18,11 @@ One bus, eight chronological hours (load 230-450 MW, 250 MW of solar).
   discharge and the charge side, per-side caps (`urmax_response`,
   `urmax_charge_response`, `drmax_charge_response`, PLEXOS Max Response
   / Max Charge Response), and expected deployment energy 0.3 MWh/MW
-  charged to its own state of charge (`reserve_energy_usage_up/down`,
-  replacing the CEN AUX battery; no bus injection).
+  (`reserve_energy_usage_up/down`, replacing the CEN AUX battery)
+  charged to its own state of charge and, with the physical sign, to
+  its bus: a down deployment withdraws `0.3 r_dn` from the bus, an up
+  deployment injects `0.3 r_up`, so a deployment never creates or
+  destroys energy.
 
 Look at `ReserveProvision/` (incl. `reserve_*_sol`) and `ReserveZone/`
 for the BESS split.  The peaker commitment is relaxed (LP), so its

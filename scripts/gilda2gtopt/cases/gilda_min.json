@@ -1,0 +1,56 @@
+{
+    "name": "gilda_min",
+    "uid": 1,
+    "blocks": [
+        {"duration": 1},
+        {"duration": 1},
+        {"duration": 1},
+        {"duration": 1}
+    ],
+    "buses": [
+        {
+            "uid": 1,
+            "name": "home"
+        }
+    ],
+    "demands": [
+        {
+            "name": "d1",
+            "uid": 1,
+            "bus_uid": 1,
+            "load_sched": [1, 2, 3, 4]
+        }
+    ],
+    "grids": [
+        {
+            "name": "g1",
+            "uid": 1,
+            "bus_uid": 1,
+            "capacity": 30,
+            "energy_buy_price_sched": [11, 12, 13, 14],
+            "power_tariff": 0,
+            "energy_sell_price_sched": [5, 6, 7, 8]
+        }
+    ],
+    "local_sources": [
+        {
+            "name": "pv1",
+            "uid": 1,
+            "bus_uid": 1,
+            "capacity": 20,
+            "generation_profile_sched": [0, 1, 0, 0.5]
+        }
+    ],
+    "besss": [
+        {
+            "name": "b1",
+            "uid": 1,
+            "bus_uid": 1,
+            "capacity": 20,
+            "max_flow_in": 2.5,
+            "max_flow_out": 2.5,
+            "efficiency_in": 0.9,
+            "efficiency_out": 0.9
+        }
+    ]
+}

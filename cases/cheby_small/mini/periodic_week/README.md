@@ -1,7 +1,7 @@
 # mini/periodic_week — periodic week on N nodes
 
 1 bus, 168 h.  Load `d(t) = 100 + 50 sin(2πt/24)` (periodic:
-`d(0) = d(168)`).  g1: 10 $/MWh, ≤ 110 MW; g2: 100 $/MWh.  Lossless
+`d(0) = d(168)`).  g1: 10 \$/MWh, ≤ 110 MW; g2: 100 \$/MWh.  Lossless
 battery closing the cycle: `eini = efin = 500 MWh`, `emax 1000`,
 `pmax 100`, `use_state_variable: true`.
 

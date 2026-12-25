@@ -15,9 +15,12 @@
  * `Scene.exchange_group` drive one_phi / exchangeable.
  */
 
+#include <algorithm>
 #include <array>
+#include <cstddef>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -28,6 +31,7 @@
 #include <gtopt/sddp_types.hpp>
 
 #include "cut_oracle_helpers.hpp"
+#include "log_capture.hpp"
 #include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
@@ -520,15 +524,21 @@ TEST_SUITE("sddp_validity")
 
   TEST_CASE("exchangeability input - validation entry point")  // NOLINT
   {
-    SUBCASE("one_phi on different futures: error naming the field")
+    SUBCASE("one_phi on different futures: warning naming the field")
     {
+      // The user's choice (PLP-like): a warning, never a refusal.
       auto planning = exch_input_planning(/*with_apertures=*/false);
       ValidationResult result;
       CHECK(check_scene_exchangeability_input(result, planning) == 3);
-      REQUIRE_FALSE(result.ok());
-      CHECK(exch_input_any_contains(result.errors, "one_phi"));
-      CHECK(exch_input_any_contains(result.errors, "Flow 'inflow'"));
-      CHECK(exch_input_any_contains(result.errors, "phases 2-3"));
+      CHECK(result.ok());
+      CHECK(result.errors.empty());
+      CHECK(exch_input_any_contains(result.warnings, "one_phi"));
+      CHECK(exch_input_any_contains(result.warnings, "Flow 'inflow'"));
+      CHECK(exch_input_any_contains(result.warnings, "phases 2-3"));
+      CHECK(exch_input_any_contains(result.warnings,
+                                    "an approximation (PLP-like)"));
+      CHECK(planning.options.sddp_options.cut_sharing_mode
+            == CutSharingMode::one_phi);
     }
     SUBCASE("exchangeable: groups written to Scene.exchange_group")
     {
@@ -598,10 +608,119 @@ TEST_SUITE("sddp_validity")
     }
   }
 
+  TEST_CASE(  // NOLINT
+      "exchangeability input - state-dependent coefficients (#1006)")
+  {
+    // Identical futures from the input (common apertures): one group.  A
+    // volume-dependent curve is re-linearised by update_lp at each scene's
+    // own trial state, so the scenes' LPs still drift apart during the
+    // run (CL-BO: one_phi accepted, 1 428 of 20 283 shared cuts invalid).
+    const auto with_pf = [](Planning& planning)
+    {
+      ReservoirProductionFactor pf;
+      pf.uid = Uid {1};
+      pf.name = "rpf";
+      pf.turbine = Uid {1};
+      pf.reservoir = Uid {1};
+      pf.segments = {
+          {
+              .volume = 5.0,
+              .slope = 0.05,
+              .constant = 1.0,
+          },
+      };
+      planning.system.reservoir_production_factor_array.push_back(
+          std::move(pf));
+    };
+    const auto with_ddl = [](Planning& planning, std::size_t segments)
+    {
+      ReservoirDischargeLimit ddl;
+      ddl.uid = Uid {1};
+      ddl.name = "ddl";
+      ddl.waterway = Uid {1};
+      ddl.reservoir = Uid {1};
+      for (std::size_t k = 0; k < segments; ++k) {
+        ddl.segments.push_back({
+            .volume = 5.0 * static_cast<double>(k),
+            .slope = 1.0,
+            .intercept = 10.0,
+        });
+      }
+      planning.system.reservoir_discharge_limit_array.push_back(std::move(ddl));
+    };
+
+    SUBCASE("one_phi with a volume-dependent production factor: warning")
+    {
+      // Not refused (#1006 owner decision): the shared cuts are an
+      // approximation, as in PLP; the input groups stay those of the data.
+      auto planning = exch_input_planning(/*with_apertures=*/true);
+      with_pf(planning);
+      ValidationResult result;
+      CHECK(check_scene_exchangeability_input(result, planning) == 1);
+      CHECK(result.ok());
+      CHECK(result.errors.empty());
+      CHECK(exch_input_any_contains(result.warnings, "one_phi"));
+      CHECK(exch_input_any_contains(result.warnings,
+                                    "ReservoirProductionFactor 'rpf'"));
+      CHECK(exch_input_any_contains(result.warnings, "#1006"));
+      CHECK(exch_input_any_contains(result.warnings,
+                                    "an approximation (PLP-like)"));
+      for (const auto& scene : planning.simulation.scene_array) {
+        CHECK(scene.exchange_group.value_or(-1) == 0);
+      }
+    }
+    SUBCASE("one_phi with a multi-segment discharge limit: warning")
+    {
+      auto planning = exch_input_planning(/*with_apertures=*/true);
+      with_ddl(planning, 2);
+      ValidationResult result;
+      CHECK(check_scene_exchangeability_input(result, planning) == 1);
+      CHECK(result.ok());
+      CHECK(exch_input_any_contains(result.warnings,
+                                    "ReservoirDischargeLimit 'ddl'"));
+      CHECK(exch_input_any_contains(result.warnings, "one_phi is kept"));
+    }
+    SUBCASE("production_factor_mode = fixed: nothing is re-linearised")
+    {
+      auto planning = exch_input_planning(/*with_apertures=*/true);
+      with_pf(planning);
+      planning.options.model_options.production_factor_mode = "fixed";
+      ValidationResult result;
+      CHECK(check_scene_exchangeability_input(result, planning) == 1);
+      CHECK(result.ok());
+    }
+    SUBCASE("exchangeable: one group per scene, with a warning")
+    {
+      auto planning = exch_input_planning(/*with_apertures=*/true);
+      planning.options.sddp_options.cut_sharing_mode =
+          CutSharingMode::exchangeable;
+      with_ddl(planning, 2);
+      ValidationResult result;
+      CHECK(check_scene_exchangeability_input(result, planning) == 3);
+      CHECK(result.ok());
+      CHECK(exch_input_any_contains(result.warnings,
+                                    "ReservoirDischargeLimit 'ddl'"));
+      const auto& scenes = planning.simulation.scene_array;
+      CHECK(scenes[0].exchange_group.value_or(-1) == 0);
+      CHECK(scenes[1].exchange_group.value_or(-1) == 1);
+      CHECK(scenes[2].exchange_group.value_or(-1) == 2);
+    }
+    SUBCASE("a single-segment discharge limit is not state-dependent")
+    {
+      auto planning = exch_input_planning(/*with_apertures=*/true);
+      with_ddl(planning, 1);
+      ValidationResult result;
+      CHECK(check_scene_exchangeability_input(result, planning) == 1);
+      CHECK(result.ok());
+    }
+  }
+
   TEST_CASE("exchangeability input - SDDP uses Scene.exchange_group")  // NOLINT
   {
-    SUBCASE("one_phi with two input groups is refused")
+    SUBCASE("one_phi with two input groups: warning, cuts shared by all")
     {
+      // The user's choice: one_phi is not refused, it warns and shares
+      // every cut across ALL scenes (an approximation, PLP-like).
       auto planning =
           exch_input_planning(/*with_apertures=*/true, {3.0, 3.0, 10.0});
       planning.simulation.scene_array[0].exchange_group = 0;
@@ -612,11 +731,34 @@ TEST_SUITE("sddp_validity")
       opts.max_iterations = 3;
       opts.enable_api = false;
       opts.cut_sharing = CutSharingMode::one_phi;
-      SDDPMethod sddp(plp, opts);
-      const auto init = sddp.ensure_initialized();
-      REQUIRE_FALSE(init.has_value());
-      CHECK(init.error().code == ErrorCode::InvalidInput);
-      CHECK(init.error().message.find("input check") != std::string::npos);
+      {
+        const test::LogCapture logs(std::size_t {1} << 16U,
+                                    spdlog::level::warn);
+        SDDPMethod sddp(plp, opts);
+        REQUIRE(sddp.ensure_initialized().has_value());
+        CHECK(
+            logs.contains("cut_sharing_mode = one_phi: the input "
+                          "exchangeability check puts the scenes in 2 "
+                          "exchange groups (group of each scene: 0 0 1"));
+        CHECK(logs.contains("Continuing with one_phi as requested"));
+        CHECK(logs.contains("an approximation (PLP-like)"));
+      }
+      const auto out = test::cut_oracle_run(plp, opts);
+      REQUIRE(out.solved);
+      // Cuts were copied across the two input groups: scene 3 (group 1)
+      // received cuts of scenes 1-2 (group 0) and vice versa.
+      const auto shared_on = [&](int scene_uid)
+      {
+        return std::ranges::count_if(out.report.records,
+                                     [scene_uid](const CutOracleRecord& r)
+                                     {
+                                       return r.origin == "Sddp:share_cut"
+                                           && r.scene_uid
+                                           == make_uid<Scene>(scene_uid);
+                                     });
+      };
+      CHECK(shared_on(1) > 0);
+      CHECK(shared_on(3) > 0);
     }
     SUBCASE("exchangeable on the input groups: the cuts stay valid")
     {

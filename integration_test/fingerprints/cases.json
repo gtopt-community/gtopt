@@ -7,7 +7,8 @@
     "c0": {"json": "cases/c0/system_c0.json"},
     "bat_4b_24": {"json": "cases/bat_4b_24/bat_4b_24.json"},
     "sddp_hydro_3phase": {"json": "cases/sddp_hydro_3phase/sddp_hydro_3phase.json"},
-    "uc_small": {"json": "cases/uc_small/uc_small.json", "args": ["--solver", "highs"]}
+    "uc_small": {"json": "cases/uc_small/uc_small.json", "args": ["--solver", "highs"]},
+    "reserve_sscc_wear": {"json": "cases/reserve_sscc_wear/reserve_sscc_wear.json", "args": ["--solver", "highs"]}
   },
-  "level2": ["ieee_4b_ori", "ieee_14b", "sddp_hydro_3phase"]
+  "level2": ["ieee_4b_ori", "ieee_14b", "sddp_hydro_3phase", "uc_small", "reserve_sscc_wear"]
 }

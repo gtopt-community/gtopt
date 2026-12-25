@@ -41,10 +41,13 @@ TurbineLP::TurbineLP(const Turbine& pturbine, InputContext& ic)
   }
 }
 
-WaterTravelMode TurbineLP::travel_mode(const SystemContext& sc) const
+WaterTravelMode TurbineLP::travel_mode(const SystemContext& sc,
+                                       const StageLP& stage) const
 {
-  return resolve_water_travel_mode(
-      sc, turbine().water_travel(), uses_junctions() && has_junction_b());
+  return resolve_water_travel_mode(sc,
+                                   stage,
+                                   turbine().water_travel(),
+                                   uses_junctions() && has_junction_b());
 }
 
 bool TurbineLP::outlet_active(const SystemContext& sc,
@@ -178,8 +181,8 @@ bool TurbineLP::add_to_lp(SystemContext& sc,
 
     // Water travel time of the outlet: the arrival (not the release)
     // credits `junction_b` (WaterTravelRoute, after the block loop).
-    const auto routing =
-        balance_rows_b != nullptr ? travel_mode(sc) : WaterTravelMode::none;
+    const auto routing = balance_rows_b != nullptr ? travel_mode(sc, stage)
+                                                   : WaterTravelMode::none;
     const auto use_drain = drain();
     const bool generator_active = generator.is_active(stage);
     for (auto&& block : blocks) {
@@ -318,7 +321,7 @@ bool TurbineLP::add_to_lp(SystemContext& sc,
                             "lower fmin",
                             std::get<1>(waterway.id()),
                             std::get<1>(generator.id())),
-                        .block = static_cast<Uid>(buid),
+                        .block = buid.value(),
                     });
           }
           fc.uppb = std::min(fc.uppb, 0.0);
@@ -387,6 +390,32 @@ bool TurbineLP::add_to_lp(SystemContext& sc,
   conversion_rows[st_key] = std::move(rrows);
   capacity_rows[st_key] = std::move(crows);
 
+  // Hydropeaking ramp / daily band of the turbined flow (`flow_ramp`):
+  // the turbine's own flow (built-in waterway) or its Waterway's flow.
+  // A flow-connected turbine follows a fixed inflow: nothing to ramp.
+  if (const auto& ramp = turbine().flow_ramp; ramp && !uses_flow()) {
+    const auto* prev = FlowRampRows::linked_prev_stage(sc, stage);
+    const auto ramp_cols = [&](const StageLP& s) -> const auto&
+    {
+      return uses_junctions()
+          ? flow_cols_at(scenario, s)
+          : sc.element<WaterwayLP>(waterway_sid()).flow_cols_at(scenario, s);
+    };
+    std::ignore =
+        m_flow_ramp_.add_to_lp(sc,
+                               scenario,
+                               stage,
+                               lp,
+                               *ramp,
+                               {
+                                   .class_name = Element::class_name,
+                                   .uid = uid(),
+                                   .energy_factor = stage_conversion_rate,
+                               },
+                               ramp_cols(stage),
+                               prev != nullptr ? &ramp_cols(*prev) : nullptr);
+  }
+
   // Register the turbine's "generation" attribute under the turbine's own
   // uid + ampl_name, pointing at the associated generator's per-block
   // generation column map.  Safe: the generator's generation_cols map is
@@ -429,6 +458,8 @@ bool TurbineLP::add_to_output(OutputContext& out) const
   out.add_col_sol(cname, FlowName, id(), flow_cols);
   // Outlet travel time (empty unless a travel time is active).
   m_route_.add_to_output(out, cname, id(), water_travel_names);
+  // Flow ramp / daily band (empty unless `flow_ramp` is set).
+  m_flow_ramp_.add_to_output(out, cname, id());
 
   return true;
 }

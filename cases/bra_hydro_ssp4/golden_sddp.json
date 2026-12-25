@@ -1,0 +1,15 @@
+{
+  "// description": [
+    "bra_hydro_ssp4_lp_sddp.json (fixed head, two-stage, spill O&M 0):",
+    "SDDP LB = UB = expected thermal cost [USD/yr] of the extensive-form LP of",
+    "cases/bra_hydro_sse2/reference_nlp.py SSP4.txt --head fixed (195511.6467328 USD)."
+  ],
+  "tolerance": {
+    "abs": 0.01,
+    "rel": 1e-06
+  },
+  "solver_status": {
+    "lower_bound": 195511.6467328,
+    "upper_bound": 195511.6467328
+  }
+}

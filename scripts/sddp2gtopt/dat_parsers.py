@@ -44,6 +44,7 @@ from .entities import (
     SystemSpec,
     ThermalSpec,
 )
+from .sddp_dat_parsers import header_spans
 
 # Bus base voltage from the name suffix (``AGU-230`` → 230, ``SID-22`` → 22).
 _KV_SUFFIX = re.compile(r"-(\d+(?:\.\d+)?)$")
@@ -249,8 +250,15 @@ _CHIDRO_COLS = {
     "qmax": (67, 74),  # max turbine flow [m³/s]
     "vmin": (75, 82),  # min storage volume [hm³]
     "vmax": (83, 90),  # max storage volume [hm³]
-    "vinic": (91, 98),  # initial elevation (cota) [m]
+    "vinic": (91, 98),  # initial condition; its unit is set by ``tini``
 }
+# ``tini`` (initial-condition type) is located from the header, since only
+# full-width files carry it: 0 or absent = per-unit of the useful volume
+# (``VMin + VInic * (VMax - VMin)``), 1 = elevation [m] read on the plant's
+# cota–vol curve.  The same convention as
+# :func:`sddp2gtopt.sddp_case._initial_volume`.
+_TINI_PU = 0
+_TINI_ELEVATION = 1
 # Five (cota, volume) pairs of the reservoir curve: cota [m] → volume [hm³].
 _CHIDRO_COTA_VOL = (
     (371, 378, 379, 386),
@@ -267,6 +275,45 @@ def _slice_float(line: str, start: int, end: int) -> float | None:
         return None
     tok = line[start:end].strip()
     return _to_float(tok) if tok and _is_number(tok) else None
+
+
+def _tini_slice(lines: list[str]) -> tuple[int, int] | None:
+    """``[start, end)`` of the ``tini`` column from the ``chidro`` header.
+
+    ``None`` when the header has no ``tini`` (narrow files, e.g. the PSR
+    IEEE DataPort Brazil lists), meaning ``VInic`` is per-unit.
+    """
+    for line in lines:
+        if "VInic" not in line:
+            continue
+        spans = header_spans(line.replace("!", " "))
+        for sp in spans:
+            if sp.label == "tini":
+                return sp.num_start, sp.end
+        return None
+    return None
+
+
+def _initial_volume_hm3(
+    vinic: float,
+    tini: int,
+    vmin: float,
+    vmax: float,
+    pairs: list[tuple[float | None, float | None]],
+) -> float:
+    """Initial stored volume [hm³] from ``VInic`` and its type ``tini``."""
+    if tini == _TINI_ELEVATION:
+        interp = _interp_cota_vol(vinic, pairs)
+        eini = interp if interp is not None else 0.5 * (vmin + vmax)
+    else:
+        if tini != _TINI_PU:
+            logger.warning(
+                "chidro: unknown initial-condition type tini=%d; "
+                "reading VInic as per-unit of the useful volume",
+                tini,
+            )
+        eini = vmin + max(0.0, min(1.0, vinic)) * (vmax - vmin)
+    return min(max(eini, vmin), vmax)
 
 
 def _interp_cota_vol(
@@ -302,8 +349,9 @@ class HydroParser(BaseTextParser):
     and production factor (``FPMed``) the parser now also recovers the
     cascade topology (``TAA`` = plant receiving the turbined water, ``VAA``
     = plant receiving the spilled water) and the storage state
-    (``VMin``/``VMax`` [hm³] and the initial volume, interpolated from the
-    initial elevation ``VInic`` over the reservoir's embedded cota–vol
+    (``VMin``/``VMax`` [hm³] and the initial volume from ``VInic``: per-unit
+    of the useful volume, or — when the ``tini`` column says 1 — an
+    elevation [m] interpolated over the reservoir's embedded cota–vol
     curve) needed to build the full water network, and the minimum turbined
     flow ``QMin`` [m³/s].
 
@@ -315,6 +363,7 @@ class HydroParser(BaseTextParser):
     def parse(self) -> list[HydroSpec]:
         self.validate_file()
         out: list[HydroSpec] = []
+        tini_cols = _tini_slice(self.read_data_lines(comment_prefixes=()))
         for line in self.read_data_lines():
             toks = line.split()
             if len(toks) < 3 or not _is_number(toks[0]):
@@ -351,9 +400,11 @@ class HydroParser(BaseTextParser):
                         (_slice_float(line, a, b), _slice_float(line, c, d))
                         for a, b, c, d in _CHIDRO_COTA_VOL
                     ]
-                    interp = _interp_cota_vol(vinic, pairs)
-                    eini = interp if interp is not None else 0.5 * (vmin + vmax)
-                    eini = min(max(eini, vmin), vmax)
+                    tini = _TINI_PU
+                    if tini_cols is not None:
+                        raw = _slice_float(line, *tini_cols)
+                        tini = int(raw) if raw is not None else _TINI_PU
+                    eini = _initial_volume_hm3(vinic, tini, vmin, vmax, pairs)
             else:
                 name = toks[1]
                 decimals = [

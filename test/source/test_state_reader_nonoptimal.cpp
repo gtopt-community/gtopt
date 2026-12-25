@@ -17,7 +17,7 @@
  * did not exist (seen on CEN plp_2y, Reservoir:65 RALCO, low_memory =
  * compress).
  *
- *: the elastic path folds the clone's SolverStats (with its
+ * the elastic path folds the clone's SolverStats (with its
  * OPTIMAL solve) into the phase LP (`merge_solver_stats`), so counting
  * solves in `solver_stats()` still fired the warning on the re-entry.
  * The reader now counts `LinearInterface::own_optimal_solves()`, which a

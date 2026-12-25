@@ -110,8 +110,10 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_BOOL,
             False,
             "When true, blocks in this stage are chronologically ordered and "
-            "unit-commitment startup/shutdown transitions are enforced. "
-            "False / unset = commitment transitions silently skipped.",
+            "the full unit-commitment model is built (startup/shutdown, "
+            "ramps, min up/down). False / unset = per-block commitment "
+            "(u only); inter-block data is ignored and reported per "
+            "model_options.uc_nonchronological_data.",
             None,
         ),
         (
@@ -552,7 +554,8 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_NUM,
             False,
             "Max voltage-angle difference |theta_a - theta_b| [deg] (MATPOWER "
-            "ANGMAX): DC flow cap V^2*delta/(x*tap) in both directions",
+            "ANGMAX): DC flow cap V^2*delta/(x*tap) in both directions, moved by "
+            "the phase shift",
             None,
         ),
         (
@@ -587,6 +590,38 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "Candidate line big-M [rad] of the disjunctive KVL row "
             "(model_options.candidate_line_kvl_disjunctive); unset = "
             "existing-path bound",
+            None,
+        ),
+        (
+            "ldf_phase",
+            _J_STR,
+            False,
+            "Three-phase LinDistFlow (model_options.ldf_phase_model = "
+            "coupled): phase conductor of this line, a, b or c",
+            None,
+        ),
+        (
+            "ldf_mutual_lines",
+            _J_ARR,
+            False,
+            "Three-phase LinDistFlow: the other phase lines of the same "
+            "section (uid or name), one per mutual impedance",
+            None,
+        ),
+        (
+            "ldf_mutual_resistance",
+            _J_ARR,
+            False,
+            "Three-phase LinDistFlow: mutual resistance Re Z_phi,psi [Ω] "
+            "to each ldf_mutual_lines entry (same base as resistance)",
+            None,
+        ),
+        (
+            "ldf_mutual_reactance",
+            _J_ARR,
+            False,
+            "Three-phase LinDistFlow: mutual reactance Im Z_phi,psi [Ω] "
+            "to each ldf_mutual_lines entry (same base as reactance)",
             None,
         ),
         (
@@ -941,12 +976,13 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             None,
         ),
         (
-            "loss_cost_eps",
+            "loss_thermal_cost",
             _J_NUM,
             False,
             (
-                "Small positive cost per MWh of dissipated loss, breaks LP-relax "
-                "bidirectional-flow degeneracy [$/MWh]."
+                "Loss thermal cost per MWh of losses: the cost of the heat the "
+                "losses dissipate; also prevents fictitious losses under "
+                "negative LMPs [$/MWh]."
             ),
             None,
         ),
@@ -955,8 +991,9 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_NUM,
             False,
             (
-                "Pin cost per MWh on the tangent_signed_flow |f| proxy "
-                "(default 0.001; 0 disables; 1e-6 = legacy) [$/MWh]."
+                "Opt-in tangent_signed_flow |f| proxy: unset (default) = no proxy; "
+                "set (0 allowed) = build the proxy with this cost on |f| "
+                "(overrides model_options; 1e-6 = legacy) [$/MWh]."
             ),
             None,
         ),
@@ -966,7 +1003,9 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             False,
             (
                 "Price per MWh of loss carried by the overflow tier past "
-                "loss_envelope (default: demand_fail_cost; 0 disables) [$/MWh]."
+                "loss_envelope (default: demand_fail_cost; 0 disables); not charged "
+                "on tangent_signed_flow lines with a finite tmax unless "
+                "loss_flow_abs_cost or loss_use_sos2 is set [$/MWh]."
             ),
             None,
         ),
@@ -1009,8 +1048,10 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
                 "tangent_signed_flow loss-row PWL: 'tangent' (outer approximation, "
                 "K tangents) or 'secant' (inner approximation, ceil(K/2) secants per "
                 "direction, exact at 0, the nodes and the rating) or 'centered' "
-                "(secants lowered by c*w^2/8, error +-c*F^2/(8m^2)); unset inherits "
-                "model_options.  Deprecated alias: line_losses_lower_bound."
+                "(secants lowered by c*w^2/8, error +-c*F^2/(8m^2)) or 'mean_value' "
+                "(secants lowered by c*w^2/6, zero mean error, pieces on the signed "
+                "flow only); unset inherits model_options.  Deprecated alias: "
+                "line_losses_lower_bound."
             ),
             None,
         ),
@@ -1023,6 +1064,17 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
                 "'tangent'): 'midpoint', 'rating' (exact at "
                 "0 and at the rating) or 'minimax' (equi-oscillating error); unset "
                 "inherits model_options."
+            ),
+            None,
+        ),
+        (
+            "line_losses_secant_nodes",
+            _J_STR,
+            False,
+            (
+                "tangent_signed_flow secant-family breakpoints (line_losses_pwl = "
+                "'secant', 'centered' or 'mean_value'): 'uniform' (j*F/m) or "
+                "'quadratic' (F*(j/m)^2); unset inherits model_options."
             ),
             None,
         ),
@@ -1146,6 +1198,16 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             False,
             "Inline list of EmissionCapture (CCS / abatement) rows scoped "
             "to this generator.",
+            None,
+        ),
+        (
+            "fuel_schedule",
+            _J_ARR,
+            False,
+            "Declared fuel in use of a multi-fuel unit: switch points "
+            '{stage, block?, fuel_carrier} ("coal", "diesel", "fuel_oil"); '
+            "only that carrier's generator link draws fuel (input data, "
+            "never optimised).",
             None,
         ),
         (
@@ -1509,8 +1571,19 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "generator",
             _J_ID,
             False,
-            "Generator uid or name (exactly one of generator / demand / battery)",
+            "Generator uid or name (exactly one of generator / members / "
+            "demand / battery)",
             "g1",
+        ),
+        (
+            "members",
+            _J_ARR,
+            False,
+            "Configuration commitment: generators (fuel / contract variants "
+            "of one unit) sharing ONE status y; entries {generator, name, "
+            "pmin, noload_cost, startup_cost}; Σ u_k = y, "
+            "pmin_k·u_k ≤ p_k ≤ pmax_k·u_k.",
+            None,
         ),
         (
             "demand",
@@ -1589,7 +1662,9 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "initial_hours",
             _J_NUM,
             False,
-            "Hours in current state at t=0 [h].",
+            "Hours already spent in initial_status at t=0 (ON hours when 1, "
+            "OFF hours when 0; the unit keeps that status for the rest of "
+            "min_up_time / min_down_time) [h].",
             None,
         ),
         (
@@ -1613,8 +1688,9 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "transition_integrality",
             _J_STR,
             False,
-            "Startup/shutdown integrality: auto (continuous with the "
-            "transition status rows, binary without), continuous or binary. "
+            "Startup/shutdown integrality: auto (binary), continuous, binary "
+            "or selective (binary only where a ramp, tier, min-starts or user "
+            "row or a negative cost needs it). "
             "Unset = model_options.transition_integrality (default auto).",
             None,
         ),
@@ -1835,6 +1911,27 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             False,
             "Operation wear b [$/MWh] above the committed floor (term "
             "b·(p − Pmin·u)), any sign; a + b·(Pmax − Pmin) >= 0",
+            None,
+        ),
+        (
+            "startup_cost_mode",
+            _J_STR,
+            False,
+            "Configuration commitments: ``configuration`` (default, "
+            "startup_cost on the configuration start) or ``member`` "
+            "(fuel-weighted start with the member startup_cost).",
+            None,
+        ),
+        (
+            "prohibited_zones",
+            _J_ARR,
+            False,
+            "Prohibited (rough-running) operating zones [MW], entries "
+            "{lower, upper}: the committed output never lies strictly inside "
+            "(lower, upper); one band binary per allowed band and block, "
+            "reserve headroom kept inside the band.  Integer commitments "
+            "only (chronological, monolithic); "
+            "model_options.use_prohibited_zones = false ignores them.",
             None,
         ),
     ],
@@ -2135,6 +2232,14 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             None,
         ),
         (
+            "charge_source",
+            _J_ID,
+            False,
+            "Co-located generator uid or name bounding the charge: charge ≤ its "
+            "generation per block; the plant keeps its own bus",
+            None,
+        ),
+        (
             "input_efficiency",
             _J_SCHED,
             False,
@@ -2184,6 +2289,14 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             False,
             "Penalty cost per unit of efin shortfall [$/MWh] "
             "(soft end-of-horizon target; mirrors Reservoir.efin_cost)",
+            None,
+        ),
+        (
+            "efin_mode",
+            _J_STR,
+            False,
+            "'hard' or 'soft' end target (#1104). Unset: soft when "
+            "efin_cost > 0, else hard; a bare efin_cost 0 is an error.",
             None,
         ),
         (
@@ -2261,6 +2374,16 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "With commitment = true: add the charge/discharge exclusivity "
             "constraint u_charge + u_discharge <= 1 per block (default "
             "true when unset; ignored without commitment).",
+            None,
+        ),
+        (
+            "mode_binary",
+            _J_BOOL,
+            False,
+            "One per-block charge/discharge mode binary z: p_discharge <= "
+            "Pd*z, p_charge <= Pc*(1-z).  Exclusive with one integer; no "
+            "pmin floors, not with commitment.  Unset: "
+            "model_options.battery_mode_binary.",
             None,
         ),
         ("capacity", _J_SCHED, False, "Initial installed capacity [MWh]", None),
@@ -2599,7 +2722,9 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "conversion_rate",
             _J_SCHED,
             False,
-            "Energy conversion ratio [MWh/MWh] (default: 1.0)",
+            "Grid-side per battery-side energy [MWh/MWh], same factor on "
+            "charge and discharge: a rescaling, no loss (use Battery "
+            "input_efficiency / output_efficiency) (default: 1.0)",
             None,
         ),
         (
@@ -2616,6 +2741,15 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             False,
             "With commitment = true: add u_charge + u_discharge <= 1 per "
             "block (row charge_discharge_exclusive; default true when unset).",
+            None,
+        ),
+        (
+            "mode_binary",
+            _J_BOOL,
+            False,
+            "One per-block mode binary (column mode): gen <= Pd*z "
+            "(mode_discharge), load <= Pc*(1-z) (mode_charge).  Not with "
+            "commitment.  Unset: model_options.battery_mode_binary.",
             None,
         ),
         ("capacity", _J_SCHED, False, "Initial converter capacity [MW]", None),
@@ -2720,6 +2854,14 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "When set (and > 0) the hard vol_end >= efin row becomes soft.",
             None,
         ),
+        (
+            "efin_mode",
+            _J_STR,
+            False,
+            "'hard' or 'soft' end target (#1104). Unset: soft when "
+            "efin_cost > 0, else hard; a bare efin_cost 0 is an error.",
+            None,
+        ),
         ("ecost", _J_SCHED, False, "Holding cost [$/m³]", None),
         (
             "annual_standing_loss",
@@ -2786,30 +2928,32 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "diversion_cost",
             _J_SCHED,
             False,
-            "Avoidable cost of rerouting (diverting / cancelling) the"
-            " stage delivery, never its purchase price [$/m³] (default"
-            " 3.21 under surplus_mode reroute: 0.15 $/MMBtu)",
+            "Optional separate reroute cost [$/m³], a component of the"
+            " net-back split out as data (default 0); never the purchase"
+            " price",
             None,
         ),
         (
             "diversion_value",
             _J_SCHED,
             False,
-            "Resale net-back of a released cargo [$/m³]",
+            "Net-back of a rerouted cargo [$/m³], required under"
+            " surplus_mode reroute: resale price - freight/regas"
+            " differential - seller profit share; must cover diversion_cost",
             None,
         ),
         (
             "diversion_max",
             _J_NUM,
             False,
-            "Largest releasable share of the stage delivery (default 1) [p.u.]",
+            "Largest reroutable share of the stage delivery (default 1) [p.u.]",
             None,
         ),
         (
             "diversion_integer",
             _J_BOOL,
             False,
-            "All-or-nothing cargo release (binary, MIP) when 1; continuous"
+            "All-or-nothing cargo reroute (binary, MIP) when 1; continuous"
             " when 0 (default 0)",
             None,
         ),
@@ -2818,9 +2962,9 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_STR,
             False,
             "Outlet of the gas the plants cannot use before a ship: hard"
-            " (take-or-pay, else infeasible), reroute (diversion_cost) or"
-            " flare (spillway_cost O&M); unset = from the diversion_* /"
-            " spillway_* data, none = hard",
+            " (default; take-or-pay, else infeasible), reroute (the cargo"
+            " is sold elsewhere at diversion_value net of diversion_cost)"
+            " or flare (gas-side flare at gas_node, flare_cost O&M)",
             None,
         ),
         ("spot_cargo_volume", _J_NUM, False, "Volume of one spot cargo [m³]", None),
@@ -2847,37 +2991,37 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             None,
         ),
         (
-            "spillway_cost",
+            "flare_cost",
             _J_NUM,
             False,
-            "Flare O&M cost [$/m³ LNG] (default 1.1) of the flare outlet"
-            " (surplus_mode flare); the gas itself is paid on delivery",
+            "Gas-side flare O&M cost [$/km³ gas] (default 1.83 = 1.1 $/m³"
+            " LNG / 0.6); the gas itself is paid on delivery",
             None,
         ),
         (
-            "spillway_capacity",
+            "flare_capacity",
             _J_NUM,
             False,
-            "Max flaring rate [m³/h] of the flare outlet (default 1000;"
-            " 0 = no flare column)",
+            "Sustained flaring rate at gas_node [km³ gas/h] (default 12 ="
+            " 20 m³ LNG/h; 0 = no flare column)",
             None,
         ),
         (
             "flare_co2_factor",
             _J_NUM,
             False,
-            "Flare CO2 [tCO2/m³ LNG flared] (default 1.224); IPCC 56.1 "
-            "t/TJ at 96.5 % combustion; reported only (flare_co2_sol), "
-            "never priced",
+            "Flare CO2 [tCO2/km³ gas flared] (default 2.04); IPCC 56.1 "
+            "t/TJ at 96.5 % combustion; reported (flare_co2_sol) in cost "
+            "mode, counted in the emissions objective",
             None,
         ),
         (
             "flare_ch4_factor",
             _J_NUM,
             False,
-            "Flare methane slip [tCH4/m³ LNG flared] (default 0.0083); "
-            "2 % unburnt at 98 % destruction; reported only "
-            "(flare_ch4_sol), never priced",
+            "Flare methane slip [tCH4/km³ gas flared] (default 0.0138); "
+            "2 % unburnt at 98 % destruction; reported (flare_ch4_sol) in "
+            "cost mode, counted in the emissions objective",
             None,
         ),
         ("use_state_variable", _J_BOOL, False, "SDDP state (1=yes, 0=no)", 1),
@@ -2936,6 +3080,49 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "[tCO2/m³ LNG] (default 1.268 = 56.1 tCO2/TJ x 22.6 GJ/m³); a "
             "linked plant without emission data of its own emits link "
             "heat_rate x this factor (no fuel price needed)",
+            None,
+        ),
+        (
+            "regas_fuel_share",
+            _J_NUM,
+            False,
+            "Vaporizer own fuel gas, share of the gas regasified [p.u.]"
+            " (default 0); seawater ORV 0, SCV 0.015-0.02 set explicitly;"
+            " linked units draw heat_rate/(1 - share)",
+            None,
+        ),
+        (
+            "regas_co2_factor",
+            _J_NUM,
+            False,
+            "Vaporizer fuel CO2 [tCO2/km³ fuel gas] (default 2.11); reported "
+            "in cost mode, counted in the emissions objective",
+            None,
+        ),
+        (
+            "regas_ch4_factor",
+            _J_NUM,
+            False,
+            "Vaporizer burner methane slip [tCH4/km³ fuel gas] (default"
+            " 0.00097); reported in cost mode, counted in the emissions objective",
+            None,
+        ),
+        (
+            "regas_fugitive_factor",
+            _J_NUM,
+            False,
+            "Terminal fugitive methane [tCH4/km³ gas regasified] (default"
+            " 0.000124); 0.018 % of the throughput (Innocenti et al. 2023;"
+            " liquefaction 0.070 %); reported in cost mode, counted in the emissions objective",
+            None,
+        ),
+        (
+            "boil_off_handling_cost",
+            _J_NUM,
+            False,
+            "Boil-off handling cost [$/m³ LNG boiled off] (default 1.1 = the"
+            " flare O&M flare_cost x regas_factor); charged on the BOG lost by"
+            " annual_standing_loss (recondensed or flared at worst); 0 = free",
             None,
         ),
     ],
@@ -3007,7 +3194,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
         ("name", _J_STR, True, "Pipe name", "qtr_qll"),
         ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
         ("type", _J_STR, False, "Optional element type/category tag", None),
-        ("gas_node_a", _J_ID, True, "Inlet gas node (flow a → b)", "quintero"),
+        ("gas_node_a", _J_ID, True, "Inlet gas node (positive flow a → b)", "quintero"),
         ("gas_node_b", _J_ID, True, "Outlet gas node", "quillota"),
         (
             "weymouth_k",
@@ -3052,6 +3239,15 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             None,
         ),
         (
+            "bidirectional",
+            _J_BOOL,
+            False,
+            "Signed flow in [-fmax, fmax], no reverse arc needed. Unset: "
+            "one-way for none and radial, signed for linearized; radial "
+            "rejects true",
+            None,
+        ),
+        (
             "linearization",
             _J_STR,
             False,
@@ -3075,6 +3271,15 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             None,
         ),
         ("linepack_ini", _J_NUM, False, "Initial line pack [km³]", None),
+        (
+            "energy_equivalent_factor",
+            _J_NUM,
+            False,
+            "Energy equivalent factor of the line pack [MWh/km³]: prices "
+            "the SDDP state slack (demand_fail_cost × factor). Unset: mean "
+            "1/heat_rate of the gas turbines.",
+            None,
+        ),
     ],
     "gas_compressor_array": [
         ("uid", _J_INT, True, "Unique compressor identifier", 1),
@@ -3112,6 +3317,13 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
         ("bus", _J_ID, False, "Electric bus of an electric drive", None),
         ("motor_efficiency", _J_NUM, False, "Motor efficiency (0.95) [p.u.]", None),
         ("power_max", _J_NUM, False, "Motor rating [MW]", None),
+        (
+            "vom_cost",
+            _J_SCHED,
+            False,
+            "Maintenance per MWh of shaft work, >= 0 (default 0) [$/MWh]",
+            0.1,
+        ),
     ],
     "gas_turbine_array": [
         ("uid", _J_INT, True, "Unique gas-turbine link identifier", 1),
@@ -3192,6 +3404,14 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
         ("eini", _J_NUM, False, "Initial thermal SoC [MWh_th]", 0),
         ("efin", _J_NUM, False, "Minimum terminal SoC [MWh_th]", None),
         ("efin_cost", _J_NUM, False, "Soft-cap shortfall penalty [$/MWh_th]", None),
+        (
+            "efin_mode",
+            _J_STR,
+            False,
+            "'hard' or 'soft' end target (#1104). Unset: soft when "
+            "efin_cost > 0, else hard; a bare efin_cost 0 is an error.",
+            None,
+        ),
         ("soft_emin", _J_SCHED, False, "Soft minimum SoC [MWh_th]", None),
         ("soft_emin_cost", _J_SCHED, False, "Soft-emin penalty [$/MWh_th]", None),
         ("capacity", _J_SCHED, False, "Installed thermal capacity [MWh_th]", None),
@@ -3282,6 +3502,14 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
         ("eini", _J_NUM, False, "Initial stored energy [MWh_LHV]", 0),
         ("efin", _J_NUM, False, "Minimum terminal stored energy [MWh_LHV]", None),
         ("efin_cost", _J_NUM, False, "Soft-cap shortfall penalty [$/MWh_LHV]", None),
+        (
+            "efin_mode",
+            _J_STR,
+            False,
+            "'hard' or 'soft' end target (#1104). Unset: soft when "
+            "efin_cost > 0, else hard; a bare efin_cost 0 is an error.",
+            None,
+        ),
         ("soft_emin", _J_SCHED, False, "Soft minimum SoC [MWh_LHV]", None),
         ("soft_emin_cost", _J_SCHED, False, "Soft-emin penalty [$/MWh_LHV]", None),
         ("capacity", _J_SCHED, False, "Installed storage size [MWh_LHV]", None),
@@ -3418,6 +3646,14 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
         ("eini", _J_NUM, False, "Initial stored energy [energy]", 0),
         ("efin", _J_NUM, False, "Minimum terminal stored energy [energy]", None),
         ("efin_cost", _J_NUM, False, "Soft-cap shortfall penalty [$/energy]", None),
+        (
+            "efin_mode",
+            _J_STR,
+            False,
+            "'hard' or 'soft' end target (#1104). Unset: soft when "
+            "efin_cost > 0, else hard; a bare efin_cost 0 is an error.",
+            None,
+        ),
         ("soft_emin", _J_SCHED, False, "Soft minimum level [energy]", None),
         ("soft_emin_cost", _J_SCHED, False, "Soft-emin penalty [$/energy]", None),
         ("capacity", _J_SCHED, False, "Installed storage size [energy]", None),
@@ -3539,6 +3775,14 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
         ("eini", _J_NUM, False, "Initial stored energy [MWh_LHV]", 0),
         ("efin", _J_NUM, False, "Minimum terminal stored energy [MWh_LHV]", None),
         ("efin_cost", _J_NUM, False, "Soft-cap shortfall penalty [$/MWh_LHV]", None),
+        (
+            "efin_mode",
+            _J_STR,
+            False,
+            "'hard' or 'soft' end target (#1104). Unset: soft when "
+            "efin_cost > 0, else hard; a bare efin_cost 0 is an error.",
+            None,
+        ),
         ("soft_emin", _J_SCHED, False, "Soft minimum SoC [MWh_LHV]", None),
         ("soft_emin_cost", _J_SCHED, False, "Soft-emin penalty [$/MWh_LHV]", None),
         ("capacity", _J_SCHED, False, "Installed storage size [MWh_LHV]", None),
@@ -3593,6 +3837,941 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
     # ------------------------------------------------------------------
     # System — multi-carrier converter (PR #485)
     # ------------------------------------------------------------------
+    # Diesel carrier (an internal design note): m³ at 15 °C, m³/h.
+    # References resolve only to diesel_node_array (never a gas node,
+    # LNG terminal or bus).
+    "diesel_node_array": [
+        ("uid", _J_INT, True, "Unique diesel-node identifier", 1),
+        ("name", _J_STR, True, "Diesel-node name", "terminal"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+    ],
+    "diesel_tank_array": [
+        ("uid", _J_INT, True, "Unique diesel-tank identifier", 1),
+        ("name", _J_STR, True, "Diesel tank name", "terminal_tank"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        (
+            "type",
+            _J_STR,
+            False,
+            'Optional tag ("terminal", "plant_tank", "berth_cargo")',
+            None,
+        ),
+        (
+            "diesel_node",
+            _J_ID,
+            False,
+            "FK into diesel_node_array (NOT a GasNode / NOT a Bus)",
+            None,
+        ),
+        ("input_efficiency", _J_SCHED, False, "Filling efficiency [p.u.]", None),
+        ("output_efficiency", _J_SCHED, False, "Withdrawal efficiency [p.u.]", None),
+        (
+            "annual_standing_loss",
+            _J_SCHED,
+            False,
+            "Stock loss [p.u./year] (default 0)",
+            None,
+        ),
+        ("emin", _J_SCHED, False, "Minimum stock (heel) [m³]", 0),
+        ("emax", _J_SCHED, False, "Maximum stock [m³]", 6700),
+        ("ecost", _J_SCHED, False, "Holding cost [$/m³]", None),
+        ("eini", _J_NUM, False, "Initial stock [m³]", 3000),
+        ("efin", _J_NUM, False, "Minimum terminal stock [m³]", None),
+        ("efin_cost", _J_NUM, False, "Terminal shortfall penalty [$/m³]", None),
+        (
+            "efin_mode",
+            _J_STR,
+            False,
+            "'hard' or 'soft' end target (#1104). Unset: soft when "
+            "efin_cost > 0, else hard; a bare efin_cost 0 is an error.",
+            None,
+        ),
+        ("soft_emin", _J_SCHED, False, "Soft minimum stock [m³]", None),
+        ("soft_emin_cost", _J_SCHED, False, "Soft-emin penalty [$/m³]", None),
+        ("capacity", _J_SCHED, False, "Installed tank size [m³]", None),
+        ("expcap", _J_SCHED, False, "Capacity per expansion module [m³/module]", None),
+        (
+            "expmod",
+            _J_SCHED,
+            False,
+            "Maximum number of expansion modules [count]",
+            None,
+        ),
+        (
+            "capmax",
+            _J_SCHED,
+            False,
+            "Absolute maximum capacity after expansion [m³]",
+            None,
+        ),
+        (
+            "annual_capcost",
+            _J_SCHED,
+            False,
+            "Annualised investment cost [$/m³-year]",
+            None,
+        ),
+        (
+            "annual_derating",
+            _J_SCHED,
+            False,
+            "Annual capacity derating factor [p.u./year]",
+            None,
+        ),
+        (
+            "integer_expmod",
+            _J_BOOL,
+            False,
+            "Integer-constrain the expmod variable.",
+            None,
+        ),
+        ("use_state_variable", _J_BOOL, False, "SDDP state (1=yes, 0=no)", None),
+        ("daily_cycle", _J_BOOL, False, "PLP-style daily-cycle scaling", None),
+        (
+            "energy_equivalent_factor",
+            _J_NUM,
+            False,
+            "Energy equivalent factor [MWh/m³]: prices the SDDP state "
+            "slack and sets the energy scale. Unset: the mean "
+            "1 / heat_rate of the diesel generator links.",
+            None,
+        ),
+    ],
+    "diesel_route_array": [
+        ("uid", _J_INT, True, "Unique diesel-route identifier", 1),
+        ("name", _J_STR, True, "Route name", "terminal_to_plant"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        (
+            "type",
+            _J_STR,
+            False,
+            'Optional tag ("truck", "pipeline", "ship", "rack")',
+            None,
+        ),
+        ("diesel_node_a", _J_ID, True, "Origin diesel node (flow a → b)", "terminal"),
+        ("diesel_node_b", _J_ID, True, "Destination diesel node", "plant"),
+        ("fmin", _J_SCHED, False, "Minimum flow [m³/h]", None),
+        ("fmax", _J_SCHED, False, "Maximum flow [m³/h]", 20),
+        ("cost", _J_SCHED, False, "Freight cost [$/m³]", None),
+        (
+            "efficiency",
+            _J_SCHED,
+            False,
+            "Delivered / shipped [p.u.] (default 1)",
+            None,
+        ),
+        ("capacity", _J_SCHED, False, "Installed route capacity [m³/h]", None),
+        (
+            "expcap",
+            _J_SCHED,
+            False,
+            "Capacity per expansion module [m³/h/module]",
+            None,
+        ),
+        (
+            "expmod",
+            _J_SCHED,
+            False,
+            "Maximum number of expansion modules [count]",
+            None,
+        ),
+        (
+            "capmax",
+            _J_SCHED,
+            False,
+            "Absolute maximum capacity after expansion [m³/h]",
+            None,
+        ),
+        (
+            "annual_capcost",
+            _J_SCHED,
+            False,
+            "Annualised investment cost [$/m³/h-year]",
+            None,
+        ),
+        (
+            "annual_derating",
+            _J_SCHED,
+            False,
+            "Annual capacity derating factor [p.u./year]",
+            None,
+        ),
+        (
+            "integer_expmod",
+            _J_BOOL,
+            False,
+            "Integer-constrain the expmod variable.",
+            None,
+        ),
+    ],
+    "diesel_supply_array": [
+        ("uid", _J_INT, True, "Unique diesel-supply identifier", 1),
+        ("name", _J_STR, True, "Supply name", "ship_import"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        ("type", _J_STR, False, "Tag, e.g. ship / import / refinery", None),
+        ("diesel_node", _J_ID, True, "FK into diesel_node_array", "terminal"),
+        ("fmin", _J_SCHED, False, "Minimum injection [m³/h]", None),
+        ("fmax", _J_SCHED, False, "Maximum injection [m³/h]", 100),
+        ("cost", _J_SCHED, False, "Diesel cost [$/m³]", 800),
+        (
+            "volume",
+            _J_NUM,
+            False,
+            "Volume per stage [m³]: Σ Δt·flow ≤ volume",
+            None,
+        ),
+        (
+            "arrivals",
+            _J_ARR,
+            False,
+            "Scheduled ship cargoes {cargo, arrival [h], unloading_rate, "
+            "berth?, price?, delay[{scenario, hours}], cancelled[]}",
+            None,
+        ),
+    ],
+    "diesel_demand_array": [
+        ("uid", _J_INT, True, "Unique diesel-demand identifier", 1),
+        ("name", _J_STR, True, "Demand name", "transport"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        ("type", _J_STR, False, "Optional element type/category tag", None),
+        ("diesel_node", _J_ID, True, "FK into diesel_node_array", "terminal"),
+        ("load", _J_SCHED, False, "Non-power diesel load [m³/h]", 5),
+        (
+            "fail_cost",
+            _J_SCHED,
+            False,
+            "Shedding cost [$/m³]; unset = hard load",
+            None,
+        ),
+        (
+            "elastic",
+            "JSON object",
+            False,
+            "Stepwise demand curve (TIMES elastic demand); unset = fail-priced",
+            None,
+        ),
+    ],
+    "diesel_generator_link_array": [
+        ("uid", _J_INT, True, "Unique diesel-generator-link identifier", 1),
+        ("name", _J_STR, True, "Link name", "g1_diesel"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        ("type", _J_STR, False, "Optional element type/category tag", None),
+        ("generator", _J_ID, True, "FK into generator_array", "g1"),
+        ("diesel_node", _J_ID, True, "FK into diesel_node_array", "plant"),
+        (
+            "heat_rate",
+            _J_NUM,
+            False,
+            "Diesel per MWh [m³/MWh]; unset = the generator's own fuel curve",
+            0.27,
+        ),
+        (
+            "fuel",
+            _J_ID,
+            False,
+            "FK into fuel_array: emission factors [t/m³] of the draw",
+            None,
+        ),
+    ],
+    # Fuel-oil carrier (an internal design note §0): m³ of fuel oil
+    # N°6, m³/h.  References resolve only to fuel_oil_node_array (never a
+    # diesel node, gas node, LNG terminal or bus).
+    "fuel_oil_node_array": [
+        ("uid", _J_INT, True, "Unique fuel-oil-node identifier", 1),
+        ("name", _J_STR, True, "Fuel-oil-node name", "refinery"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+    ],
+    "fuel_oil_tank_array": [
+        ("uid", _J_INT, True, "Unique fuel-oil-tank identifier", 1),
+        ("name", _J_STR, True, "Fuel-oil tank name", "refinery_tank"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        (
+            "type",
+            _J_STR,
+            False,
+            'Optional tag ("refinery", "port", "plant")',
+            None,
+        ),
+        (
+            "fuel_oil_node",
+            _J_ID,
+            False,
+            "FK into fuel_oil_node_array (NOT a DieselNode / NOT a Bus)",
+            None,
+        ),
+        ("input_efficiency", _J_SCHED, False, "Filling efficiency [p.u.]", None),
+        ("output_efficiency", _J_SCHED, False, "Withdrawal efficiency [p.u.]", None),
+        (
+            "annual_standing_loss",
+            _J_SCHED,
+            False,
+            "Stock loss [p.u./year] (default 0)",
+            None,
+        ),
+        ("emin", _J_SCHED, False, "Minimum stock (heel) [m³]", 0),
+        ("emax", _J_SCHED, False, "Maximum stock [m³]", 6700),
+        ("ecost", _J_SCHED, False, "Holding cost (incl. heating) [$/m³]", None),
+        ("eini", _J_NUM, False, "Initial stock [m³]", 3000),
+        ("efin", _J_NUM, False, "Minimum terminal stock [m³]", None),
+        ("efin_cost", _J_NUM, False, "Terminal shortfall penalty [$/m³]", None),
+        (
+            "efin_mode",
+            _J_STR,
+            False,
+            "'hard' or 'soft' end target (#1104). Unset: soft when "
+            "efin_cost > 0, else hard; a bare efin_cost 0 is an error.",
+            None,
+        ),
+        ("soft_emin", _J_SCHED, False, "Soft minimum stock [m³]", None),
+        ("soft_emin_cost", _J_SCHED, False, "Soft-emin penalty [$/m³]", None),
+        ("capacity", _J_SCHED, False, "Installed tank size [m³]", None),
+        ("expcap", _J_SCHED, False, "Capacity per expansion module [m³/module]", None),
+        (
+            "expmod",
+            _J_SCHED,
+            False,
+            "Maximum number of expansion modules [count]",
+            None,
+        ),
+        (
+            "capmax",
+            _J_SCHED,
+            False,
+            "Absolute maximum capacity after expansion [m³]",
+            None,
+        ),
+        (
+            "annual_capcost",
+            _J_SCHED,
+            False,
+            "Annualised investment cost [$/m³-year]",
+            None,
+        ),
+        (
+            "annual_derating",
+            _J_SCHED,
+            False,
+            "Annual capacity derating factor [p.u./year]",
+            None,
+        ),
+        (
+            "integer_expmod",
+            _J_BOOL,
+            False,
+            "Integer-constrain the expmod variable.",
+            None,
+        ),
+        ("use_state_variable", _J_BOOL, False, "SDDP state (1=yes, 0=no)", None),
+        ("daily_cycle", _J_BOOL, False, "PLP-style daily-cycle scaling", None),
+        (
+            "energy_equivalent_factor",
+            _J_NUM,
+            False,
+            "Energy equivalent factor [MWh/m³]: prices the SDDP state "
+            "slack and sets the energy scale. Unset: the mean "
+            "1 / heat_rate of the fuel-oil generator links.",
+            None,
+        ),
+    ],
+    "fuel_oil_route_array": [
+        ("uid", _J_INT, True, "Unique fuel-oil-route identifier", 1),
+        ("name", _J_STR, True, "Route name", "refinery_to_terminal"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        (
+            "type",
+            _J_STR,
+            False,
+            'Optional tag ("truck", "pipeline", "ship")',
+            None,
+        ),
+        (
+            "fuel_oil_node_a",
+            _J_ID,
+            True,
+            "Origin fuel-oil node (flow a → b)",
+            "refinery",
+        ),
+        ("fuel_oil_node_b", _J_ID, True, "Destination fuel-oil node", "terminal"),
+        ("fmin", _J_SCHED, False, "Minimum flow [m³/h]", None),
+        ("fmax", _J_SCHED, False, "Maximum flow [m³/h]", 20),
+        ("cost", _J_SCHED, False, "Freight cost [$/m³]", None),
+        (
+            "efficiency",
+            _J_SCHED,
+            False,
+            "Delivered / shipped [p.u.] (default 1)",
+            None,
+        ),
+        ("capacity", _J_SCHED, False, "Installed route capacity [m³/h]", None),
+        (
+            "expcap",
+            _J_SCHED,
+            False,
+            "Capacity per expansion module [m³/h/module]",
+            None,
+        ),
+        (
+            "expmod",
+            _J_SCHED,
+            False,
+            "Maximum number of expansion modules [count]",
+            None,
+        ),
+        (
+            "capmax",
+            _J_SCHED,
+            False,
+            "Absolute maximum capacity after expansion [m³/h]",
+            None,
+        ),
+        (
+            "annual_capcost",
+            _J_SCHED,
+            False,
+            "Annualised investment cost [$/m³/h-year]",
+            None,
+        ),
+        (
+            "annual_derating",
+            _J_SCHED,
+            False,
+            "Annual capacity derating factor [p.u./year]",
+            None,
+        ),
+        (
+            "integer_expmod",
+            _J_BOOL,
+            False,
+            "Integer-constrain the expmod variable.",
+            None,
+        ),
+    ],
+    "fuel_oil_supply_array": [
+        ("uid", _J_INT, True, "Unique fuel-oil-supply identifier", 1),
+        ("name", _J_STR, True, "Supply name", "refinery_out"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        ("type", _J_STR, False, "Tag, e.g. ship / import / refinery", None),
+        ("fuel_oil_node", _J_ID, True, "FK into fuel_oil_node_array", "refinery"),
+        ("fmin", _J_SCHED, False, "Minimum injection [m³/h]", None),
+        ("fmax", _J_SCHED, False, "Maximum injection [m³/h]", 100),
+        ("cost", _J_SCHED, False, "Fuel-oil cost [$/m³]", 800),
+        (
+            "volume",
+            _J_NUM,
+            False,
+            "Volume per stage [m³]: Σ Δt·flow ≤ volume",
+            None,
+        ),
+        (
+            "arrivals",
+            _J_ARR,
+            False,
+            "Scheduled ship cargoes {cargo, arrival [h], unloading_rate, "
+            "berth?, price?, delay[{scenario, hours}], cancelled[]}",
+            None,
+        ),
+    ],
+    "fuel_oil_demand_array": [
+        ("uid", _J_INT, True, "Unique fuel-oil-demand identifier", 1),
+        ("name", _J_STR, True, "Demand name", "industry"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        ("type", _J_STR, False, "Optional element type/category tag", None),
+        ("fuel_oil_node", _J_ID, True, "FK into fuel_oil_node_array", "terminal"),
+        ("load", _J_SCHED, False, "Non-power fuel-oil load [m³/h]", 5),
+        (
+            "fail_cost",
+            _J_SCHED,
+            False,
+            "Shedding cost [$/m³]; unset = hard load",
+            None,
+        ),
+        (
+            "elastic",
+            "JSON object",
+            False,
+            "Stepwise demand curve (TIMES elastic demand); unset = fail-priced",
+            None,
+        ),
+    ],
+    "fuel_oil_generator_link_array": [
+        ("uid", _J_INT, True, "Unique fuel-oil-generator-link identifier", 1),
+        ("name", _J_STR, True, "Link name", "g1_fuel_oil"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        ("type", _J_STR, False, "Optional element type/category tag", None),
+        ("generator", _J_ID, True, "FK into generator_array", "g1"),
+        ("fuel_oil_node", _J_ID, True, "FK into fuel_oil_node_array", "plant"),
+        (
+            "heat_rate",
+            _J_NUM,
+            False,
+            "Fuel oil per MWh [m³/MWh]; unset = the generator's own fuel curve",
+            0.27,
+        ),
+        (
+            "fuel",
+            _J_ID,
+            False,
+            "FK into fuel_array: emission factors [t/m³] of the draw",
+            None,
+        ),
+    ],
+    "firewood_node_array": [
+        ("uid", _J_INT, True, "Unique firewood-node identifier", 1),
+        ("name", _J_STR, True, "Node name", "araucania"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+    ],
+    "firewood_supply_array": [
+        ("uid", _J_INT, True, "Unique firewood-supply identifier", 1),
+        ("name", _J_STR, True, "Supply name", "regional"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        ("type", _J_STR, False, "Tag, e.g. forest / import / retail", None),
+        ("firewood_node", _J_ID, True, "FK into firewood_node_array", "araucania"),
+        ("fmin", _J_SCHED, False, "Minimum injection [t/h]", None),
+        ("fmax", _J_SCHED, False, "Maximum injection [t/h]", 10),
+        ("cost", _J_SCHED, False, "Firewood price [$/t]", 100),
+        (
+            "volume",
+            _J_NUM,
+            False,
+            "Quantity per stage [t]: Σ Δt·flow ≤ volume",
+            None,
+        ),
+    ],
+    "firewood_demand_array": [
+        ("uid", _J_INT, True, "Unique firewood-demand identifier", 1),
+        ("name", _J_STR, True, "Demand name", "industry"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        ("type", _J_STR, False, "Tag, e.g. residential / commercial / industry", None),
+        ("firewood_node", _J_ID, True, "FK into firewood_node_array", "araucania"),
+        ("load", _J_SCHED, False, "Reference firewood load [t/h]", 1),
+        (
+            "fail_cost",
+            _J_SCHED,
+            False,
+            "Shedding cost [$/t]; unset = hard load",
+            None,
+        ),
+        (
+            "elastic",
+            "JSON object",
+            False,
+            "Stepwise demand curve {reference_price, elasticity, "
+            "elasticity_up, steps, steps_up, max_down, max_up, down_shares, "
+            "down_prices, up_shares, up_prices} (TIMES elastic demand); "
+            "unset = fail-priced",
+            None,
+        ),
+    ],
+    "lpg_node_array": [
+        ("uid", _J_INT, True, "Unique lpg-node identifier", 1),
+        ("name", _J_STR, True, "Node name", "araucania"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+    ],
+    "lpg_supply_array": [
+        ("uid", _J_INT, True, "Unique lpg-supply identifier", 1),
+        ("name", _J_STR, True, "Supply name", "regional"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        ("type", _J_STR, False, "Tag, e.g. forest / import / retail", None),
+        ("lpg_node", _J_ID, True, "FK into lpg_node_array", "araucania"),
+        ("fmin", _J_SCHED, False, "Minimum injection [t/h]", None),
+        ("fmax", _J_SCHED, False, "Maximum injection [t/h]", 10),
+        ("cost", _J_SCHED, False, "LPG price [$/t]", 100),
+        (
+            "volume",
+            _J_NUM,
+            False,
+            "Quantity per stage [t]: Σ Δt·flow ≤ volume",
+            None,
+        ),
+    ],
+    "lpg_demand_array": [
+        ("uid", _J_INT, True, "Unique lpg-demand identifier", 1),
+        ("name", _J_STR, True, "Demand name", "industry"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        ("type", _J_STR, False, "Tag, e.g. residential / commercial / industry", None),
+        ("lpg_node", _J_ID, True, "FK into lpg_node_array", "araucania"),
+        ("load", _J_SCHED, False, "Reference LPG load [t/h]", 1),
+        (
+            "fail_cost",
+            _J_SCHED,
+            False,
+            "Shedding cost [$/t]; unset = hard load",
+            None,
+        ),
+        (
+            "elastic",
+            "JSON object",
+            False,
+            "Stepwise demand curve {reference_price, elasticity, "
+            "elasticity_up, steps, steps_up, max_down, max_up, down_shares, "
+            "down_prices, up_shares, up_prices} (TIMES elastic demand); "
+            "unset = fail-priced",
+            None,
+        ),
+    ],
+    "kerosene_node_array": [
+        ("uid", _J_INT, True, "Unique kerosene-node identifier", 1),
+        ("name", _J_STR, True, "Node name", "araucania"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+    ],
+    "kerosene_supply_array": [
+        ("uid", _J_INT, True, "Unique kerosene-supply identifier", 1),
+        ("name", _J_STR, True, "Supply name", "regional"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        ("type", _J_STR, False, "Tag, e.g. forest / import / retail", None),
+        ("kerosene_node", _J_ID, True, "FK into kerosene_node_array", "araucania"),
+        ("fmin", _J_SCHED, False, "Minimum injection [m³/h]", None),
+        ("fmax", _J_SCHED, False, "Maximum injection [m³/h]", 10),
+        ("cost", _J_SCHED, False, "Kerosene price [$/m³]", 100),
+        (
+            "volume",
+            _J_NUM,
+            False,
+            "Quantity per stage [m³]: Σ Δt·flow ≤ volume",
+            None,
+        ),
+    ],
+    "kerosene_demand_array": [
+        ("uid", _J_INT, True, "Unique kerosene-demand identifier", 1),
+        ("name", _J_STR, True, "Demand name", "industry"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        ("type", _J_STR, False, "Tag, e.g. residential / commercial / industry", None),
+        ("kerosene_node", _J_ID, True, "FK into kerosene_node_array", "araucania"),
+        ("load", _J_SCHED, False, "Reference kerosene load [m³/h]", 1),
+        (
+            "fail_cost",
+            _J_SCHED,
+            False,
+            "Shedding cost [$/m³]; unset = hard load",
+            None,
+        ),
+        (
+            "elastic",
+            "JSON object",
+            False,
+            "Stepwise demand curve {reference_price, elasticity, "
+            "elasticity_up, steps, steps_up, max_down, max_up, down_shares, "
+            "down_prices, up_shares, up_prices} (TIMES elastic demand); "
+            "unset = fail-priced",
+            None,
+        ),
+    ],
+    "firewood_generator_link_array": [
+        ("uid", _J_INT, True, "Unique firewood-generator-link identifier", 1),
+        ("name", _J_STR, True, "Link name", "bio1_burn"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        ("type", _J_STR, False, "Optional element type/category tag", None),
+        ("generator", _J_ID, True, "FK into generator_array", "bio1"),
+        ("firewood_node", _J_ID, True, "FK into firewood_node_array", "araucania"),
+        (
+            "heat_rate",
+            _J_NUM,
+            False,
+            "Firewood per MWh [t/MWh]; unset = the generator's own fuel curve",
+            None,
+        ),
+        ("fuel", _J_ID, False, "FK into fuel_array (emission factors [t/t])", None),
+    ],
+    "thermal_demand_array": [
+        ("uid", _J_INT, True, "Unique thermal-demand identifier", 1),
+        ("name", _J_STR, True, "Demand name", "heat_res_araucania"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        ("type", _J_STR, False, "Tag, e.g. space_heating", None),
+        ("thermal_node", _J_ID, True, "FK into thermal_node_array", "heat_araucania"),
+        ("load", _J_SCHED, False, "Reference useful-heat load [MW_th]", 10),
+        (
+            "fail_cost",
+            _J_SCHED,
+            False,
+            "Unserved-heat cost [$/MWh_th]; unset = hard load",
+            None,
+        ),
+        (
+            "elastic",
+            "JSON object",
+            False,
+            "Stepwise demand curve {reference_price, elasticity, "
+            "elasticity_up, steps, steps_up, max_down, max_up, down_shares, "
+            "down_prices, up_shares, up_prices} (TIMES elastic demand); "
+            "unset = fail-priced",
+            None,
+        ),
+        (
+            "sector",
+            _J_STR,
+            False,
+            "Sector (LEAP / TIMES demand tree): residential, commercial, ...",
+            "residential",
+        ),
+        ("end_use", _J_STR, False, "End use: space_heating, water_heating, ...", None),
+        ("region", _J_STR, False, "Region tag (report metadata)", None),
+    ],
+    # Coal carrier (an internal design note §7.3c): t, t/h; one
+    # grade per coal node, grades blend only at the burner.
+    "coal_grade_array": [
+        ("uid", _J_INT, True, "Unique coal-grade identifier", 1),
+        ("name", _J_STR, True, "Grade name", "bituminous"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        ("type", _J_STR, False, "bituminous / sub_bituminous / lignite", None),
+        ("heating_value", _J_NUM, False, "Net heating value [GJ/t]", 25.8),
+        ("sulfur", _J_NUM, False, "Sulfur content [p.u. by mass]", 0.008),
+        (
+            "emission_factors",
+            _J_ARR,
+            False,
+            "Per-pollutant factors [t/t]: {emission, combustion, upstream}",
+            None,
+        ),
+    ],
+    "coal_node_array": [
+        ("uid", _J_INT, True, "Unique coal-node identifier", 1),
+        ("name", _J_STR, True, "Coal-node name", "port"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        (
+            "grade",
+            _J_ID,
+            False,
+            "FK into coal_grade_array (one grade per node); unset = plain t",
+            None,
+        ),
+    ],
+    "coal_stockpile_array": [
+        ("uid", _J_INT, True, "Unique coal-stockpile identifier", 1),
+        ("name", _J_STR, True, "Coal stockpile name", "port_yard"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        (
+            "type",
+            _J_STR,
+            False,
+            'Optional tag ("port", "plant")',
+            None,
+        ),
+        (
+            "coal_node",
+            _J_ID,
+            False,
+            "FK into coal_node_array (NOT a GasNode / NOT a Bus)",
+            None,
+        ),
+        ("input_efficiency", _J_SCHED, False, "Filling efficiency [p.u.]", None),
+        ("output_efficiency", _J_SCHED, False, "Withdrawal efficiency [p.u.]", None),
+        (
+            "annual_standing_loss",
+            _J_SCHED,
+            False,
+            "Stock loss [p.u./year] (default 0)",
+            None,
+        ),
+        ("emin", _J_SCHED, False, "Minimum stock (heel) [t]", 0),
+        ("emax", _J_SCHED, False, "Maximum stock [t]", 200000),
+        ("ecost", _J_SCHED, False, "Holding cost [$/t]", None),
+        ("eini", _J_NUM, False, "Initial stock [t]", 50000),
+        ("efin", _J_NUM, False, "Minimum terminal stock [t]", None),
+        ("efin_cost", _J_NUM, False, "Terminal shortfall penalty [$/t]", None),
+        (
+            "efin_mode",
+            _J_STR,
+            False,
+            "'hard' or 'soft' end target (#1104). Unset: soft when "
+            "efin_cost > 0, else hard; a bare efin_cost 0 is an error.",
+            None,
+        ),
+        ("soft_emin", _J_SCHED, False, "Soft minimum stock [t]", None),
+        ("soft_emin_cost", _J_SCHED, False, "Soft-emin penalty [$/t]", None),
+        ("capacity", _J_SCHED, False, "Installed yard size [t]", None),
+        ("expcap", _J_SCHED, False, "Capacity per expansion module [t/module]", None),
+        (
+            "expmod",
+            _J_SCHED,
+            False,
+            "Maximum number of expansion modules [count]",
+            None,
+        ),
+        (
+            "capmax",
+            _J_SCHED,
+            False,
+            "Absolute maximum capacity after expansion [t]",
+            None,
+        ),
+        (
+            "annual_capcost",
+            _J_SCHED,
+            False,
+            "Annualised investment cost [$/t-year]",
+            None,
+        ),
+        (
+            "annual_derating",
+            _J_SCHED,
+            False,
+            "Annual capacity derating factor [p.u./year]",
+            None,
+        ),
+        (
+            "integer_expmod",
+            _J_BOOL,
+            False,
+            "Integer-constrain the expmod variable.",
+            None,
+        ),
+        ("use_state_variable", _J_BOOL, False, "SDDP state (1=yes, 0=no)", None),
+        ("daily_cycle", _J_BOOL, False, "PLP-style daily-cycle scaling", None),
+        (
+            "energy_equivalent_factor",
+            _J_NUM,
+            False,
+            "Energy equivalent factor [MWh/t]: prices the SDDP state "
+            "slack and sets the energy scale. Unset: the mean "
+            "heating_value / heat_rate of the coal generator links.",
+            None,
+        ),
+    ],
+    "coal_route_array": [
+        ("uid", _J_INT, True, "Unique coal-route identifier", 1),
+        ("name", _J_STR, True, "Route name", "port_to_plant"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        (
+            "type",
+            _J_STR,
+            False,
+            'Optional tag ("conveyor", "rail", "truck", "ship")',
+            None,
+        ),
+        ("coal_node_a", _J_ID, True, "Origin coal node (flow a → b)", "port"),
+        ("coal_node_b", _J_ID, True, "Destination coal node", "plant"),
+        ("fmin", _J_SCHED, False, "Minimum flow [t/h]", None),
+        ("fmax", _J_SCHED, False, "Maximum flow [t/h]", 20),
+        ("cost", _J_SCHED, False, "Freight cost [$/t]", None),
+        (
+            "efficiency",
+            _J_SCHED,
+            False,
+            "Delivered / shipped [p.u.] (default 1)",
+            None,
+        ),
+        ("capacity", _J_SCHED, False, "Installed route capacity [t/h]", None),
+        ("expcap", _J_SCHED, False, "Capacity per expansion module [t/h/module]", None),
+        (
+            "expmod",
+            _J_SCHED,
+            False,
+            "Maximum number of expansion modules [count]",
+            None,
+        ),
+        (
+            "capmax",
+            _J_SCHED,
+            False,
+            "Absolute maximum capacity after expansion [t/h]",
+            None,
+        ),
+        (
+            "annual_capcost",
+            _J_SCHED,
+            False,
+            "Annualised investment cost [$/t/h-year]",
+            None,
+        ),
+        (
+            "annual_derating",
+            _J_SCHED,
+            False,
+            "Annual capacity derating factor [p.u./year]",
+            None,
+        ),
+        (
+            "integer_expmod",
+            _J_BOOL,
+            False,
+            "Integer-constrain the expmod variable.",
+            None,
+        ),
+    ],
+    "coal_supply_array": [
+        ("uid", _J_INT, True, "Unique coal-supply identifier", 1),
+        ("name", _J_STR, True, "Supply name", "ships"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        ("type", _J_STR, False, "Tag, e.g. ship / rail / mine", None),
+        ("coal_node", _J_ID, True, "FK into coal_node_array", "port"),
+        ("fmin", _J_SCHED, False, "Minimum injection [t/h]", None),
+        ("fmax", _J_SCHED, False, "Maximum injection [t/h]", 100),
+        ("cost", _J_SCHED, False, "Coal cost [$/t]", 800),
+        (
+            "volume",
+            _J_NUM,
+            False,
+            "Volume per stage [t]: Σ Δt·flow ≤ volume",
+            None,
+        ),
+        (
+            "arrivals",
+            _J_ARR,
+            False,
+            "Scheduled ship cargoes {cargo, arrival [h], unloading_rate, "
+            "berth?, price?, delay[{scenario, hours}], cancelled[]}",
+            None,
+        ),
+    ],
+    "coal_demand_array": [
+        ("uid", _J_INT, True, "Unique coal-demand identifier", 1),
+        ("name", _J_STR, True, "Demand name", "cement"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        ("type", _J_STR, False, "Optional element type/category tag", None),
+        ("coal_node", _J_ID, True, "FK into coal_node_array", "port"),
+        ("load", _J_SCHED, False, "Non-power coal load [t/h]", 5),
+        (
+            "fail_cost",
+            _J_SCHED,
+            False,
+            "Shedding cost [$/t]; unset = hard load",
+            None,
+        ),
+    ],
+    "coal_generator_link_array": [
+        ("uid", _J_INT, True, "Unique coal-generator-link identifier", 1),
+        ("name", _J_STR, True, "Link name", "u1_coal"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        ("type", _J_STR, False, "Optional element type/category tag", None),
+        ("generator", _J_ID, True, "FK into generator_array", "u1"),
+        (
+            "coal_node",
+            _J_ID,
+            False,
+            "FK into coal_node_array (one node; exclusive with blend)",
+            "plant",
+        ),
+        (
+            "blend",
+            _J_ARR,
+            False,
+            "Grade nodes burnt together: {coal_node, min_share?, max_share?}",
+            None,
+        ),
+        (
+            "heat_rate",
+            _J_NUM,
+            False,
+            "Heat per MWh [GJ/MWh] on graded nodes ([t/MWh] on one "
+            "ungraded node); unset = the generator's own fuel curve",
+            9.5,
+        ),
+        ("max_sulfur", _J_NUM, False, "Blend sulfur limit [p.u.]", None),
+        (
+            "min_heating_value",
+            _J_NUM,
+            False,
+            "Minimum blend heating value [GJ/t]",
+            None,
+        ),
+        (
+            "fuel",
+            _J_ID,
+            False,
+            "FK into fuel_array: factors [t/t] for nodes without grade factors",
+            None,
+        ),
+    ],
     "carrier_converter_array": [
         ("uid", _J_INT, True, "Unique converter identifier", 1),
         (
@@ -3610,7 +4789,8 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_STR,
             True,
             'Source carrier — one of "electric", "water", "hydrogen", '
-            '"thermal", "ammonia"',
+            '"thermal", "ammonia", "diesel", "coal", "firewood", "lpg", '
+            '"kerosene", "commodity"',
             "electric",
         ),
         (
@@ -3746,6 +4926,14 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_NUM,
             False,
             "Per-unit penalty on efin shortfall [$/tCO₂]",
+            None,
+        ),
+        (
+            "efin_mode",
+            _J_STR,
+            False,
+            "'hard' or 'soft' end target (#1104). Unset: soft when "
+            "efin_cost > 0, else hard; a bare efin_cost 0 is an error.",
             None,
         ),
         ("soft_emin", _J_SCHED, False, "Soft minimum banked level [tCO₂]", None),
@@ -4101,7 +5289,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_ID,
             False,
             "Generator uid or name that provides the reserve "
-            "(one of generator / battery / capacitor)",
+            "(one of generator / battery / capacitor / demand)",
             "g1",
         ),
         (
@@ -4117,6 +5305,14 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             False,
             "Battery providing reactive / fault-level reserve through its "
             "discharge generator (grid-forming)",
+            None,
+        ),
+        (
+            "demand",
+            _J_ID,
+            False,
+            "Dispatchable Demand uid or name providing active-power reserve "
+            "(up bounded by served load, down by lmax headroom)",
             None,
         ),
         (
@@ -4160,14 +5356,16 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "ur_provision_factor",
             _J_SCHED,
             False,
-            "Fraction of urmax actually provided as reserve [p.u.]",
+            "Fraction of urmax actually provided as reserve [p.u.]; "
+            "default 1 when urmax is set, else the up direction is unwired",
             None,
         ),
         (
             "dr_provision_factor",
             _J_SCHED,
             False,
-            "Fraction of drmax actually provided as reserve [p.u.]",
+            "Fraction of drmax actually provided as reserve [p.u.]; "
+            "default 1 when drmax is set, else the down direction is unwired",
             None,
         ),
         ("urcost", _J_SCHED, False, "Up-reserve provision cost [$/MW]", None),
@@ -4205,6 +5403,14 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             None,
         ),
         ("symmetric", _J_BOOL, False, "Symmetric provision: r_up = r_dn", None),
+        (
+            "allow_negative_cost",
+            _J_BOOL,
+            False,
+            "Opt-in: accept a negative urcost/drcost (CEN activation "
+            "credit); needs urmax/drmax on each priced side",
+            None,
+        ),
         (
             "urmax_response",
             _J_SCHED,
@@ -4397,6 +5603,136 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "units, credit [MWs], integer}; requirement drops by credit*y "
             "with units*y <= sum u (y binary when integer, else continuous "
             "as PLEXOS)",
+            None,
+        ),
+    ],
+    # ------------------------------------------------------------------
+    # System — distribution reliability (EENS / SAIDI / SAIFI)
+    # ------------------------------------------------------------------
+    "reliability_zone_array": [
+        ("uid", _J_INT, True, "Unique reliability-zone identifier", 1),
+        ("name", _J_STR, True, "ReliabilityZone name", "rz1"),
+        ("active", _J_ISCHED, False, "1 = active, 0 = inactive (default: 1)", None),
+        (
+            "eens_cost",
+            _J_SCHED,
+            False,
+            "Value of the energy not supplied [$/MWh] per stage; "
+            "yearly cost eens_cost * EENS [MWh/yr]",
+            None,
+        ),
+        (
+            "saidi_benchmark",
+            _J_SCHED,
+            False,
+            "Linear scheme: regulator benchmark of SAIDI [h/(cust*yr)] per stage",
+            None,
+        ),
+        (
+            "saidi_incentive_rate",
+            _J_SCHED,
+            False,
+            "Linear scheme: incentive rate [$/yr per h/(cust*yr)]; "
+            "yearly cost rate * (SAIDI - benchmark)",
+            None,
+        ),
+        (
+            "saidi_reward_rate",
+            _J_SCHED,
+            False,
+            "Five-zone scheme: reward rate IRR [$/yr per h/(cust*yr)]",
+            None,
+        ),
+        (
+            "saidi_penalty_rate",
+            _J_SCHED,
+            False,
+            "Five-zone scheme: penalty rate IPR [$/yr per h/(cust*yr)]",
+            None,
+        ),
+        (
+            "saidi_reward_cap_point",
+            _J_SCHED,
+            False,
+            "Five-zone scheme: reward cap point RCP [h/(cust*yr)]",
+            None,
+        ),
+        (
+            "saidi_reward_point",
+            _J_SCHED,
+            False,
+            "Five-zone scheme: reward point RP [h/(cust*yr)]",
+            None,
+        ),
+        (
+            "saidi_penalty_point",
+            _J_SCHED,
+            False,
+            "Five-zone scheme: penalty point PP [h/(cust*yr)]",
+            None,
+        ),
+        (
+            "saidi_penalty_cap_point",
+            _J_SCHED,
+            False,
+            "Five-zone scheme: penalty cap point PCP [h/(cust*yr)]",
+            None,
+        ),
+        (
+            "saifi_benchmark",
+            _J_SCHED,
+            False,
+            "Linear scheme: regulator benchmark of SAIFI [int./(cust*yr)] per stage",
+            None,
+        ),
+        (
+            "saifi_incentive_rate",
+            _J_SCHED,
+            False,
+            "Linear scheme: incentive rate [$/yr per int./(cust*yr)]; "
+            "yearly cost rate * (SAIFI - benchmark)",
+            None,
+        ),
+        (
+            "saifi_reward_rate",
+            _J_SCHED,
+            False,
+            "Five-zone scheme: reward rate IRR [$/yr per int./(cust*yr)]",
+            None,
+        ),
+        (
+            "saifi_penalty_rate",
+            _J_SCHED,
+            False,
+            "Five-zone scheme: penalty rate IPR [$/yr per int./(cust*yr)]",
+            None,
+        ),
+        (
+            "saifi_reward_cap_point",
+            _J_SCHED,
+            False,
+            "Five-zone scheme: reward cap point RCP [int./(cust*yr)]",
+            None,
+        ),
+        (
+            "saifi_reward_point",
+            _J_SCHED,
+            False,
+            "Five-zone scheme: reward point RP [int./(cust*yr)]",
+            None,
+        ),
+        (
+            "saifi_penalty_point",
+            _J_SCHED,
+            False,
+            "Five-zone scheme: penalty point PP [int./(cust*yr)]",
+            None,
+        ),
+        (
+            "saifi_penalty_cap_point",
+            _J_SCHED,
+            False,
+            "Five-zone scheme: penalty cap point PCP [int./(cust*yr)]",
             None,
         ),
     ],
@@ -4603,6 +5939,38 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "Upstream (WTT) emission factor on a fuel basis [t per fuel-unit].",
             None,
         ),
+        (
+            "diesel_generator_link",
+            _J_ID,
+            False,
+            "FK into diesel_generator_link_array: legs = the link's diesel "
+            "draw at its fuel's factors (synthesized).",
+            None,
+        ),
+        (
+            "fuel_oil_generator_link",
+            _J_ID,
+            False,
+            "FK into fuel_oil_generator_link_array: legs = the link's "
+            "fuel-oil draw at its fuel's factors (synthesized).",
+            None,
+        ),
+        (
+            "coal_generator_link",
+            _J_ID,
+            False,
+            "FK into coal_generator_link_array: legs = tonnes per grade at "
+            "the grade factors (synthesized).",
+            None,
+        ),
+        (
+            "firewood_generator_link",
+            _J_ID,
+            False,
+            "FK into firewood_generator_link_array: legs = the link's firewood "
+            "draw at its fuel's factors (synthesized).",
+            None,
+        ),
     ],
     # ------------------------------------------------------------------
     # System — hydro
@@ -4717,6 +6085,18 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "some calendar months).",
             None,
         ),
+        (
+            "flow_ramp",
+            "JSON object",
+            False,
+            "Hydropeaking limits of the flow (chronological stages only; "
+            "model_options.use_flow_ramp): ramp_up / ramp_down (m³/s per h) "
+            "between consecutive blocks, daily_band (m³/s) max−min per 24 h "
+            "day, initial_flow (m³/s) before the horizon, soft / penalty "
+            "($ per m³/s·h; soft without penalty: VOLL × energy_factor), "
+            "energy_factor (MW per m³/s).",
+            None,
+        ),
     ],
     "flow_array": [
         ("uid", _J_INT, True, "Unique flow identifier", 1),
@@ -4824,6 +6204,20 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             None,
         ),
         (
+            "spill_profile",
+            _J_STR,
+            False,
+            "Spill over the blocks of a stage: auto (one flow on a "
+            "non-chronological stage; free by block on a chronological one, with "
+            "daily_cycle or cycle_window, in a regulation pond, and when the usable "
+            "volume cannot absorb the inflow changes between blocks), "
+            "uniform or free.  Covers the reservoir's "
+            "drain, the drain of its junction and its _ver arcs; "
+            "the overflow spill modes keep the drain per block.  Unset: "
+            "model_options.reservoir_spill_profile (default auto).",
+            None,
+        ),
+        (
             "spill_crest",
             _J_NUM,
             False,
@@ -4866,6 +6260,14 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             False,
             "Penalty cost per unit of efin shortfall [$/hm³]. "
             "When set (and > 0) the hard vol_end >= efin row becomes soft.",
+            None,
+        ),
+        (
+            "efin_mode",
+            _J_STR,
+            False,
+            "'hard' or 'soft' end target (#1104). Unset: soft when "
+            "efin_cost > 0, else hard; a bare efin_cost 0 is an error.",
             None,
         ),
         (
@@ -5056,6 +6458,15 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             False,
             "Cyclic window [h] inside a closing stage: the level returns to the "
             "stage start level at every window boundary (e.g. 24 = daily)",
+            None,
+        ),
+        (
+            "no_spill_reason",
+            _J_STR,
+            False,
+            "Reason why the reservoir has NO spill route on purpose (e.g. a "
+            "natural lake that cannot fill); metadata only, no LP effect. "
+            "hydro-check reports it as info instead of a missing spill route",
             None,
         ),
     ],
@@ -5313,6 +6724,19 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             False,
             "Pond size in hours of the turbine flow capacity [h] (volume = "
             "hours × capacity × 0.0036; with regulation_volume both must agree)",
+            None,
+        ),
+        (
+            "flow_ramp",
+            "JSON object",
+            False,
+            "Hydropeaking limits of the turbined flow (own flow, or its "
+            "Waterway's) (chronological stages only; "
+            "model_options.use_flow_ramp): ramp_up / ramp_down (m³/s per h) "
+            "between consecutive blocks, daily_band (m³/s) max−min per 24 h "
+            "day, initial_flow (m³/s) before the horizon, soft / penalty "
+            "($ per m³/s·h; soft without penalty: VOLL × energy_factor), "
+            "energy_factor (MW per m³/s).",
             None,
         ),
     ],
@@ -5598,6 +7022,32 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "some calendar months).",
             None,
         ),
+        (
+            "fmax_rule",
+            "JSON object",
+            False,
+            "Hydrology-dependent cap: bound_rule with axis='inflow' mapping "
+            "the same-stage inflow of 'flows' to a cap min(fmax, rule) "
+            "(the own fmax always stays a bound; segment 'months' limit it "
+            "to some calendar months; combine is refused).",
+            None,
+        ),
+        (
+            "fmin_table",
+            _J_STR,
+            False,
+            "Operation-table output (`table.output`) that sets fmin of the stage "
+            "[m³/s]",
+            None,
+        ),
+        (
+            "fmax_table",
+            _J_STR,
+            False,
+            "Operation-table output (`table.output`) that sets fmax of the stage "
+            "[m³/s]",
+            None,
+        ),
     ],
     "volume_right_array": [
         ("uid", _J_INT, True, "Unique volume-right identifier", 1),
@@ -5684,6 +7134,14 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             _J_NUM,
             False,
             "Penalty cost per unit of efin shortfall [$/hm³].",
+            None,
+        ),
+        (
+            "efin_mode",
+            _J_STR,
+            False,
+            "'hard' or 'soft' end target (#1104). Unset: soft when "
+            "efin_cost > 0, else hard; a bare efin_cost 0 is an error.",
             None,
         ),
         (
@@ -5784,6 +7242,15 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             None,
         ),
         (
+            "reset_at_start",
+            _J_BOOL,
+            False,
+            "Re-provision also when the horizon starts in reset_month.  Unset: "
+            "false when eini is given (the case state is kept, as PLP), true "
+            "without eini.",
+            None,
+        ),
+        (
             "reset_monthly",
             _J_BOOL,
             False,
@@ -5811,6 +7278,18 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             None,
         ),
         (
+            "reset_debit_mode",
+            _J_STR,
+            False,
+            (
+                "How the reset_debit_right state enters the reset row: "
+                "``spent`` (default; up-counter g, ``eini + g = provision``) or "
+                "``remaining`` (allowance a = A − g with A the debit right's "
+                "emax, ``eini − a = provision − A``). Requires reset_debit_right."
+            ),
+            "spent",
+        ),
+        (
             "reset_credit_right",
             _J_ID,
             False,
@@ -5821,6 +7300,87 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
                 "referenced right's remaining volume. The referenced VolumeRight must"
                 " appear EARLIER in volume_right_array."
             ),
+            None,
+        ),
+        (
+            "energy_equivalent_factor",
+            _J_NUM,
+            False,
+            "Energy equivalent factor [MWh/hm³]: prices the SDDP state "
+            "slack (demand_fail_cost × factor). Unset: downstream hydro "
+            "chain of the source reservoir / flow_conversion_rate.",
+            None,
+        ),
+        (
+            "start_set_if",
+            _J_STR,
+            False,
+            "Operation-table output: when not 0 the stage starts at start_set "
+            "(the incoming balance is dropped)",
+            None,
+        ),
+        (
+            "start_set",
+            _J_STR,
+            False,
+            "Operation-table output: stage-start balance [hm³], within 0..emax; "
+            "always applied without start_set_if",
+            None,
+        ),
+        (
+            "start_add",
+            _J_STR,
+            False,
+            "Operation-table output: volume added to the stage-start balance [hm³]",
+            None,
+        ),
+        (
+            "start_set_volume",
+            _J_STR,
+            False,
+            "Reservoir whose stage-start volume start_set follows: gives the "
+            "grant its slope in the SDDP cuts (with start_set_slope)",
+            None,
+        ),
+        (
+            "start_set_slope",
+            _J_STR,
+            False,
+            "Operation-table output: d(start_set)/d(volume) [hm³/hm³]",
+            None,
+        ),
+    ],
+    "operation_table_array": [
+        ("uid", _J_INT, True, "Unique operation-table identifier", 1),
+        ("name", _J_STR, True, "Name, first part of `table.output`", "lake_rule"),
+        (
+            "params",
+            "JSON object",
+            False,
+            "Constants by name",
+            None,
+        ),
+        (
+            "per_stage",
+            "JSON object",
+            False,
+            "Values by name, one per stage of the horizon",
+            None,
+        ),
+        (
+            "inputs",
+            "JSON array",
+            False,
+            "State and inflows read at the stage start: name plus one of volume, "
+            "seepage (with segments), inflow, right_in, prev (with initial) or "
+            "prev_sol (with aggregate)",
+            None,
+        ),
+        (
+            "outputs",
+            "JSON array",
+            True,
+            "Values computed in order: name and expr",
             None,
         ),
     ],
@@ -5857,8 +7417,17 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "penalty",
             _J_NUM,
             False,
-            "Per-unit slack cost. When set and > 0, the constraint is "
-            "relaxed via auto-created slack columns [$/row unit].",
+            "Per-unit slack cost (>= 0) of a soft constraint "
+            "[$/row unit]; see penalty_mode.",
+            None,
+        ),
+        (
+            "penalty_mode",
+            _J_STR,
+            False,
+            "'hard' or 'soft' (#1104). Unset: soft when penalty > 0, "
+            "hard without penalty; a bare penalty 0 is an error "
+            "(soft + penalty 0 = free slack).",
             None,
         ),
         (
@@ -5914,6 +7483,14 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "Per-stage activation schedule [1, 0, ...]: 0 = no row in that stage [0/1]",
             None,
         ),
+        (
+            "module",
+            _J_STR,
+            False,
+            "PAMPL module of the declaring file (`module conv_laja;`): bare "
+            "param names resolve to `<module>.<name>` first.",
+            None,
+        ),
     ],
     # ------------------------------------------------------------------
     # System — user parameters (named constants for AMPL-style scripts)
@@ -5955,6 +7532,53 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "JSON array",
             False,
             "Stage-indexed parameter values, one per `stage_uids` entry.",
+            None,
+        ),
+        (
+            "module",
+            _J_STR,
+            False,
+            "PAMPL module of the declaring file; `name` is then `<module>.<param>`.",
+            None,
+        ),
+        (
+            "option",
+            _J_BOOL,
+            False,
+            "true: a run-time option `ampl.<module>.<param>` (PAMPL "
+            "`param p default v;`).",
+            None,
+        ),
+        ("default", _J_NUM, False, "Declared default of an option [user unit].", None),
+        (
+            "lower",
+            _J_NUM,
+            False,
+            "Declared lower bound (`>= a`) of an option [user unit].",
+            None,
+        ),
+        (
+            "upper",
+            _J_NUM,
+            False,
+            "Declared upper bound (`<= b`) of an option [user unit].",
+            None,
+        ),
+        ("domain", _J_STR, False, "Declared `binary` | `integer` of an option.", None),
+        ("doc", _J_STR, False, "Doc string of an option.", None),
+        (
+            "folded",
+            _J_ARR,
+            False,
+            "Parse-time uses that folded the option into a number "
+            "(a level override of it is an error).",
+            None,
+        ),
+        (
+            "source",
+            _J_STR,
+            False,
+            "Where the value came from: default | json | cli | level:<name>.",
             None,
         ),
     ],
@@ -6154,7 +7778,7 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
                 "Cross-scene cut sharing: `per_scene` (each scene keeps its own cut),"
                 " `shared` (broadcast every cut onto every scene's terminal α), or "
                 "`multicut` (N dedicated `varphi_s`, one per source scene, priced "
-                "1/N). Unset: derived from `mode` (`combined` -> `shared`, else "
+                "1/N). Unset: derived from `mode` (`combined` / `average` -> `shared`, else "
                 "`per_scene`)."
             ),
             None,
@@ -6165,8 +7789,23 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             False,
             (
                 "Boundary-cut load mode: `noload`, `separated` (per-scene, default), "
-                "`combined` (broadcast all cuts to all scenes) or `phi_expectation` "
-                "(PLP-literal NVarPhi plane-hydrology φ_j columns)."
+                "`combined` (broadcast all cuts to all scenes), `phi_expectation` "
+                "(PLP-literal NVarPhi plane-hydrology φ_j columns, the multicut "
+                "expectation) or `average` (per source iteration, the equal-weight "
+                "average of the N plane cuts — the NEWAVE/DECOMP single cut — on the "
+                "single α like `combined`)."
+            ),
+            None,
+        ),
+        (
+            "cut_filter",
+            _J_STR,
+            False,
+            (
+                "Reduction of the mode's cut set before install: `none` (default) or "
+                "`dominated` (merge roundoff duplicates, then drop each cut that the "
+                "max of the others bounds from above on the box of the terminal state "
+                "columns; exact small LP per cut, within each α target group)."
             ),
             None,
         ),
@@ -6392,7 +8031,9 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "initial_hours",
             _J_NUM,
             False,
-            "Hours offline before the stage starts (pre-stage state) [h].",
+            "Hours already spent in initial_status at t=0 (closed hours "
+            "when 1, open hours when 0; min up / down carry-over and "
+            "start tiers) [h].",
             None,
         ),
         (
@@ -6429,7 +8070,8 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "generators",
             _J_ARR,
             False,
-            "Reserved for generator contingencies (Phase 1); rejected when set",
+            "Generators (uid or name) tripped together (report / corrective; "
+            "rejected in preventive)",
             None,
         ),
         (
@@ -6493,6 +8135,22 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             False,
             "When true, at most one configuration is committed: one "
             "``Σ status ≤ 1`` row per commitment period (default off).",
+            None,
+        ),
+        (
+            "ramp_up",
+            _J_SCHED,
+            False,
+            "Plant ramp-up limit [MW/h] on the sum of the members' generation: "
+            "Σp[b] − Σp[b−1] ≤ ramp_up·Δ_b per block (chronological stages)",
+            None,
+        ),
+        (
+            "ramp_down",
+            _J_SCHED,
+            False,
+            "Plant ramp-down limit [MW/h]: Σp[b−1] − Σp[b] ≤ ramp_down·Δ_b "
+            "per block (chronological stages)",
             None,
         ),
     ],
@@ -6576,7 +8234,8 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             "algorithm",
             _J_INT,
             False,
-            "LP algorithm: 0=default, 1=primal, 2=dual, 3=barrier (default: 3)",
+            "LP algorithm: 0=default, 1=primal, 2=dual, 3=barrier,"
+            " 4=automatic (default: 3)",
             3,
         ),
         (
@@ -6708,3 +8367,96 @@ FIELD_META["line_array"].append(
         None,
     )
 )
+
+FIELD_META["line_array"].extend(
+    [
+        (
+            "length",
+            _J_NUM,
+            False,
+            "Section length [km]; multiplies failure_rate (unset = 1, "
+            "failure_rate per section)",
+            None,
+        ),
+        (
+            "failure_rate",
+            _J_SCHED,
+            False,
+            "Permanent-failure rate [1/(km*yr)] per stage, read under "
+            "reliability_mode = radial_flow (unset = perfectly reliable)",
+            None,
+        ),
+        (
+            "repair_time",
+            _J_SCHED,
+            False,
+            "Mean repair time [h] per stage (reliability_mode)",
+            None,
+        ),
+        (
+            "switching_time",
+            _J_SCHED,
+            False,
+            "Fault isolation / switching time [h] per stage (reliability_mode)",
+            None,
+        ),
+    ]
+)
+
+FIELD_META["demand_array"].append(
+    (
+        "customers",
+        _J_SCHED,
+        False,
+        "Number of customers served per stage [count] (reliability_mode: "
+        "SAIDI / SAIFI weights; unset = 0)",
+        None,
+    )
+)
+
+#: Pricing nodes (Pnode; ERCOT settlement point; CEN "barra de
+#: transferencia"): a bus flag + operator key, and on every element with a
+#: bus injection / withdrawal the Pnode whose marginal cost values its
+#: energy.  Pure metadata: not read by the LP.
+PRICING_NODE_ARRAYS: tuple[str, ...] = (
+    "generator_array",
+    "demand_array",
+    "battery_array",
+)
+
+FIELD_META["bus_array"].extend(
+    [
+        (
+            "pricing_node",
+            _J_BOOL,
+            False,
+            "Whether this bus is a pricing node (Pnode; CEN barra de "
+            "transferencia, ERCOT settlement point) where energy is priced; "
+            "unset = true, only an explicit false marks a non-pricing bus.  "
+            "Metadata only: not read by the LP; network reductions retain "
+            "pricing nodes first.",
+            None,
+        ),
+        (
+            "pricing_node_key",
+            _J_STR,
+            False,
+            "Operator key of the pricing node (CEN BARRA_TRANSF key, e.g. "
+            "A.JAHUEL______220).  Metadata only: not read by the LP.",
+            None,
+        ),
+    ]
+)
+
+for _pn_array in PRICING_NODE_ARRAYS:
+    FIELD_META[_pn_array].append(
+        (
+            "pricing_node",
+            _J_ID,
+            False,
+            "Pricing node (Pnode bus uid or name) whose marginal cost values "
+            "this element's energy; unset = the connection bus.  Metadata "
+            "only: not read by the LP.",
+            None,
+        )
+    )

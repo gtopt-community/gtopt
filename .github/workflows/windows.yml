@@ -1,7 +1,10 @@
 name: Windows (manual)
 
 # Native Windows build of gtopt: MinGW-w64 GCC 15 (MSYS2 UCRT64) with the
-# HiGHS plugin only.  Builds the library, the standalone binary and the
+# HiGHS plugin only.  HiGHS is the gtopt fork pinned in tools/highs_pin.sh
+# (gtopt-community/HiGHS-dse), built here from source with HiPO and
+# MSYS2's OpenBLAS (MSYS2's own mingw-w64-ucrt-x86_64-highs is upstream
+# HiGHS without HiPO, internal #1118).  Builds the library, the standalone binary and the
 # unit tests, runs a smoke solve and the fast C++ tier, and publishes the
 # binaries as the workflow artifact `gtopt-windows-x64-<sha>`: gtopt.exe,
 # the HiGHS plugin and the MSYS2 UCRT64 runtime DLLs they import (see the
@@ -81,7 +84,6 @@ jobs:
             mingw-w64-ucrt-x86_64-pkgconf \
             mingw-w64-ucrt-x86_64-arrow \
             mingw-w64-ucrt-x86_64-boost \
-            mingw-w64-ucrt-x86_64-highs \
             mingw-w64-ucrt-x86_64-openblas \
             mingw-w64-ucrt-x86_64-zstd \
             mingw-w64-ucrt-x86_64-lz4 \
@@ -91,6 +93,115 @@ jobs:
             mingw-w64-ucrt-x86_64-doctest
           gcc --version | head -n 1
           cmake --version | head -n 1
+
+      # ── HiGHS: the pinned gtopt fork with HiPO ──────────────────────────
+      # The pin (tag + commit) comes from tools/highs_pin.sh, the single
+      # source.  The cache key names the fork tag, its commit, the GCC and
+      # the OpenBLAS package: a pin bump or a toolchain update never
+      # reuses an older build.
+      - name: Resolve the HiGHS pin
+        id: highs
+        run: |
+          set -euo pipefail
+          . tools/highs_pin.sh
+          {
+            echo "version=$HIGHS_PIN_VERSION"
+            echo "tag=$HIGHS_FORK_TAG"
+            echo "commit=$HIGHS_FORK_COMMIT"
+            echo "url=$HIGHS_FORK_URL"
+            echo "gcc=$(gcc -dumpfullversion)"
+            echo "openblas=$(pacman -Q mingw-w64-ucrt-x86_64-openblas | cut -d' ' -f2)"
+          } >> "$(cygpath -u "$GITHUB_OUTPUT")"
+
+      - name: Restore the HiGHS build
+        id: highs-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/highs-fork
+          key: windows-highs-${{ steps.highs.outputs.tag }}-${{ steps.highs.outputs.commit }}-ucrt64-gcc${{ steps.highs.outputs.gcc }}-openblas${{ steps.highs.outputs.openblas }}-hipo-v1
+
+      # Same recipe as tools/build_highs_hipo.sh (shared, Release,
+      # FAST_BUILD, -DHIPO=ON), except BLAS: MSYS2's OpenBLAS through
+      # CMake's FindBLAS (its OpenBLASConfig.cmake would enable Fortran).
+      # The clone must be the pinned commit (a moved tag fails), and the
+      # local tag is dropped so HiGHS bakes the 9-character commit
+      # (b82917cea for dse.8) into HIGHS_GITHASH / highsGithash().
+      - name: Build HiGHS ${{ steps.highs.outputs.tag }} with HiPO
+        if: steps.highs-cache.outputs.cache-hit != 'true'
+        env:
+          HIGHS_TAG: ${{ steps.highs.outputs.tag }}
+          HIGHS_COMMIT: ${{ steps.highs.outputs.commit }}
+          HIGHS_URL: ${{ steps.highs.outputs.url }}
+        run: |
+          set -euo pipefail
+          prefix="$(cygpath -u "$RUNNER_TEMP")/highs-fork"
+          src="$(cygpath -u "$RUNNER_TEMP")/highs-src"
+          rm -rf "$src" "$prefix"
+          git clone -q --depth 1 --branch "$HIGHS_TAG" "$HIGHS_URL" "$src"
+          got=$(git -C "$src" rev-parse HEAD)
+          if [ "$got" != "$HIGHS_COMMIT" ]; then
+            echo "::error::$HIGHS_TAG is $got, pinned $HIGHS_COMMIT (tag moved?)"
+            exit 1
+          fi
+          git -C "$src" tag -d "$HIGHS_TAG" >/dev/null 2>&1 || true
+          git -C "$src" config core.abbrev 9
+          cmake -S "$src" -B "$src/build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+            -DFAST_BUILD=ON -DBUILD_TESTING=OFF \
+            -DHIPO=ON -DHIGHS_WITH_GTLU=ON -DBUILD_OPENBLAS=OFF \
+            -DUSE_CMAKE_FIND_BLAS=ON -DBLA_VENDOR=OpenBLAS \
+            -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_INSTALL_PREFIX="$prefix"
+          cmake --build "$src/build" -j "$(nproc)"
+          cmake --install "$src/build"
+          rm -rf "$src"
+
+      - name: Save the HiGHS build
+        if: steps.highs-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/highs-fork
+          key: ${{ steps.highs-cache.outputs.cache-primary-key }}
+
+      # Cache hit or not: the prefix must hold the pinned fork commit with
+      # HiPO, and highs.exe must run HiPO (an LP solved with solver=hipo
+      # logs "Running HiPO").
+      - name: Check the HiGHS build (fork commit, HiPO)
+        env:
+          HIGHS_VERSION: ${{ steps.highs.outputs.version }}
+          HIGHS_TAG: ${{ steps.highs.outputs.tag }}
+          HIGHS_COMMIT: ${{ steps.highs.outputs.commit }}
+        run: |
+          set -euo pipefail
+          prefix="$(cygpath -u "$RUNNER_TEMP")/highs-fork"
+          hdr="$prefix/include/highs/HConfig.h"
+          ver=$(awk '/#define HIGHS_VERSION_(MAJOR|MINOR|PATCH) /{v=v (v?".":"") $3} END{print v}' "$hdr")
+          [ "$ver" = "$HIGHS_VERSION" ] || { echo "::error::HiGHS $ver, pinned $HIGHS_VERSION"; exit 1; }
+          grep -q '^#define HIPO$' "$hdr" || { echo "::error::HiGHS built without HiPO"; exit 1; }
+          gh=$(sed -n 's/^#define HIGHS_GITHASH "\([^"]*\)".*/\1/p' "$hdr" | head -n1)
+          case $gh in
+            "$HIGHS_TAG") ;;
+            *[!0-9a-f]* | "") echo "::error::HIGHS_GITHASH '$gh' is not $HIGHS_TAG"; exit 1 ;;
+            *) if [ "${#gh}" -lt 7 ] || [ "${HIGHS_COMMIT#"$gh"}" = "$HIGHS_COMMIT" ]; then
+                 echo "::error::HIGHS_GITHASH '$gh' is not ${HIGHS_COMMIT:0:9}"; exit 1
+               fi ;;
+          esac
+          grep -q carry_over_dse_weights_when_adding_rows \
+            "$prefix/include/highs/lp_data/HighsOptions.h" ||
+            { echo "::error::no DSE fork options (upstream HiGHS?)"; exit 1; }
+          ls -l "$prefix/bin"
+          ls "$prefix"/bin/libhighs*.dll >/dev/null
+          ls "$prefix"/bin/*highs_extras*.dll >/dev/null ||
+            { echo "::error::no highs_extras DLL: HiPO not installed"; exit 1; }
+          # A 2x2 LP in MPS (fixed columns), solved by HiPO.
+          lp="$(cygpath -u "$RUNNER_TEMP")/hipo_check.mps"
+          printf '%s\n' 'NAME          HIPOCHK' 'ROWS' ' N  COST' ' G  R1' ' G  R2' \
+            'COLUMNS' '    X         COST      1.0   R1        1.0' \
+            '    X         R2        1.0' '    Y         COST      2.0   R1        1.0' \
+            'RHS' '    RHS       R1        2.0   R2        1.0' 'ENDATA' > "$lp"
+          out=$(PATH="$prefix/bin:$PATH" "$prefix/bin/highs.exe" --presolve off --solver hipo "$lp" 2>&1)
+          echo "$out"
+          grep -q 'Running HiPO' <<<"$out" || { echo "::error::highs.exe did not run HiPO"; exit 1; }
+          echo "HiGHS $ver = $HIGHS_TAG (githash $gh) with HiPO at $prefix"
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
@@ -136,6 +247,7 @@ jobs:
         run: |
           cmake -S all --preset windows-msys2 --log-level=VERBOSE \
             -DGTOPT_TEST_TMP_BASE="$(cygpath -m "$RUNNER_TEMP")/gtopt-test-tmp" \
+            -DHIGHS_ROOT_DIR="$(cygpath -m "$RUNNER_TEMP")/highs-fork" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             2>&1 | tee configure.log
@@ -153,6 +265,8 @@ jobs:
             cases/ieee_4b_ori/ieee_4b_ori.json -d "$RUNNER_TEMP/ieee_4b"
           # Expected obj_value: 5000 (cases/ieee_4b_ori/output).
           cat "$(cygpath -u "$RUNNER_TEMP")/ieee_4b/solution.csv"
+          # The HiGHS build it runs: the fork, its githash, HiPO.
+          build-windows-msys2/standalone/gtopt.exe --version
 
       # Same private DACL as the build tree, on the empty package dir so
       # every copied file inherits it (icacls /T on existing files left
@@ -167,7 +281,7 @@ jobs:
             "*S-1-5-18:(OI)(CI)F"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Package binaries (gtopt.exe, HiGHS plugin, runtime DLLs)
+      - name: Package binaries (gtopt.exe, HiGHS fork + HiPO, runtime DLLs)
         id: package
         run: |
           set -euo pipefail
@@ -178,8 +292,16 @@ jobs:
           cp "$B/standalone/gtopt.exe" "$P/bin/"
           # The runtime DLLs gtopt.exe and the plugins import were copied
           # next to gtopt.exe by the gtopt_windows_runtime_dlls_* target
-          # (cmake_local/WindowsRuntimeDlls.cmake).
+          # (cmake_local/WindowsRuntimeDlls.cmake): with the HiGHS fork's
+          # libhighs.dll, its HiPO highs_extras.dll (loaded by
+          # libhighs.dll from its own directory) and libopenblas.dll.
           cp "$B"/standalone/*.dll "$P/bin/"
+          for dll in libhighs.dll libopenblas.dll; do
+            [ -e "$P/bin/$dll" ] ||
+              { echo "::error::$dll not packaged"; exit 1; }
+          done
+          ls "$P"/bin/*highs_extras*.dll >/dev/null ||
+            { echo "::error::HiPO (highs_extras DLL) not packaged"; exit 1; }
           cp "$B"/plugins/libgtopt_solver_highs.dll "$P/lib/gtopt/plugins/"
           # <prefix>/share/gtopt: the built-in option defaults (read from
           # ../share/gtopt/gtopt-defaults.conf next to bin/) and the unit /
@@ -198,7 +320,11 @@ jobs:
               cp "$dll" "$P/bin/"
             fi
           done
-          cp LICENSE* LICENSING.md "$P/"
+          cp LICENSE* LICENSING.md THIRD_PARTY_NOTICES.md "$P/"
+          # Licences of the CPM dependencies compiled into gtopt.exe
+          # (spdlog, DAW JSON Link, strong_type, xxHash, gtopt-lu, ...);
+          # fails when one has none.
+          bash tools/release/copy_cpm_licenses.sh "$B" "$P/share/doc/gtopt/third_party"
           version=$("$P/bin/gtopt.exe" --version | head -n 1 | tr -d '\r')
           {
             echo "gtopt for Windows x64 (native, MinGW-w64 GCC / MSYS2 UCRT64)"
@@ -210,6 +336,8 @@ jobs:
             echo "Layout"
             echo "  bin/gtopt.exe                           the solver"
             echo "  bin/*.dll                               runtime DLLs (MSYS2 UCRT64 packages)"
+            echo "  bin/libhighs.dll, bin/highs_extras.dll, bin/libopenblas.dll"
+            echo "                                          HiGHS (gtopt fork, with HiPO), OpenBLAS"
             echo "  share/gtopt/                            built-in option defaults, catalogs"
             echo "  lib/gtopt/plugins/libgtopt_solver_highs.dll  HiGHS LP/MIP plugin"
             echo
@@ -219,7 +347,14 @@ jobs:
             echo
             echo "Keep the layout: gtopt.exe finds the plugin in"
             echo "..\\lib\\gtopt\\plugins and the plugin's DLLs next to gtopt.exe."
-            echo "Only HiGHS is included.  The binaries are unsigned, so"
+            echo "Only HiGHS is included: the gtopt fork of HiGHS,"
+            echo "https://github.com/gtopt-community/HiGHS-dse tag ${{ steps.highs.outputs.tag }}"
+            echo "(MIT, like upstream HiGHS ${{ steps.highs.outputs.version }}), built with HiPO, its"
+            echo "parallel interior point (--set solver_options.algorithm=barrier"
+            echo "--set solver_options.barrier_solver=hipo).  bin\\gtopt.exe --version"
+            echo "names the HiGHS build (fork, githash, HiPO)."
+            echo
+            echo "The binaries are unsigned, so"
             echo "SmartScreen / Smart App Control may block them until"
             echo "allowed.  The Windows port is in progress"
             echo "(docs/design/windows-port.md): sealed mode, the path sandbox"
@@ -241,6 +376,43 @@ jobs:
             --solver highs cases/ieee_4b_ori/ieee_4b_ori.json \
             -d "$RUNNER_TEMP/ieee_4b_pkg"
           cat "$(cygpath -u "$RUNNER_TEMP")/ieee_4b_pkg/solution.csv"
+
+      # Same checks as the Linux release smoke test: --version names the
+      # pinned fork, its githash and HiPO, and a barrier solve with
+      # barrier_solver=hipo runs HiPO from the packaged DLLs.
+      - name: Smoke the package with HiPO (system PATH only)
+        env:
+          HIGHS_TAG: ${{ steps.highs.outputs.tag }}
+          HIGHS_COMMIT: ${{ steps.highs.outputs.commit }}
+        run: |
+          set -euo pipefail
+          P="$(cygpath -u "$RUNNER_TEMP")/gtopt-windows-x64"
+          run() { PATH="/c/Windows/System32:/c/Windows" "$@"; }
+          ver=$(run "$P/bin/gtopt.exe" --version | tr -d '\r')
+          echo "$ver"
+          line=$(grep -E '^  highs +HiGHS ' <<<"$ver" || true)
+          [ -n "$line" ] || { echo "::error::--version has no HiGHS line"; exit 1; }
+          grep -qF "gtopt-community/HiGHS-dse $HIGHS_TAG," <<<"$line" ||
+            { echo "::error::--version does not name $HIGHS_TAG: $line"; exit 1; }
+          grep -qF "githash ${HIGHS_COMMIT:0:9}" <<<"$line" ||
+            { echo "::error::--version githash is not ${HIGHS_COMMIT:0:9}: $line"; exit 1; }
+          case $line in *", HiPO)") ;; *) echo "::error::no HiPO: $line"; exit 1 ;; esac
+          d="$(cygpath -u "$RUNNER_TEMP")/c0-hipo"
+          rm -rf "$d"; cp -r cases/c0 "$d"
+          (cd "$d" && run "$P/bin/gtopt.exe" system_c0.json --solver highs \
+            --set solver_options.algorithm=barrier \
+            --set solver_options.barrier_solver=hipo \
+            --set solver_options.log_mode=detailed \
+            --set output_directory=out) 2>&1 | tee "$d.out"
+          if grep -q 'HiPO is NOT available' "$d.out" "$d"/out/logs/gtopt_*.log; then
+            echo "::error::the HiGHS plugin reports no HiPO"; exit 1
+          fi
+          grep -q 'HiGHS barrier: HiPO (parallel interior point)' \
+            "$d.out" "$d"/out/logs/gtopt_*.log ||
+            { echo "::error::no 'HiGHS barrier: HiPO' line"; exit 1; }
+          grep -rlq --include='*.log' 'Running HiPO' "$d" ||
+            { echo "::error::no HiGHS solver log has 'Running HiPO'"; exit 1; }
+          cat "$d/out/solution.csv"
 
       - name: Upload binaries
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -277,7 +449,7 @@ jobs:
             sleep 30
             old=$(powershell -NoProfile -Command \
               "Get-Process gtoptTests -ErrorAction SilentlyContinue | Where-Object { \$_.StartTime -and ((Get-Date) - \$_.StartTime).TotalSeconds -gt 300 } | ForEach-Object { \$_.Id }" 2>/dev/null \
-              | tr -d '\r')
+              | tr -d '\r' || true)
             for w in $old; do
               case "$seen" in *" $w "*) continue ;; esac
               seen="$seen$w "

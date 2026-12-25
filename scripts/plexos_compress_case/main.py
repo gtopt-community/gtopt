@@ -53,6 +53,7 @@ from pathlib import Path
 
 from gtopt_config import get_version
 from gtopt_shared import safe_archive
+from gtopt_shared.check_options import parse_args_checked
 
 from ._config import default_config_path, load_config
 
@@ -505,7 +506,7 @@ def decompress_case(directory: Path, rewrap: bool) -> int:
 def main(argv: list[str] | None = None) -> None:
     """Parse arguments and run compress/decompress."""
     parser = _build_parser()
-    args = parser.parse_args(argv)
+    args = parse_args_checked(parser, argv)
 
     logging.basicConfig(
         level=getattr(logging, args.log_level),

@@ -13,13 +13,13 @@ from typing import Any, Mapping
 import pandas as pd
 
 from gtopt_check_output._reader import dataset_layout, open_dataset
+from gtopt_shared.case_files import load_case_planning
 from gtopt_shared.field_sched import (
     build_table_path,
     find_table_file,
     read_table_file,
     planning_input_root,
 )
-from gtopt_shared.json_input import load_json
 
 log = logging.getLogger(__name__)
 
@@ -85,9 +85,20 @@ def resolve_ref(ref: Any, items: list[dict[str, Any]]) -> int | None:
     return _uid_of(ref, name_index(items))
 
 
+def scenario_weights(planning: Mapping[str, Any]) -> dict[int, float]:
+    """``{scenario uid: probability}``, normalised to add up to 1."""
+    scenarios = (planning.get("simulation") or {}).get("scenario_array") or [{"uid": 1}]
+    probs = [float(sc.get("probability_factor", 1.0)) for sc in scenarios]
+    total = sum(probs)
+    return {
+        int(sc.get("uid", 1)): prob / total if total > 0 else 1.0
+        for sc, prob in zip(scenarios, probs, strict=True)
+    }
+
+
 def load_case(planning_path: Path, case_dir: Path | None = None) -> Case:
     """Load the planning JSON and derive the chronological period list."""
-    planning = load_json(planning_path)
+    planning = load_case_planning(planning_path)
     base = case_dir if case_dir is not None else planning_path.parent
     case = Case(planning=planning, input_dir=planning_input_root(planning, base))
 
@@ -113,11 +124,9 @@ def load_case(planning_path: Path, case_dir: Path | None = None) -> Case:
                 )
             )
 
-    total_p = sum(float(sc.get("probability_factor", 1.0)) for sc in scenarios)
+    case.scenario_weight = scenario_weights(planning)
     for sc_idx, sc in enumerate(scenarios):
         suid = int(sc.get("uid", 1))
-        prob = float(sc.get("probability_factor", 1.0))
-        case.scenario_weight[suid] = prob / total_p if total_p > 0 else 1.0
         case.periods[suid] = [
             Period(suid, stage, block, dur, s_idx, b_idx, sc_idx)
             for stage, block, dur, s_idx, b_idx in chrono
@@ -157,6 +166,80 @@ def load_series(results_dir: Path, stem: str) -> SeriesMap | None:
     out: SeriesMap = {}
     for row in df[_KEY + ["value"]].itertuples(index=False):
         out[(int(row[0]), int(row[1]), int(row[2]), int(row[3]))] = float(row[4])
+    return out
+
+
+def scene_scenarios(case: Case) -> dict[int, list[int]]:
+    """``{scene uid: scenario uids}`` of the planning's ``scene_array``.
+
+    Empty when the case has at most one scene: every scenario then shares
+    one LP, and with it one capacity.
+    """
+    sim = case.planning.get("simulation", {}) or {}
+    scenes = sim.get("scene_array") or []
+    if len(scenes) < 2:
+        return {}
+    uids = list(case.scenario_weight)
+    out: dict[int, list[int]] = {}
+    for idx, scene in enumerate(scenes):
+        first = int(scene.get("first_scenario", 0))
+        count = int(scene.get("count_scenario", len(uids)))
+        out[int(scene.get("uid", idx + 1))] = uids[first : first + count]
+    return out
+
+
+def scene_weights(case: Case) -> dict[int, float]:
+    """``{scene uid: probability}`` (empty with at most one scene)."""
+    return {
+        scene: sum(case.scenario_weight[u] for u in uids)
+        for scene, uids in scene_scenarios(case).items()
+    }
+
+
+#: (scene, stage, uid) -> value; scene ``None`` = common to all of them
+StageSeries = dict[tuple[int | None, int, int], float]
+
+
+def load_stage_series(results_dir: Path, stem: str, case: Case) -> StageSeries:
+    """A stage-level stream (capacity) as ``{(scene, stage, uid): value}``.
+
+    The rows carry no scenario (column 0), and every scene of an SDDP run
+    builds its own capacity: only the scene of the shard / partition tells
+    them apart.  With one scene the key is ``None``.
+    """
+    dataset = open_dataset(results_dir, stem)
+    if dataset is None:
+        return {}
+    names = set(dataset.schema.names)
+    by_scene = bool(scene_weights(case)) and "scene" in names
+    id_cols = ["stage", *(["scene"] if by_scene else [])]
+    if dataset_layout(dataset) == "long":
+        df = dataset.to_table(columns=[*id_cols, "uid", "value"]).to_pandas()
+    else:
+        uid_cols = [n for n in dataset.schema.names if n.startswith("uid:")]
+        df = dataset.to_table(columns=id_cols + uid_cols).to_pandas()
+        df = df.melt(
+            id_vars=id_cols, value_vars=uid_cols, var_name="uid", value_name="value"
+        )
+        df["uid"] = df["uid"].str.split(":").str[1].astype("int64")
+    df = df.dropna(subset=["value"])
+    scenes = df["scene"].astype("int64") if by_scene else [None] * len(df)
+    return {
+        (scene, int(stage), int(uid)): float(value)
+        for scene, stage, uid, value in zip(
+            scenes, df["stage"], df["uid"], df["value"], strict=True
+        )
+    }
+
+
+def expected_stage_values(
+    series: StageSeries, weights: dict[int, float]
+) -> dict[tuple[int, int], float]:
+    """``{(stage, uid): Σ probability(scene) · value}`` of a stage stream."""
+    out: dict[tuple[int, int], float] = {}
+    for (scene, stage, uid), value in series.items():
+        prob = 1.0 if scene is None else weights.get(scene, 0.0)
+        out[(stage, uid)] = out.get((stage, uid), 0.0) + prob * value
     return out
 
 

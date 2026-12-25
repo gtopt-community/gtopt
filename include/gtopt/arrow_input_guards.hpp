@@ -56,11 +56,17 @@
 #include <utility>
 #include <vector>
 
-#include <arrow/api.h>
-#include <arrow/type_traits.h>
+#if GTOPT_USE_ARROW
+#  include <arrow/api.h>
+#  include <arrow/type_traits.h>
+#else
+#  include <gtopt/table.hpp>  // IWYU pragma: export
+#endif
 
 namespace gtopt
 {
+
+#if GTOPT_USE_ARROW
 
 /// Scan every Float32 / Float64 column of @p table for NaN cells; throw
 /// ``std::runtime_error`` on the first NaN encountered.  Infinity is
@@ -393,5 +399,294 @@ template<typename ArrayT>
                             std::move(cols),
                             table->num_rows());
 }
+
+#else  // GTOPT_USE_ARROW — the same guards over gtopt's own table
+
+/// Scan every Float32 / Float64 column of @p table for NaN cells; throw
+/// on the first (the identical contract as the Arrow backend's overload).
+inline void reject_nan_in_float_columns(const Table& table,
+                                        std::string_view path)
+{
+  const auto& fields = table.schema()->fields();
+  for (std::size_t col_i = 0; col_i < fields.size(); ++col_i) {
+    const auto& field = fields[col_i];
+    if (field.type != ColumnType::float64 && field.type != ColumnType::float32)
+    {
+      continue;
+    }
+    for (const auto& chunk : table.column(col_i)->chunks()) {
+      const auto length = chunk->length();
+      if (field.type == ColumnType::float64) {
+        const auto* data = std::static_pointer_cast<DoubleArray>(chunk)->raw();
+        for (std::int64_t i = 0; i < length; ++i) {
+          if (std::isnan(data[i])) {
+            throw std::runtime_error(std::format(
+                "Parquet input '{}' column '{}' row {}: NaN values are "
+                "not allowed (gtopt rejects NaN inputs; ±Infinity is "
+                "acceptable and clamped to solver infinity)",
+                path,
+                field.name,
+                i));
+          }
+        }
+      } else {
+        const auto* data = std::static_pointer_cast<FloatArray>(chunk)->raw();
+        for (std::int64_t i = 0; i < length; ++i) {
+          if (std::isnan(data[i])) {
+            throw std::runtime_error(std::format(
+                "Parquet input '{}' column '{}' row {}: NaN values are "
+                "not allowed (gtopt rejects NaN inputs; ±Infinity is "
+                "acceptable and clamped to solver infinity)",
+                path,
+                field.name,
+                i));
+          }
+        }
+      }
+    }
+  }
+}
+
+/// Scan every column of @p table for non-numeric types; throw on the
+/// first (the identical contract as the Arrow backend's overload).
+inline void reject_non_numeric_columns(const Table& table,
+                                       std::string_view path)
+{
+  const auto& fields = table.schema()->fields();
+  for (std::size_t col_i = 0; col_i < fields.size(); ++col_i) {
+    const auto& field = fields[col_i];
+    if (is_numeric_type(field.type)) {
+      continue;
+    }
+    throw std::runtime_error(std::format(
+        "CSV input '{}' column '{}': inferred type '{}' is not "
+        "numeric.  gtopt requires every CSV column to parse as integer "
+        "or float (e.g. '1, 1.0, -5' OK, '1, foo, 3' rejected).  Check "
+        "the source CSV for stray non-numeric tokens.",
+        path,
+        field.name,
+        column_type_name(field.type)));
+  }
+}
+
+/// Scan every column of @p table for null cells; throw on the first (the
+/// identical contract as the Arrow backend's overload).
+inline void reject_null_cells(const Table& table, std::string_view path)
+{
+  const auto& fields = table.schema()->fields();
+  for (std::size_t col_i = 0; col_i < fields.size(); ++col_i) {
+    const auto& column = *table.column(col_i);
+    if (column.null_count() == 0) {
+      continue;
+    }
+    std::int64_t row_offset = 0;
+    for (const auto& chunk : column.chunks()) {
+      for (std::int64_t i = 0; i < chunk->length(); ++i) {
+        if (chunk->is_null(i)) {
+          throw std::runtime_error(std::format(
+              "input '{}' column '{}' data row {}: empty / NA / NaN cell "
+              "({} such cell(s) in the column).  gtopt does not read a "
+              "missing value as 0: fill in the value (write 0 where 0 is "
+              "meant), or set options.input_options.null_cells = \"zero\" "
+              "for the legacy read",
+              path,
+              fields[col_i].name,
+              row_offset + i + 1,
+              column.null_count()));
+        }
+      }
+      row_offset += chunk->length();
+    }
+  }
+}
+
+namespace detail
+{
+
+/// One non-int32 integer column of a loaded input table, as int32
+/// (every value in range) or, for a value column, as double (exact up
+/// to 2^53).  Throws naming the file, column, row and value — the same
+/// contract as the Arrow backend's overload.
+[[nodiscard]] inline auto value_fits_int32(
+    const std::shared_ptr<ColumnArray>& chunk, std::int64_t i) noexcept -> bool
+{
+  switch (chunk->type()) {
+    case ColumnType::int8:
+      return std::in_range<std::int32_t>(
+          std::static_pointer_cast<Int8Array>(chunk)->value(i));
+    case ColumnType::int16:
+      return std::in_range<std::int32_t>(
+          std::static_pointer_cast<Int16Array>(chunk)->value(i));
+    case ColumnType::int32:
+      return true;
+    case ColumnType::int64:
+      return std::in_range<std::int32_t>(
+          std::static_pointer_cast<Int64Array>(chunk)->value(i));
+    case ColumnType::uint8:
+      return std::in_range<std::int32_t>(
+          std::static_pointer_cast<UInt8Array>(chunk)->value(i));
+    case ColumnType::uint16:
+      return std::in_range<std::int32_t>(
+          std::static_pointer_cast<UInt16Array>(chunk)->value(i));
+    case ColumnType::uint32:
+      return std::in_range<std::int32_t>(
+          std::static_pointer_cast<UInt32Array>(chunk)->value(i));
+    case ColumnType::uint64:
+      return std::static_pointer_cast<UInt64Array>(chunk)->value(i)
+          <= static_cast<std::uint64_t>(
+                 std::numeric_limits<std::int32_t>::max());
+    default:
+      return false;
+  }
+}
+
+[[nodiscard]] inline auto value_fits_exact_double(
+    const std::shared_ptr<ColumnArray>& chunk, std::int64_t i) noexcept -> bool
+{
+  constexpr std::int64_t max_exact = std::int64_t {1} << 53;
+  switch (chunk->type()) {
+    case ColumnType::int64: {
+      const auto v = std::static_pointer_cast<Int64Array>(chunk)->value(i);
+      return std::cmp_greater_equal(v, -max_exact)
+          && std::cmp_less_equal(v, max_exact);
+    }
+    case ColumnType::uint64:
+      return std::static_pointer_cast<UInt64Array>(chunk)->value(i)
+          <= static_cast<std::uint64_t>(max_exact);
+    default:
+      // Every other integer width is exactly representable as double.
+      return true;
+  }
+}
+
+[[nodiscard]] inline auto value_text(const std::shared_ptr<ColumnArray>& chunk,
+                                     std::int64_t i) -> std::string
+{
+  return chunk->value_to_string(i);
+}
+
+/// One non-int32 integer column of a loaded input table, as int32
+/// (every value in range) or, for a value column, as double (exact up
+/// to 2^53).  Throws naming the file, column, row and value — the same
+/// contract as the Arrow backend's overload.
+[[nodiscard]] inline auto normalize_int_column(
+    const std::shared_ptr<ChunkedArray>& col,
+    std::string_view name,
+    std::string_view path) -> std::shared_ptr<ChunkedArray>
+{
+  const auto out_of_range = [&](std::int64_t row, const std::string& v)
+  {
+    return std::runtime_error(std::format(
+        "input '{}' column '{}' row {}: integer {} is outside the int32 "
+        "range gtopt uses for uids, indices and integer schedules",
+        path,
+        name,
+        row,
+        v));
+  };
+
+  bool fits = true;
+  for (const auto& chunk : col->chunks()) {
+    for (std::int64_t i = 0; i < chunk->length() && fits; ++i) {
+      fits = chunk->is_null(i) || value_fits_int32(chunk, i);
+    }
+  }
+
+  if (fits) {
+    auto casted = cast_chunked(col, ColumnType::int32);
+    if (!casted) {
+      throw std::runtime_error(std::format("input '{}': out of memory", path));
+    }
+    return std::move(*casted);
+  }
+
+  // Index / uid columns must fit int32.  A value column (long `value`,
+  // wide `uid:N`) of a real schedule may hold large integral numbers
+  // (CSV inference reads "3000000000" as int64): read it as double,
+  // exactly; an integer schedule then rejects it when the column is read
+  // as int32.
+  if (name == "uid" || name == "scenario" || name == "stage" || name == "block")
+  {
+    std::int64_t row_base = 0;
+    for (const auto& chunk : col->chunks()) {
+      for (std::int64_t i = 0; i < chunk->length(); ++i) {
+        if (!chunk->is_null(i) && !value_fits_int32(chunk, i)) {
+          throw out_of_range(row_base + i, value_text(chunk, i));
+        }
+      }
+      row_base += chunk->length();
+    }
+  }
+  std::int64_t row_base = 0;
+  for (const auto& chunk : col->chunks()) {
+    for (std::int64_t i = 0; i < chunk->length(); ++i) {
+      if (!chunk->is_null(i) && !value_fits_exact_double(chunk, i)) {
+        throw out_of_range(row_base + i, value_text(chunk, i));
+      }
+    }
+    row_base += chunk->length();
+  }
+  auto casted = cast_chunked(col, ColumnType::float64);
+  if (!casted) {
+    throw std::runtime_error(std::format("input '{}': out of memory", path));
+  }
+  return std::move(*casted);
+}
+
+}  // namespace detail
+
+/// Normalise the integer columns of an input table once, at read time —
+/// the identical contract as the Arrow backend's overload (every integer
+/// column that is not int32 becomes int32 when all its values fit; the
+/// `uid` / `scenario` / `stage` / `block` index columns throw on an
+/// out-of-range value; a value column is read as double instead).
+[[nodiscard]] inline auto normalize_integer_columns_to_int32(
+    const std::shared_ptr<Table>& table, std::string_view path)
+    -> std::shared_ptr<Table>
+{
+  if (!table) {
+    return table;
+  }
+  const auto& schema = *table->schema();
+  bool changed = false;
+  std::vector<Field> fields;
+  std::vector<std::shared_ptr<ChunkedArray>> cols;
+  for (std::size_t c = 0; c < schema.num_fields(); ++c) {
+    const auto& field = schema.field(c);
+    std::shared_ptr<ChunkedArray> normalized;
+    switch (field.type) {
+      case ColumnType::int8:
+      case ColumnType::int16:
+      case ColumnType::int64:
+      case ColumnType::uint8:
+      case ColumnType::uint16:
+      case ColumnType::uint32:
+      case ColumnType::uint64:
+        normalized =
+            detail::normalize_int_column(table->column(c), field.name, path);
+        break;
+      default:
+        break;
+    }
+    if (normalized) {
+      changed = true;
+      fields.push_back({.name = field.name, .type = normalized->type()});
+      cols.push_back(std::move(normalized));
+    } else {
+      fields.push_back(field);
+      cols.push_back(table->column(c));
+    }
+  }
+  if (!changed) {
+    return table;
+  }
+  // Keep the schema key-value metadata (cut manifests, provenance).
+  return std::make_shared<Table>(
+      std::make_shared<Schema>(std::move(fields), schema.metadata()),
+      std::move(cols),
+      table->num_rows());
+}
+
+#endif  // GTOPT_USE_ARROW
 
 }  // namespace gtopt

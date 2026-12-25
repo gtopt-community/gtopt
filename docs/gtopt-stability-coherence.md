@@ -3,7 +3,7 @@
 gtopt (planning / dispatch) and gtopt-stability (RMS time-domain
 simulation) must simulate the **same system**: the same lines, units,
 bases, costs, parameters, topology and operating point.  This page lists
-the mechanisms that guarantee it (integration
+the mechanisms that guarantee it (#957, #958; integration
 review §4).
 
 ## 1. One network model

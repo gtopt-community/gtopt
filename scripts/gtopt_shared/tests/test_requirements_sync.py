@@ -128,3 +128,16 @@ def test_read_lock_rejects_unhashed_pins(tmp_path: Path) -> None:
     lock.write_text("a==1.0 \\\n    --hash=sha256:00\nb==2.0\n", encoding="utf-8")
     with pytest.raises(AssertionError, match="unhashed"):
         _read_lock(lock)
+
+
+def test_requirements_txt_has_no_duplicates() -> None:
+    """[regresión] ``xlrd`` was listed twice; the set comparison above
+    cannot see a duplicate."""
+    names = [
+        re.match(r"[A-Za-z0-9_.\-]+", line).group(0).lower()  # type: ignore[union-attr]
+        for raw in (_SCRIPTS / "requirements.txt")
+        .read_text(encoding="utf-8")
+        .splitlines()
+        if (line := raw.split("#", 1)[0].strip()) and not line.startswith("-r")
+    ]
+    assert len(names) == len(set(names)), sorted(n for n in names if names.count(n) > 1)

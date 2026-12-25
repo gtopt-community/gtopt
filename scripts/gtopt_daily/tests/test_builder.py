@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -12,15 +12,38 @@ import pandas as pd
 import pyarrow.parquet as pq
 import pytest
 
-from gtopt_daily.base import block_stage_index, find_case_json, hourly_index, load_base
-from gtopt_daily.builder import BuildOptions, build_case, set_phase0_cycle_close
-from gtopt_daily.calendar import LayoutOptions, build_layout
+from gtopt_daily.base import (
+    BaseCase,
+    block_stage_index,
+    find_case_json,
+    hourly_index,
+    load_base,
+)
+from gtopt_daily.builder import (
+    BuildOptions,
+    build_case,
+    check_typical_day_commitment,
+    day_types_note,
+    open_lines,
+    set_phase0_cycle_close,
+    week2_day_types,
+)
+from gtopt_daily.calendar import (
+    Layout,
+    LayoutOptions,
+    build_layout,
+    set_periodic_storage,
+    typical_day_stages,
+)
 from gtopt_daily.pcp_overlay import OverlayOptions, hourly_values
 from gtopt_daily.resample import make_resampler, resample_frame
 from gtopt_daily.tests.synth import write_base, write_pcp
 from plp2gtopt.gtopt_writer import default_cascade_options
 
 DAY = date(2026, 1, 5)
+#: Tests that index phase 0 by its 7 day stages pin the day layout; the
+#: default one-stage week is covered in ``test_phase0_week.py``.
+DAYS = LayoutOptions(phase0_stages="day")
 
 
 @pytest.fixture(name="base_dir")
@@ -94,7 +117,12 @@ def test_load_base_needs_block_hour_map(tmp_path: Path) -> None:
 
 def test_resample_frame_rules(base_dir: Path) -> None:
     b = load_base(base_dir)
-    lay = build_layout(DAY, b.origin, b.hour_position, LayoutOptions(mode="legacy"))
+    lay = build_layout(
+        DAY,
+        b.origin,
+        b.hour_position,
+        LayoutOptions(mode="legacy", phase0_stages="day"),
+    )
     rs = make_resampler(b, lay)
     # block-indexed, hour-weighted means
     dem = _read(base_dir / "Demand" / "lmax.parquet")
@@ -108,7 +136,7 @@ def test_resample_frame_rules(base_dir: Path) -> None:
         (60.0 + 6 * 100.0) / 7
     )
     # splice week 2, typical day: block k = hour k of the 7 days
-    sp = make_resampler(b, build_layout(DAY, b.origin, b.hour_position))
+    sp = make_resampler(b, build_layout(DAY, b.origin, b.hour_position, DAYS))
     dsp = resample_frame(dem, sp)
     assert dsp.loc[dsp["block"] == wk_first + 7, "value"].item() == pytest.approx(60.0)
     assert dsp.loc[dsp["block"] == wk_first + 12, "value"].item() == pytest.approx(
@@ -153,7 +181,7 @@ def test_resample_frame_rules(base_dir: Path) -> None:
 
 def test_build_without_pcp(base_dir: Path, tmp_path: Path) -> None:
     out = tmp_path / "out"
-    rep = build_case(base_dir, out, DAY, None, BuildOptions())
+    rep = build_case(base_dir, out, DAY, None, BuildOptions(layout=DAYS))
     case = json.loads((out / "daily_20260105.json").read_text())
     sim = case["simulation"]
     kinds = [r["kind"] for r in rep["layout"]]
@@ -169,6 +197,7 @@ def test_build_without_pcp(base_dir: Path, tmp_path: Path) -> None:
     assert case["options"]["method"] == "cascade"
     levels = case["options"]["cascade_options"]["level_array"]
     assert [lv["model_options"]["continuous_phases"] for lv in levels] == [
+        "all",
         "all",
         "all",
         "all",
@@ -197,15 +226,26 @@ def test_build_without_pcp(base_dir: Path, tmp_path: Path) -> None:
     case = json.loads((out / "daily_20260105.json").read_text())
     assert case["options"]["method"] == "sddp"
     assert case["options"]["model_options"]["continuous_phases"] == "1:"
+    assert case["options"]["model_options"]["skip_commitment"] is True
     assert "future_cost_array" not in case["system"]
     assert rep2["dropped_tail_hours"] > 0
     with pytest.raises(ValueError, match="method"):
         build_case(base_dir, out, DAY, None, BuildOptions(force=True, method="x"))
 
 
+def test_build_boundary_mode_and_filter(base_dir: Path, tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    opts = BuildOptions(boundary_mode="average", boundary_cut_filter="dominated")
+    rep = build_case(base_dir, out, DAY, None, opts)
+    case = json.loads((out / "daily_20260105.json").read_text())
+    fc = case["system"]["future_cost_array"][0]
+    assert (fc["mode"], fc["cut_filter"]) == ("average", "dominated")
+    assert any("cut_filter dominated" in n for n in rep["notes"])
+
+
 def test_build_with_pcp_overlay(base_dir: Path, pcp_dir: Path, tmp_path: Path) -> None:
     out = tmp_path / "out"
-    rep = build_case(base_dir, out, DAY, pcp_dir, BuildOptions(name="t"))
+    rep = build_case(base_dir, out, DAY, pcp_dir, BuildOptions(name="t", layout=DAYS))
     case = json.loads((out / "t.json").read_text())
     ov = rep["overlay"]
     maps = ov["name_maps"]
@@ -221,7 +261,11 @@ def test_build_with_pcp_overlay(base_dir: Path, pcp_dir: Path, tmp_path: Path) -
     assert len(com) == 1 and com[0]["generator"] == 1 and com[0]["pmin"] == "pmin"
     assert "fixed_status" not in com[0]
     pmin = _read(out / "Commitment" / "pmin.parquet")
-    assert len(pmin) == 168 and pmin["stage"].max() == 7
+    n_blocks = len(case["simulation"]["block_array"])
+    assert len(pmin) == n_blocks  # every block has a row: no absent cell
+    assert set(pmin[pmin["block"] <= 168]["stage"]) == set(range(1, 8))
+    # after the PCP week: no conditional minimum (written, not absent)
+    assert set(pmin[pmin["block"] > 168]["value"]) == {0.0}
     assert ov["counts"]["commitments_unmapped"] == 1
     # PCP availability replaces phase-0 pmax of mapped generators
     pmax = _read(out / "Generator" / "pmax.parquet")
@@ -246,13 +290,14 @@ def test_overlay_inflows_and_modes(
 ) -> None:
     out = tmp_path / "out"
     opts = BuildOptions(
+        layout=DAYS,
         overlay=OverlayOptions(
             demand="plp",
             inflows="pcp",
             pmax="plp",
             commitments=False,
             initial_states=False,
-        )
+        ),
     )
     rep = build_case(base_dir, out, DAY, pcp_dir, opts)
     q = _read(out / "Flow" / "discharge.parquet")
@@ -277,6 +322,13 @@ def test_overlay_requires_hourly_pcp(base_dir: Path, tmp_path: Path) -> None:
     write_pcp(pcp, DAY, n_hours=48)
     with pytest.raises(ValueError, match="one-hour blocks"):
         build_case(base_dir, tmp_path / "o", DAY, pcp, BuildOptions())
+
+
+def test_hourly_values_three_level_pcp_inflow() -> None:
+    """plexos2gtopt writes the PCP inflows ``[scenario][stage][block]``."""
+    got = hourly_values([[[1.0, 2.0], [3.0, 4.0]]], 4)
+    assert got is not None and list(got) == [1.0, 2.0, 3.0, 4.0]
+    assert hourly_values([[[1.0, 2.0]]], 3) is None
 
 
 def test_hourly_values() -> None:
@@ -348,7 +400,7 @@ def test_phase0_cycle_close_on_batteries() -> None:
     """no per-day close on the PCP-week stages, default afterwards."""
     system = {
         "battery_array": [
-            {"uid": 1, "name": "B"},
+            {"uid": 1, "name": "B", "eini": 40.0},
             {
                 "uid": 2,
                 "name": "STATE",
@@ -359,7 +411,9 @@ def test_phase0_cycle_close_on_batteries() -> None:
         ]
     }
     assert set_phase0_cycle_close(system, 7, "week") == 1
-    assert system["battery_array"][0]["cycle_close"] == ["none"] * 6 + ["le"]
+    assert system["battery_array"][0]["cycle_close"] == ["none"] * 6 + ["equal"]
+    # Circular week: no given start level.
+    assert "eini" not in system["battery_array"][0]
     assert set_phase0_cycle_close(system, 7, "none") == 1
     assert system["battery_array"][0]["cycle_close"] == ["none"] * 7
     assert "cycle_close" not in system["battery_array"][1]
@@ -379,6 +433,10 @@ def test_build_reports_cycle_close(
     base_dir: Path, pcp_dir: Path, tmp_path: Path
 ) -> None:
     rep = build_case(base_dir, tmp_path / "o", DAY, pcp_dir, BuildOptions(name="t"))
+    assert rep["battery_cycle_close"] == {"phase0": "week", "stages": 1, "batteries": 0}
+    rep = build_case(
+        base_dir, tmp_path / "od", DAY, pcp_dir, BuildOptions(name="t", layout=DAYS)
+    )
     assert rep["battery_cycle_close"] == {"phase0": "week", "stages": 7, "batteries": 0}
     rep = build_case(
         base_dir,
@@ -499,7 +557,8 @@ def test_default_levels_stop_on_convergence(base_dir: Path, tmp_path: Path) -> N
     assert "max_iterations" not in l1["sddp_options"]
     assert l1["sddp_options"]["min_iterations"] == 1
     assert any(
-        "plp2gtopt LP levels (warmup, uninodal, transport, full_network) stop on "
+        "plp2gtopt LP levels (warmup, uninodal, transport, full_network_lossless, "
+        "full_network) stop on "
         "gtopt convergence criteria"
         in n
         and "L1_week1_mip on gtopt convergence criteria" in n
@@ -508,7 +567,7 @@ def test_default_levels_stop_on_convergence(base_dir: Path, tmp_path: Path) -> N
 
 
 def test_default_lp_levels_are_the_plp_cascade(base_dir: Path, tmp_path: Path) -> None:
-    """The standard plp2gtopt cascade (1 -> 4 -> 8 -> all apertures), then the MIP."""
+    """The standard plp2gtopt cascade (1 -> 5 -> 9 strata -> all apertures), then the MIP."""
     out = tmp_path / "plp"
     build_case(base_dir, out, DAY, None, BuildOptions())
     levels = _levels(json.loads((out / "daily_20260105.json").read_text()))
@@ -516,23 +575,42 @@ def test_default_lp_levels_are_the_plp_cascade(base_dir: Path, tmp_path: Path) -
         "warmup",
         "uninodal",
         "transport",
+        "full_network_lossless",
         "full_network",
         "L1_week1_mip",
     ]
-    assert [lv["uid"] for lv in levels] == [1, 2, 3, 4, 5]
-    assert [lv["sddp_options"].get("num_apertures") for lv in levels[:4]] == [
+    assert [lv["uid"] for lv in levels] == [1, 2, 3, 4, 5, 6]
+    assert [lv["sddp_options"].get("num_apertures") for lv in levels[:5]] == [
         1,
-        4,
-        8,
+        5,
+        9,
+        None,
         None,
     ]
-    assert all(lv["model_options"]["continuous_phases"] == "all" for lv in levels[:4])
+    assert all(lv["model_options"]["continuous_phases"] == "all" for lv in levels[:5])
+    # SDDP sin UC: the LP levels carry no commitment at all
+    assert all(lv["model_options"]["skip_commitment"] is True for lv in levels[:5])
     assert levels[2]["model_options"]["use_single_bus"] is False
-    assert levels[4]["model_options"] == {"continuous_phases": "1:"}
-    assert levels[4]["transition"]["inherit_cuts_missing_key"] == "skip_cut"
+    # the week MIP never runs as a cascade level (UC sin SDDP)
+    assert levels[5]["model_options"] == {
+        "continuous_phases": "1:",
+        "lossless": False,
+    }
+    # lossless stated on every level (cumulative inheritance): the LP
+    # relaxations true, the lossy full_network and the week MIP false
+    assert [lv["model_options"]["lossless"] for lv in levels] == [
+        True,
+        True,
+        True,
+        True,
+        False,
+        False,
+    ]
+    assert levels[5]["active"] is False
+    assert levels[5]["transition"]["inherit_cuts_missing_key"] == "skip_cut"
     # same levels as plp2gtopt -M cascade writes (minus the caps)
     ref = default_cascade_options({}, {})["level_array"]
-    assert [lv["name"] for lv in ref] == [lv["name"] for lv in levels[:4]]
+    assert [lv["name"] for lv in ref] == [lv["name"] for lv in levels[:5]]
 
 
 def test_single_lp_level_layout(base_dir: Path, tmp_path: Path) -> None:
@@ -543,9 +621,10 @@ def test_single_lp_level_layout(base_dir: Path, tmp_path: Path) -> None:
     assert l0 == {
         "uid": 1,
         "name": "L0_lp",
-        "model_options": {"continuous_phases": "all"},
+        "model_options": {"continuous_phases": "all", "skip_commitment": True},
     }
     assert l1["uid"] == 2 and l1["name"] == "L1_week1_mip"
+    assert l1["active"] is False
     assert any("L0_lp stop on gtopt convergence criteria" in n for n in rep["notes"])
     with pytest.raises(ValueError, match="sddp levels"):
         build_case(
@@ -561,7 +640,7 @@ def test_fixed_iteration_caps_on_request(base_dir: Path, tmp_path: Path) -> None
     )
     case = json.loads((out / "daily_20260105.json").read_text())
     *lp, l1 = _levels(case)
-    assert [lv["sddp_options"]["max_iterations"] for lv in lp] == [30] * 4
+    assert [lv["sddp_options"]["max_iterations"] for lv in lp] == [30] * 5
     assert l1["sddp_options"]["max_iterations"] == 3
     assert "max_iterations" not in case["options"].get("sddp_options", {})
     assert any("fixed 30 iterations" in n and "fixed 3" in n for n in rep["notes"])
@@ -632,3 +711,271 @@ def test_resample_inline_schedules(base_dir: Path) -> None:
     sys_ = {"flow_right_array": [{"name": "r", "fmax": inline, "fcost": 3.0}]}
     assert resample_inline_system(sys_, rs, b) == ["flow_right_array:r.fmax"]
     assert len(sys_["flow_right_array"][0]["fmax"]) == len(lay.stages)
+
+
+def test_open_lines_unit() -> None:
+    system = {
+        "line_array": [
+            {"name": "a->b", "active": 1},
+            {"name": "a->b"},
+            {"name": "b->c"},
+        ]
+    }
+    assert open_lines(system, ["a->b", "a->b"]) == ["a->b"]
+    assert [ln.get("active") for ln in system["line_array"]] == [0, 0, None]
+    with pytest.raises(ValueError, match="x->y"):
+        open_lines(system, ["x->y"])
+
+
+def test_build_opens_lines(base_dir: Path, tmp_path: Path) -> None:
+    src_path = find_case_json(base_dir)
+    src = json.loads(src_path.read_text())
+    bus = src["system"]["bus_array"][0]["uid"]
+    name = "parallel"
+    src["system"]["line_array"] = [
+        {"uid": 1, "name": name, "bus_a": bus, "bus_b": bus, "tmax_ab": 1.0}
+    ]
+    src_path.write_text(json.dumps(src))
+    out = tmp_path / "out"
+    rep = build_case(base_dir, out, DAY, None, BuildOptions(open_lines=(name,)))
+    case = json.loads((out / "daily_20260105.json").read_text())
+    by = {ln["name"]: ln for ln in case["system"]["line_array"]}
+    assert by[name]["active"] == 0
+    assert rep["open_lines"] == [name]
+    assert any("--open-line" in n for n in rep["notes"])
+
+
+def test_sddp_uc_relaxed_keeps_commitments_in_lp_levels(
+    base_dir: Path, tmp_path: Path
+) -> None:
+    """--sddp-uc relaxed: the LP levels keep the commitments, relaxed."""
+    out = tmp_path / "relaxed"
+    rep = build_case(
+        base_dir,
+        out,
+        DAY,
+        None,
+        BuildOptions(
+            sddp_uc="relaxed",
+            overlay=OverlayOptions(commitments=False, initial_states=False),
+        ),
+    )
+    levels = _levels(json.loads((out / "daily_20260105.json").read_text()))
+    lp = [lv for lv in levels if lv.get("active", True) is not False]
+    assert lp
+    for lv in lp:
+        assert lv["model_options"]["continuous_phases"] == "all"
+        assert lv["model_options"]["skip_commitment"] is False
+    # without the PCP commitments there is nothing to relax: say so
+    assert any("--sddp-uc relaxed" in n for n in rep["notes"])
+
+
+def test_sddp_uc_relaxed_plain_sddp(base_dir: Path, tmp_path: Path) -> None:
+    out = tmp_path / "sddp_relaxed"
+    build_case(
+        base_dir,
+        out,
+        DAY,
+        None,
+        BuildOptions(
+            method="sddp",
+            sddp_uc="relaxed",
+            layout=LayoutOptions(horizon_months=2),
+        ),
+    )
+    mo = json.loads((out / "daily_20260105.json").read_text())["options"][
+        "model_options"
+    ]
+    assert mo["continuous_phases"] == "all"
+    assert mo["skip_commitment"] is False
+
+
+def test_sddp_uc_mode_checked(base_dir: Path, tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="sddp uc mode"):
+        build_case(base_dir, tmp_path / "x", DAY, None, BuildOptions(sddp_uc="int"))
+
+
+# --- workday_holiday week 2 ---------------------------------------------
+
+
+def _hourly_week_base(origin: datetime) -> BaseCase:
+    """One base stage of 168 hourly blocks starting at *origin*."""
+    n = 168
+    data = {
+        "simulation": {
+            "block_array": [{"uid": k + 1, "duration": 1.0} for k in range(n)],
+            "stage_array": [{"uid": 1, "first_block": 0, "count_block": n}],
+        },
+        "system": {},
+    }
+    idx = np.arange(n)
+    return BaseCase(Path("."), Path("b.json"), data, origin, idx, np.zeros(n, int), idx)
+
+
+def test_workday_holiday_data_means() -> None:
+    """Two different day profiles; the week energy is kept."""
+    origin = datetime(2026, 11, 11)  # a Wednesday
+    base = _hourly_week_base(origin)
+    opt = LayoutOptions(week2_blocks="workday_holiday")
+    stages = typical_day_stages(1, origin, origin, origin + timedelta(days=7), opt, 1)
+    lay = Layout(origin, origin.date(), tuple(stages), 0)
+    rs = make_resampler(base, lay, deterministic_phases=())
+
+    def load(h: int) -> float:
+        t = origin + timedelta(hours=h)
+        return (100.0 if t.weekday() < 5 else 50.0) + t.hour
+
+    df = pd.DataFrame(
+        {"stage": 1, "block": np.arange(1, 169), "value": [load(h) for h in range(168)]}
+    )
+    out = resample_frame(df, rs)
+    assert out["stage"].tolist() == [1] * 12 + [2] * 9
+    dur = np.array([len(b) for st in stages for b in st.blocks], dtype=float)
+    # energy: sum over the two stages of duration x value = the week total
+    assert float((dur * out["value"]).sum()) == pytest.approx(
+        sum(map(load, range(168)))
+    )
+    work, holi = out["value"].iloc[:12].tolist(), out["value"].iloc[12:].tolist()
+    # 00-02 working day: 100 + mean(0, 1); 23-02 holiday: 50 + mean(23, 0, 1)
+    assert work[0] == pytest.approx(100.5)
+    assert holi[0] == pytest.approx(50.0 + 8.0)
+    assert work[4] == pytest.approx(108.5) and holi[3] == pytest.approx(58.5)
+
+
+def test_build_workday_holiday(base_dir: Path, tmp_path: Path) -> None:
+    """The case carries the cycle-group fields; names stay unique."""
+    out = tmp_path / "wh"
+    opts = BuildOptions(
+        layout=LayoutOptions(week2_blocks="workday_holiday", phase0_stages="day")
+    )
+    rep = build_case(base_dir, out, DAY, None, opts)
+    case = json.loads((out / "daily_20260105.json").read_text())
+    sim = case["simulation"]
+    st = sim["stage_array"]
+    assert sim["phase_array"][1]["first_stage"] == 7
+    assert sim["phase_array"][1]["count_stage"] == 3
+    wd, hd = st[7], st[8]
+    assert wd["name"] == "week_workday_20260112"
+    assert hd["name"] == "week_holiday_20260112"
+    assert len({s["name"] for s in st}) == len(st)
+    assert (wd["count_block"], hd["count_block"]) == (12, 9)
+    assert wd["period_hours"] == hd["period_hours"] == 24.0
+    assert "start_hour" not in wd and hd["start_hour"] == 23.0
+    assert wd["cycle_group"] == hd["cycle_group"] == 1
+    assert (wd["cycle_weight"], hd["cycle_weight"]) == (5.0, 2.0)
+    assert "cycle_group" not in st[9] and "period_hours" not in st[9]
+    blocks = sim["block_array"]
+    dur = [b["duration"] for b in blocks[wd["first_block"] : wd["first_block"] + 12]]
+    assert sum(dur) == 120.0 and dur[0] == 10.0
+    dur = [b["duration"] for b in blocks[hd["first_block"] : hd["first_block"] + 9]]
+    assert sum(dur) == 48.0 and dur[0] == 6.0
+    assert sum(b["duration"] for b in blocks) == 24 * (120 - 4)
+    assert [r["kind"] for r in rep["layout"]][:2] == ["uc_day", "week"]
+    bhm = _read(out / "BlockHourMap" / "block_hour_map.parquet")
+    assert len(bhm) == 24 * 116
+    # a holiday block holds Saturday / Sunday hours only
+    first_hd = hd["first_block"] + 1
+    days = bhm[bhm["block"] == first_hd][["day", "hour"]]
+    assert sorted(days["day"].unique()) == [17, 18]
+    assert sorted(days["hour"].unique()) == [1, 2, 24]
+
+
+def test_typical_day_commitment_check() -> None:
+    """Commitment breaks of a chronological typical day are block breaks."""
+    pos = [0] * (24 * 120)
+    lay = build_layout(
+        date(2026, 1, 5),
+        datetime(2026, 1, 1),
+        pos,
+        LayoutOptions(
+            week2_blocks="workday_holiday",
+            chronological_weeks=True,
+            phase0_stages="day",
+        ),
+    )
+    stages = [{"name": s.label, "chronological": s.chronological} for s in lay.stages]
+    check_typical_day_commitment(lay, stages, {})
+    check_typical_day_commitment(lay, stages, {"commitment_breaks": [2, 7, 23]})
+    stages[7]["commitment_breaks"] = [0, 8, 18, 23]  # cne: fits sscc_cne12
+    check_typical_day_commitment(lay, stages, {})
+    with pytest.raises(ValueError, match=r"\[0.0\] are not block breaks"):
+        # 00:00 lies inside the holiday block 23-02
+        check_typical_day_commitment(lay, stages, {"commitment_breaks": [0, 8]})
+    stages[7]["commitment_breaks"] = [0, 4]
+    with pytest.raises(ValueError, match="week_workday"):
+        check_typical_day_commitment(lay, stages, {})
+    for s in stages:
+        s["chronological"] = False
+    check_typical_day_commitment(lay, stages, {"commitment_breaks": [5]})
+
+
+def test_week2_day_types_from_hourly_demand(tmp_path: Path) -> None:
+    """An hourly base: a Thursday with weekend-like demand is a holiday."""
+    origin = datetime(2026, 11, 11)  # Wednesday
+    base = _hourly_week_base(origin)
+    base.directory = tmp_path
+    base.data["options"] = {"input_directory": "."}
+    base.data["system"]["demand_array"] = [{"uid": 1, "name": "d", "lmax": "lmax"}]
+    (tmp_path / "Demand").mkdir()
+
+    def load(h: int) -> float:
+        t = origin + timedelta(hours=h)
+        rest = t.weekday() >= 5 or t.day == 12
+        return (800.0 if rest else 1000.0) + 10.0 * t.hour
+
+    pd.DataFrame(
+        {"stage": 1, "block": range(1, 169), "uid": 1, "value": map(load, range(168))}
+    ).to_parquet(tmp_path / "Demand" / "lmax.parquet", index=False)
+    opt = LayoutOptions(week2_blocks="workday_holiday", phase0_days=1)
+    day = date(2026, 11, 10)
+    dt = week2_day_types(base, day, opt)
+    assert dt is not None and dt.method == "demand"
+    assert dt.types.count("holiday") == 3
+    assert [r["date"] for r in dt.disagreements] == ["2026-11-12"]
+    assert "2026-11-12 Thu" in day_types_note(dt)
+    cal = week2_day_types(
+        base, day, LayoutOptions(**{**vars(opt), "day_types": "calendar"})
+    )
+    assert cal is not None and cal.method == "calendar"
+    assert week2_day_types(base, day, LayoutOptions()) is None
+    stages = typical_day_stages(
+        1, origin, origin, origin + timedelta(days=7), opt, 1, dt.of()
+    )
+    assert [s.cycle_weight for s in stages] == [4.0, 3.0]
+    thu = set(range(24, 48))
+    assert thu <= {h for b in stages[1].blocks for h in b}
+
+
+def test_build_sets_periodic_storage(base_dir: Path, tmp_path: Path) -> None:
+    """workday_holiday writes periodic_storage = true, keeps a case value."""
+    opts = BuildOptions(layout=LayoutOptions(week2_blocks="workday_holiday"))
+    rep = build_case(base_dir, tmp_path / "a", DAY, None, opts)
+    case = json.loads((tmp_path / "a" / "daily_20260105.json").read_text())
+    assert case["options"]["model_options"]["periodic_storage"] is True
+    assert rep["day_types"]["method"] == "calendar"
+    assert "no hourly demand" in rep["day_types"]["reason"]
+    assert any("periodic_storage = true" in n for n in rep["notes"])
+    periodic = [s for s in case["simulation"]["stage_array"] if "period_hours" in s]
+    assert [s["name"][:12] for s in periodic] == ["week_workday", "week_holiday"]
+    # the default layout: no periodic stage, no option
+    build_case(base_dir, tmp_path / "b", DAY, None, BuildOptions())
+    case = json.loads((tmp_path / "b" / "daily_20260105.json").read_text())
+    assert "periodic_storage" not in case["options"].get("model_options", {})
+
+
+def test_set_periodic_storage_rules() -> None:
+    typical = {"name": "t", "period_hours": 24.0, "cycle_group": 1}
+    opts: dict = {"model_options": {"periodic_storage": False}}
+    assert "kept" in (set_periodic_storage(opts, [typical]) or "")
+    assert opts["model_options"]["periodic_storage"] is False
+    assert set_periodic_storage({}, [{"name": "m"}]) is None
+    assert (
+        set_periodic_storage({}, [{"period_hours": 168.0, "periodic": False}]) is None
+    )
+    for bad in (
+        {"name": "w", "period_hours": 168.0},
+        {"name": "p", "periodic": True},
+        {**typical, "sampling": "point"},
+    ):
+        with pytest.raises(ValueError, match="not typical days"):
+            set_periodic_storage({}, [typical, bad])

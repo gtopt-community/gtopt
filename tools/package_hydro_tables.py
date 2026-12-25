@@ -108,7 +108,7 @@ INSERT_OWN_INFLOW = {
             "holds the Canal Maule Norte Bajo water (the canal is an LP variable "
             "routed in): own = PLP series x the river-only monthly ratio of "
             "own_inflow_ratio.csv (DGA, validation_plan.md (e4392fa8f9) §14; "
-            "about 5.3 m3/s, 167 hm3/yr, an upper bound)"
+            "about 3.3 m3/s, 104 hm3/yr, an upper bound)"
         ),
     ),
 }
@@ -116,13 +116,13 @@ INSERT_OWN_INFLOW = {
 #: own-inflow series (``own_inflow = monthly_ratio``).
 OWN_INFLOW_RATIO: dict[str, tuple[tuple[float, ...], str]] = {
     "LIRCAY": (
-        (0.0, 0.0, 0.0, 0.25, 0.56, 0.52, 0.71, 0.69, 0.58, 0.21, 0.0, 0.0),
+        (0.0, 0.0, 0.16, 0.48, 0.49, 0.46, 0.47, 0.39, 0.3, 0.22, 0.01, 0.0),
         (
             "DGA via CR2 (07374001 Río Lircay en Puente Las Rastras, 07374002/3 "
-            "Canal Maule Norte Bajo secciones 1/2; ~/data/fuentes/dga/lircay/"
-            "SOURCES.txt): (PLP - canal MNB-1) / PLP, 0 when the canal alone "
-            "explains the PLP series (Nov-Mar); "
-            "internal validation plan (e4392fa8f9) §14"
+            "Canal Maule Norte Bajo secciones 1/2): (PLP - canal MNB-1) / PLP, 0 when the canal alone "
+            "explains the PLP series (Dec-Feb); PLP months are hydrological "
+            "(month 1 = April); "
+            "an internal design note (e4392fa8f9) §14"
         ),
     ),
 }

@@ -2,7 +2,7 @@
 /**
  * @file      test_elastic_fcut_edge_case.cpp
  * @brief     Small reproducible case of the box-edge feasibility-cut
- * pathology of (Colombia XM s3 p43/p44), and
+ *            pathology of internal #1029 (Colombia XM s3 p43/p44), and
  *            the comparison of the `fcut_edge_dual_mode` variants.
  *
  * Fixture `test/fixtures/elastic_fcut_edge/planning.json` (6 phases × 2
@@ -337,7 +337,7 @@ struct CaseConfig
 
 TEST_CASE(  // NOLINT
     "elastic fcut edge case - edge duals off/nudge/rc_strip/free_bound "
-    "")
+    "(internal #1029)")
 {
   using enum FcutEdgeDualMode;
   const std::set<std::string> deficit_basin {"rsv_a"};
@@ -632,7 +632,7 @@ TEST_CASE(  // NOLINT
 
 TEST_CASE(  // NOLINT
     "fcut_box_clip - box maximum per row, minimal joint shift "
-    "")
+    "(internal #1029)")
 {
   // Two states, box [0, 10] each.
   std::vector<StateVariable> svars;
@@ -758,7 +758,7 @@ TEST_CASE(  // NOLINT
 
 TEST_CASE(  // NOLINT
     "elastic fcut edge case - box clip: the cut beyond the box is limited "
-    "to it, multi_cut installs normally ")
+    "to it, multi_cut installs normally (internal #1029)")
 {
   // Basin A also withdraws 15/h in phases 2..5: the requirement climbs
   // back past A's emax (100).  With the box clip every installed row is
@@ -811,7 +811,7 @@ TEST_CASE(  // NOLINT
 
 TEST_CASE(  // NOLINT
     "elastic fcut edge case - forward_accept_elastic on the physically "
-    "infeasible dry case ")
+    "infeasible dry case (internal #1029)")
 {
   // Dry 15/h: no state of A's box repairs the late phases, the clipped
   // cut stops making progress.  `never` declares the scene infeasible;
@@ -882,7 +882,7 @@ TEST_CASE(  // NOLINT
 
 TEST_CASE(  // NOLINT
     "elastic fcut edge case - elastic clone: barrier pass 1, second pass "
-    "none / crossover / dual ")
+    "none / crossover / dual (internal #1029)")
 {
   using enum FcutEdgeDualMode;
   const std::set<std::string> deficit_basin {"rsv_a"};
@@ -902,13 +902,16 @@ TEST_CASE(  // NOLINT
           std::format("barrier+{}/{}", enum_name(pass2), enum_name(mode)), r));
       REQUIRE_FALSE(r.events.empty());
       CHECK(r.log.contains("algo=barrier"));
-      CHECK(r.log.contains("pass2=") == (pass2 != ElasticSecondPass::none));
+      // The forward elastic clone runs barrier + primal crossover: pass 1
+      // already ends on a vertex, so no configured pass 2 runs
+      // (`elastic_first_pass_is_barrier_crossover`, owner 2026-12-20).
+      CHECK_FALSE(r.log.contains("pass2="));
       if (mode != off) {
         CHECK(r.feasible);
-        // Known gap: with barrier + crossover the clone's
+        // Known gap (internal #1029): with barrier + crossover the clone's
         // dual vertex can still price the electrically coupled basins
-        // (a degenerate bus-balance dual, not a box edge), and a warm
-        // second pass keeps that vertex.  Recorded, not asserted.
+        // (a degenerate bus-balance dual, not a box edge); no pass 2 runs
+        // after barrier + crossover.  Recorded, not asserted.
         for (const auto& e : r.events) {
           WARN(e.support == deficit_basin);
         }
@@ -920,7 +923,7 @@ TEST_CASE(  // NOLINT
 namespace
 {
 
-/// 3-phase chain: reservoir A (eini 50, box [0, 100]),
+/// 3-phase chain (internal #1029): reservoir A (eini 50, box [0, 100]),
 /// load 25 MW served by A's turbine (1 $/MWh) or a thermal unit
 /// (100 $/MWh), 1-hour phases.  Phase 2 has an inflow of 30, phase 3 a
 /// mandatory outflow of 70.  The myopic first forward pass draws A to
@@ -999,7 +1002,7 @@ constexpr std::string_view kChainJson = R"({
 
 TEST_CASE(  // NOLINT
     "elastic fcut chain - p2 infeasible only by its installed fcut cuts p1 "
-    "")
+    "(internal #1029)")
 {
   PlanningLP plp(test_json::planning_from_json(kChainJson));
   SDDPOptions opts;

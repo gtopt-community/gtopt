@@ -18,6 +18,9 @@
 
 #pragma once
 
+#include <utility>
+#include <vector>
+
 #include <gtopt/bus.hpp>
 #include <gtopt/object_lp.hpp>
 #include <gtopt/single_id.hpp>
@@ -101,6 +104,40 @@ public:
       const ScenarioLP& scenario, const StageLP& stage) const
   {
     return find_or_empty_inner(vsq_cols, scenario, stage);
+  }
+
+  /// Balance row of (scenario, stage, block), or nullopt when the bus
+  /// built none there (inactive in the stage: `balance_rows_at` throws).
+  [[nodiscard]] std::optional<RowIndex> lookup_balance_row(
+      const ScenarioLP& scenario,
+      const StageLP& stage,
+      BlockUid buid) const noexcept
+  {
+    return lookup_inner(balance_rows, scenario, stage, buid);
+  }
+
+  /// Terms of one balance row as the LP was built (physical units).
+  struct BalanceTerms
+  {
+    std::vector<std::pair<ColIndex, double>> terms {};
+    double rhs {0.0};
+  };
+
+  /// Keep a copy of the finished balance rows of (scenario, stage) for
+  /// the post-outage balances of the corrective N-1 model, so that these
+  /// carry every element of the base balance.
+  void record_balance_terms(const ScenarioLP& scenario,
+                            const StageLP& stage,
+                            const LinearProblem& lp);
+
+  /// The copy of `record_balance_terms`; nullptr when none was kept.
+  [[nodiscard]] const BalanceTerms* balance_terms(const ScenarioLP& scenario,
+                                                  const StageLP& stage,
+                                                  BlockUid buid) const
+  {
+    const auto& inner = find_or_empty_inner(m_balance_terms_, scenario, stage);
+    const auto it = inner.find(buid);
+    return it == inner.end() ? nullptr : &it->second;
   }
 
   /// LinDistFlow reactive balance rows of (scenario, stage); empty when
@@ -193,6 +230,7 @@ public:
   }
 
 private:
+  STBIndexHolder<BalanceTerms> m_balance_terms_;
   mutable STBIndexHolder<double> m_vac_;
   mutable STBIndexHolder<double> m_thetaac_;
   void add_lindistflow(const ScenarioLP& scenario,

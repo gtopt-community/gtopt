@@ -24,6 +24,8 @@ direction), m = K/2 pieces per flow direction.  With `c = R/V²`:
 | tangent, `minimax` | `line_losses_tangent_points = minimax` | K | under, ≤ `c·F²/(2m+1)²` | under `c·F²/(2m+1)²` |
 | secant | `line_losses_pwl = secant` | K/2 | over, ≤ `c·F²/(4m²)` | exact |
 | centered | `line_losses_pwl = centered` | K/2 | ±`c·F²/(8m²)` (equi-oscillating) | under `c·F²/(8m²)` |
+| mean_value | `line_losses_pwl = mean_value` | K (±f pairs) | `[−c·w²/6, +c·w²/12]`, zero mean per piece | under `c·w_m²/6` |
+| P2L | `mean_value` + `line_losses_secant_nodes = quadratic` | K (±f pairs) | as `mean_value`, `w_j = F·(2j−1)/m²` | under `c·w_m²/6` |
 
 `ℓ ≥ 0` is the tangent at `f = 0`, so `rating` and `minimax` place all
 their points away from 0.  `minimax` spaces them at `F/(m + ½)`, which
@@ -38,6 +40,19 @@ equi-oscillates at `±c·w²/8`, half the bound of the secants or the
 midpoint tangents, with the rows of `secant`.  Lowering by `c·w²/4`
 would give exactly the midpoint tangents; `c·w²/8` is the minimax in
 absolute error.  It targets `c·f²` itself, not the AC loss.
+`centered` is not unbiased, even for flows spread evenly over a piece:
+the secant over-states `c·f²` by `c·w²/6` on average, so the centered
+piece keeps `+c·w²/24` per piece, a large share of the loss when most
+flows sit in the first piece.  `mean_value` lowers
+the secants by `c·w²/6` instead (the least-squares line per piece; zero
+mean error, but below `c·f²` near the nodes, so neither `centered` nor
+`mean_value` is a bound of `c·f²`), and `line_losses_secant_nodes =
+quadratic` narrows the pieces near zero flow (`x_j = F·(j/m)²`).  The
+two together (P2L, K = 16) keep the error aggregated over typical flow
+densities below 0.1 % of `c·f²`.
+`mean_value` always sits on the signed flow: no |f| proxy, chord or
+λ ladder, the loss column bound `c·F²` the only upper limit
+([formulation](../formulation/mathematical-formulation.md)).
 
 ## Accuracy against the AC-OPF
 
@@ -59,7 +74,7 @@ and the AC-OPF LMPs are committed under
 - LP size: rows and columns added per line and block over the lossless
   LP (IEEE 300, all lines counted).
 
-Solver: HiGHS 1.16.  `loss_cost_eps = 0.1`,
+Solver: HiGHS 1.16.  `loss_thermal_cost = 0.1`,
 gtopt defaults otherwise.  "pieces/dir" is m = K/2 for
 `tangent_signed_flow`.  For `piecewise` the K column is its
 `loss_segments`, which counts segments **per direction** in that mode,

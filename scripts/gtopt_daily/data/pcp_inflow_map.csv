@@ -1,0 +1,16 @@
+reach,base_flows,pcp_junctions,reason
+la_mina,B_LaMina,LA_MINA,river above the La Mina plant
+melado,Rio_Melado,LOS_HIERROS+LOS_HIERROS_2,the PLP Melado river feeds Los Hierros and Pehuenche
+maule_pehuenche,B_Maule,B_Maule+PEHUENCHE+LOMAALTA+RIO_COLORADO,PLP lumps the lateral inflows between Loma Alta and Pehuenche
+colbun,COLBUN+CMNTronco,COLBUN,PLP splits the inflow of the Maule Norte canal
+antuco,ABANICO+ANTUCO,POLCURA,the Polcura river joins at the Antuco intake
+rucue,CANECOL,RUCUE,the PLP Canecol canal feeds the Rucue intake
+laja_i,TUCAPEL+LAJA_I,LAJA_I,PLP splits the reach below Quilleco at Tucapel
+rapel,RAPEL+RIO_TENO,RAPEL,PLP has the Teno transfer into Rapel apart
+juncal,CANHORN,JUNCAL+HORNITOS_CH,canal of Hornitos and Juncal
+blanco,CANBLANCO,BLANCO,canal of Blanco
+los_quilos,CANCOLOR,LOS_QUILOS+CHACABUQUITO,the Colorado canal joins at Los Quilos
+la_higuera,HLH_TINGUIRIRICA+HLH_AZUFRE,LA_HIGUERA+LA_CONFLUENCIA+EL_PASO+SAN_ANDRES+CORRALES+PALACIOS+PIEDRAS_NEGRAS+PUNTA_DEL_VIENTO+DON_EUGENIO,PLP gives La Higuera the whole river; the PCP routes it through the plants above
+la_confluencia,HLC_TINGUIRIRICA+HLC_PORTILLO,LA_CONFLUENCIA+EL_PASO+SAN_ANDRES+CORRALES+PALACIOS+PIEDRAS_NEGRAS+PUNTA_DEL_VIENTO+DON_EUGENIO,the river above La Confluencia
+chacayes,A_CHACAYES+CIPRESES_CHAC,CHACAYES+CIPRESILLOS,both intakes of Chacayes
+pilmaiquen,PILMAIQUEN,PILMAIQUEN+LICAN+CUMBRES,the PCP discharges Lican and Cumbres into Pilmaiquen

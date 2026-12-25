@@ -192,6 +192,31 @@ def test_to_dataframe_with_parsers(tmp_path):
     assert not df_tmax_ba.empty
 
 
+def test_maintenance_beyond_the_horizon_is_ignored(tmp_path):
+    """Blocks after the last one of plpblo.dat are dropped, as PLP does."""
+    manli_f = tmp_path / "plpmanli.dat"
+    manli_f.write_text(
+        " 1\n"
+        "'LINEA1'\n"
+        "   3\n"
+        "   001               0.0        0.0         F\n"
+        "   002             100.0      100.0         T\n"
+        "   009              50.0       50.0         F\n"
+    )
+    manli_parser = ManliParser(manli_f)
+    manli_parser.parse()
+    writer = ManliWriter(
+        manli_parser,
+        _make_line_parser(tmp_path, "LINEA1"),
+        _make_block_parser(tmp_path, 2),
+    )
+    for df in writer.to_dataframe():
+        assert not df.empty
+        assert not df.isna().any().any()
+        if "block" in df.columns:
+            assert set(df["block"]) <= {1, 2}
+
+
 def test_block_to_stage_df_empty():
     """Test block_to_stage_df with empty DataFrame returns it unchanged."""
 

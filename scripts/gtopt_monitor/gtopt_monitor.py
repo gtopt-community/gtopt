@@ -55,6 +55,7 @@ from typing import Any
 from gtopt_config import add_common_arguments, configure_logging, get_version
 from gtopt_shared.status import find_planning_json as shared_find_planning_json
 from gtopt_shared.status import format_progress, read_status, status_progress
+from gtopt_shared.check_options import parse_args_checked
 
 __version__ = get_version()
 
@@ -459,7 +460,7 @@ def main(argv: list[str] | None = None) -> None:
         help="Case directory containing the planning JSON (for --get).",
     )
     add_common_arguments(parser, default_log_level="WARNING")
-    args = parser.parse_args(argv)
+    args = parse_args_checked(parser, argv)
 
     configure_logging(args)
 

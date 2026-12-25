@@ -103,13 +103,13 @@ GTOPT_BIN=$PWD/build/standalone/gtopt \
 - `--L-values STR` — comma list of L's to sweep (default `1,2,4,8`).
 - `--loss-segments INT` — K tangent segments forming the lower
   bound on `ℓ` (default 5).
-- `--loss-cost-eps FLOAT` — ε on `Σ v_l` (or via the segment col
+- `--loss-thermal-cost FLOAT` — ε on `Σ v_l` (or via the segment col
   ε path) in the objective.
 - `--verify-no-trap` — assert the lambda-form fix is active by
   running L = 4 + SOS2 and checking obj stays within 1 % of the
   L = 1 baseline (the pre-fix segment-SOS2 jumped 5×).
 - `--epsilon-rely` — run the sweep in pure-LP ε-rely regime
-  (regime B): `use_sos2 = false`, `loss_cost_eps > 0`.
+  (regime B): `use_sos2 = false`, `loss_thermal_cost > 0`.
 
 ## pytest entries
 

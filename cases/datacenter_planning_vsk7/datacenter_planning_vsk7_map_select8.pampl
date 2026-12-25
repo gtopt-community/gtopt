@@ -1,0 +1,71 @@
+# datacenter_planning_vsk7: user constraints (written by make_case.py; do not edit)
+param redundancy = 1.25;  # capacity redundancy factor [-]
+param air_share = 0.3;  # air share of the server heat [-]
+param q_ads_1 = 0.04574;  # MW_th/unit at T_gen 48.6 C, T_cond 22.0 C
+constraint ads_mode_1_avail:
+  carrier_process('ads').activity - decision_variable('ads_avail_1').value <= 0;
+param q_ads_2 = 0.03774;  # MW_th/unit at T_gen 48.6 C, T_cond 24.21 C
+constraint ads_mode_2_avail:
+  carrier_process('ads').activity_2 - decision_variable('ads_avail_2').value <= 0;
+param q_ads_3 = 0.02835;  # MW_th/unit at T_gen 48.6 C, T_cond 26.41 C
+constraint ads_mode_3_avail:
+  carrier_process('ads').activity_3 - decision_variable('ads_avail_3').value <= 0;
+param q_ads_4 = 0.01763;  # MW_th/unit at T_gen 48.6 C, T_cond 28.62 C
+constraint ads_mode_4_avail:
+  carrier_process('ads').activity_4 - decision_variable('ads_avail_4').value <= 0;
+param q_ads_5 = 0.05397;  # MW_th/unit at T_gen 51.31 C, T_cond 22.0 C
+constraint ads_mode_5_avail:
+  carrier_process('ads').activity_5 - decision_variable('ads_avail_5').value <= 0;
+param q_ads_6 = 0.04523;  # MW_th/unit at T_gen 51.31 C, T_cond 24.21 C
+constraint ads_mode_6_avail:
+  carrier_process('ads').activity_6 - decision_variable('ads_avail_6').value <= 0;
+param q_ads_7 = 0.03533;  # MW_th/unit at T_gen 51.31 C, T_cond 26.41 C
+constraint ads_mode_7_avail:
+  carrier_process('ads').activity_7 - decision_variable('ads_avail_7').value <= 0;
+param q_ads_8 = 0.02454;  # MW_th/unit at T_gen 51.31 C, T_cond 28.62 C
+constraint ads_mode_8_avail:
+  carrier_process('ads').activity_8 - decision_variable('ads_avail_8').value <= 0;
+constraint ads_avail_total:
+  decision_variable('ads_avail_1').value
+  + decision_variable('ads_avail_2').value
+  + decision_variable('ads_avail_3').value
+  + decision_variable('ads_avail_4').value
+  + decision_variable('ads_avail_5').value
+  + decision_variable('ads_avail_6').value
+  + decision_variable('ads_avail_7').value
+  + decision_variable('ads_avail_8').value
+  - carrier_process('ads').capainst <= 0;
+param map_nbar = 100;  # perspective bound [ADS units]
+constraint ads_map_persp_1 "perspective: avail_k <= nbar lam_k":
+  decision_variable('ads_avail_1').value - map_nbar * decision_variable('ads_lam_1').value <= 0;
+constraint ads_map_persp_2 "perspective: avail_k <= nbar lam_k":
+  decision_variable('ads_avail_2').value - map_nbar * decision_variable('ads_lam_2').value <= 0;
+constraint ads_map_persp_3 "perspective: avail_k <= nbar lam_k":
+  decision_variable('ads_avail_3').value - map_nbar * decision_variable('ads_lam_3').value <= 0;
+constraint ads_map_persp_4 "perspective: avail_k <= nbar lam_k":
+  decision_variable('ads_avail_4').value - map_nbar * decision_variable('ads_lam_4').value <= 0;
+constraint ads_map_persp_5 "perspective: avail_k <= nbar lam_k":
+  decision_variable('ads_avail_5').value - map_nbar * decision_variable('ads_lam_5').value <= 0;
+constraint ads_map_persp_6 "perspective: avail_k <= nbar lam_k":
+  decision_variable('ads_avail_6').value - map_nbar * decision_variable('ads_lam_6').value <= 0;
+constraint ads_map_persp_7 "perspective: avail_k <= nbar lam_k":
+  decision_variable('ads_avail_7').value - map_nbar * decision_variable('ads_lam_7').value <= 0;
+constraint ads_map_persp_8 "perspective: avail_k <= nbar lam_k":
+  decision_variable('ads_avail_8').value - map_nbar * decision_variable('ads_lam_8').value <= 0;
+constraint ads_map_convexity "sum of map weights = 1":
+  decision_variable('ads_lam_0').value + decision_variable('ads_lam_1').value + decision_variable('ads_lam_2').value + decision_variable('ads_lam_3').value + decision_variable('ads_lam_4').value + decision_variable('ads_lam_5').value + decision_variable('ads_lam_6').value + decision_variable('ads_lam_7').value + decision_variable('ads_lam_8').value = 1;
+constraint ads_map_link "T_cond = sum Tc_k lam_k":
+  decision_variable('t_cond').value
+  - (37 * decision_variable('ads_lam_0').value + 22 * decision_variable('ads_lam_1').value + 24.21 * decision_variable('ads_lam_2').value + 26.41 * decision_variable('ads_lam_3').value + 28.62 * decision_variable('ads_lam_4').value + 22 * decision_variable('ads_lam_5').value + 24.21 * decision_variable('ads_lam_6').value + 26.41 * decision_variable('ads_lam_7').value + 28.62 * decision_variable('ads_lam_8').value) = 0;
+constraint tower_floor "T_cond + fan reduction >= T_wb + approach_max" rhs [28.55, 28.41, 28.31, 28.2, 28.08, 27.96, 27.87, 28, 28.41, 28.81, 29.02, 29.22, 29.42, 29.55, 29.6, 29.53, 29.4, 29.25, 29.05, 28.89, 28.79, 28.79, 28.72, 28.65]:
+  decision_variable('t_cond').value + carrier_process('tower_fan').activity >= 0;
+constraint cooling_redundancy "installed cooling >= redundancy x air heat load":
+  q_ads_1 * decision_variable('ads_avail_1').value + q_ads_2 * decision_variable('ads_avail_2').value + q_ads_3 * decision_variable('ads_avail_3').value + q_ads_4 * decision_variable('ads_avail_4').value + q_ads_5 * decision_variable('ads_avail_5').value + q_ads_6 * decision_variable('ads_avail_6').value + q_ads_7 * decision_variable('ads_avail_7').value + q_ads_8 * decision_variable('ads_avail_8').value
+  + carrier_process('vcr').capainst
+  - redundancy * air_share * (
+      0.24374 * carrier_process('servers').activity
+    + 0.2694575 * carrier_process('servers').activity_2
+    + 0.30368 * carrier_process('servers').activity_3
+    + 0.3476225 * carrier_process('servers').activity_4
+    + 0.4025 * carrier_process('servers').activity_5
+    ) >= 0;

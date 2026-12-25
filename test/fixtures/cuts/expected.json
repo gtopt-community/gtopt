@@ -1,7 +1,7 @@
 {
   "basic_payload_sha256": "42cb70959dd03cba3ad76a6ac46e20fb13d33df2e83896d5d1c230a04a0158ca",
   "basic_canonical": "gtopt-cuts-payload/1\nstates\tBattery:bat1\tReservoir:rsv0\tReservoir:rsv1\n1\t1\t3\t-5000.5\t0\t12\t0.25\n1\t2\t4\t123456789.125\t7.5\t-2\t0\n2\t1\t3\t10000000000000000\t3\t0\t-1.0000000000000001e-05\n",
-  "splice_auto_payload_sha256": "84d5fc3526a9d07c647fca559aab8de606815835638fa5320f87739971932701",
+  "splice_auto_payload_sha256": "379b3c847060a8e79ca90e1eea37575be44597346165b1390d7c0b9ab0db1f99",
   "splice_auto_time_factor": 1.0373799725651576,
   "splice_auto_select_phase": 2,
   "splice_auto_states": [
@@ -19,6 +19,6 @@
     "1": 1.0185185185185186,
     "2": 0.9605370116344053
   },
-  "hot_start_payload_sha256": "66c267e7ad4f3b5dabf9843257f0154a9aeaf51aa00951484803524e67580aa9",
+  "hot_start_payload_sha256": "ed56ae9a4b6292ddaf9ee9034b8fd467227ce6bd2a164b66313e2129c30007fe",
   "hot_start_operations_file": "hot_start_operations.txt"
 }

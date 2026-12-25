@@ -23,7 +23,11 @@ independent reference LP written straight from the paper's balance
   (the 5000 $/h fixed term is dropped: it is a constant);
 * V(i,24) >= Vend, spill free and unbounded;
 * lagged flows before t = 1 are 0 (papers) or a steady Q0 on the
-  turbined path (variant ``q0``).
+  turbined path (variant ``q0``);
+* variant ``periodic``: the 24 h are ONE periodic stage (a typical day,
+  ``Stage.periodic``) and the lag wraps around the day,
+  ``Q(m, (t - tau_m) mod 24)`` (gtopt ``model_options.
+  periodic_water_travel = true``).
 
 Units: the paper uses 10^4 m^3 and 10^4 m^3/h; gtopt gets hm^3 (x 0.01)
 and m^3/s (x 1e4 / 3600).  The reference LP (scipy HiGHS) works in paper
@@ -33,8 +37,9 @@ Usage::
 
     python3 tools/water_travel_orero.py [--out cases/water_travel_orero]
 
-writes ``orero_lag.json``, ``orero_lag_q0.json``, ``orero_nodelay.json``
-and ``expected.json`` (reference objectives) into ``--out``.
+writes ``orero_lag.json``, ``orero_lag_q0.json``, ``orero_nodelay.json``,
+the ``orero_outlet*`` and ``orero_periodic*`` variants and
+``expected.json`` (reference objectives) into ``--out``.
 """
 
 from __future__ import annotations
@@ -118,8 +123,12 @@ def production_factor(i: int) -> float:
     return (c1 * v * v + c2 * q * q + c3 * v * q + c4 * v + c5 * q + c6) / q
 
 
-def reference_lp(delays: bool, q0: dict[int, float]) -> float:
-    """Solve the linear Orero-Irving cascade directly; return the cost [$]."""
+def reference_lp(delays: bool, q0: dict[int, float], periodic: bool = False) -> float:
+    """Solve the linear Orero-Irving cascade directly; return the cost [$].
+
+    ``periodic``: the lag wraps around the day, ``src = (t - tau) mod T``
+    (no history before t = 1).
+    """
     # variables: Q(i,t), S(i,t), V(i,t) for each plant, then Ps(t)
     nv = 3 * len(PLANTS) * T + T
 
@@ -164,7 +173,7 @@ def reference_lp(delays: bool, q0: dict[int, float]) -> float:
             row[si(i, t)] += 1.0
             for m in ups:
                 lag = int(DOWNSTREAM[m][1]) if delays else 0
-                src = t - lag
+                src = (t - lag) % T if periodic else t - lag
                 if src >= 0:
                     row[qi(m, src)] -= 1.0
                     row[si(m, src)] -= 1.0
@@ -188,7 +197,11 @@ def reference_lp(delays: bool, q0: dict[int, float]) -> float:
 
 
 def gtopt_case(
-    name: str, delays: bool, q0: dict[int, float], outlets: bool = False
+    name: str,
+    delays: bool,
+    q0: dict[int, float],
+    outlets: bool = False,
+    periodic: bool = False,
 ) -> dict[str, Any]:
     """gtopt planning of the same linear cascade.
 
@@ -197,7 +210,9 @@ def gtopt_case(
     through the other two delayed links, a built-in-waterway turbine
     (``Turbine.junction_b`` + ``travel_time``; Qmin as the generator
     ``pmin``, Qmax as the turbine ``capacity``) and the reservoir spill
-    (``spill_junction`` + ``spill_travel_time``).
+    (``spill_junction`` + ``spill_travel_time``).  ``periodic = True``:
+    one periodic stage of 24 hourly blocks (``Stage.periodic``) instead of
+    24 one-block stages, so the delays wrap around the day.
     """
     junctions: list[dict[str, Any]] = [{"uid": i, "name": f"j{i}"} for i in PLANTS] + [
         {"uid": 9, "name": "sea", "drain": True}
@@ -297,7 +312,11 @@ def gtopt_case(
                 "name": f"inflow{i}",
                 "direction": 1,
                 "junction": i,
-                "discharge": [[[x * Q_TO_M3S] for x in INFLOW[i]]],
+                "discharge": (
+                    [[[x * Q_TO_M3S for x in INFLOW[i]]]]
+                    if periodic
+                    else [[[x * Q_TO_M3S] for x in INFLOW[i]]]
+                ),
             }
         )
     generators.append(
@@ -320,20 +339,29 @@ def gtopt_case(
                 "scale_objective": 1,
                 "demand_fail_cost": 10000,
                 **({"use_water_travel_time": True} if delays else {}),
+                **({"periodic_water_travel": True} if periodic else {}),
             },
         },
         "simulation": {
             "block_array": [{"uid": t + 1, "duration": 1.0} for t in range(T)],
-            "stage_array": [
-                {"uid": t + 1, "first_block": t, "count_block": 1} for t in range(T)
-            ],
+            "stage_array": (
+                [{"uid": 1, "first_block": 0, "count_block": T, "periodic": True}]
+                if periodic
+                else [
+                    {"uid": t + 1, "first_block": t, "count_block": 1} for t in range(T)
+                ]
+            ),
             "scenario_array": [{"uid": 1, "probability_factor": 1}],
         },
         "system": {
             "name": name,
             "bus_array": [{"uid": 1, "name": "b1"}],
             "demand_array": [
-                {"uid": 1, "name": "load", "bus": 1, "capacity": list(DEMAND)}
+                (
+                    {"uid": 1, "name": "load", "bus": 1, "lmax": [list(DEMAND)]}
+                    if periodic
+                    else {"uid": 1, "name": "load", "bus": 1, "capacity": list(DEMAND)}
+                )
             ],
             "generator_array": generators,
             "junction_array": junctions,
@@ -357,28 +385,50 @@ def main(argv: list[str] | None = None) -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     q0 = {i: LIMITS[i][4] for i in PLANTS}  # steady Qmin before t = 1
     variants = {
-        "orero_lag": (True, {}, False, "travel times 2/3/4 h, empty channels"),
-        "orero_lag_q0": (True, q0, False, "travel times, steady Qmin in transit"),
-        "orero_nodelay": (False, {}, False, "instantaneous waterways"),
+        "orero_lag": (True, {}, False, False, "travel times 2/3/4 h, empty channels"),
+        "orero_lag_q0": (
+            True,
+            q0,
+            False,
+            False,
+            "travel times, steady Qmin in transit",
+        ),
+        "orero_nodelay": (False, {}, False, False, "instantaneous waterways"),
         "orero_outlet": (
             True,
             {},
             True,
+            False,
             "delays on turbine outlets and reservoir spills, empty channels",
         ),
         "orero_outlet_q0": (
             True,
             q0,
             True,
+            False,
             "delays on turbine outlets and spills, steady Qmin in transit",
+        ),
+        "orero_periodic": (
+            True,
+            {},
+            False,
+            True,
+            "one periodic day, travel times wrapped around the day",
+        ),
+        "orero_periodic_outlet": (
+            True,
+            {},
+            True,
+            True,
+            "one periodic day, delays on turbine outlets and spills wrapped",
         ),
     }
     expected: dict[str, Any] = {}
-    for name, (delays, hist, outlets, desc) in variants.items():
-        case = gtopt_case(name, delays, hist, outlets)
+    for name, (delays, hist, outlets, periodic, desc) in variants.items():
+        case = gtopt_case(name, delays, hist, outlets, periodic)
         path = args.out / f"{name}.json"
         path.write_text(json.dumps(case, indent=2) + "\n", encoding="utf-8")
-        obj = reference_lp(delays, hist)
+        obj = reference_lp(delays, hist, periodic)
         expected[name] = {
             "description": f"Orero-Irving linear cascade: {desc}",
             "objective": obj,

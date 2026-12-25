@@ -1,0 +1,12 @@
+# datacenter_planning_vsk7: user constraints (written by make_case.py; do not edit)
+param redundancy = 1.25;  # capacity redundancy factor [-]
+param air_share = 0.3;  # air share of the server heat [-]
+constraint cooling_redundancy "installed cooling >= redundancy x air heat load":
+  carrier_process('vcr').capainst
+  - redundancy * air_share * (
+      0.24374 * carrier_process('servers').activity
+    + 0.2694575 * carrier_process('servers').activity_2
+    + 0.30368 * carrier_process('servers').activity_3
+    + 0.3476225 * carrier_process('servers').activity_4
+    + 0.4025 * carrier_process('servers').activity_5
+    ) >= 0;

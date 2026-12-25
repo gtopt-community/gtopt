@@ -22,6 +22,7 @@
 #include <gtopt/path_sandbox.hpp>
 #include <gtopt/reserve_market_book.hpp>
 #include <gtopt/run_manifest.hpp>
+#include <gtopt/system_arrays.hpp>
 #include <gtopt/system_file_loader.hpp>
 
 namespace gtopt
@@ -154,7 +155,8 @@ LoadedSystem load_system_with_model_options(std::string_view file,
         "system_file '{}' not found (resolved to '{}')", file, path.string()));
   }
   sandbox_require(path, SandboxAccess::read, "system_file");
-  const auto contents = read_json_input_text(path);
+  const auto contents =
+      read_json_input_text(path, options.resource_limits.input_file_cap());
   if (!contents) {
     throw std::runtime_error(std::format("Failed to read system_file '{}': {}",
                                          path.string(),
@@ -162,6 +164,29 @@ LoadedSystem load_system_with_model_options(std::string_view file,
   }
   record_input_file(manifest_role::system_file, path);
   auto loaded = parse_planning_json(contents.value());
+  record_element_origins(loaded.system, path.filename().string());
+
+  // The file's own system fragments (`system.system_files`), looked up
+  // next to it first, merged after it as in the main case.
+  if (!loaded.system.system_files.empty()) {
+    const auto dir = std::filesystem::absolute(path).parent_path();
+    std::vector<std::string> fragments;
+    fragments.reserve(loaded.system.system_files.size());
+    for (const auto& f : loaded.system.system_files) {
+      const std::filesystem::path fp {f};
+      fragments.push_back(fp.is_absolute() ? f : (dir / fp).string());
+    }
+    auto extra = parse_planning_files(
+        fragments,
+        input_directory.empty() ? std::optional<std::string> {}
+                                : std::optional<std::string> {input_directory});
+    if (!extra) {
+      throw std::runtime_error(std::format(
+          "system_file '{}': system_files: {}", path.string(), extra.error()));
+    }
+    loaded.system.merge(std::move(extra->system));
+    loaded.system.system_files.clear();  // merged: never read again
+  }
 
   // Same post-load expansion as the main case, under the caller's options.
   Planning holder {

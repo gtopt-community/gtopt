@@ -20,6 +20,7 @@ struct json_data_contract<ReserveProvision>
       json_variant_null<"generator", OptSingleId, jvtl_SingleId>,
       json_variant_null<"capacitor", OptSingleId, jvtl_SingleId>,
       json_variant_null<"battery", OptSingleId, jvtl_SingleId>,
+      json_variant_null<"demand", OptSingleId, jvtl_SingleId>,
       // Typed array of ReserveZone references — each element is a
       // Uid (number) or Name (string).  Replaces the legacy
       // colon/comma-delimited string form: `"reserve_zones": [1,
@@ -54,6 +55,7 @@ struct json_data_contract<ReserveProvision>
       json_bool_null<"shared_headroom", OptBool>,
       json_bool_null<"offline", OptBool>,
       json_bool_null<"symmetric", OptBool>,
+      json_bool_null<"allow_negative_cost", OptBool>,
       json_variant_null<"urmax_response",
                         OptTBRealFieldSched,
                         jvtl_TBRealFieldSched>,
@@ -129,6 +131,7 @@ struct json_data_contract<ReserveProvision>
                                  obj.generator,
                                  obj.capacitor,
                                  obj.battery,
+                                 obj.demand,
                                  obj.reserve_zones,
                                  obj.urmax,
                                  obj.drmax,
@@ -145,6 +148,7 @@ struct json_data_contract<ReserveProvision>
                                  obj.shared_headroom,
                                  obj.offline,
                                  obj.symmetric,
+                                 obj.allow_negative_cost,
                                  obj.urmax_response,
                                  obj.urmax_charge_response,
                                  obj.drmax_response,

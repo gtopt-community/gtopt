@@ -14,7 +14,11 @@ from __future__ import annotations
 from typing import Any, Iterable
 
 from gtopt_reduce_network._busmap import AggregatorRow
-from gtopt_reduce_network._io import Case, iter_bus_referencing_elements
+from gtopt_reduce_network._io import (
+    PRICING_NODE_ARRAYS,
+    Case,
+    iter_bus_referencing_elements,
+)
 
 
 def rewrite_component_buses(
@@ -22,6 +26,7 @@ def rewrite_component_buses(
     busmap: dict[int, int],
     *,
     bus_name_by_uid: dict[int, str],
+    move_to_pricing_node: bool = False,
 ) -> list[AggregatorRow]:
     """Rewrite bus refs in-place; return the audit table.
 
@@ -29,6 +34,12 @@ def rewrite_component_buses(
     ``bus_name_by_uid`` is the *post-reduction* name lookup so we can
     write the new ``bus`` field as a name (the gtopt convention used in
     most cases; uid is also accepted).
+
+    With ``move_to_pricing_node`` (the ``retain`` reduction) an element
+    with a ``pricing_node`` moves to the cluster of that pricing node
+    instead of the cluster of its connection bus.  Every ``pricing_node``
+    reference is then rewritten to its cluster bus, so the reduced case
+    never names an eliminated bus.
     """
     rows: list[AggregatorRow] = []
     for arr_name, elem, field_name in iter_bus_referencing_elements(case):
@@ -37,6 +48,10 @@ def rewrite_component_buses(
         if original_uid is None:
             continue
         cluster_uid = busmap.get(original_uid)
+        if move_to_pricing_node and field_name == "bus":
+            pnode_uid = _resolve_to_uid(case, elem.get("pricing_node"))
+            if pnode_uid is not None and pnode_uid in busmap:
+                cluster_uid = busmap[pnode_uid]
         if cluster_uid is None:
             # Bus eliminated by local-simplify before clustering: pass the
             # element through unchanged (handler must already have moved
@@ -44,11 +59,7 @@ def rewrite_component_buses(
             # only covers surviving buses).
             continue
         if cluster_uid != original_uid:
-            # Preserve the original ref form: int → int uid, str → name.
-            if isinstance(ref, str):
-                elem[field_name] = bus_name_by_uid.get(cluster_uid, str(cluster_uid))
-            else:
-                elem[field_name] = int(cluster_uid)
+            elem[field_name] = _ref_like(ref, cluster_uid, bus_name_by_uid)
         rows.append(
             AggregatorRow(
                 component_kind=_kind_from_array(arr_name),
@@ -58,7 +69,25 @@ def rewrite_component_buses(
                 share=1.0,
             )
         )
+    for arr_name in PRICING_NODE_ARRAYS:
+        for elem in case.array(arr_name):
+            ref = elem.get("pricing_node")
+            pnode_uid = _resolve_to_uid(case, ref)
+            if pnode_uid is None or pnode_uid not in busmap:
+                continue
+            if busmap[pnode_uid] != pnode_uid:
+                elem["pricing_node"] = _ref_like(
+                    ref, busmap[pnode_uid], bus_name_by_uid
+                )
     return rows
+
+
+def _ref_like(ref: Any, uid: int, bus_name_by_uid: dict[int, str]) -> Any:
+    """A bus reference to ``uid`` in the form of ``ref``: int → int uid,
+    str → name."""
+    if isinstance(ref, str):
+        return bus_name_by_uid.get(uid, str(uid))
+    return int(uid)
 
 
 def expand_busmap_with_eliminated(

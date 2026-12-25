@@ -22,6 +22,7 @@ from gtopt_shared.source_versions import (
     add_source_version_argument,
     apply_source_version,
 )
+from gtopt_shared.check_options import parse_args_checked
 
 from gtopt_operators.tls import (
     TlsConfigError,
@@ -127,7 +128,7 @@ def cli(argv: Optional[list[str]] = None) -> int:
 
         return heat_rate_main(argv[1:])
     parser = _build_parser()
-    args = parser.parse_args(argv)
+    args = parse_args_checked(parser, argv)
     _setup_logging(args.verbose, args.quiet)
     try:
         apply_ca_bundle(args.ca_bundle)

@@ -71,6 +71,48 @@ inline constexpr DefaultRef<int> default_aperture_fcut_max_repeats {
     "sddp",
     "aperture-fcut-max-repeats",
 };
+/// `[sddp] forward-warm-fallback-ratio`: a cell whose warm forward
+/// solves are slower than this factor times its last cold forward solve,
+/// twice in a row, solves its next forward cold (<= 0 = off).
+inline constexpr DefaultRef<double> default_sddp_forward_warm_fallback_ratio {
+    "sddp",
+    "forward-warm-fallback-ratio",
+};
+/// `[sddp] backward-warm-fallback-ratio`: a cell whose seeded backward
+/// chain starts are slower than this factor times its last cold start
+/// (or its cold forward solve), twice in a row, starts its next backward
+/// chain cold (<= 0 = off).
+inline constexpr DefaultRef<double> default_sddp_backward_warm_fallback_ratio {
+    "sddp",
+    "backward-warm-fallback-ratio",
+};
+/// `[sddp] aperture-timeout-barrier-factor`: a warm aperture solve gets
+/// k x the cell's cold barrier + crossover time, capped by
+/// `aperture-timeout` (<= 0 = off).
+inline constexpr DefaultRef<double>
+    default_sddp_aperture_timeout_barrier_factor {
+        "sddp",
+        "aperture-timeout-barrier-factor",
+    };
+/// `[sddp] aperture-timeout-floor`: shortest adaptive warm aperture
+/// time-out [s].
+inline constexpr DefaultRef<double> default_sddp_aperture_timeout_floor {
+    "sddp",
+    "aperture-timeout-floor",
+};
+/// `[sddp] aperture-barrier-reset`: a cell on barrier tries one warm dual
+/// solve per backward pass.
+inline constexpr DefaultRef<bool> default_sddp_aperture_barrier_reset {
+    "sddp",
+    "aperture-barrier-reset",
+};
+/// `[sddp] aperture-barrier-after-timeouts`: warm aperture time-outs of a
+/// (scene, phase) cell after which its apertures go straight to barrier +
+/// crossover (0 = off).
+inline constexpr DefaultRef<int> default_sddp_aperture_barrier_after_timeouts {
+    "sddp",
+    "aperture-barrier-after-timeouts",
+};
 /// `[sddp] aperture-fcut-repeat-tol`: normalised distance under which a
 /// new aperture feasibility cut repeats the previous one (and is
 /// relaxed by `aperture-fcut-eps`).
@@ -120,6 +162,12 @@ inline constexpr DefaultRef<ApertureRescueMode> default_aperture_rescue_mode {
     "sddp",
     "aperture-rescue",
 };
+/// `[sddp] aperture-timeout-retry`: what happens to a timed-out aperture.
+inline constexpr DefaultRef<ApertureTimeoutRetry>
+    default_aperture_timeout_retry {
+        "sddp",
+        "aperture-timeout-retry",
+    };
 /// `[sddp] infeasibility-dump-after`: infeasibility-loop dump trigger.
 inline constexpr DefaultRef<int> default_infeasibility_dump_after {
     "sddp",

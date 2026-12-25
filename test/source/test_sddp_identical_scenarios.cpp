@@ -136,13 +136,13 @@ namespace
       inflow_json));
 }
 
-struct Bounds
+struct IdenticalScenariosBounds
 {
   double lb {};
   double ub {};
 };
 
-[[nodiscard]] Bounds run_sddp(Planning planning)
+[[nodiscard]] IdenticalScenariosBounds run_identical_sddp(Planning planning)
 {
   PlanningLP plp(std::move(planning));
   SDDPOptions opts;
@@ -154,7 +154,8 @@ struct Bounds
   REQUIRE(results.has_value());
   REQUIRE_FALSE(results->empty());
   const auto& last = results->back();
-  return Bounds {.lb = last.lower_bound, .ub = last.upper_bound};
+  return IdenticalScenariosBounds {.lb = last.lower_bound,
+                                   .ub = last.upper_bound};
 }
 
 }  // namespace
@@ -163,10 +164,10 @@ TEST_CASE("B1: 1 scenario p=1.0 vs 2 identical scenarios p=0.5 each")  // NOLINT
 {
   for (const double d : {0.0, 0.08}) {
     CAPTURE(d);
-    const auto one =
-        run_sddp(identical_scenarios_planning(/*two_scenarios=*/false, d));
-    const auto two =
-        run_sddp(identical_scenarios_planning(/*two_scenarios=*/true, d));
+    const auto one = run_identical_sddp(
+        identical_scenarios_planning(/*two_scenarios=*/false, d));
+    const auto two = run_identical_sddp(
+        identical_scenarios_planning(/*two_scenarios=*/true, d));
     CAPTURE(one.lb);
     CAPTURE(one.ub);
     CAPTURE(two.lb);

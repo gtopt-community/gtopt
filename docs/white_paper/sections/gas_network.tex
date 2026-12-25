@@ -405,8 +405,9 @@ tagged as regasification, whose rate bounds are the send-out capacity
 and whose stage volume~\eqref{eq:gas_volume} is the cargo or allotment
 that can be regasified.  As inventory it is the tank of
 Section~\ref{sec:lng}, coupled directly to the gas-fired units through
-their heat rates.  The two are not linked: the tank's send-out is not
-an injection into a gas node.
+their heat rates and, when it is attached to a gas node, to the network
+through its send-out column, whose regasified gas enters the node
+balance and leaves it through the flare or the network.
 
 \paragraph{Value of stored gas.}
 Let $\theta_{\tau,b}$ be minus the dual of the tank
@@ -415,27 +416,34 @@ objective per extra m\textsuperscript{3} in the tank (indices $s$ and
 $t$ dropped; consecutive blocks may belong to consecutive stages).  The
 reported value is $\vartheta_{\tau,b} = \theta_{\tau,b}/(\pi_s\delta_t)$
 [\$/m\textsuperscript{3}], the analogue of the water value.  The
-stationarity of $v^{\mathrm{lng}}_{\tau,b}$, of the vent column and of
-a linked generator $g$ dispatched strictly between its bounds give
+stationarity of $v^{\mathrm{lng}}_{\tau,b}$, of the send-out and flare
+columns of a flare terminal, and of a linked generator $g$ dispatched
+strictly between its bounds give
 \begin{gather}
-\theta_{\tau,b} = (1-\lambda^h_\tau\Delta_{b+1})\,\theta_{\tau,b+1}
-  - \pi_s\delta_t\, c^{e}_{\tau,t,b} + \nu^{\mathrm{lo}}_{\tau,b}
-  - \nu^{\mathrm{up}}_{\tau,b},
+\begin{split}
+\theta_{\tau,b} ={}& (1-\lambda^h_\tau\Delta_{b+1})\,\theta_{\tau,b+1}
+  + \nu^{\mathrm{lo}}_{\tau,b} - \nu^{\mathrm{up}}_{\tau,b} \\
+  &- \pi_s\delta_t \bigl(c^{e}_{\tau,t,b}
+  + c^{\mathrm{bo}}_\tau \lambda^h_\tau \Delta_{b+1}\bigr),
+\end{split}
   \label{eq:lng_value} \\
-\vartheta_{\tau,b} \geq -c^{\mathrm{vent}}_\tau/\rho_\tau ,
+\vartheta_{\tau,b} \geq -\frac{(1-\alpha_\tau)\,\rho^g_\tau\,
+  c^{\mathrm{fl}}_\tau}{\rho_\tau} ,
   \qquad
-\lambda_{n_g,b} = c_g + \rho_\tau\,\kappa^{hr}_g\,\vartheta_{\tau,b},
+\lambda_{n_g,b} = c_g + \frac{\rho_\tau\,\kappa^{hr}_g}{1-\alpha_\tau}\,
+  \vartheta_{\tau,b},
   \label{eq:lng_gen_price}
 \end{gather}
 where $\nu^{\mathrm{lo}}, \nu^{\mathrm{up}} \geq 0$ are the duals of the
 volume bounds and $\lambda_{n_g,b}$ the electricity price at the
 generator's bus (losses and other coupling rows ignored).  Gas held now
-is worth its value one block later, net of boil-off and holding cost;
-it gains a premium while the floor binds and loses value while the tank
-is full, down to minus the vent penalty when gas must be vented.  By
+is worth its value one block later, net of the boil-off, its handling
+cost and the holding cost; it gains a premium while the floor binds and
+loses value while the tank is full, down to minus the flare cost when
+gas must be flared (with the send-out capacity not binding).  By
 \eqref{eq:lng_gen_price} the fuel cost that dispatches an LNG unit is
-this opportunity cost, $\rho_\tau\kappa^{hr}_g\vartheta_{\tau,b}$, not
-the cargo price.
+this opportunity cost, raised by the vaporizer fuel share, not the
+cargo price.
 
 The recursion~\eqref{eq:lng_value} needs a value at the end of the LP.
 Under SDDP the end-of-phase volume is a state variable $x_\tau$ of the
@@ -455,7 +463,7 @@ reservoir, and it propagates backwards through each phase
 by~\eqref{eq:lng_value}.  In a single LP without cuts or a final
 target, $\theta_{\tau,\mathrm{end}} = \nu^{\mathrm{lo}} - \nu^{\mathrm{up}}
 - \pi_s\delta_t c^{e}_\tau$:
-gas left at the horizon is worth nothing, and the LP burns or vents it
+gas left at the horizon is worth nothing, and the LP burns or flares it
 before the end.  The final target~\eqref{eq:lng_efin}, boundary cuts,
 or the tank future cost below remove this end effect.
 
@@ -463,8 +471,9 @@ or the tank future cost below remove this end effect.
 A scheduled cargo enters through~\eqref{eq:lng_delivery} and carries no
 cost in the LP, which is the take-or-pay situation: the cargo is paid
 whether or not it is burnt, so only $\vartheta$ prices the gas.  It is
-zero, or negative down to $-c^{\mathrm{vent}}_\tau/\rho_\tau$, while
-the tank must be emptied before a deadline, and
+zero, or negative down to the flare bound of~\eqref{eq:lng_gen_price}
+under a flare contract, while the tank must be emptied before a
+deadline, at least the net-back of a reroute contract, and
 rises to the cost of the generation that the gas displaces when gas is
 short.  Gas that can be bought at a price $c^{\mathrm{sp}}$ through a
 priced inflow column $x \geq 0$ of the tank instead satisfies

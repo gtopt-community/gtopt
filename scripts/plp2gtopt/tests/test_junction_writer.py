@@ -1049,6 +1049,45 @@ def test_eltoro_with_ser_ver_has_no_spill_junction_nor_travel_link() -> None:
     assert not any(k.startswith("spill_") for k in eltoro_rsv)
 
 
+def test_eltoro_carries_no_spill_reason_from_the_table() -> None:
+    """ELTORO (Lago Laja) gets ``no_spill_reason`` from the CEN table;
+    another drain-enabled reservoir does not."""
+    from gtopt_shared.hydro_network import (  # noqa: PLC0415
+        load_no_spill_by_design,
+    )
+
+    table = load_no_spill_by_design("cen")
+    assert "ELTORO" in table
+    assert "Lago Laja" in table["ELTORO"]
+    assert JunctionWriter._DRAIN_KILLED_RESERVOIRS == frozenset(table)
+
+    writer = JunctionWriter(central_parser=MockCentralParser([_ELTORO_CENTRAL]))
+    result = writer.to_json_array()[0]
+    _assert_eltoro_has_no_spill(result)
+    eltoro = next(r for r in result["reservoir_array"] if r["name"] == "ELTORO")
+    assert eltoro["no_spill_reason"] == table["ELTORO"]
+
+    rapel = JunctionWriter(central_parser=_rapel_parser()).to_json_array()[0]
+    for rsv in rapel["reservoir_array"]:
+        assert "no_spill_reason" not in rsv
+
+
+def test_no_spill_reason_never_hides_a_route() -> None:
+    """A table reservoir that still has a spill route keeps no flag."""
+    rsv: Dict[str, Any] = {"name": "ELTORO", "spillway_cost": 0.0}
+    JunctionWriter._apply_no_spill_reason(rsv, "ELTORO")  # type: ignore[arg-type]
+    assert "no_spill_reason" not in rsv
+    rsv = {"name": "ELTORO", "spill_junction": "ABANICO"}
+    JunctionWriter._apply_no_spill_reason(rsv, "ELTORO")  # type: ignore[arg-type]
+    assert "no_spill_reason" not in rsv
+    rsv = {"name": "eltoro"}
+    JunctionWriter._apply_no_spill_reason(rsv, "eltoro")  # type: ignore[arg-type]
+    assert "Lago Laja" in rsv["no_spill_reason"]
+    rsv = {"name": "RAPEL"}
+    JunctionWriter._apply_no_spill_reason(rsv, "RAPEL")  # type: ignore[arg-type]
+    assert "no_spill_reason" not in rsv
+
+
 def test_embalse_ocean_junction_turbine_created():
     """The terminal embalse turbine uses ``Turbine.junction_a`` (built-in waterway).
 

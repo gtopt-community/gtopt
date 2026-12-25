@@ -29,6 +29,8 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
+
+from gtopt_shared.check_options import parse_args_checked
 from gtopt_shared.json_input import load_json
 
 IndexTable = dict[str, dict[str, dict[int, float]]]
@@ -281,7 +283,7 @@ def _load_table(args: argparse.Namespace) -> IndexTable | None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    args = parse_args_checked(build_parser(), argv)
     table = _load_table(args)
     base = dict(LOCAL_BASES[args.base])
     scenarios = args.scenario or ["moderate"]

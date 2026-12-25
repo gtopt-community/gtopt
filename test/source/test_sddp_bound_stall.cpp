@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
 //
 // Bound-stall stopping rule (`sddp_options.stationary_bound`).  Default
-// `ub_best`: stop when the best (minimum) UB seen so far has not improved
-// by more than `stationary_tol` over `stationary_window` iterations —
-// robust to a noisy UB, blind to the LB and the gap sign.  `ub` keeps the
+// `ub_lb` (2026-12-18): the current UB stopped moving AND the LB is
+// moderately stationary (`stationary_lb_tol`); the UB-LB gap is no
+// criterion.  `ub_best`: stop when the best (minimum) UB seen so far has
+// not improved by more than `stationary_tol` over `stationary_window`
+// iterations — robust to a noisy UB, blind to the LB and the gap sign.
+// `ub` keeps the
 // pre-2026-12 |ΔUB| rule, `lb` / `either` / `both` watch the LB alone /
 // UB or LB / both, `ub_best_lb` needs the best UB not improving AND the
 // LB stalled, `off` disables the stationary stop (the gap test
@@ -123,7 +126,7 @@ struct BoundPoint
   };
 }
 
-/// UB frozen, LB still climbing, small positive gap below the ceiling.
+/// UB frozen, LB still climbing, small positive gap.
 [[nodiscard]] std::vector<BoundPoint> ub_flat_lb_moving()
 {
   return {
@@ -162,13 +165,14 @@ struct BoundPoint
 
 TEST_CASE("SDDP bound stall: option default and enum names")  // NOLINT
 {
-  // Default ub_best_lb since 2026-12-07 (owner decision).
+  // Default ub_lb since 2026-12-18 (owner rule: the current UB stops
+  // improving, the LB moderately stationary, the gap is no criterion).
   const SDDPOptions o;
-  CHECK(o.stationary_bound == StationaryBound::ub_best_lb);
+  CHECK(o.stationary_bound == StationaryBound::ub_lb);
   CHECK(o.stationarity_enabled());
   CHECK(static_cast<StationaryBound>(
             PlanningOptionsLP::default_sddp_stationary_bound)
-        == StationaryBound::ub_best_lb);
+        == StationaryBound::ub_lb);
 
   for (const auto& [name, value] :
        {
@@ -180,6 +184,7 @@ TEST_CASE("SDDP bound stall: option default and enum names")  // NOLINT
            std::pair {std::string_view {"off"}, StationaryBound::off},
            std::pair {std::string_view {"ub_best_lb"},
                       StationaryBound::ub_best_lb},
+           std::pair {std::string_view {"ub_lb"}, StationaryBound::ub_lb},
        })
   {
     CHECK(enum_from_name<StationaryBound>(name) == value);
@@ -203,6 +208,8 @@ TEST_CASE("SDDP bound stall: option default and enum names")  // NOLINT
         == "no bound stationary");
   CHECK(std::string_view {stalled_bound_label(StationaryBound::ub_best_lb)}
         == "UB best not improving and LB stationary");
+  CHECK(std::string_view {stalled_bound_label(StationaryBound::ub_lb)}
+        == "UB not improving and LB moderately stationary");
 }
 
 TEST_CASE("SDDP bound stall: relative_bound_change")  // NOLINT
@@ -230,7 +237,7 @@ TEST_CASE("SDDP bound stall: LB flat while UB moves")  // NOLINT
     CHECK(c.stationary_signal);
     CHECK(c.converged());
     CHECK(c.stalled_bound(o.stationary_bound) == StationaryBound::lb);
-    CHECK(c.below_ceiling);  // negative gap passes the ceiling
+    CHECK(c.above_floor);  // no gap test: the negative gap passes
   }
   SUBCASE("lb stops")
   {
@@ -311,6 +318,30 @@ TEST_CASE("SDDP bound stall: UB flat while LB moves")  // NOLINT
     CHECK_FALSE(
         check_history(history, stall_opts(StationaryBound::both)).converged());
   }
+  SUBCASE("ub_lb keeps iterating while the LB still rises 2.6 %")
+  {
+    const auto o = stall_opts(StationaryBound::ub_lb);
+    const auto c = check_history(history, o);
+    CHECK(c.ub_stalled);
+    CHECK_FALSE(c.lb_stalled);
+    CHECK_FALSE(c.converged());
+    CHECK(c.stalled_bound(o.stationary_bound) == StationaryBound::ub);
+  }
+  SUBCASE("ub_lb stops once the LB only creeps (0.7 % over the window)")
+  {
+    auto creeping = history;
+    creeping.push_back({.ub = 100.0, .lb = 98.8});
+    creeping.push_back({.ub = 100.0, .lb = 99.0});
+    creeping.push_back({.ub = 100.0, .lb = 99.2});
+    const auto o = stall_opts(StationaryBound::ub_lb);
+    const auto c = check_history(creeping, o);
+    CHECK(c.ub_stalled);
+    CHECK(c.lb_stalled);
+    CHECK(c.converged());
+    // `both` keeps the LB at stationary_tol (0.5 %) and keeps iterating.
+    CHECK_FALSE(
+        check_history(creeping, stall_opts(StationaryBound::both)).converged());
+  }
 }
 
 TEST_CASE("SDDP bound stall: both bounds moving continue")  // NOLINT
@@ -321,7 +352,8 @@ TEST_CASE("SDDP bound stall: both bounds moving continue")  // NOLINT
                           StationaryBound::ub,
                           StationaryBound::lb,
                           StationaryBound::both,
-                          StationaryBound::ub_best_lb})
+                          StationaryBound::ub_best_lb,
+                          StationaryBound::ub_lb})
   {
     CAPTURE(enum_name(mode));
     const auto c = check_history(history, stall_opts(mode));
@@ -341,7 +373,8 @@ TEST_CASE("SDDP bound stall: both bounds flat")  // NOLINT
                           StationaryBound::ub,
                           StationaryBound::lb,
                           StationaryBound::both,
-                          StationaryBound::ub_best_lb})
+                          StationaryBound::ub_best_lb,
+                          StationaryBound::ub_lb})
   {
     CAPTURE(enum_name(mode));
     const auto o = stall_opts(mode);
@@ -350,7 +383,8 @@ TEST_CASE("SDDP bound stall: both bounds flat")  // NOLINT
     const auto expected =
         (mode == StationaryBound::ub || mode == StationaryBound::lb
          || mode == StationaryBound::ub_best
-         || mode == StationaryBound::ub_best_lb)
+         || mode == StationaryBound::ub_best_lb
+         || mode == StationaryBound::ub_lb)
         ? mode
         : StationaryBound::both;
     CHECK(c.stalled_bound(o.stationary_bound) == expected);
@@ -397,22 +431,27 @@ TEST_CASE("SDDP bound stall: gap closed")  // NOLINT
   }
 }
 
-TEST_CASE("SDDP bound stall: gap ceiling still refuses a large gap")  // NOLINT
+TEST_CASE("SDDP bound stall: a large positive gap never blocks")  // NOLINT
 {
-  // LB frozen far below a flat-ish UB: cuts not yet informative.  The
-  // stall is seen, the 2 % ceiling refuses the stop.
+  // LB flat at half a flat UB (gap 50 %).  The gap is no criterion
+  // (owner rule 2026-12-18; `stationary_gap_ceiling` removed): the
+  // stalled bounds stop the run.
   const std::vector<BoundPoint> history {
       {.ub = 100.0, .lb = 50.0},
-      {.ub = 101.0, .lb = 50.0},
-      {.ub = 102.0, .lb = 50.0},
-      {.ub = 103.0, .lb = 50.0},
+      {.ub = 100.1, .lb = 50.0},
+      {.ub = 100.2, .lb = 50.0},
+      {.ub = 100.3, .lb = 50.0},
   };
-  const auto o = stall_opts(StationaryBound::either);
-  const auto c = check_history(history, o);
-  CHECK(c.lb_stalled);
-  CHECK_FALSE(c.below_ceiling);
-  CHECK_FALSE(c.converged());
-  CHECK(c.stationary_blocked());
+  for (const auto mode :
+       {StationaryBound::either, StationaryBound::both, StationaryBound::ub_lb})
+  {
+    CAPTURE(enum_name(mode));
+    const auto c = check_history(history, stall_opts(mode));
+    CHECK(c.lb_stalled);
+    CHECK(c.lb_nonzero);
+    CHECK(c.converged());
+    CHECK_FALSE(c.stationary_blocked());
+  }
 }
 
 TEST_CASE("SDDP bound stall: negative gap never blocks on its sign")  // NOLINT
@@ -430,11 +469,11 @@ TEST_CASE("SDDP bound stall: negative gap never blocks on its sign")  // NOLINT
                           StationaryBound::either,
                           StationaryBound::ub,
                           StationaryBound::lb,
-                          StationaryBound::both})
+                          StationaryBound::both,
+                          StationaryBound::ub_lb})
   {
     CAPTURE(enum_name(mode));
     const auto c = check_history(history, stall_opts(mode));
-    CHECK(c.below_ceiling);
     CHECK(c.above_floor);
     CHECK(c.lb_above_ub);
     CHECK(c.converged());
@@ -498,8 +537,8 @@ TEST_CASE("SDDP bound stall: min_iterations still gates")  // NOLINT
 
 TEST_CASE("SDDP bound stall: ub_best on a noisy UB")  // NOLINT
 {
-  // LB climbs 0.2 per iteration (0.6 % per window: never stalled), gap
-  // stays below the 2 % ceiling.
+  // LB climbs 0.2 per iteration (0.6 % per window: never stalled at
+  // stationary_tol).
   const auto with_lb = [](const std::vector<double>& ubs)
   {
     std::vector<BoundPoint> h;
@@ -632,11 +671,11 @@ TEST_CASE("SDDP bound stall: option plumbing")  // NOLINT
     base.merge(SddpOptions {.stationary_bound = StationaryBound::both});
     CHECK(base.stationary_bound == StationaryBound::both);
   }
-  SUBCASE("PlanningOptionsLP accessor: default ub_best_lb, explicit wins")
+  SUBCASE("PlanningOptionsLP accessor: default ub_lb, explicit wins")
   {
     PlanningOptions po;
     CHECK(PlanningOptionsLP {po}.sddp_stationary_bound()
-          == StationaryBound::ub_best_lb);
+          == StationaryBound::ub_lb);
     po.sddp_options.stationary_bound = StationaryBound::ub;
     CHECK(PlanningOptionsLP {po}.sddp_stationary_bound()
           == StationaryBound::ub);
@@ -675,15 +714,15 @@ public:
 TEST_CASE("SDDP bound stall: cascade global and per-level override")  // NOLINT
 {
   SDDPOptions base;
-  REQUIRE(base.stationary_bound == StationaryBound::ub_best_lb);
+  REQUIRE(base.stationary_bound == StationaryBound::ub_lb);
 
   SUBCASE("inherit the base")
   {
     const BoundStallCascade solver(base, CascadeOptions {});
     CHECK(solver.level_opts(std::nullopt).stationary_bound
-          == StationaryBound::ub_best_lb);
+          == StationaryBound::ub_lb);
     CHECK(solver.level_opts(CascadeLevelMethod {}).stationary_bound
-          == StationaryBound::ub_best_lb);
+          == StationaryBound::ub_lb);
   }
   SUBCASE("cascade-global sddp_options, then the level wins")
   {
@@ -850,7 +889,8 @@ TEST_CASE("SDDP bound stall: e2e on a small SDDP case")  // NOLINT
                           StationaryBound::ub,
                           StationaryBound::lb,
                           StationaryBound::both,
-                          StationaryBound::ub_best_lb})
+                          StationaryBound::ub_best_lb,
+                          StationaryBound::ub_lb})
   {
     CAPTURE(enum_name(mode));
     const auto c = solve_until_stop(mode);
@@ -869,13 +909,16 @@ TEST_CASE("SDDP bound stall: e2e on a small SDDP case")  // NOLINT
     } else if (mode == StationaryBound::ub_best_lb) {
       CHECK(c->stalled_bound == StationaryBound::ub_best_lb);
       CHECK(c->ub_best_change < 1.0);
+    } else if (mode == StationaryBound::ub_lb) {
+      CHECK(c->stalled_bound == StationaryBound::ub_lb);
     }
     CHECK(c->lb_change < 1.0);  // the LB look-back was computed
-    CHECK(c->gap < 0.02);  // default stationary_gap_ceiling
     CHECK(c->upper_bound == doctest::Approx(5000.0));
-    if (mode != StationaryBound::ub_best) {
-      // ub_best ignores the LB: it may stop once the gap is below the
-      // ceiling, before the LB has fully met the UB.
+    if (mode != StationaryBound::ub_best && mode != StationaryBound::either
+        && mode != StationaryBound::ub)
+    {
+      // The modes that watch the LB stop once it has met the UB; ub_best,
+      // ub and either may stop on the UB alone (the gap is no criterion).
       CHECK(c->lower_bound == doctest::Approx(5000.0));
     }
   }
@@ -935,14 +978,13 @@ TEST_CASE("SDDP bound stall: ub_best_lb needs both signals")  // NOLINT
     // `lb` alone would stop here.
     CHECK(check_history(history, stall_opts(StationaryBound::lb)).converged());
   }
-  SUBCASE("both stalled, window full, gap below the ceiling: stops")
+  SUBCASE("both stalled, window full: stops")
   {
     const auto c = check_history(both_flat(), o);
     CHECK(c.ub_best_stalled);
     CHECK(c.lb_stalled);
     CHECK(c.stationary_signal);
     CHECK(c.window_full);
-    CHECK(c.below_ceiling);
     CHECK(c.stationary_ok);
     CHECK(c.converged());
     CHECK(c.stalled_bound(o.stationary_bound) == StationaryBound::ub_best_lb);
@@ -965,7 +1007,7 @@ TEST_CASE("SDDP bound stall: ub_best_lb needs both signals")  // NOLINT
     CHECK_FALSE(c.converged());
     CHECK(c.stationary_blocked());
   }
-  SUBCASE("both stalled but gap above the ceiling: blocked")
+  SUBCASE("both stalled with a 10 % gap: stops (the gap is no criterion)")
   {
     const std::vector<BoundPoint> history {
         {.ub = 100.0, .lb = 90.0},
@@ -975,9 +1017,8 @@ TEST_CASE("SDDP bound stall: ub_best_lb needs both signals")  // NOLINT
     };
     const auto c = check_history(history, o);
     CHECK(c.stationary_signal);
-    CHECK_FALSE(c.below_ceiling);
-    CHECK_FALSE(c.converged());
-    CHECK(c.stationary_blocked());
+    CHECK(c.converged());
+    CHECK_FALSE(c.stationary_blocked());
   }
   SUBCASE("noisy UB: best UB, not raw |dUB| (unlike both)")
   {
@@ -1001,9 +1042,8 @@ TEST_CASE("SDDP bound stall: ub_best_lb needs both signals")  // NOLINT
 TEST_CASE("SDDP bound stall: ub_best_lb stops later than ub_best")  // NOLINT
 {
   // Shape of the two-country trace (G USD): the best UB plateaus over
-  // iterations 2..6, drops again at 9, and the LB rises until 12.  Gap
-  // ceiling disabled (1.0): the trace is far from closing, the test is
-  // about the stall signals.
+  // iterations 2..6, drops again at 9, and the LB rises until 12.  The
+  // trace is far from closing; the gap is no criterion.
   const std::vector<BoundPoint> trace {
       {.ub = 2.80, .lb = 1.00},  // 0
       {.ub = 2.65, .lb = 1.15},  // 1
@@ -1027,7 +1067,6 @@ TEST_CASE("SDDP bound stall: ub_best_lb stops later than ub_best")  // NOLINT
   {
     auto o = stall_opts(mode);
     o.stationary_window = 4;
-    o.stationary_gap_ceiling = 1.0;
     for (std::size_t n = 1; n <= trace.size(); ++n) {
       const std::vector<BoundPoint> prefix(
           trace.begin(), trace.begin() + static_cast<std::ptrdiff_t>(n));
@@ -1056,6 +1095,12 @@ TEST_CASE("SDDP bound stall: ub_best_lb JSON, --set and cascade")  // NOLINT
     const auto alias = daw::json::from_json<SddpOptions>(
         std::string_view {R"({"stationary_bound":"ub_best_and_lb"})"});
     CHECK(alias.stationary_bound == StationaryBound::ub_best_lb);
+    const auto ub_lb = daw::json::from_json<SddpOptions>(
+        std::string_view {R"({"stationary_bound":"ub_lb"})"});
+    CHECK(ub_lb.stationary_bound == StationaryBound::ub_lb);
+    CHECK(daw::json::from_json<SddpOptions>(daw::json::to_json(ub_lb))
+              .stationary_bound
+          == StationaryBound::ub_lb);
   }
   SUBCASE("--set global, cascade-global and per-level")
   {
@@ -1276,8 +1321,9 @@ TEST_CASE("SDDP ub_best filter: Colombia replay")  // NOLINT
     const auto st = filtered_step(prefix, none);
     CHECK(st.signal.change == doctest::Approx(0.0));
     CHECK(st.check.ub_best_stalled);
-    // It stops as soon as the gap falls under the 2 % ceiling.
-    CHECK(first_stop(history, none) == 6);
+    // It stops as soon as the window is full and the frozen best UB is
+    // seen (iteration 5, gap 2.9 %: the gap is no criterion).
+    CHECK(first_stop(history, none) == 5);
   }
 
   SUBCASE("clean: the outlier never enters the best UB")
@@ -1792,16 +1838,20 @@ TEST_CASE("SDDP window scope: seeded previous-level iterations")  // NOLINT
     CHECK(c.check.converged());
   }
 
-  SUBCASE("the gap ceiling still refuses a cold level")
+  SUBCASE("a 40 % gap does not refuse a level whose bounds match the seed")
   {
+    // The gap is no criterion (stationary_gap_ceiling removed
+    // 2026-12-18): identical bounds over the cumulative window stop.
     const std::vector<SDDPIterationResult> h {make_ir(100.0, 60.0)};
     const std::vector<SDDPPriorIterBounds> cold(
         6, SDDPPriorIterBounds {.upper_bound = 100.0, .lower_bound = 60.0});
     const auto c = filtered_step(h, cumulative, cold);
     CHECK(c.check.window_full);
     CHECK(c.check.stationary_signal);
-    CHECK_FALSE(c.check.below_ceiling);
-    CHECK_FALSE(c.check.converged());
+    CHECK(c.check.converged());
+    // A level whose first bounds differ from the seed is not stationary.
+    const std::vector<SDDPIterationResult> moved {make_ir(100.0, 70.0)};
+    CHECK_FALSE(filtered_step(moved, cumulative, cold).check.converged());
   }
 
   SUBCASE("clean filter on the seed: wide seeded gaps are not eligible")

@@ -4,23 +4,21 @@
 // emission introduced in issue #504 for the ``tangent_signed_flow``
 // mode.
 //
-// With ``loss_secant_segments = L > 1`` the single ``v ≥ |f|``
-// auxiliary column is replaced by ``L`` segment columns
-// ``v_l ∈ [0, envelope/L]`` and the chord upper bound becomes the
-// piecewise sum ``ℓ ≤ Σ chord_slope_l · v_l`` with per-segment
-// slope ``(R/V²)·(envelope/L)·(2l − 1)``.  With ``loss_use_sos2 =
-// true`` the LP additionally emits one SOS2 declaration over the L
-// segment columns so fill order ``v_1 → v_2 → … → v_L`` is enforced.
+// With ``loss_secant_segments = L > 1`` and ``loss_use_sos2 = true``
+// the LP builds the λ-form ladder (``2L+1`` breakpoint weights, one
+// SOS2 set per (line, block)).  Without SOS2 there is NO |f| proxy by
+// default (``loss_flow_abs_cost`` unset): one signed flow per line,
+// ``ℓ`` capped by its column bound — the same LP as L = 1.  The opt-in
+// segment-form proxy ``v_l`` is pinned in
+// test_line_losses_flow_abs_cost.cpp only.
 //
 // Tests pin:
 //   1) Schema round-trip — loss_secant_segments + loss_use_sos2.
 //   2) L = 1 default — same column / row counts as pre-#504; no
 //      SOS2 emitted.
-//   3) L = 4 — exactly 4 ``line_flow_abs_`` cols per (line, block),
-//      each bounded ``[0, envelope/4]``.
-//   4) Sum-of-segments abs rows ``Σ v_l ± f ≥ 0`` survive the L > 1
-//      generalisation (still 2 rows).
-//   5) Piecewise chord row carries L coefficients (one per v_l).
+//   3) L = 4 without SOS2 — no ``line_flow_abs_`` col.
+//   4) L = 4 without SOS2 — no abs rows.
+//   5) L = 4 without SOS2 — no chord row, only the tangents.
 //   6) SOS2 declaration count: 1 set per (line, block) when
 //      ``use_sos2 && L ≥ 2``; ``0`` otherwise.
 //   7) Vacuous sanitization — ``use_sos2 = true`` with ``L = 1``
@@ -295,74 +293,51 @@ TEST_CASE("Line JSON — loss_secant_segments + loss_use_sos2 round-trip")
 
 // ── (2) L = 1 default — legacy single-secant behaviour ──────────────
 
-TEST_CASE(
-    "tangent_signed_flow L=1: single flow_abs col, no SOS2 (pre-#504 parity)")
+TEST_CASE("tangent_signed_flow L=1: no flow_abs col, no SOS2 (single piece)")
 {
   TwoBusSos2Fixture fix(/*loss_secant_segments=*/1, /*loss_use_sos2=*/false);
   auto& li = fix.lp();
 
-  // One ``line_flow_abs_`` column — the legacy single-v aux.
-  CHECK(count_cols_containing(li, "line_flow_abs_") == 1);
-  // Two abs rows ``v ≥ ±f`` (unchanged from pre-#504).
-  CHECK(count_rows_containing(li, "line_flow_abs") == 2);
+  // Two-sided single piece: no |f| proxy v, no abs rows (drop_abs_proxy;
+  // the former single-v aux only restated ℓ's column bound).
+  CHECK(count_cols_containing(li, "line_flow_abs_") == 0);
+  CHECK(count_rows_containing(li, "line_flow_abs") == 0);
   // No SOS2 declarations.
   CHECK(li.sos2_set_count() == 0);
 }
 
-// ── (3) L = 4: four flow_abs cols, each [0, envelope/4] ─────────────
+// ── (3) L = 4 without SOS2: no |f| proxy by default ─────────────────
 
-TEST_CASE("tangent_signed_flow L=4: 4 flow_abs cols bounded [0, envelope/L]")
+TEST_CASE("tangent_signed_flow L=4 default: no flow_abs col (no |f| proxy)")
 {
   TwoBusSos2Fixture fix(/*loss_secant_segments=*/4, /*loss_use_sos2=*/false);
   auto& li = fix.lp();
-
-  // 4 segment columns — the new L-secant geometry.
-  CHECK(count_cols_containing(li, "line_flow_abs_") == 4);
-
-  // Each column's upper bound should be envelope/L = TMAX/4 = 50.
-  // We can't address segment columns by name without knowing the
-  // exact label format, but we can sweep every column whose name
-  // contains ``line_flow_abs_`` and check its upper bound.
-  const auto& col_ubs = li.get_col_upp();
-  int matched = 0;
-  for (const auto& [name, idx] : li.col_name_map()) {
-    if (!name.contains("line_flow_abs_")) {
-      continue;
-    }
-    ++matched;
-    CHECK(col_ubs[value_of(idx)]
-          == doctest::Approx(TwoBusSos2Fixture::TMAX / 4).epsilon(1e-9));
-  }
-  CHECK(matched == 4);
+  CHECK(count_cols_containing(li, "line_flow_abs_") == 0);
 }
 
-// ── (4) Sum-of-segments abs rows — still exactly 2 rows ─────────────
+// ── (4) No abs rows either ──────────────────────────────────────────
 
-TEST_CASE("tangent_signed_flow L=4: two abs rows (Σ v_l ± f ≥ 0)")
+TEST_CASE("tangent_signed_flow L=4 default: no abs rows")
 {
   TwoBusSos2Fixture fix(/*loss_secant_segments=*/4, /*loss_use_sos2=*/false);
   auto& li = fix.lp();
-
-  // Even with L segments the abs constraint stays as 2 rows: one for
-  // ``Σ v_l − f ≥ 0`` and one for ``Σ v_l + f ≥ 0``.  Both rows now
-  // have ``L + 1`` non-zeros instead of 2 (L v_l terms + 1 f term).
-  CHECK(count_rows_containing(li, "line_flow_abs") == 2);
+  CHECK(count_rows_containing(li, "line_flow_abs") == 0);
 }
 
-// ── (5) Piecewise chord row carries L coefficients ──────────────────
+// ── (5) No chord row: only the tangent lower bounds ─────────────────
 
 TEST_CASE(
-    "tangent_signed_flow L=4: piecewise chord row exists exactly once "
+    "tangent_signed_flow L=4 default: no chord row, only the tangents "
     "in loss_link")
 {
   TwoBusSos2Fixture fix(/*loss_secant_segments=*/4, /*loss_use_sos2=*/false);
   auto& li = fix.lp();
 
-  // Loss-link rows include the K = 5 tangent lower bounds (one drops
-  // out for k=3 → f_k=0 under post-scale tolerance, leaving 4
-  // surviving tangents) PLUS the single piecewise chord upper-bound
-  // row.  Total: 4 + 1 = 5 rows tagged ``line_loss_link``.
-  CHECK(count_rows_containing(li, "line_loss_link") == 5);
+  // Loss-link rows are the K = 5 tangent lower bounds (one drops out
+  // for k=3 → f_k=0 under post-scale tolerance, leaving 4 surviving
+  // tangents).  No chord: without the opt-in |f| proxy ``ℓ``'s column
+  // bound ``c·F²`` is its only upper limit.  Total: 4 rows.
+  CHECK(count_rows_containing(li, "line_loss_link") == 4);
 }
 
 // ── (6) SOS2 emission count: 1 set when use_sos2 && L ≥ 2 ───────────
@@ -398,7 +373,7 @@ TEST_CASE("tangent_signed_flow L=1 with use_sos2=true: SOS2 dropped (vacuous)")
   TwoBusSos2Fixture fix(/*loss_secant_segments=*/1, /*loss_use_sos2=*/true);
   auto& li = fix.lp();
   CHECK(li.sos2_set_count() == 0);
-  CHECK(count_cols_containing(li, "line_flow_abs_") == 1);
+  CHECK(count_cols_containing(li, "line_flow_abs_") == 0);
 }
 
 // ── (8) Per-line override beats global default ──────────────────────
@@ -466,7 +441,7 @@ TEST_CASE("make_config — L ≤ 0 clamped to 1, vacuous SOS2 collapses to off")
                                        /*fmax=*/200,
                                        /*loss_row_scale=*/1.0,
                                        /*loss_envelope=*/0.0,
-                                       /*loss_cost_eps=*/0.0,
+                                       /*loss_thermal_cost=*/0.0,
                                        /*nseg_secant=*/0,
                                        /*use_sos2=*/true);
   CHECK(cfg0.nseg_secant == 1);
@@ -483,7 +458,7 @@ TEST_CASE("make_config — L ≤ 0 clamped to 1, vacuous SOS2 collapses to off")
                                        /*fmax=*/200,
                                        /*loss_row_scale=*/1.0,
                                        /*loss_envelope=*/0.0,
-                                       /*loss_cost_eps=*/0.0,
+                                       /*loss_thermal_cost=*/0.0,
                                        /*nseg_secant=*/4,
                                        /*use_sos2=*/true);
   CHECK(cfg1.nseg_secant == 4);
@@ -500,7 +475,7 @@ TEST_CASE("make_config — L ≤ 0 clamped to 1, vacuous SOS2 collapses to off")
                                        /*fmax=*/200,
                                        /*loss_row_scale=*/1.0,
                                        /*loss_envelope=*/0.0,
-                                       /*loss_cost_eps=*/0.0,
+                                       /*loss_thermal_cost=*/0.0,
                                        /*nseg_secant=*/4,
                                        /*use_sos2=*/false);
   CHECK(cfg2.nseg_secant == 4);
@@ -988,34 +963,10 @@ TEST_CASE(
   CHECK(count_rows_containing(li, "line_loss_lambda_flow") == 5);
 }
 
-TEST_CASE(
-    "tangent_signed_flow L=1: refactor preserves single-aux back-compat "
-    "(no segment index in col label)")
-{
-  // The refactor unified L=1 and L>1 column emission under a single
-  // loop; the ``v_ctx_for`` lambda must still return ``block_ctx``
-  // (3-tuple) at L=1 so write_lp emits the historical
-  // ``…flow_abs_<scen>_<stage>_<block>`` label — no trailing ``_l1``.
-  TwoBusSos2Fixture fix(/*loss_secant_segments=*/1, /*loss_use_sos2=*/false);
-  auto& li = fix.lp();
-  // Find the unique line_flow_abs_ col and inspect its name.
-  std::string col_name;
-  for (const auto& [name, _idx] : li.col_name_map()) {
-    if (name.contains("line_flow_abs_")) {
-      col_name = name;
-      break;
-    }
-  }
-  REQUIRE_FALSE(col_name.empty());
-  // The 4-tuple emission would add a trailing ``_l1``-style segment
-  // index after the block uid.  Count underscores: legacy 3-tuple
-  // label has format ``<prefix>_<scen>_<stage>_<block>`` ⇒ exactly
-  // 3 trailing integer-separated underscores after the prefix.
-  // The 4-tuple form would have one more.  Cheap structural check:
-  // assert that none of the L>1 distinguishers (``_l1``) is in the
-  // label.
-  CHECK_FALSE(col_name.contains("_l1"));
-}
+// The L = 1 ``v`` label (3-tuple context, no ``_l1``) is now only emitted
+// on single-piece lines with an overflow tier; it is pinned in
+// test_line_losses_tsf_lower_bound.cpp ("tsf single piece — L > 1 and
+// overflow tiers keep the |f| proxy").
 
 // ── (14) Lambda-form full-envelope reachability (issue #504 fix) ────
 //
@@ -1055,7 +1006,7 @@ struct FullEnvelopeFixture
   FullEnvelopeFixture(int L,
                       bool use_sos2,
                       double demand_MW,
-                      double loss_cost_eps = 0.0,
+                      double loss_thermal_cost = 0.0,
                       bool reverse_flow = false)
       : system {
             .name = "FullEnvelope",
@@ -1087,7 +1038,7 @@ struct FullEnvelopeFixture
                         .capacity = 500.0,
                     },
                 },
-            .line_array = {make_line(L, use_sos2, loss_cost_eps),},
+            .line_array = {make_line(L, use_sos2, loss_thermal_cost),},
         }
       , simulation {
             .block_array = {{.uid = Uid {1}, .duration = 1,},},
@@ -1107,7 +1058,7 @@ struct FullEnvelopeFixture
   [[nodiscard]] auto& lp() { return sys_lp.linear_interface(); }
 
 private:
-  static Line make_line(int L, bool use_sos2, double loss_cost_eps)
+  static Line make_line(int L, bool use_sos2, double loss_thermal_cost)
   {
     Line ln {
         .uid = Uid {1},
@@ -1125,7 +1076,7 @@ private:
     ln.loss_secant_segments = L;
     ln.loss_use_sos2 = use_sos2;
     // Always explicit: 0 must disable ε (the unset default is 0.1).
-    ln.loss_cost_eps = loss_cost_eps;
+    ln.loss_thermal_cost = loss_thermal_cost;
     return ln;
   }
 
@@ -1211,22 +1162,19 @@ TEST_CASE(
 
 // ── (15) ε-rely segment-form (regime B) full-envelope reachability ──
 //
-// ``L > 1 && !use_sos2 && loss_cost_eps > 0`` is the ε-rely path:
-// pure LP, no MIP, no cap.  Σ v_l = |f| at LP optimum (ε term
-// makes that the cheapest feasible Σ), LP-greedy fills v_1 → v_L
-// because chord_slope_l strictly increases in l.  Reaches the full
-// envelope.
+// ``L > 1 && !use_sos2`` without the opt-in |f| proxy: pure LP, no
+// MIP, no cap, one signed flow.  Reaches the full envelope.
 
 TEST_CASE(
-    "tangent_signed_flow L=4 + ε > 0 + no SOS2 (ε-rely): reaches "
-    "full envelope, fills bottom-up via LP greediness")
+    "tangent_signed_flow L=4 + ε > 0 + no SOS2 (default, no |f| proxy): "
+    "reaches full envelope")
 {
   // ε on the per-line override path keeps the fixture surface
   // small (no test-only setter on PlanningOptionsLP).
   FullEnvelopeFixture fix(/*L=*/4,
                           /*use_sos2=*/false,
                           /*demand_MW=*/200.0,
-                          /*loss_cost_eps=*/1e-3);
+                          /*loss_thermal_cost=*/1e-3);
 
   auto& li = fix.lp();
   const auto solve_status = li.resolve();
@@ -1241,8 +1189,8 @@ TEST_CASE(
   // No SOS2 set declared (this is the pure-LP regime).
   CHECK(li.sos2_set_count() == 0);
 
-  // 4 segment cols emitted (the segment-form, not lambda-form).
-  CHECK(count_cols_containing(li, "line_flow_abs_") == 4);
+  // Neither the segment-form proxy nor the λ ladder.
+  CHECK(count_cols_containing(li, "line_flow_abs_") == 0);
   CHECK(count_cols_containing(li, "line_flow_lambda_") == 0);
 }
 
@@ -1271,7 +1219,7 @@ TEST_CASE(
   FullEnvelopeFixture fix(/*L=*/4,
                           /*use_sos2=*/true,
                           /*demand_MW=*/100.0,
-                          /*loss_cost_eps=*/0.0,
+                          /*loss_thermal_cost=*/0.0,
                           /*reverse_flow=*/true);
   auto& li = fix.lp();
   const auto solve_status = li.resolve();
@@ -1333,95 +1281,9 @@ TEST_CASE(
   }
 }
 
-// ── (17) ε-rely L=4: Σ v_l = |f| at LP optimum ──────────────────────
-//
-// The structural property that makes ε-rely correct is the equality
-// ``Σ v_l = |f|``  at LP optimum — driven by ``loss_cost_eps > 0`` on
-// each v_l, which makes the cheapest feasible Σ (= |f| from the abs
-// rows) the LP minimum.  This pins the chord at a finite value
-// (chord = Σ chord_slope_l · v_l ≤ chord_slope_L · |f| = bounded).
-//
-// IMPORTANT CORRECTION (vs the first draft of this test).  We do
-// NOT claim ε-rely forces bottom-up fill ``v_1 ≥ v_2 ≥ … ≥ v_L``.
-// The chord row is an UPPER bound on ℓ; the K-tangent rows are LOWER
-// bounds.  At LP optimum the LP picks ``ℓ = max_tangent(f)`` and
-// the chord row is INACTIVE — so any distribution of v_l with
-// ``Σ v_l = |f|``  is LP-equivalent (the objective is indifferent).
-// Empirically the solver picks e.g. ``v = {0, 25, 50, 0}``  rather
-// than the bottom-up ``{50, 25, 0, 0}``  — both yield the same obj.
-//
-// The structural test is therefore just ``Σ v_l = |f|``.  A bug in
-// the ε term (e.g., ε = 0 by accident) would let Σ v_l inflate
-// past |f| and fail the equality.
-
-TEST_CASE(
-    "tangent_signed_flow L=4 + ε > 0 + no SOS2 (ε-rely): Σ v_l = |f| "
-    "at LP optimum")
-{
-  FullEnvelopeFixture fix(/*L=*/4,
-                          /*use_sos2=*/false,
-                          /*demand_MW=*/75.0,
-                          /*loss_cost_eps=*/1e-3);
-  auto& li = fix.lp();
-  const auto solve_status = li.resolve();
-  REQUIRE(solve_status.has_value());
-
-  const auto sol = li.get_col_sol();
-  const auto& col_map = li.col_name_map();
-
-  // Collect v_l primals.
-  std::array<double, 4> v {};
-  for (const auto& [name, idx] : col_map) {
-    if (!name.contains("line_flow_abs_")) {
-      continue;
-    }
-    const auto last_underscore = name.find_last_of('_');
-    if (last_underscore == std::string_view::npos) {
-      continue;
-    }
-    const auto seg_str = name.substr(last_underscore + 1);
-    int seg_idx {};
-    const auto* first = seg_str.data();
-    auto last = first + seg_str.size();  // NOLINT
-    if (std::from_chars(first, last, seg_idx).ec != std::errc {}) {
-      continue;
-    }
-    if (seg_idx >= 1 && seg_idx <= 4) {
-      v[static_cast<std::size_t>(seg_idx - 1)] = sol[value_of(idx)];
-    }
-  }
-
-  CAPTURE(v[0]);
-  CAPTURE(v[1]);
-  CAPTURE(v[2]);
-  CAPTURE(v[3]);
-
-  // Σ v_l = |f| = 75 is the core ε-rely invariant, enforced by the
-  // ``loss_flow_abs_cost`` pin (default 0.001 $/MWh, 1e-6 in LP units
-  // at scale_objective 1000; the former internal 1e-6 $/MWh pin landed
-  // at 1e-9, below solver dual tolerances).  Assert the abs rows hold
-  // (Σ v_l ≥ |f|) and that every v_l carries the pin; a lost ε term
-  // (the bug this test guards) zeroes the coefficient.  The equality
-  // itself is pinned in test_line_losses_flow_abs_cost.cpp.
-  const double sum_v = v[0] + v[1] + v[2] + v[3];
-  CHECK(sum_v >= 75.0 - 1e-6);
-  const auto obj = li.get_obj_coeff();
-  int pinned = 0;
-  for (const auto& [name, idx] : col_map) {
-    if (name.contains("line_flow_abs_")) {
-      CHECK(obj[static_cast<std::size_t>(value_of(idx))] > 0.0);
-      ++pinned;
-    }
-  }
-  CHECK(pinned == 4);
-
-  // Each v_l honours its [0, w] bound with w = TMAX / L = 50.
-  constexpr double w = FullEnvelopeFixture::TMAX / 4;
-  for (const auto& vl : v) {
-    CHECK(vl >= -1e-9);
-    CHECK(vl <= w + 1e-9);
-  }
-}
+// ── (17) removed: Σ v_l = |f| of the opt-in |f| proxy is pinned in
+// test_line_losses_flow_abs_cost.cpp (the only file that sets
+// ``loss_flow_abs_cost``).
 
 // ── (18) Lambda col bounds λ_l ∈ [0, 1] ─────────────────────────────
 //

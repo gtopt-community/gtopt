@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <exception>
 #include <format>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -1219,6 +1220,70 @@ bool restart_log_thread_pool_after_fork() noexcept
     return log_create_pool();
   } catch (...) {
     return false;
+  }
+}
+
+namespace
+{
+
+/// Sinks replaced by `redirect_loggers_after_fork`.  Leaked on purpose:
+/// destroying a file sink in a fork child would flush the parent's
+/// buffered lines into the log a second time.
+[[nodiscard]] std::vector<spdlog::sink_ptr>& log_kept_sinks()
+{
+  // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
+  static auto* const kept = new std::vector<spdlog::sink_ptr>;
+  return *kept;
+}
+
+/// Make @p sink the only sink of @p logger; the old ones go to
+/// `log_kept_sinks`.  The room is reserved first, so a `bad_alloc`
+/// leaves the logger untouched (never with null sinks).
+void redirect_logger_sinks(spdlog::logger* logger, const spdlog::sink_ptr& sink)
+{
+  if (logger == nullptr) {
+    return;
+  }
+  auto& sinks = logger->sinks();
+  if (sinks.size() == 1 && sinks.front() == sink) {
+    return;  // already redirected
+  }
+  auto& kept = log_kept_sinks();
+  kept.reserve(kept.size() + sinks.size());
+  std::ranges::move(sinks, std::back_inserter(kept));
+  // Non-empty `sinks` keeps its capacity: no allocation, cannot throw.
+  sinks.assign(1, sink);
+}
+
+}  // namespace
+
+void redirect_loggers_after_fork(const spdlog::sink_ptr& sink) noexcept
+{
+  if (!sink) {
+    return;
+  }
+  // Each step on its own: a failure in one must not skip the others.
+  try {
+    // The default logger first: a raw read, no registry lock.
+    redirect_logger_sinks(spdlog::default_logger_raw(), sink);
+  } catch (...) {  // NOLINT(bugprone-empty-catch) best effort
+  }
+  try {
+    spdlog::apply_all([&sink](const std::shared_ptr<spdlog::logger>& logger)
+                      { redirect_logger_sinks(logger.get(), sink); });
+  } catch (...) {  // NOLINT(bugprone-empty-catch) best effort
+  }
+  try {
+    auto& retired = retired_loggers();
+    // A parent thread may have held it at fork(): then it stays locked
+    // for good in this single-threaded child, so never block on it.
+    const std::unique_lock lock(retired.mutex, std::try_to_lock);
+    if (lock.owns_lock()) {
+      for (const auto& logger : retired.ring) {
+        redirect_logger_sinks(logger.get(), sink);
+      }
+    }
+  } catch (...) {  // NOLINT(bugprone-empty-catch) best effort
   }
 }
 

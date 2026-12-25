@@ -84,6 +84,22 @@ struct TregSeamGuard
 
 }  // namespace
 
+namespace
+{
+
+/// The staged stream's close: arrow::OutputStream::Close() (Status) vs
+/// the native OutputSink::close() (std::expected) — issue #1053.
+[[nodiscard]] auto close_staged_stream(auto& stream) -> bool
+{
+#if GTOPT_USE_ARROW
+  return stream.Close().ok();
+#else
+  return stream.close().has_value();
+#endif
+}
+
+}  // namespace
+
 TEST_CASE("temp_registry: track, untrack, cleanup_all")  // NOLINT
 {
   const auto dir = test::unique_test_dir("treg_basic");
@@ -151,7 +167,7 @@ TEST_CASE("temp_registry: atomic and staged temporaries are tracked")  // NOLINT
     auto ok = open_staged_output_stream((dir / "a.parquet").string());
     REQUIRE(ok.has_value());
     CHECK(temp_registry::is_tracked(ok->staging));
-    REQUIRE(ok->stream->Close().ok());
+    REQUIRE(close_staged_stream(*ok->stream));
     REQUIRE(commit_staged_output(*ok).has_value());
     CHECK_FALSE(temp_registry::is_tracked(ok->staging));
 
@@ -170,7 +186,7 @@ TEST_CASE("temp_registry: atomic and staged temporaries are tracked")  // NOLINT
     REQUIRE(fs::exists(open->staging));
     std::ignore = temp_registry::cleanup_all();
     CHECK_FALSE(fs::exists(open->staging));
-    std::ignore = open->stream->Close();
+    std::ignore = close_staged_stream(*open->stream);
   }
   fs::remove_all(dir);
 }

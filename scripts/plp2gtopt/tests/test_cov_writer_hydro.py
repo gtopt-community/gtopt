@@ -127,3 +127,42 @@ def test_pmin_flowright_opt_out_and_bad_spec(spec: Any) -> None:
     w = _writer({})
     w.process_pmin_flowright({"pmin_as_flowright": spec})
     assert "flow_right_array" not in w.planning["system"]
+
+
+class _Filemb:
+    def __init__(self, entries: dict[str, Any]) -> None:
+        self.entries = entries
+
+    def get_seepage_by_embalse(self, name: str) -> Any:
+        return self.entries.get(name)
+
+
+def test_agreement_filtration_reads_the_raw_plpfilemb_curve() -> None:
+    """The Laja qdefm netting reads PLP's own plpfilemb.dat curve, not the
+    physical element's segments (--seepage-fix adjust may have moved a
+    breakpoint there, e.g. CEN COLBUN 660 -> 660.7 hm3)."""
+    raw = [
+        {"volume": 0.0, "slope": 0.0, "constant": 0.0},
+        {"volume": 660.0, "slope": 0.0118, "constant": -7.7963},
+    ]
+    w = _writer({"filemb_parser": _Filemb({"LAKE": {"segments": raw}})})
+    w.planning["system"]["reservoir_seepage_array"] = [
+        {
+            "name": "S1",
+            "reservoir": "LAKE",
+            "segments": [
+                {"volume": 0.0, "slope": 0.0, "constant": 0.0},
+                {"volume": 660.7, "slope": 0.0118, "constant": -7.7963},
+            ],
+        }
+    ]
+    w.planning["system"]["reservoir_array"] = [{"name": "LAKE", "emax": 1000.0}]
+    cfg: dict[str, Any] = {}
+    w._inject_seepage_ref(cfg, "LAKE")  # pylint: disable=protected-access
+    assert [s["volume"] for s in cfg["filtration_segments"]] == [0.0, 660.0]
+    # no plpfilemb entry: falls back to the element's segments
+    w2 = _writer({"filemb_parser": _Filemb({})})
+    w2.planning["system"] = w.planning["system"]
+    cfg2: dict[str, Any] = {}
+    w2._inject_seepage_ref(cfg2, "LAKE")  # pylint: disable=protected-access
+    assert [s["volume"] for s in cfg2["filtration_segments"]] == [0.0, 660.7]

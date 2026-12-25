@@ -126,8 +126,8 @@ COST_DEFAULTS: dict[str, CostDefault] = {
             "spill is otherwise free."
         ),
     ),
-    "loss_cost_eps": CostDefault(
-        cost_mode=0.1,  # PlanningOptionsLP::default_loss_cost_eps
+    "loss_thermal_cost": CostDefault(
+        cost_mode=0.1,  # PlanningOptionsLP::default_loss_thermal_cost
         emissions_mode=_div_by_scc(0.1),  # ≈ 0.00286 tCO2/MWh
         unit_cost="USD/MWh",
         unit_emissions="tCO2e/MWh",
@@ -148,7 +148,7 @@ COST_DEFAULTS: dict[str, CostDefault] = {
             "Per-MWh throughput cost on battery charge and discharge; 0 "
             "(off) by default, 0.1 $/MWh recommended to suppress "
             "simultaneous charge/discharge under negative prices.  "
-            "Scaled like loss_cost_eps in emissions mode."
+            "Scaled like loss_thermal_cost in emissions mode."
         ),
     ),
     "soft_penalty_cost": CostDefault(

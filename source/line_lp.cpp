@@ -13,10 +13,12 @@
 #include <gtopt/expansion_capacity_bound.hpp>
 #include <gtopt/generator_lp.hpp>
 #include <gtopt/kirchhoff_node_angle.hpp>
+#include <gtopt/line_commitment_lp.hpp>
 #include <gtopt/line_losses.hpp>
 #include <gtopt/line_lp.hpp>
 #include <gtopt/linear_problem.hpp>
 #include <gtopt/logging.hpp>
+#include <gtopt/lp_build_error.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/solver_registry.hpp>
 #include <gtopt/system_context.hpp>
@@ -103,6 +105,11 @@ LineLP::LineLP(const Line& pline, const InputContext& ic)
           ic, Element::class_name, id(), std::move(line().phase_shift_max_deg))
     , phase_shift_cost(
           ic, Element::class_name, id(), std::move(line().phase_shift_cost))
+    , failure_rate(
+          ic, Element::class_name, id(), std::move(line().failure_rate))
+    , repair_time(ic, Element::class_name, id(), std::move(line().repair_time))
+    , switching_time(
+          ic, Element::class_name, id(), std::move(line().switching_time))
     , m_pst_controllable_(line().is_controllable_pst())
     , ldf_drop_offset(
           ic, Element::class_name, id(), std::move(line().ldf_drop_offset))
@@ -305,7 +312,8 @@ void log_unlimited_lossless_lines(const SystemContext& sc,
                         : std::string {});
 }
 
-/// Resolve `LossConfig` for a (scenario, stage).  Bundles loss-mode
+/// Resolve `LossConfig` for a (scenario, stage), with the `lossfactor` of
+/// block @p lf_block (the only per-block input).  Bundles loss-mode
 /// resolution + per-stage scalar extraction (lossfactor, R, V, nseg,
 /// allocation) so the caller can hand a single value to
 /// `line_losses::add_block` per block.  When `opt_capacity` is unset
@@ -320,7 +328,8 @@ void log_unlimited_lossless_lines(const SystemContext& sc,
     const std::optional<double>& opt_capacity,
     bool has_expansion,
     double dlr_fmax_fallback,
-    bool dlr_replace)
+    bool dlr_replace,
+    BlockUid lf_block)
 {
   auto loss_mode =
       line_losses::resolve_mode(raw_line, sc.options(), has_expansion);
@@ -336,17 +345,7 @@ void log_unlimited_lossless_lines(const SystemContext& sc,
     loss_mode = LineLossesMode::none;
   }
 
-  // `lossfactor` is now per-(stage, block) (PR-B).  The `LossConfig`
-  // structure is built once per (line, stage) and reused across
-  // blocks for performance — sample at the FIRST block of the stage
-  // as the representative value.  Scalar schedules broadcast
-  // uniformly so this matches the previous semantics exactly.  True
-  // per-block lossfactor schedules see only the first block's value
-  // on the loss-link rows; full per-block lossfactor on those rows
-  // is a follow-up requiring `line_losses::add_block` to accept a
-  // block-overridable `lf` parameter.
-  const auto first_buid = blocks.empty() ? BlockUid {} : blocks.front().uid();
-  const auto lf = self.param_lossfactor(stage.uid(), first_buid).value_or(0.0);
+  const auto lf = self.param_lossfactor(stage.uid(), lf_block).value_or(0.0);
   const auto R = self.param_resistance(stage.uid()).value_or(0.0);
   // ``voltage`` omitted means per-unit mode: V² is the impedance base
   // ``PlanningOptionsLP::line_pu_base_mva`` -- S_base under
@@ -462,15 +461,17 @@ void log_unlimited_lossless_lines(const SystemContext& sc,
   const auto allocation =
       requested_allocation.value_or(LossAllocationMode::receiver);
   // Resolve the per-MWh loss-column ε cost: per-line override (when set)
-  // beats the global ``model_options.loss_cost_eps`` default (0.1 $/MWh
+  // beats the global ``model_options.loss_thermal_cost`` default (0.1 $/MWh
   // when unset).  An explicit ``0.0`` disables the loss-column cost.
-  const double loss_cost_eps =
-      raw_line.loss_cost_eps.value_or(sc.options().loss_cost_eps());
+  const double loss_thermal_cost =
+      raw_line.loss_thermal_cost.value_or(sc.options().loss_thermal_cost());
   // ``tangent_signed_flow`` abs-flow pin ($/MWh): per-line override beats
-  // ``model_options.loss_flow_abs_cost`` (default 0.001 $/MWh).  Only
-  // stamped when ``loss_cost_eps > 0`` (see ``add_tangent_signed_flow``).
-  const double loss_flow_abs_cost =
-      raw_line.loss_flow_abs_cost.value_or(sc.options().loss_flow_abs_cost());
+  // ``model_options.loss_flow_abs_cost``; unset (default) = no |f| proxy,
+  // set (≥ 0) = the ``v`` proxy with that cost (see
+  // ``add_tangent_signed_flow``).
+  const OptReal loss_flow_abs_cost = raw_line.loss_flow_abs_cost.has_value()
+      ? raw_line.loss_flow_abs_cost
+      : sc.options().loss_flow_abs_cost();
   // Overflow-tier price (decoupled envelope only): per-line override
   // beats ``model_options.loss_overflow_cost``, which defaults to the
   // case's global ``demand_fail_cost`` (1000 $/MWh fallback).
@@ -512,7 +513,7 @@ void log_unlimited_lossless_lines(const SystemContext& sc,
                                          fmax,
                                          sc.options().scale_loss_link(),
                                          explicit_envelope,
-                                         loss_cost_eps,
+                                         loss_thermal_cost,
                                          nseg_secant,
                                          use_sos2,
                                          loss_overflow_cost,
@@ -583,6 +584,8 @@ void log_unlimited_lossless_lines(const SystemContext& sc,
       raw_line.line_losses_pwl_enum().value_or(sc.options().line_losses_pwl());
   config.tangent_points = raw_line.line_losses_tangent_points_enum().value_or(
       sc.options().line_losses_tangent_points());
+  config.secant_nodes = raw_line.line_losses_secant_nodes_enum().value_or(
+      sc.options().line_losses_secant_nodes());
   return config;
 }
 
@@ -699,6 +702,142 @@ double LineLP::pst_abs_max_rad(StageUid s) const
   return std::max(std::abs(lo), std::abs(hi)) * std::numbers::pi / 180.0;
 }
 
+bool LineLP::has_dc_kvl(const SystemContext& sc, const StageLP& stage) const
+{
+  const auto& opts = sc.options();
+  if (!opts.use_kirchhoff() || opts.use_single_bus()) {
+    return false;
+  }
+  const auto suid = stage.uid();
+  const auto kind = kvl_kind(suid, opts);
+  if (kind == LineKvlKind::dc) {
+    return false;
+  }
+  if (kind == LineKvlKind::ac
+      && param_tap_ratio(suid).value_or(1.0)
+              * param_reactance(suid).value_or(0.0)
+          == 0.0)
+  {
+    return false;
+  }
+  return !opts.use_lindistflow()
+      || (sc.element<BusLP>(bus_a_sid()).ldf_dc_zone(sc)
+          && sc.element<BusLP>(bus_b_sid()).ldf_dc_zone(sc));
+}
+
+LineLP::AngleLimit LineLP::angle_limit(const SystemContext& sc,
+                                       const StageLP& stage) const
+{
+  AngleLimit limit;
+  const auto suid = stage.uid();
+  const double delta =
+      line().angle_max_deg.value_or(0.0) * std::numbers::pi / 180.0;
+  const double x = param_reactance(suid).value_or(0.0);
+  if (!(delta > 0.0) || x == 0.0) {
+    return limit;
+  }
+  // V² of the impedance base: kV² of a line with voltage, else
+  // `line_pu_base_mva` (S_base under line_impedance_units = "pu", #968)
+  const double v2 = impedance_v2(suid, sc.options().line_pu_base_mva());
+  const double tap = param_tap_ratio(suid).value_or(1.0);
+  const double x_tau = x * (tap > 0.0 ? tap : 1.0) / v2;
+  limit.span = delta / std::abs(x_tau);
+  limit.cap_ab = limit.span;
+  limit.cap_ba = limit.span;
+  // Without a KVL row (transport model, tie, LinDistFlow branch) the
+  // shift acts on no angle: the limit stays the plain corridor cap.
+  if (!has_dc_kvl(sc, stage) || kvl_kind(suid, sc.options()) != LineKvlKind::ac)
+  {
+    return limit;
+  }
+  if (m_pst_controllable_) {
+    limit.alpha_coef = std::numbers::pi / 180.0 / x_tau;
+    // The widest flow over the angle range; the row couples f and α.
+    const double reach = pst_abs_max_rad(suid) / std::abs(x_tau);
+    limit.cap_ab += reach;
+    limit.cap_ba += reach;
+    return limit;
+  }
+  const double phi =
+      param_phase_shift_deg(suid).value_or(0.0) * std::numbers::pi / 180.0;
+  limit.cap_ab -= phi / x_tau;
+  limit.cap_ba += phi / x_tau;
+  return limit;
+}
+
+void LineLP::add_angle_max_rows(const SystemContext& sc,
+                                const ScenarioLP& scenario,
+                                const StageLP& stage,
+                                LinearProblem& lp,
+                                const AngleLimit& limit,
+                                bool may_be_unbuilt) const
+{
+  const auto suid = stage.uid();
+  const bool pst = limit.alpha_coef != 0.0;
+  if (!pst && limit.cap_ab >= 0.0 && limit.cap_ba >= 0.0) {
+    return;  // the flow limits of `parts_at` hold it all
+  }
+
+  // Zero flow outside the limit: the row forces a flow, which an open or
+  // unbuilt line cannot carry.
+  const double delta_deg = line().angle_max_deg.value_or(0.0);
+  const bool zero_flow_ok = pst
+      ? phase_shift_min_deg.at(suid).value_or(0.0) <= delta_deg
+          && phase_shift_max_deg.at(suid).value_or(0.0) >= -delta_deg
+      : false;
+  if (!zero_flow_ok
+      && (may_be_unbuilt
+          || std::ranges::any_of(
+              sc.elements<LineCommitmentLP>(),
+              [&](const LineCommitmentLP& lc)
+              {
+                return lc.is_active(stage)
+                    && sc.element<LineLP>(lc.line_sid()).uid() == uid();
+              })))
+  {
+    fail_lp(*this,
+            scenario,
+            stage,
+            {
+                .field = "angle_max_deg",
+                .value = std::format("{}", delta_deg),
+                .expected = "a limit not below the phase shift of a "
+                            "switchable or candidate line",
+                .detail = "open, the line carries no flow and its phase "
+                          "shift alone exceeds the limit",
+            });
+  }
+
+  const auto& alpha_cols = phase_shift_cols_at(scenario, stage);
+  for (const auto& block : stage.blocks()) {
+    const auto buid = block.uid();
+    const auto terms = signed_flow_terms(scenario, stage, buid);
+    if (terms.empty()) {
+      continue;  // line open in this block
+    }
+    SparseRow row {
+        .class_name = Element::class_name.full_name(),
+        .constraint_name = AngleMaxName,
+        .variable_uid = uid(),
+        .context = make_block_context(scenario.uid(), suid, buid),
+    };
+    for (const auto& [col, coef] : terms) {
+      row[col] = coef;
+    }
+    if (pst) {
+      const auto it = alpha_cols.find(buid);
+      if (it == alpha_cols.end()) {
+        continue;
+      }
+      row[it->second] = limit.alpha_coef;
+      row.bound(-limit.span, limit.span);
+    } else {
+      row.bound(-limit.cap_ba, limit.cap_ab);
+    }
+    std::ignore = lp.add_row(std::move(row));
+  }
+}
+
 void LineLP::add_phase_shift_cols(const SystemContext& sc,
                                   const ScenarioLP& scenario,
                                   const StageLP& stage,
@@ -711,32 +850,11 @@ void LineLP::add_phase_shift_cols(const SystemContext& sc,
   // the loop rows through this line).  A line with no DC KVL row
   // (transport model, single bus, DC link, LinDistFlow branch) gets no
   // column: the angle is meaningless there (validation warns).
-  if (!m_pst_controllable_) {
+  if (!m_pst_controllable_ || !has_dc_kvl(sc, stage)) {
     return;
   }
   const auto& opts = sc.options();
-  if (!opts.use_kirchhoff() || opts.use_single_bus()) {
-    return;
-  }
   const auto suid = stage.uid();
-  const double V = param_voltage(suid).value_or(1.0);
-  const auto x_opt = param_reactance(suid);
-  const auto kind = opts.classify_line_reactance(x_opt, V);
-  if (kind == LineKvlKind::dc) {
-    return;
-  }
-  if (kind == LineKvlKind::ac
-      && param_tap_ratio(suid).value_or(1.0) * x_opt.value_or(0.0) == 0.0)
-  {
-    return;
-  }
-  if (opts.use_lindistflow()) {
-    const auto& bus_a_lp = sc.element<BusLP>(bus_a_sid());
-    const auto& bus_b_lp = sc.element<BusLP>(bus_b_sid());
-    if (!(bus_a_lp.ldf_dc_zone(sc) && bus_b_lp.ldf_dc_zone(sc))) {
-      return;
-    }
-  }
 
   const auto lo_deg = phase_shift_min_deg.at(suid);
   const auto hi_deg = phase_shift_max_deg.at(suid);
@@ -942,59 +1060,75 @@ bool LineLP::add_to_lp(SystemContext& sc,
   const bool oneway_ab = direction == line_direction::Verdict::ab;
   const bool oneway_ba = direction == line_direction::Verdict::ba;
 
-  auto loss_config =
-      resolve_loss_config(*this,
-                          line(),
-                          sc,
-                          stage,
-                          blocks,
-                          opt_capacity,
-                          /*has_expansion=*/capacity_col.has_value(),
-                          /*dlr_fmax_fallback=*/dlr_env,
-                          dlr_replace);
+  // Loss config with the `lossfactor` of one block; everything else is
+  // per stage.
+  const auto loss_config_for = [&](BlockUid lf_block)
+  {
+    auto config =
+        resolve_loss_config(*this,
+                            line(),
+                            sc,
+                            stage,
+                            blocks,
+                            opt_capacity,
+                            /*has_expansion=*/capacity_col.has_value(),
+                            /*dlr_fmax_fallback=*/dlr_env,
+                            dlr_replace,
+                            lf_block);
+    // SOS2 fallback: on a backend without native SOS2 the
+    // λ-ladder SOS2 is either rejected at load time (``error``, default)
+    // or replaced by its binary encoding (``binary``); ``binary_always``
+    // forces the binary encoding on every backend.  ``lp.solver_name()``
+    // is the backend this LP is flattened for (empty = default solver);
+    // the registry caches the answer, one probe per solver name.
+    if (config.use_sos2) {
+      switch (sc.options().sos2_fallback()) {
+        case Sos2Fallback::error:
+          break;
+        case Sos2Fallback::binary:
+          config.sos2_binary =
+              !SolverRegistry::instance().supports_sos2(lp.solver_name());
+          break;
+        case Sos2Fallback::binary_always:
+          config.sos2_binary = true;
+          break;
+      }
+    }
+    if (oneway_ab) {
+      config.one_way_sign = +1;
+    } else if (oneway_ba) {
+      config.one_way_sign = -1;
+    }
+    return config;
+  };
+  // One config serves every block with the first block's `lossfactor`; a
+  // block with another value resolves its own.
+  const auto lf_at = [&](BlockUid b)
+  { return param_lossfactor(stage.uid(), b).value_or(0.0); };
+  const auto first_buid = blocks.front().uid();
+  const auto lf_first = lf_at(first_buid);
+  auto stage_loss_config = loss_config_for(first_buid);
   // Every loss mode spreads its segments / tangents / chord over the
   // flow range F = capacity.  An expansion line with `capacity` unset
   // and no finite expansion limit has none: use the fallback bound
   // (by voltage, else default_expansion_capacity_bound) as F and as
   // the capainst bound, so the loss model covers every buildable flow.
-  if (loss_config.mode != LineLossesMode::none && capacity_col) {
+  if (capacity_col
+      && std::ranges::any_of(blocks,
+                             [&](const BlockLP& b)
+                             {
+                               return (lf_at(b.uid()) == lf_first
+                                           ? stage_loss_config
+                                           : loss_config_for(b.uid()))
+                                          .mode
+                                   != LineLossesMode::none;
+                             }))
+  {
     if (const auto b = bound_unset_expansion(sc, stage, lp, "line losses")) {
       opt_capacity = b;
       stage_capacity = *b;
-      loss_config = resolve_loss_config(*this,
-                                        line(),
-                                        sc,
-                                        stage,
-                                        blocks,
-                                        opt_capacity,
-                                        /*has_expansion=*/true,
-                                        /*dlr_fmax_fallback=*/dlr_env,
-                                        dlr_replace);
+      stage_loss_config = loss_config_for(first_buid);
     }
-  }
-  // SOS2 fallback: on a backend without native SOS2 the
-  // λ-ladder SOS2 is either rejected at load time (``error``, default)
-  // or replaced by its binary encoding (``binary``); ``binary_always``
-  // forces the binary encoding on every backend.  ``lp.solver_name()``
-  // is the backend this LP is flattened for (empty = default solver);
-  // the registry caches the answer, one probe per solver name.
-  if (loss_config.use_sos2) {
-    switch (sc.options().sos2_fallback()) {
-      case Sos2Fallback::error:
-        break;
-      case Sos2Fallback::binary:
-        loss_config.sos2_binary =
-            !SolverRegistry::instance().supports_sos2(lp.solver_name());
-        break;
-      case Sos2Fallback::binary_always:
-        loss_config.sos2_binary = true;
-        break;
-    }
-  }
-  if (oneway_ab) {
-    loss_config.one_way_sign = +1;
-  } else if (oneway_ba) {
-    loss_config.one_way_sign = -1;
   }
 
   // Per-block flow / capacity / loss / segment col maps assembled
@@ -1098,24 +1232,11 @@ bool LineLP::add_to_lp(SystemContext& sc,
   // like a DLR rating.  A per-block cap passed to ``add_block`` would
   // also bind on the segment widths, a degenerate tie that splits the
   // limit dual arbitrarily between the flow bound and the segments.
+  // `angle_max_deg`: |θ_a − θ_b| ≤ δ as a flow cap per direction
+  // (reported as `security`); `add_angle_max_rows` adds what a cap of one
+  // direction cannot hold.
+  const auto angle_lim = angle_limit(sc, stage);
   // Static limit parts of one direction in block ``buid``.
-  // `angle_max_deg`: |θ_a − θ_b| ≤ δ is |f| ≤ V²·δ/(x·tap) in the DC
-  // model, a corridor cap in both directions (reported as `security`)
-  const double angle_cap = [&]
-  {
-    const double deg = line().angle_max_deg.value_or(0.0);
-    const double x = std::abs(param_reactance(stage.uid()).value_or(0.0));
-    if (!(deg > 0.0) || !(x > 0.0)) {
-      return LinearProblem::DblMax;
-    }
-    // V² of the impedance base: kV² of a line with voltage, else
-    // `line_pu_base_mva` (S_base under line_impedance_units = "pu", #968)
-    const double v2 =
-        impedance_v2(stage.uid(), sc.options().line_pu_base_mva());
-    const double tap = param_tap_ratio(stage.uid()).value_or(1.0);
-    return v2 * (deg * std::numbers::pi / 180.0)
-        / (x * (tap > 0.0 ? tap : 1.0));
-  }();
   const auto parts_at = [&](BlockUid buid, bool fwd)
   {
     const double pen_block = soft_cap_enabled
@@ -1151,7 +1272,8 @@ bool LineLP::add_to_lp(SystemContext& sc,
     p.conductor = get2(conductor_rating_ab, conductor_rating_ba);
     p.equipment = get2(equipment_rating_ab, equipment_rating_ba);
     p.security =
-        std::min(get2(security_limit_ab, security_limit_ba), angle_cap);
+        std::min(get2(security_limit_ab, security_limit_ba),
+                 std::max(fwd ? angle_lim.cap_ab : angle_lim.cap_ba, 0.0));
     if (replace_conductor) {
       p.conductor = inf;
     }
@@ -1278,6 +1400,12 @@ bool LineLP::add_to_lp(SystemContext& sc,
           ? rating_env
           : hard;
     };
+    std::optional<line_losses::LossConfig> block_loss_config;
+    if (lf_at(buid) != lf_first) {
+      block_loss_config = loss_config_for(buid);
+    }
+    const auto& loss_config =
+        block_loss_config ? *block_loss_config : stage_loss_config;
     auto result =
         line_losses::add_block(loss_config,
                                scenario,
@@ -1299,9 +1427,14 @@ bool LineLP::add_to_lp(SystemContext& sc,
     // ``dlr_soft`` the normal-tier threshold of the overload band when the
     // emergency tier is active.  Without DLR both stay at the static
     // values and nothing below changes the LP.
-    // Limit terms for DLR rows / bounds: ``limit_terms`` plus the B→A
-    // side of ``add_none``'s single SIGNED flow column (no ``flown``).
-    const auto dlr_terms = [&](bool forward)
+    // Loaded quantity of one direction as (column, coefficient) terms:
+    // ``limit_terms`` (``f_dir + a·ℓ_dir``, segments, ±f of the signed
+    // ``tangent_signed_flow`` column) plus the B→A side ``−f`` of
+    // ``add_none``'s single SIGNED flow column (lossless lines, mode
+    // ``none``, unrated lossy lines: no ``flown``).  Used by the DLR rows
+    // / bounds, the rating-limit rows and the soft-cap band, so every
+    // flow representation is covered in both directions.
+    const auto loaded_terms = [&](bool forward)
     {
       auto terms = line_losses::limit_terms(loss_config, result, forward);
       if (terms.empty() && !forward && result.fp_col && !result.fn_col
@@ -1326,7 +1459,7 @@ bool LineLP::add_to_lp(SystemContext& sc,
         row.uppb = std::min(row.uppb, cap);
         return LimitRef {.index = static_cast<Index>(*trow)};
       }
-      const auto terms = dlr_terms(forward);
+      const auto terms = loaded_terms(forward);
       if (terms.empty()) {
         return std::nullopt;
       }
@@ -1470,7 +1603,7 @@ bool LineLP::add_to_lp(SystemContext& sc,
         auto& srows = span_rows_b[buid];
         const auto add_span_rows = [&](bool forward, double cap)
         {
-          const auto terms = dlr_terms(forward);
+          const auto terms = loaded_terms(forward);
           if (terms.empty()) {
             return;
           }
@@ -1507,33 +1640,18 @@ bool LineLP::add_to_lp(SystemContext& sc,
 
     // Soft-cap band terms per direction, captured before the result's
     // segment vectors are moved into the holders below.  Loaded quantity:
-    // the bare flow column under ``line_thermal_limit_mode = flow``
-    // (historical LP, only for modes with a ``flowp``/``flown`` column),
-    // else the same ``f_dir + a·ℓ_dir`` terms as the hard thermal-limit
-    // row (``line_losses::limit_terms``), which also cover
-    // ``tangent_signed_flow`` (±f) and ``piecewise_direct`` (segments).
+    // the same ``f_dir + a·ℓ_dir`` terms as the hard thermal limit
+    // (``a = 0`` under ``line_thermal_limit_mode = flow``: the bare flow),
+    // in every flow representation — ``flowp`` / ``flown`` columns,
+    // ``piecewise_direct`` segments, the signed ``tangent_signed_flow``
+    // column (±f) and ``add_none``'s signed ``flowp`` (−f for B→A,
+    // #1156: the B→A band was missing there, so B→A overloads on
+    // lossless lines were free).
     std::vector<std::pair<ColIndex, double>> band_p;
     std::vector<std::pair<ColIndex, double>> band_n;
     if (soft_cap_enabled) {
-      // DLR lines always use ``limit_terms`` (covers every loss mode,
-      // ``a = 0`` under ``flow``) so the emergency band reaches
-      // ``tangent_signed_flow`` / ``piecewise_direct`` too.
-      if (dlr_on) {
-        band_p = dlr_terms(/*forward=*/true);
-        band_n = dlr_terms(/*forward=*/false);
-      } else if (line_losses::thermal_loss_share(loss_config) > 0.0) {
-        band_p =
-            line_losses::limit_terms(loss_config, result, /*forward=*/true);
-        band_n =
-            line_losses::limit_terms(loss_config, result, /*forward=*/false);
-      } else {
-        if (result.fp_col) {
-          band_p.emplace_back(*result.fp_col, 1.0);
-        }
-        if (result.fn_col) {
-          band_n.emplace_back(*result.fn_col, 1.0);
-        }
-      }
+      band_p = loaded_terms(/*forward=*/true);
+      band_n = loaded_terms(/*forward=*/false);
     }
 
     // ── Binding-limit attribution (lines with rating limits) ──────
@@ -1586,7 +1704,7 @@ bool LineLP::add_to_lp(SystemContext& sc,
         dst[buid] = ref;
         return;
       }
-      const auto terms = dlr_terms(forward);
+      const auto terms = loaded_terms(forward);
       if (terms.empty()) {
         return;
       }
@@ -1664,13 +1782,14 @@ bool LineLP::add_to_lp(SystemContext& sc,
     // For each direction with band terms (``band_p`` / ``band_n``
     // above), when a per-block soft threshold `tmax_normal_*` is set
     // strictly below the corresponding hard cap, emit a non-negative
-    // slack column `overload{p,n}` bounded by `(hard − soft)` and a row
-    //   `f_dir + a·ℓ_dir − overload{p,n} ≤ tmax_normal_*`
+    // overload column bounded by `(hard − soft)` and a row
+    //   `f_dir + a·ℓ_dir − overload ≤ tmax_normal_*`
+    // The column is `overload` (one for both directions) on a signed
+    // flow, `overload{p,n}` on the modes with two flow columns
     // (``a = 0`` under ``line_thermal_limit_mode = flow``) so the LP only
     // pays the penalty above the soft cap and can never exceed the hard
-    // cap (flow-col bound / thermal-limit row).  Under ``flow`` the band
-    // keeps its historical scope: modes with a ``flowp``/``flown``
-    // column only (not ``tangent_signed_flow`` / ``piecewise_direct``).
+    // cap (flow-col bound / thermal-limit row).  Every flow
+    // representation carries the band in both directions (#1156).
     if (soft_cap_enabled) {
       const auto block_ctx =
           make_block_context(scenario.uid(), stage.uid(), block.uid());
@@ -1685,19 +1804,22 @@ bool LineLP::add_to_lp(SystemContext& sc,
       const auto block_overload_cost = CostHelper::block_ecost(
           scenario, stage, block, block_overload_penalty);
 
-      const auto add_soft_cap_direction =
+      // One direction of the band: threshold ``soft`` and bound ``uppb``
+      // of the overload above it (``thermal``: ``uppb = hard − soft``).
+      struct Band
+      {
+        double soft {};
+        double uppb {LinearProblem::DblMax};
+        bool thermal {false};
+      };
+      const auto band_of =
           [&](const std::vector<std::pair<ColIndex, double>>& terms,
               const OptTBRealSched& tmax_normal_sched,
               double block_tmax_hard,
-              double rating_soft,
-              int k_hard_span,
-              std::string_view ov_name,
-              auto& ov_cols_dst,
-              auto& ov_rows_dst,
-              std::string_view row_constraint_name)
+              double rating_soft) -> std::optional<Band>
       {
         if (terms.empty()) {
-          return;
+          return std::nullopt;
         }
         // Soft threshold: the static ``tmax_normal_*``, tightened by the
         // DLR normal rating when the DLR emergency tier is active.
@@ -1713,16 +1835,13 @@ bool LineLP::add_to_lp(SystemContext& sc,
         if (dlr_soft) {
           soft_at = soft_at ? std::min(*soft_at, *dlr_soft) : *dlr_soft;
         }
-        if (!soft_at) {
-          return;
-        }
-        const double block_tmax_soft = *soft_at;
         // Skip when soft cap is not strict relative to hard cap —
-        // an equal or larger threshold makes the slack inert.
-        if (!(block_tmax_soft < block_tmax_hard)) {
-          return;
+        // an equal or larger threshold makes the overload inert.
+        if (!soft_at || !(*soft_at < block_tmax_hard)) {
+          return std::nullopt;
         }
-        // Slack upper bound (``overload_slack_bound``):
+        Band band {.soft = *soft_at};
+        // Overload upper bound (``overload_slack_bound``):
         //   thermal   — min(hard − soft, ratio·soft): the thermal headroom
         //               (DLR: emergency − normal IEEE 738 rating), never
         //               above ``max_overload_ratio`` × normal; ratio·soft
@@ -1731,43 +1850,58 @@ bool LineLP::add_to_lp(SystemContext& sc,
         //   unbounded — DblMax (the hard cap lives in the flow bound /
         //               thermal or span rows only).
         // A finite bound may tie with the hard cap at the emergency
-        // rating; the span duals then also collect the slack's reduced
+        // rating; the span duals then also collect the overload's reduced
         // cost (refs below), so ∂obj/∂T stays well defined.
         const bool hard_finite = block_tmax_hard < LinearProblem::DblMax / 2;
-        const double ratio_bound = slack_ratio * block_tmax_soft;
-        double slack_uppb = LinearProblem::DblMax;
-        bool slack_thermal = false;  // bound = hard − soft
+        const double ratio_bound = slack_ratio * band.soft;
         switch (slack_mode) {
           case LineOverloadSlackBound::thermal:
-            if (hard_finite && block_tmax_hard - block_tmax_soft <= ratio_bound)
-            {
-              slack_uppb = block_tmax_hard - block_tmax_soft;
-              slack_thermal = true;
+            if (hard_finite && block_tmax_hard - band.soft <= ratio_bound) {
+              band.uppb = block_tmax_hard - band.soft;
+              band.thermal = true;
             } else {
-              slack_uppb = ratio_bound;
+              band.uppb = ratio_bound;
             }
             break;
           case LineOverloadSlackBound::ratio:
-            slack_uppb = ratio_bound;
+            band.uppb = ratio_bound;
             break;
           case LineOverloadSlackBound::unbounded:
             break;
         }
+        return band;
+      };
 
-        const auto ov_col = lp.add_col({
+      const auto add_overload_col = [&](std::string_view name, double uppb)
+      {
+        return lp.add_col({
             .lowb = 0.0,
-            .uppb = slack_uppb,
+            .uppb = uppb,
             .cost = block_overload_cost,
             .class_name = Element::class_name.full_name(),
-            .variable_name = ov_name,
+            .variable_name = name,
             .variable_uid = uid(),
             .context = block_ctx,
         });
-        ov_cols_dst[buid] = ov_col;
+      };
 
+      // Row ``f_dir + a·ℓ_dir − o ≤ soft`` of one direction.
+      // ``bounds_col``: this direction's ``uppb`` is the column bound of
+      // ``o``, so its reduced cost prices the ratings of this direction.
+      const auto add_band_row =
+          [&](const std::vector<std::pair<ColIndex, double>>& terms,
+              const Band& band,
+              ColIndex ov_col,
+              bool bounds_col,
+              int k_hard_span,
+              std::string_view row_name,
+              auto& ov_cols_dst,
+              auto& ov_rows_dst)
+      {
+        ov_cols_dst[buid] = ov_col;
         auto ov_row = SparseRow {
             .class_name = Element::class_name.full_name(),
-            .constraint_name = row_constraint_name,
+            .constraint_name = row_name,
             .variable_uid = uid(),
             .context = block_ctx,
         };
@@ -1776,64 +1910,143 @@ bool LineLP::add_to_lp(SystemContext& sc,
         }
         ov_row[ov_col] = -1.0;
         const auto ov_row_idx =
-            lp.add_row(std::move(ov_row.less_equal(block_tmax_soft)));
+            lp.add_row(std::move(ov_row.less_equal(band.soft)));
         ov_rows_dst[buid] = ov_row_idx;
+        if (!dlr_soft || dlr_k_norm < 0) {
+          return;
+        }
         // DLR emergency tier: the band row's dual prices the NORMAL
         // rating of the argmin span (unless a lower static
         // ``tmax_normal`` is the threshold).
-        if (dlr_soft && dlr_k_norm >= 0) {
-          const double tol = 1e-9 * std::max(1.0, *dlr_soft);
-          const int k_soft =
-              (block_tmax_soft < *dlr_soft - tol) ? -1 : dlr_k_norm;
+        const double tol = 1e-9 * std::max(1.0, *dlr_soft);
+        const int k_soft = (band.soft < *dlr_soft - tol) ? -1 : dlr_k_norm;
+        dlr_refs_b[buid].push_back(DlrDualRef {
+            .span = k_soft,
+            .is_row = true,
+            .index = static_cast<Index>(ov_row_idx),
+        });
+        // Overload at its upper bound U: its reduced cost r prices U, and
+        // U depends on the ratings — thermal U = E − N (∂U/∂E = 1,
+        // ∂U/∂N = −1), ratio U = ρ·N (∂U/∂N = ρ).  The ref's
+        // ``rc / coef`` with coef = 1 / (∂U/∂T) adds r·∂U/∂T to the
+        // span dual.
+        if (!bounds_col || !(band.uppb < LinearProblem::DblMax)) {
+          return;
+        }
+        const auto push_col_ref = [&](int k, double coef)
+        {
           dlr_refs_b[buid].push_back(DlrDualRef {
-              .span = k_soft,
-              .is_row = true,
-              .index = static_cast<Index>(ov_row_idx),
+              .span = k,
+              .is_row = false,
+              .index = static_cast<Index>(ov_col),
+              .coef = coef,
+              .bound = band.uppb,
           });
-          // Slack at its upper bound U: its reduced cost r prices U, and
-          // U depends on the ratings — thermal U = E − N (∂U/∂E = 1,
-          // ∂U/∂N = −1), ratio U = ρ·N (∂U/∂N = ρ).  The ref's
-          // ``rc / coef`` with coef = 1 / (∂U/∂T) adds r·∂U/∂T to the
-          // span dual.
-          if (slack_uppb < LinearProblem::DblMax) {
-            const auto push_col_ref = [&](int k, double coef)
-            {
-              dlr_refs_b[buid].push_back(DlrDualRef {
-                  .span = k,
-                  .is_row = false,
-                  .index = static_cast<Index>(ov_col),
-                  .coef = coef,
-                  .bound = slack_uppb,
-              });
-            };
-            if (slack_thermal) {
-              push_col_ref(k_hard_span, 1.0);
-              push_col_ref(k_soft, -1.0);
-            } else if (slack_ratio > 0.0) {
-              push_col_ref(k_soft, 1.0 / slack_ratio);
-            }
-          }
+        };
+        if (band.thermal) {
+          push_col_ref(k_hard_span, 1.0);
+          push_col_ref(k_soft, -1.0);
+        } else if (slack_ratio > 0.0) {
+          push_col_ref(k_soft, 1.0 / slack_ratio);
         }
       };
 
-      add_soft_cap_direction(band_p,
-                             tmax_normal_ab,
-                             hard_ab,
-                             parts_ab.rating_soft,
-                             dlr_k_hard_ab,
-                             OverloadpName,
-                             opcols,
-                             oprows,
-                             OverloadpName);
-      add_soft_cap_direction(band_n,
-                             tmax_normal_ba,
-                             hard_ba,
-                             parts_ba.rating_soft,
-                             dlr_k_hard_ba,
-                             OverloadnName,
-                             oncols,
-                             onrows,
-                             OverloadnName);
+      const auto band_ab =
+          band_of(band_p, tmax_normal_ab, hard_ab, parts_ab.rating_soft);
+      const auto band_ba =
+          band_of(band_n, tmax_normal_ba, hard_ba, parts_ba.rating_soft);
+      // One SIGNED flow column (``tangent_signed_flow`` and the lossless
+      // ``none`` mode): ONE overload column for both directions,
+      // ``o ≥ f − N_ab``, ``o ≥ −f − N_ba``, ``o ≥ 0`` — the epigraph the
+      // battery throughput cost uses for |p|.  Only one of the two rows
+      // can bind, so the cost equals that of a column per direction.
+      const bool signed_flow = result.flow_col.has_value()
+          || loss_config.mode == LineLossesMode::none;
+      if (signed_flow && (band_ab || band_ba)) {
+        const double u_ab = band_ab ? band_ab->uppb : 0.0;
+        const double u_ba = band_ba ? band_ba->uppb : 0.0;
+        const double uppb = std::max(u_ab, u_ba);
+        const auto ov_col = add_overload_col(OverloadName, uppb);
+        // A direction whose own bound is lower than the column's: the
+        // thermal headroom is already the flow cap ``f_dir ≤ hard``; a
+        // ratio bound becomes the row ``f_dir + a·ℓ_dir ≤ soft + uppb``.
+        const auto add_own_cap =
+            [&](const std::vector<std::pair<ColIndex, double>>& terms,
+                const Band& band,
+                double hard,
+                std::string_view row_name)
+        {
+          const double cap = band.soft + band.uppb;
+          if (band.thermal || !(band.uppb < uppb) || !(cap < hard)) {
+            return;
+          }
+          auto row = SparseRow {
+              .class_name = Element::class_name.full_name(),
+              .constraint_name = row_name,
+              .variable_uid = uid(),
+              .context = block_ctx,
+          };
+          for (const auto& [col, coef] : terms) {
+            row[col] = coef;
+          }
+          const auto idx = lp.add_row(std::move(row.less_equal(cap)));
+          if (dlr_soft && dlr_k_norm >= 0
+              && band.soft >= *dlr_soft - (1e-9 * std::max(1.0, *dlr_soft)))
+          {
+            // cap = (1 + ρ)·N: ∂obj/∂N = dual·(1 + ρ).
+            dlr_refs_b[buid].push_back(DlrDualRef {
+                .span = dlr_k_norm,
+                .is_row = true,
+                .index = static_cast<Index>(idx),
+                .coef = 1.0 / (1.0 + slack_ratio),
+            });
+          }
+        };
+        if (band_ab) {
+          add_band_row(band_p,
+                       *band_ab,
+                       ov_col,
+                       /*bounds_col=*/u_ab >= u_ba,
+                       dlr_k_hard_ab,
+                       OverloadpName,
+                       opcols,
+                       oprows);
+          add_own_cap(band_p, *band_ab, hard_ab, OverloadCappName);
+        }
+        if (band_ba) {
+          add_band_row(band_n,
+                       *band_ba,
+                       ov_col,
+                       /*bounds_col=*/u_ba > u_ab,
+                       dlr_k_hard_ba,
+                       OverloadnName,
+                       oncols,
+                       onrows);
+          add_own_cap(band_n, *band_ba, hard_ba, OverloadCapnName);
+        }
+      } else {
+        // Two flow columns (or per-direction segments): a column each.
+        if (band_ab) {
+          add_band_row(band_p,
+                       *band_ab,
+                       add_overload_col(OverloadpName, band_ab->uppb),
+                       /*bounds_col=*/true,
+                       dlr_k_hard_ab,
+                       OverloadpName,
+                       opcols,
+                       oprows);
+        }
+        if (band_ba) {
+          add_band_row(band_n,
+                       *band_ba,
+                       add_overload_col(OverloadnName, band_ba->uppb),
+                       /*bounds_col=*/true,
+                       dlr_k_hard_ba,
+                       OverloadnName,
+                       oncols,
+                       onrows);
+        }
+      }
     }
   }
 
@@ -1947,6 +2160,13 @@ bool LineLP::add_to_lp(SystemContext& sc,
     sc.add_ampl_variable(
         ampl_name, uid(), PhaseShiftAngleName, scenario, stage, it->second);
   }
+  add_angle_max_rows(sc,
+                     scenario,
+                     stage,
+                     lp,
+                     angle_lim,
+                     /*may_be_unbuilt=*/capacity_col
+                         && !(lp.get_col_lowb(*capacity_col) > 0.0));
 
   auto trows = kirchhoff::add_line_kvl_rows(sc,
                                             scenario,
@@ -2642,14 +2862,50 @@ bool LineLP::add_to_output(OutputContext& out) const
   // Used today only by audits that look for "did the LP violate the
   // soft tmax_normal cap?" — `extras`-gated so the default footprint
   // doesn't pay for them on cases where the feature is unused.
-  if (!overloadp_cols.empty()) {
-    out.add_col_sol_extras(cname, OverloadpName, pid, overloadp_cols);
-    out.add_col_cost_extras(cname, OverloadpName, pid, overloadp_cols);
-  }
-  if (!overloadn_cols.empty()) {
-    out.add_col_sol_extras(cname, OverloadnName, pid, overloadn_cols);
-    out.add_col_cost_extras(cname, OverloadnName, pid, overloadn_cols);
-  }
+  // Signed flow: both holders point at the one ``overload`` column, whose
+  // value belongs to the direction of the flow (the other reports 0).
+  const auto emit_overload = [&](std::string_view name,
+                                 const STBIndexHolder<ColIndex>& cols,
+                                 const STBIndexHolder<ColIndex>& other,
+                                 double sign)
+  {
+    if (cols.empty()) {
+      return;
+    }
+    const auto at = [](const STBIndexHolder<ColIndex>& holder,
+                       const auto& st,
+                       BlockUid buid) -> std::optional<ColIndex>
+    {
+      if (const auto it = holder.find(st); it != holder.end()) {
+        if (const auto bit = it->second.find(buid); bit != it->second.end()) {
+          return bit->second;
+        }
+      }
+      return std::nullopt;
+    };
+    STBIndexHolder<double> values;
+    for (const auto& [st, blocks] : cols) {
+      auto& dst = values[st];
+      map_reserve(dst, blocks.size());
+      for (const auto& [buid, col] : blocks) {
+        double v = out.primal(col);
+        if (at(other, st, buid) == col) {
+          auto flow = at(flows_cols, st, buid);
+          if (!flow) {
+            flow = at(flowp_cols, st, buid);
+          }
+          if (flow && sign * out.primal(*flow) < 0.0) {
+            v = 0.0;
+          }
+        }
+        dst[buid] = v;
+      }
+    }
+    out.add_col_sol_values_extras(cname, name, pid, values);
+    out.add_col_cost_extras(cname, name, pid, cols);
+  };
+  emit_overload(OverloadpName, overloadp_cols, overloadn_cols, 1.0);
+  emit_overload(OverloadnName, overloadn_cols, overloadp_cols, -1.0);
 
   // LinDistFlow (`network_model = "lindistflow"`): reactive flow, the
   // tapped sending voltage `y = w_a/t²` of optimised taps (the tap is
@@ -2683,6 +2939,56 @@ bool LineLP::add_to_output(OutputContext& out) const
   }
 
   return CapacityBase::add_to_output(out);
+}
+
+std::vector<std::pair<ColIndex, double>> LineLP::signed_flow_terms(
+    const ScenarioLP& scenario, const StageLP& stage, BlockUid buid) const
+{
+  std::vector<std::pair<ColIndex, double>> terms;
+  const auto add_col = [&](const auto& cols, double sign)
+  {
+    if (const auto it = cols.find(buid); it != cols.end()) {
+      terms.emplace_back(it->second, sign);
+    }
+  };
+  const auto add_segments = [&](const auto& cols, double sign)
+  {
+    if (const auto it = cols.find(buid); it != cols.end()) {
+      for (const auto& col : it->second) {
+        terms.emplace_back(col, sign);
+      }
+    }
+  };
+  add_col(flowp_cols_at(scenario, stage), 1.0);
+  add_col(flown_cols_at(scenario, stage), -1.0);
+  add_col(flows_cols_at(scenario, stage), 1.0);
+  if (terms.empty()) {  // `piecewise_direct`: no aggregator columns
+    add_segments(flowp_seg_cols_at(scenario, stage), 1.0);
+    add_segments(flown_seg_cols_at(scenario, stage), -1.0);
+  }
+  return terms;
+}
+
+line_losses::AnalyticLoss LineLP::analytic_loss_at(const SystemContext& sc,
+                                                   const StageLP& stage,
+                                                   BlockUid buid) const
+{
+  const auto& opts = sc.options();
+  const auto suid = stage.uid();
+  if (line_losses::line_own_mode(
+          line(), PlanningOptionsLP::default_line_losses_mode.value())
+          == LineLossesMode::none
+      || (!opts.tie_line_losses()
+          && ldf_tie(suid,
+                     opts,
+                     sc.element<BusLP>(bus_a_sid()).bus(),
+                     sc.element<BusLP>(bus_b_sid()).bus())))
+  {
+    return {};
+  }
+  return line_losses::analytic_loss(param_resistance(suid).value_or(0.0),
+                                    impedance_v2(suid, opts.line_pu_base_mva()),
+                                    param_lossfactor(suid, buid).value_or(0.0));
 }
 
 }  // namespace gtopt

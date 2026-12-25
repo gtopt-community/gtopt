@@ -5,6 +5,7 @@
 #     CASE_DIR <dir>          # relative to CASES_DIR
 #     [EXPECTED <file>]       # default expected.json in CASE_DIR
 #     [KEY <key>]             # default: <system_json> without .json
+#     [EXTRA_ARGS <a|b|...>]  # more gtopt arguments, '|'-separated
 #     [LABELS <list>])
 #
 # Registers two CTest tests:
@@ -19,7 +20,8 @@
 include_guard(GLOBAL)
 
 function(add_expected_values_case test_name system_json)
-  cmake_parse_arguments(ARG "" "CASE_DIR;EXPECTED;KEY" "LABELS" ${ARGN})
+  cmake_parse_arguments(ARG "" "CASE_DIR;EXPECTED;KEY;EXTRA_ARGS" "LABELS"
+    ${ARGN})
 
   if(NOT DEFINED GTOPT_EXECUTABLE_FILE)
     if(NOT DEFINED GTOPT_EXECUTABLE_TARGET)
@@ -54,6 +56,7 @@ function(add_expected_values_case test_name system_json)
       -DINPUT_FILE=${input_file}
       -DOUTPUT_DIR=${test_output}
       -DWORKING_DIR=${case_dir}
+      "-DEXTRA_ARGS=${ARG_EXTRA_ARGS}"
       -P ${CMAKE_SCRIPTS_DIR}/run_gtopt.cmake
     WORKING_DIRECTORY "${case_dir}"
   )

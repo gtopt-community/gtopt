@@ -92,7 +92,7 @@ constexpr std::string_view kNewElementsPlanning = R"json({
     ],
     "lng_terminal_array": [
       {"uid": 1, "name": "lng1", "emin": 0, "emax": 100, "eini": 50,
-       "ecost": 0.1, "spillway_cost": 10, "annual_standing_loss": 0.01,
+       "ecost": 0.1, "annual_standing_loss": 0.01,
        "generators": [{"generator": "g1", "heat_rate": 0.18}]}
     ],
     "hydrogen_node_array": [{"uid": 1, "name": "h2"}],
@@ -346,9 +346,9 @@ TEST_CASE(  // NOLINT
 
   SUBCASE("PLP GNL terminal columns (plpcnfgnl.dat)")
   {
-    CHECK(canonicalize_json_keys(
-              R"({"VMax": 100, "Vini": 50, "CVer": 10, "CAlm": 0.1})", registry)
-          == R"({"emax": 100, "eini": 50, "spillway_cost": 10, "ecost": 0.1})");
+    CHECK(canonicalize_json_keys(R"({"VMax": 100, "Vini": 50, "CAlm": 0.1})",
+                                 registry)
+          == R"({"emax": 100, "eini": 50, "ecost": 0.1})");
   }
 
   SUBCASE("PyPSA Store / Link attributes")
@@ -376,7 +376,7 @@ TEST_CASE(  // NOLINT
       "system": {
         "name": "s",
         "lng_terminal_array": [
-          {"uid": 1, "name": "lng1", "VMax": 100, "Vini": 50, "CVer": 10}
+          {"uid": 1, "name": "lng1", "VMax": 100, "Vini": 50}
         ]
       }
     })json");
@@ -384,7 +384,6 @@ TEST_CASE(  // NOLINT
     const auto& lng = planning.system.lng_terminal_array[0];
     CHECK(lng.emax.has_value());
     CHECK(lng.eini.has_value());
-    CHECK(lng.spillway_cost.has_value());
   }
 }
 

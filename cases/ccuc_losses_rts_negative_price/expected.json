@@ -1,0 +1,450 @@
+{
+  "ccuc_losses_rts_negative_price": {
+    "description": "RTS 24-bus lossy LP (DataPort 10.21227/1pp0-9032 data, no commitment or reserves) with 3 x 800 MW at -20 USD/MWh at b18, b21 and b22 from 09 to 18 h: recommended tangent_signed_flow + centered losses (8 segments, loss_thermal_cost 1). Objective [USD/day] and per-line loss energy [MWh/day] are the same with HiGHS 1.16.1 and CPLEX 22.1. The loss on line 31 (b17-b22) is 367.39 MWh while its physical r*f^2 is 197.60 MWh: the fictitious loss this case documents.",
+    "objective": 163436.61533663093,
+    "rtol": 1e-06,
+    "atol": 1e-06,
+    "checks": [
+      {
+        "file": "Line/loss_sol",
+        "uid": 31,
+        "stage": 1,
+        "sum": 367.3929,
+        "rtol": 0.0001,
+        "note": "loss energy of line 31, b17-b22 (physical r*f^2: 197.60 MWh)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 27,
+        "stage": 1,
+        "sum": 201.9598,
+        "rtol": 0.0001,
+        "note": "loss energy of line 27, b15-b24 (physical r*f^2: 76.15 MWh)"
+      },
+      {
+        "file": "Bus/balance_dual",
+        "uid": 18,
+        "stage": 1,
+        "sum": 45.6002,
+        "rtol": 0.0001,
+        "note": "sum of the 24 hourly prices at b18 [USD/MWh]; the 10 surplus hours price at -20 USD/MWh"
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 34,
+        "stage": 1,
+        "sum": 8000.0,
+        "rtol": 1e-06,
+        "note": "ren_b21 runs at 800 MW in its 10 hours"
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 33,
+        "stage": 1,
+        "sum": 721.227,
+        "rtol": 0.0001,
+        "note": "ren_b18 is curtailed"
+      },
+      {
+        "file": "Demand/fail_sol",
+        "uid": 1,
+        "stage": 1,
+        "max": 0.0,
+        "note": "no unserved load"
+      }
+    ]
+  },
+  "ccuc_losses_rts_negative_price_lossless": {
+    "description": "The same RTS 24-bus negative-price case run with --set model_options.lossless=true: no line carries a loss (the fictitious 367 MWh of line 31 in the lossy run disappear) and no load is curtailed. The objective [USD/day] is the same with HiGHS 1.16.1 and CPLEX 22.1 (batch 7: 163834.25282695 vs 163834.25282756), 397.64 USD/day above the lossy run.",
+    "objective": 163834.25282694958,
+    "rtol": 1e-06,
+    "atol": 1e-06,
+    "checks": [
+      {
+        "file": "Line/loss_sol",
+        "uid": 1,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 2,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 3,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 4,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 5,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 6,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 7,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 8,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 9,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 10,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 11,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 12,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 13,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 14,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 15,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 16,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 17,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 18,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 19,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 20,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 21,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 22,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 23,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 24,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 25,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 26,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 27,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 28,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 29,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 30,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 31,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 32,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 33,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 34,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 35,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 36,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 37,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Line/loss_sol",
+        "uid": 38,
+        "stage": 1,
+        "max": 0.0,
+        "note": "lossless: no loss on any line (an absent Line/loss_sol counts as zero)"
+      },
+      {
+        "file": "Demand/fail_sol",
+        "uid": 1,
+        "stage": 1,
+        "max": 0.0,
+        "note": "no unserved load"
+      },
+      {
+        "file": "Demand/fail_sol",
+        "uid": 2,
+        "stage": 1,
+        "max": 0.0,
+        "note": "no unserved load"
+      },
+      {
+        "file": "Demand/fail_sol",
+        "uid": 3,
+        "stage": 1,
+        "max": 0.0,
+        "note": "no unserved load"
+      },
+      {
+        "file": "Demand/fail_sol",
+        "uid": 4,
+        "stage": 1,
+        "max": 0.0,
+        "note": "no unserved load"
+      },
+      {
+        "file": "Demand/fail_sol",
+        "uid": 5,
+        "stage": 1,
+        "max": 0.0,
+        "note": "no unserved load"
+      },
+      {
+        "file": "Demand/fail_sol",
+        "uid": 6,
+        "stage": 1,
+        "max": 0.0,
+        "note": "no unserved load"
+      },
+      {
+        "file": "Demand/fail_sol",
+        "uid": 7,
+        "stage": 1,
+        "max": 0.0,
+        "note": "no unserved load"
+      },
+      {
+        "file": "Demand/fail_sol",
+        "uid": 8,
+        "stage": 1,
+        "max": 0.0,
+        "note": "no unserved load"
+      },
+      {
+        "file": "Demand/fail_sol",
+        "uid": 9,
+        "stage": 1,
+        "max": 0.0,
+        "note": "no unserved load"
+      },
+      {
+        "file": "Demand/fail_sol",
+        "uid": 10,
+        "stage": 1,
+        "max": 0.0,
+        "note": "no unserved load"
+      },
+      {
+        "file": "Demand/fail_sol",
+        "uid": 11,
+        "stage": 1,
+        "max": 0.0,
+        "note": "no unserved load"
+      },
+      {
+        "file": "Demand/fail_sol",
+        "uid": 12,
+        "stage": 1,
+        "max": 0.0,
+        "note": "no unserved load"
+      },
+      {
+        "file": "Demand/fail_sol",
+        "uid": 13,
+        "stage": 1,
+        "max": 0.0,
+        "note": "no unserved load"
+      },
+      {
+        "file": "Demand/fail_sol",
+        "uid": 14,
+        "stage": 1,
+        "max": 0.0,
+        "note": "no unserved load"
+      },
+      {
+        "file": "Demand/fail_sol",
+        "uid": 15,
+        "stage": 1,
+        "max": 0.0,
+        "note": "no unserved load"
+      },
+      {
+        "file": "Demand/fail_sol",
+        "uid": 16,
+        "stage": 1,
+        "max": 0.0,
+        "note": "no unserved load"
+      },
+      {
+        "file": "Demand/fail_sol",
+        "uid": 17,
+        "stage": 1,
+        "max": 0.0,
+        "note": "no unserved load"
+      }
+    ]
+  }
+}

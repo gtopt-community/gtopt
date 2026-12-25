@@ -25,3 +25,6 @@ docs/irrigation/sources/maule_plp_history_runs.csv | run list linked from maule_
 scripts/plexos2gtopt/data/plexos_irrigation_map.csv | hand-written PLP agreement -> PLEXOS map with a 20-line comment header (_irrigation.py skips # lines)
 scripts/plexos2gtopt/data/plexos_irrigation_topology.csv | hand-written physical Maule topology with a 56-line sourced comment header (_irrigation.py skips # lines)
 scripts/gtopt_expand/templates/ror_equivalence.csv | user-facing whitelist template, copied and edited by hand (--ror-as-reservoirs)
+cases/eulv116_ldf/reference_opendss.csv | OpenDSS reference voltages read by name by cases/eulv116_ldf3ph/check_opendss.py and linked from the case README
+cases/eulv116_ldf3ph/reference_opendss.csv | OpenDSS reference voltages read by name by check_opendss.py and linked from the case README
+scripts/gtopt_shared/data/cen_pricing_nodes.csv | hand-curated CEN pricing-node map (comment header with sources, per-row notes); reviewed by line diffs

@@ -38,7 +38,9 @@ set(GTOPT_CORE_SOURCE_NAMES
     compressed_text_file
     config_file
     cpu_monitor
+    csv_reader
     csv_table_writer
+    csv_writer
     file_io
     gpu_monitor
     hardware_info
@@ -74,8 +76,9 @@ set(GTOPT_CORE_SOURCE_NAMES
     sha256
     signal_manager
     sparse_lu
-    sparse_lu_eigen
+    sparse_lu_dump
     staged_output
+    table
     temp_registry
     trusted_key_file
     utf8

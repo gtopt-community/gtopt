@@ -10,6 +10,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from gtopt_config import add_log_level_argument, configure_logging, get_version
+from gtopt_shared.check_options import parse_args_checked
 
 __version__ = get_version()
 
@@ -127,7 +128,7 @@ def main(argv: list[str] | None = None) -> int:
         default=False,
         help="Disable coloured output.",
     )
-    args = parser.parse_args(argv)
+    args = parse_args_checked(parser, argv)
     configure_logging(args)
 
     if args.output and len(args.input) > 1:

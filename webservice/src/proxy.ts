@@ -30,6 +30,9 @@ export function proxy(request: NextRequest) {
       host: request.headers.get("host"),
       authorization: request.headers.get("authorization"),
       tokenHeader: request.headers.get(API_TOKEN_HEADER),
+      method,
+      origin: request.headers.get("origin"),
+      secFetchSite: request.headers.get("sec-fetch-site"),
     });
     if (!auth.ok) {
       console.warn(

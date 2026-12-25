@@ -73,6 +73,7 @@ def _bad(report) -> set[str]:
 
 def test_strip_locations() -> None:
     tree = {
+        "input_directory": "/case/input",
         "output_directory": "x",
         "sddp_options": {"cut_directory": "c", "max_iterations": 3},
         "level_array": [{"log_directory": "l", "k": 1}],

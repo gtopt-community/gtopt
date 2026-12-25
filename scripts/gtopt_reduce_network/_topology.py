@@ -81,13 +81,35 @@ def _resolved(
     key: str,
     schedules: LineScheduleResolver | None,
 ) -> Any:
-    """Line field value with parquet stems expanded to a numpy array."""
+    """Line field value with schedules (a parquet stem or an inline list)
+    expanded to a numpy array."""
     value = line.get(key)
     if isinstance(value, str) and schedules is not None:
         arr = schedules.values(value, int(line["uid"]))
         if arr is not None and arr.size:
             return arr
+    if isinstance(value, list):
+        flat = flat_numbers(value)
+        if flat is not None and flat.size:
+            return flat
     return value
+
+
+def flat_numbers(value: list[Any]) -> np.ndarray | None:
+    """An inline (nested) schedule as one flat float array in reading
+    order; None when an entry is not a number or a bool."""
+    out: list[float] = []
+    for item in value:
+        if isinstance(item, list):
+            sub = flat_numbers(item)
+            if sub is None:
+                return None
+            out.extend(sub.tolist())
+        elif isinstance(item, (bool, int, float)):
+            out.append(float(item))
+        else:
+            return None
+    return np.asarray(out, dtype=float)
 
 
 @dataclass(slots=True)

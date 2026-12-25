@@ -197,6 +197,11 @@ struct ApwRun
   sddp_opts.aperture_solve_mode = ApertureSolveMode::warm;
   sddp_opts.aperture_solve_order = order;
   sddp_opts.num_apertures = num_apertures;
+  // These cases test that the weights follow their entries through the
+  // selection, written for "the first N" (`head`).  The default became
+  // `stride` in 1.5.0 (wettest and driest kept): on [2, 1, 2] it keeps
+  // positions 0 and 2, both the dry uid 2, which is a different subject.
+  sddp_opts.aperture_selection_mode = ApertureSelectionMode::head;
   sddp_opts.enable_api = false;
 
   SDDPMethod sddp(planning_lp, sddp_opts);

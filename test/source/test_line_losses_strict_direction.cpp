@@ -26,12 +26,12 @@
 // degeneracy.
 //
 // This file pins three invariants:
-//   1) DEFAULT (unset ``loss_cost_eps``) — loss columns carry the
+//   1) DEFAULT (unset ``loss_thermal_cost``) — loss columns carry the
 //      0.1 $/MWh default; an explicit ``0`` (global or per line) gives
 //      ``cost = 0`` (byte-identical to the legacy behaviour).
-//   2) ENABLED (``loss_cost_eps = 1e-6``) — loss columns carry the
+//   2) ENABLED (``loss_thermal_cost = 1e-6``) — loss columns carry the
 //      block-scaled ε cost on EVERY per-direction loss column.
-//   3) PHANTOM-FREE (``loss_cost_eps = 1e-6``) — on the 3-bus loop
+//   3) PHANTOM-FREE (``loss_thermal_cost = 1e-6``) — on the 3-bus loop
 //      fixture, EVERY (line, block) pair has ``fp == 0`` OR ``fn == 0``
 //      (no phantom bidirectional flow).
 
@@ -69,7 +69,7 @@ namespace strict_direction_test
 
 [[nodiscard]] auto build_three_bus_loop(std::string_view mode_name,
                                         int loss_segments,
-                                        OptReal loss_cost_eps)
+                                        OptReal loss_thermal_cost)
     -> std::tuple<System, Simulation>
 {
   Array<Bus> bus_array = {
@@ -125,7 +125,7 @@ namespace strict_direction_test
           .loss_segments = loss_segments,
           .tmax_ba = 150.0,
           .tmax_ab = 150.0,
-          .loss_cost_eps = loss_cost_eps,
+          .loss_thermal_cost = loss_thermal_cost,
           .capacity = 150.0,
       },
       {
@@ -139,7 +139,7 @@ namespace strict_direction_test
           .loss_segments = loss_segments,
           .tmax_ba = 400.0,
           .tmax_ab = 400.0,
-          .loss_cost_eps = loss_cost_eps,
+          .loss_thermal_cost = loss_thermal_cost,
           .capacity = 400.0,
       },
       {
@@ -153,7 +153,7 @@ namespace strict_direction_test
           .loss_segments = loss_segments,
           .tmax_ba = 400.0,
           .tmax_ab = 400.0,
-          .loss_cost_eps = loss_cost_eps,
+          .loss_thermal_cost = loss_thermal_cost,
           .capacity = 400.0,
       },
   };
@@ -237,7 +237,7 @@ namespace
 {
 
 /// Raw objective costs of the per-direction loss columns of the 3-bus
-/// loop, built with the given per-line and global ``loss_cost_eps``.
+/// loop, built with the given per-line and global ``loss_thermal_cost``.
 [[nodiscard]] auto loss_column_costs(OptReal line_eps, OptReal global_eps)
     -> std::vector<double>
 {
@@ -246,7 +246,7 @@ namespace
                                                    line_eps);
 
   PlanningOptions opts = build_options();
-  opts.model_options.loss_cost_eps = global_eps;
+  opts.model_options.loss_thermal_cost = global_eps;
   const PlanningOptionsLP options(opts);
   SimulationLP sim_lp(simulation, options);
   SystemLP sys_lp(system, sim_lp, build_matrix_opts());
@@ -272,7 +272,7 @@ namespace
 
 }  // namespace
 
-TEST_CASE("loss_cost_eps default resolution")  // NOLINT
+TEST_CASE("loss_thermal_cost default resolution")  // NOLINT
 {
   // ``LinearProblem::flatten()`` divides objective coefficients by
   // ``scale_objective = 1000``.
@@ -282,8 +282,8 @@ TEST_CASE("loss_cost_eps default resolution")  // NOLINT
   {
     PlanningOptions opts;
     const PlanningOptionsLP options(opts);
-    CHECK(options.loss_cost_eps() == doctest::Approx(0.1));
-    CHECK(PlanningOptionsLP::default_loss_cost_eps == doctest::Approx(0.1));
+    CHECK(options.loss_thermal_cost() == doctest::Approx(0.1));
+    CHECK(PlanningOptionsLP::default_loss_thermal_cost == doctest::Approx(0.1));
 
     const double expected = 0.1 / scale_objective;
     for (const double cost : loss_column_costs({}, {})) {
@@ -294,9 +294,9 @@ TEST_CASE("loss_cost_eps default resolution")  // NOLINT
   SUBCASE("explicit global 0 disables the loss-column cost")
   {
     PlanningOptions opts;
-    opts.model_options.loss_cost_eps = 0.0;
+    opts.model_options.loss_thermal_cost = 0.0;
     const PlanningOptionsLP options(opts);
-    CHECK(options.loss_cost_eps() == doctest::Approx(0.0));
+    CHECK(options.loss_thermal_cost() == doctest::Approx(0.0));
 
     for (const double cost : loss_column_costs({}, OptReal {0.0})) {
       CHECK(std::abs(cost) < 1e-15);
@@ -319,11 +319,13 @@ TEST_CASE("loss_cost_eps default resolution")  // NOLINT
   }
 }
 
-TEST_CASE("loss_cost_eps stamps per-direction loss columns")  // NOLINT
+TEST_CASE("loss_thermal_cost stamps per-direction loss columns")  // NOLINT
 {
   constexpr double eps = 1e-6;
-  auto [system, simulation] = build_three_bus_loop(
-      "bidirectional", /*loss_segments=*/3, /*loss_cost_eps=*/OptReal {eps});
+  auto [system, simulation] =
+      build_three_bus_loop("bidirectional",
+                           /*loss_segments=*/3,
+                           /*loss_thermal_cost=*/OptReal {eps});
 
   PlanningOptions opts = build_options();
   const PlanningOptionsLP options(opts);
@@ -359,11 +361,13 @@ TEST_CASE("loss_cost_eps stamps per-direction loss columns")  // NOLINT
   }
 }
 
-TEST_CASE("loss_cost_eps eliminates phantom bidirectional flow")  // NOLINT
+TEST_CASE("loss_thermal_cost eliminates phantom bidirectional flow")  // NOLINT
 {
   constexpr double EPS = 0.01;  // 0.01 MW phantom-flow tolerance
-  auto [system, simulation] = build_three_bus_loop(
-      "bidirectional", /*loss_segments=*/3, /*loss_cost_eps=*/OptReal {1e-6});
+  auto [system, simulation] =
+      build_three_bus_loop("bidirectional",
+                           /*loss_segments=*/3,
+                           /*loss_thermal_cost=*/OptReal {1e-6});
 
   PlanningOptions opts = build_options();
   const PlanningOptionsLP options(opts);

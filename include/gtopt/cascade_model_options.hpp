@@ -44,12 +44,32 @@ struct InheritedModelOption
     -> std::map<std::string, std::string, std::less<>>;
 
 /// Why the name of cascade level @p index cannot be used: an intermediate
-/// level writes into `<output>/<level name>/`, so the name must be one
-/// safe path component (no `/`, not `.`/`..`, not absolute).
+/// level writes into `<output>/<level dir>/`, so the name must not try to
+/// leave the output directory (no `/` or `\`, not `.` / `..`, not
+/// absolute).  Characters a file system forbids (Windows `< > : " | ? *`,
+/// ...) are NOT an error: `cascade_level_dir_name` replaces them.
 /// `std::nullopt` for a valid or absent name.
 [[nodiscard]] auto cascade_level_name_error(const CascadeLevel& level,
                                             std::size_t index)
     -> std::optional<std::string>;
+
+/// Portable directory name for cascade level @p index named @p name
+/// (#988): the same on every platform, readable, and valid on Windows and
+/// POSIX.  Every byte outside `[A-Za-z0-9]`, space and
+/// `- _ . + = , ; ( ) [ ] { } @ # ~ ! $ % & ' ^` becomes `_` (so `"`, `:`,
+/// `/`, control and non-ASCII bytes do); leading spaces and trailing dots
+/// / spaces are dropped; at most 64 bytes; a reserved Windows device stem
+/// (CON, PRN, AUX, NUL, COM1-9, LPT1-9) gets a leading `_`; an empty
+/// result falls back to `level_<index>`.  A valid name is kept as is.
+[[nodiscard]] auto cascade_level_dir_name(std::string_view name,
+                                          std::size_t index) -> std::string;
+
+/// Directory name of every level of @p levels (`cascade_level_dir_name`
+/// of the level name, or `level_<index>` when unnamed), unique ignoring
+/// case (Windows and macOS file systems): a clash gets `_<index>`
+/// appended.
+[[nodiscard]] auto cascade_level_dir_names(
+    const std::vector<CascadeLevel>& levels) -> std::vector<std::string>;
 
 /// Effective inheritance mode of @p level: the level's
 /// `model_options_inherit`, else the cascade-wide one, else
@@ -89,6 +109,13 @@ struct InheritedModelOption
 /// the bool in `PlanningOptionsLP::line_losses_mode_of`, so without the
 /// repair below the layer that declared the losses would run lossless.
 [[nodiscard]] bool inherited_line_loss_mode_defeats(
+    const ModelOptions& declared, const ModelOptions& merged) noexcept;
+
+/// True when @p declared asks for line losses (`use_line_losses = true` or
+/// a loss mode) without naming `lossless`, while @p merged carries an
+/// INHERITED `lossless = true`: a level that asks for losses is not the
+/// verification run, so `resolve_inherited_line_loss_mode` drops it.
+[[nodiscard]] bool inherited_lossless_defeats(
     const ModelOptions& declared, const ModelOptions& merged) noexcept;
 
 /// Repairs the line-losses trap of a level that asks for losses while an

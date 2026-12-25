@@ -2776,21 +2776,23 @@ TEST_CASE(  // NOLINT
 // `next_fallback_algo` is a constexpr free function in the anonymous
 // namespace of `linear_interface.cpp`.  It cycles
 // barrier → dual → primal → barrier and maps `default_algo` /
-// `last_algo` onto `dual`.  Driving it through the public solve path
-// pins the cycle ordering before the upcoming `linear_interface_solve.cpp`
-// extraction.
+// `last_algo` onto `dual`.  A PROVEN infeasibility ends the cycle once a
+// second, different algorithm confirms it (69427b29da); the full
+// three-algorithm cycle on a non-proven failure (iteration limit) is
+// pinned, attempt by attempt, by "fallback cycle visits all 3 algorithms
+// in order on a non-proven failure" (test_accept_optimal_infeas.cpp).
 
 TEST_CASE(  // NOLINT
-    "LinearInterface — fallback cycle visits all 3 algorithms in order")
+    "LinearInterface — fallback cycle stops at the confirming algorithm")
 {
-  // Infeasible LP forces every fallback step to fire.  With
-  // `max_fallbacks = 3`, the solver tries the starting algorithm and
-  // then 3 alternatives, hitting all three other algorithms in the
-  // cycle.  We can't observe the algorithm-per-attempt directly, but
-  // `solver_stats().fallback_solves` must equal 3 in every case — a
-  // regression in `next_fallback_algo` (e.g. a stuck cycle) would
-  // either short-circuit early or repeat an algorithm without
-  // advancing, breaking the count.
+  // Infeasible LP (x <= 5, x >= 10).  With `max_fallbacks = 3` the cycle
+  // may try three alternatives, but a proof of infeasibility confirmed by
+  // one other algorithm is final: one fallback when the first attempt
+  // proves it, two when the first attempt ends on a weaker verdict
+  // (barrier / presolve on CPLEX: "infeasible or unbounded").  Never all
+  // three: the third would only repeat the verdict.  A stuck cycle that
+  // repeated an algorithm without advancing would still be caught by the
+  // attempt-by-attempt log test named above.
   for (const auto start :
        {
            LPAlgo::barrier,
@@ -2800,6 +2802,7 @@ TEST_CASE(  // NOLINT
            LPAlgo::last_algo,
        })
   {
+    CAPTURE(start);
     LinearInterface li;
     const auto x = li.add_col(SparseCol {
         .uppb = 5.0,
@@ -2818,9 +2821,12 @@ TEST_CASE(  // NOLINT
     });
     REQUIRE_FALSE(res.has_value());
 
-    // 3 fallback attempts must have been recorded — the cycle did not
-    // get stuck and did not exit early.
-    CHECK(li.solver_stats().fallback_solves == 3);
+    // At least the confirming fallback ran, and the cycle ended before
+    // spending every allowed attempt.
+    const auto fallbacks = li.solver_stats().fallback_solves;
+    CHECK(fallbacks >= 1);
+    CHECK(fallbacks <= 2);
+    CHECK(li.get_status() == 2);
   }
 }
 

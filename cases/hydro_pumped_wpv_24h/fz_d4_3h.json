@@ -1,0 +1,137 @@
+{
+ "options": {
+  "annual_discount_rate": 0.0,
+  "output_format": "csv",
+  "output_compression": "uncompressed",
+  "model_options": {
+   "use_single_bus": true,
+   "scale_objective": 1000,
+   "demand_fail_cost": 1000
+  }
+ },
+ "simulation": {
+  "block_array": [
+   {
+    "uid": 1,
+    "duration": 1.0
+   },
+   {
+    "uid": 2,
+    "duration": 1.0
+   },
+   {
+    "uid": 3,
+    "duration": 1.0
+   }
+  ],
+  "stage_array": [
+   {
+    "uid": 1,
+    "first_block": 0,
+    "count_block": 1
+   },
+   {
+    "uid": 2,
+    "first_block": 1,
+    "count_block": 1
+   },
+   {
+    "uid": 3,
+    "first_block": 2,
+    "count_block": 1
+   }
+  ],
+  "scenario_array": [
+   {
+    "uid": 1,
+    "probability_factor": 1
+   }
+  ]
+ },
+ "system": {
+  "name": "fz_d4_3h",
+  "bus_array": [
+   {
+    "uid": 1,
+    "name": "b1"
+   }
+  ],
+  "demand_array": [
+   {
+    "uid": 1,
+    "name": "load",
+    "bus": 1,
+    "lmax": [
+     [
+      60.0
+     ],
+     [
+      120.0
+     ],
+     [
+      100.0
+     ]
+    ]
+   }
+  ],
+  "generator_array": [
+   {
+    "uid": 1,
+    "name": "grid",
+    "bus": 1,
+    "gcost": 50.0,
+    "capacity": 1000.0
+   },
+   {
+    "uid": 2,
+    "name": "D4",
+    "bus": 1,
+    "gcost": 10.0,
+    "capacity": 210.0
+   }
+  ],
+  "decision_variable_array": [
+   {
+    "uid": 1,
+    "name": "fz_D4_1",
+    "lower_bound": 0,
+    "upper_bound": 1,
+    "integer": true
+   },
+   {
+    "uid": 2,
+    "name": "fz_D4_2",
+    "lower_bound": 0,
+    "upper_bound": 1,
+    "integer": true
+   }
+  ],
+  "user_constraint_array": [
+   {
+    "uid": 10,
+    "name": "fz_D4_1_lo",
+    "expression": "generator('D4').generation - 154.0 * decision_variable('fz_D4_1').value <= 56.0"
+   },
+   {
+    "uid": 11,
+    "name": "fz_D4_1_hi",
+    "expression": "generator('D4').generation - 64.0 * decision_variable('fz_D4_1').value >= 0"
+   },
+   {
+    "uid": 20,
+    "name": "fz_D4_2_lo",
+    "expression": "generator('D4').generation - 98.0 * decision_variable('fz_D4_2').value <= 112.0"
+   },
+   {
+    "uid": 21,
+    "name": "fz_D4_2_hi",
+    "expression": "generator('D4').generation - 136.0 * decision_variable('fz_D4_2').value >= 0"
+   },
+   {
+    "uid": 22,
+    "name": "fz_D4_2_order",
+    "expression": "decision_variable('fz_D4_2').value <= decision_variable('fz_D4_1').value"
+   }
+  ]
+ }
+}

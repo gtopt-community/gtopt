@@ -7,7 +7,9 @@
  *            see LICENSING.md
  *
  * A ``GasPipe`` carries gas from ``gas_node_a`` to ``gas_node_b``
- * (fixed direction, radial network, flow in ``[0, fmax]`` km³/h).  The
+ * (fixed direction, radial network, flow in ``[0, fmax]`` km³/h).  With
+ * ``bidirectional: true`` (``none`` / ``linearized`` modes) the flow is
+ * one signed column in ``[−fmax, fmax]`` (see ``bidirectional``).  The
  * steady-state Weymouth equation ``π_a − π_b = K f²`` is relaxed to the
  * convex ``π_a − π_b ≥ K f²`` and outer-approximated by ``segments``
  * tangent planes
@@ -94,6 +96,16 @@ struct GasPipe
   /// reference flow f₀ (meshed networks; re-linearised by the SLP of
   /// ``gas_options.slp_iterations``).
   OptName weymouth_mode {};
+  /// Flow direction.  ``true``: one signed flow column in
+  /// [−fmax, fmax] (a → b positive, b → a negative), no reverse arc
+  /// needed.  ``false``: a → b only, [0, fmax].  Unset = the mode's
+  /// default: ``false`` for ``none`` (a directed transfer) and
+  /// ``radial``, ``true`` for ``linearized`` (always signed).
+  /// ``radial`` + ``true`` is rejected: the tangent outer approximation
+  /// of π_a − π_b = K f|f| with a free sign is non-convex (it needs a
+  /// direction binary per block); use ``linearized`` for a
+  /// bidirectional pressure-coupled pipe.
+  OptBool bidirectional {};
   /// Linearised mode: ``"secant"`` (default) π_a − e^s π_b = K_e|f₀| f,
   /// or ``"tangent"`` π_a − e^s π_b = 2 K_e|f₀| f − K_e f₀|f₀|.
   OptName linearization {};
@@ -113,12 +125,25 @@ struct GasPipe
   /// Initial (and, when cyclic, minimum terminal) line pack [km³].
   /// Unset = from the end nodes' ``p_init``.
   OptReal linepack_ini {};
+  /// Energy-equivalent factor of the line pack [MWh/km³]: prices the
+  /// SDDP elastic slack of the pack state (VOLL × factor).  Unset =
+  /// filled by validation with the mean over the gas turbines of
+  /// 1 / heat_rate (energy_equivalent_factor.hpp).
+  OptReal energy_equivalent_factor {};
 
   /// Parsed ``weymouth_mode`` (``radial`` when unset, nullopt = unknown).
   [[nodiscard]] constexpr auto weymouth_mode_enum() const noexcept
       -> std::optional<GasWeymouthMode>
   {
     return gas_enum_or(weymouth_mode, GasWeymouthMode::radial);
+  }
+
+  /// Effective flow direction under @p mode: ``bidirectional`` when
+  /// set, else signed for ``linearized`` only.
+  [[nodiscard]] constexpr bool is_bidirectional(
+      GasWeymouthMode mode) const noexcept
+  {
+    return bidirectional.value_or(mode == GasWeymouthMode::linearized);
   }
 
   /// Parsed ``tangent_layout`` (``uniform`` when unset, nullopt =

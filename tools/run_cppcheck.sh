@@ -18,6 +18,8 @@
 #   --fail-on LIST      severities that make the exit status 1
 #                       [error,warning]; "none" = advisory, always rc 0
 #   --exhaustive        --check-level=exhaustive (slower, more paths)
+#   --reduced           --check-level=reduced; use it with --all (a file that
+#                       includes the LP layer takes minutes at any level)
 #   --report FILE       also write the findings (one per line) to FILE
 #
 # Compile DB: the same configure-only, non-unity DB as tools/run_tidy.sh
@@ -52,7 +54,7 @@
 # findings are parsed (template "{file}:{line}:{column}: {severity}:
 # {message} [{id}]") and the status is 1 only when a finding of a
 # --fail-on severity remains (error,warning by default; performance and
-# portability are advisory).  2 = setup error.  A count per id is printed.
+# portability are advisory) or cppcheck gave up in a header.  2 = setup error.  A count per id is printed.
 #
 # Suppressions: tools/cppcheck.supp (one id[:file[:line]] per line, each
 # with a one-line reason) and inline `// cppcheck-suppress id` comments
@@ -87,6 +89,7 @@ while [[ $# -gt 0 ]]; do
     --base) mode=base; base="$2"; shift 2 ;;
     --fail-on) fail_on="$2"; shift 2 ;;
     --exhaustive) check_level=exhaustive; shift ;;
+    --reduced) check_level=reduced; shift ;;
     --report) report="$2"; shift 2 ;;
     --configure)
       shift
@@ -207,8 +210,12 @@ def keep_args(e):
     # cppcheck defines no compiler macros (__clang__, __GNUC__) and does
     # not see boost, so fmap.hpp's backend autodetection would hit its
     # #error: pin the backend the clang-22 DB compiles with.
-    if not any(a.startswith("-DGTOPT_USE_") for a in out):
+    # (GTOPT_USE_ARROW is no backend: match the two backend macros only.)
+    if not any("_FLAT_MAP" in a for a in out):
         out.append("-DGTOPT_USE_BOOST_FLAT_MAP")
+    # cppcheck cannot parse `[]() consteval {`: the syntax error in
+    # as_label.hpp made it skip every file that includes it.
+    out.append("-Dconsteval=")
     return out + ["-c", path_of(e)]
 
 entries = [{"directory": by_path[f].get("directory", root),
@@ -260,7 +267,12 @@ dt=$(( $(date +%s) - t0 ))
 
 # Keep only finding lines (drop the code excerpts some ids print).
 grep -E '^[^ ]+:[0-9]+:[0-9]+: [a-z]+: .* \[[A-Za-z0-9_]+\]$' "$out" \
-  | sed "s|^${repo_root}/||" | sort -u > "$work/hits.txt" || true
+  | sed "s|^${repo_root}/||" | sort -u > "$work/all.txt" || true
+# After a syntaxError / preprocessorErrorDirective cppcheck drops the rest
+# of the file: that is a file it did not analyse, not a finding.
+unread_re='\[(syntaxError|preprocessorErrorDirective)\]$'
+grep -E "$unread_re" "$work/all.txt" > "$work/unread.txt" || true
+grep -vE "$unread_re" "$work/all.txt" > "$work/hits.txt" || true
 cat "$work/hits.txt"
 [[ -n "$report" ]] && cp "$work/hits.txt" "$report"
 if [[ $rc -ne 0 ]]; then
@@ -269,12 +281,23 @@ if [[ $rc -ne 0 ]]; then
   exit 2
 fi
 
+unread=$(wc -l < "$work/unread.txt")
+if [[ "$unread" -gt 0 ]]; then
+  echo "run_cppcheck: ${unread} place(s) where cppcheck gave up; every file" \
+       "that contains or includes one was NOT analysed:"
+  sed 's/^/  /' "$work/unread.txt"
+fi
 total=$(wc -l < "$work/hits.txt")
 echo "run_cppcheck: ${total} finding(s) in ${dt} s"
 if [[ "$total" -gt 0 ]]; then
   echo "run_cppcheck: by id:"
   sed -E 's/.*: ([a-z]+): .* \[([A-Za-z0-9_]+)\]$/\1 \2/' "$work/hits.txt" \
     | sort | uniq -c | sort -rn | sed 's/^/  /'
+fi
+# One unreadable header hides most of the project: never a pass.
+if grep -qE '\.(hpp|h):' "$work/unread.txt"; then
+  echo "run_cppcheck: FAIL (cppcheck cannot read a header)"
+  exit 1
 fi
 [[ "$fail_on" == none ]] && exit 0
 fail_re="$(echo "$fail_on" | tr ',' '|')"

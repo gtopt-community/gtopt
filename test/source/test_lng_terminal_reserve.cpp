@@ -114,6 +114,7 @@ std::string make_gas_json(const GasCase& c)
 struct GasStageSol
 {
   double gas {0.0};
+  double backup {0.0};
   double r_up {0.0};
   double r_dn {0.0};
   double volume {0.0};
@@ -147,12 +148,15 @@ GasResult solve_gas(const GasCase& c)
     const auto buid = stage.blocks().front().uid();
     GasStageSol s;
     for (const auto& g : sys.elements<GeneratorLP>()) {
-      if (g.object().name != "gas") {
+      const auto& cols = g.lookup_generation_cols(scenario, stage);
+      const auto it = cols.find(buid);
+      if (it == cols.end()) {
         continue;
       }
-      const auto& cols = g.lookup_generation_cols(scenario, stage);
-      if (const auto it = cols.find(buid); it != cols.end()) {
+      if (g.object().name == "gas") {
         s.gas = sol[it->second];
+      } else if (g.object().name == "backup") {
+        s.backup = sol[it->second];
       }
     }
     for (const auto& rp : sys.elements<ReserveProvisionLP>()) {
@@ -257,13 +261,20 @@ TEST_CASE("LngTerminal reserve: stock sustains T hours of up reserve")
   SUBCASE("deployment gas: reserve_gas_usage 0.5")
   {
     // V = 200 − P − 0.5·r and V − 2·r >= 0 → P <= 200 − 2.5·r: r = 80
-    // takes all the gas (P = 0, V = 160).
+    // takes all the gas (P = 0, V = 160).  The 40 m³ (= 40 MWh) burnt
+    // for the deployment reach the bus as 40 MW, so backup covers 60.
     c.tank_extra =
         R"(, "reserve_sustain_hours": 2.0, "reserve_gas_usage": 0.5)";
     const auto ru = solve_gas(c);
-    CHECK(ru.stages[0].r_up == doctest::Approx(80.0));
-    CHECK(ru.stages[0].gas == doctest::Approx(0.0).epsilon(1e-9));
-    CHECK(ru.stages[0].volume == doctest::Approx(160.0));
+    const auto& s0 = ru.stages[0];
+    CHECK(s0.r_up == doctest::Approx(80.0));
+    CHECK(s0.gas == doctest::Approx(0.0).epsilon(1e-9));
+    CHECK(s0.volume == doctest::Approx(160.0));
+    CHECK(s0.backup == doctest::Approx(60.0));
+    // Gas taken from the tank (heat rate 1) == energy the gas unit
+    // delivers to the bus (generation + deployment): nothing vanishes.
+    CHECK(200.0 - s0.volume == doctest::Approx(s0.gas + (0.5 * s0.r_up)));
+    CHECK(s0.gas + s0.backup + (0.5 * s0.r_up) == doctest::Approx(100.0));
   }
 }
 

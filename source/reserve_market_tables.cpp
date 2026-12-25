@@ -23,13 +23,18 @@
 #include <string_view>
 #include <vector>
 
-#include <arrow/api.h>
-#include <arrow/csv/api.h>
+#if GTOPT_USE_ARROW
+#  include <arrow/api.h>
+#endif
+#if GTOPT_USE_ARROW
+#  include <arrow/csv/api.h>
+#endif
 #include <arrow/io/memory.h>
 #include <gtopt/array_index_traits.hpp>
 #include <gtopt/arrow_input_guards.hpp>
 #include <gtopt/arrow_types.hpp>
 #include <gtopt/confidential_mode.hpp>
+#include <gtopt/csv_reader.hpp>
 #include <gtopt/csv_table_writer.hpp>
 #include <gtopt/logging.hpp>
 #include <gtopt/path_sandbox.hpp>
@@ -40,7 +45,9 @@
 #include <gtopt/run_manifest.hpp>
 #include <gtopt/secure_file.hpp>
 #include <gtopt/utils.hpp>
-#include <parquet/arrow/reader.h>
+#if GTOPT_USE_ARROW
+#  include <parquet/arrow/reader.h>
+#endif
 
 namespace gtopt
 {
@@ -53,7 +60,11 @@ class TableColumn
 {
 public:
   TableColumn(const ArrowTable& table, std::string_view name)
+#if GTOPT_USE_ARROW
       : m_col_(table->GetColumnByName(std::string {name}))
+#else
+      : m_col_(table->get_column(name))
+#endif
   {
   }
 
@@ -62,15 +73,21 @@ public:
   [[nodiscard]] std::optional<std::string> str(std::int64_t row) const
   {
     const auto [arr, i] = locate(row);
-    if (arr == nullptr || arr->IsNull(i)) {
+    if (arr == nullptr || is_null(*arr, i)) {
       return std::nullopt;
     }
+#if GTOPT_USE_ARROW
     if (const auto* s = dynamic_cast<const arrow::StringArray*>(arr)) {
       return std::string {s->GetView(i)};
     }
     if (const auto* s = dynamic_cast<const arrow::LargeStringArray*>(arr)) {
       return std::string {s->GetView(i)};
     }
+#else
+    if (const auto* s = dynamic_cast<const StringArray*>(arr)) {
+      return std::string {s->value(i)};
+    }
+#endif
     if (const auto v = num(row)) {
       // An integer-typed id column (uid) read as text.
       return std::format("{}", std::llround(*v));
@@ -81,9 +98,10 @@ public:
   [[nodiscard]] std::optional<double> num(std::int64_t row) const
   {
     const auto [arr, i] = locate(row);
-    if (arr == nullptr || arr->IsNull(i)) {
+    if (arr == nullptr || is_null(*arr, i)) {
       return std::nullopt;
     }
+#if GTOPT_USE_ARROW
     if (const auto* a = dynamic_cast<const arrow::DoubleArray*>(arr)) {
       return a->Value(i);
     }
@@ -97,6 +115,21 @@ public:
     if (const auto* a = dynamic_cast<const arrow::BooleanArray*>(arr)) {
       return a->Value(i) ? 1.0 : 0.0;
     }
+#else
+    if (const auto* a = dynamic_cast<const DoubleArray*>(arr)) {
+      return a->value(i);
+    }
+    if (const auto* a = dynamic_cast<const FloatArray*>(arr)) {
+      return static_cast<double>(a->value(i));
+    }
+    // Integer columns are int32: tables are normalised when read.
+    if (const auto* a = dynamic_cast<const Int32Array*>(arr)) {
+      return static_cast<double>(a->value(i));
+    }
+    if (const auto* a = dynamic_cast<const BooleanArray*>(arr)) {
+      return a->value(i) ? 1.0 : 0.0;
+    }
+#endif
     return std::nullopt;
   }
 
@@ -112,7 +145,18 @@ public:
   }
 
 private:
-  [[nodiscard]] std::pair<const arrow::Array*, std::int64_t> locate(
+  [[nodiscard]] static bool is_null(const ArrayElement& a, std::int64_t i)
+#if GTOPT_USE_ARROW
+  {
+    return a.IsNull(i);
+  }
+#else
+  {
+    return a.is_null(i);
+  }
+#endif
+
+  [[nodiscard]] std::pair<const ArrayElement*, std::int64_t> locate(
       std::int64_t row) const
   {
     if (m_col_ == nullptr) {
@@ -130,6 +174,7 @@ private:
   ArrowChunkedArray m_col_;
 };
 
+#if GTOPT_USE_ARROW
 /// arrow::Buffer over decrypted bytes; keeps the guarded memory alive
 /// (zeroed when the last reference goes).
 class PlainArrowBuffer final : public arrow::Buffer
@@ -144,6 +189,7 @@ public:
 private:
   std::shared_ptr<seal::PlainBuffer> m_plain_;
 };
+#endif
 
 /// `<path>.parquet.gtseal`, decrypted in memory; nullopt when absent.
 /// Arrow's messages are withheld: they could quote a cell.
@@ -153,6 +199,7 @@ private:
     std::string_view name,
     std::uint64_t max_bytes)
 {
+#if GTOPT_USE_ARROW
   auto sealed = path;
   sealed += ".parquet";
   sealed += seal::file_suffix;
@@ -204,6 +251,42 @@ private:
   }
   reject_nan_in_float_columns(**table, sealed.string());
   return *table;
+#else
+  // No Arrow (issue #1053): the sealed twin is the CSV variant.
+  auto sealed = path;
+  sealed += ".csv";
+  sealed += seal::file_suffix;
+  if (!std::filesystem::exists(sealed)) {
+    return std::nullopt;
+  }
+  const auto role = std::format("table:{}/{}.csv", class_dir, name);
+  auto plain = ConfidentialMode::instance().open_sealed(
+      sealed,
+      role,
+      manifest_role::input_table,
+      "csv",
+      static_cast<std::size_t>(max_bytes));
+  if (!plain) {
+    throw std::runtime_error(
+        std::format("table '{}': {}", name, plain.error()));
+  }
+  CsvParseOptions parse;
+  parse.newlines_in_values = false;
+  auto parsed = parse_csv_table((*plain)->view(), parse, sealed.string());
+  if (!parsed) {
+    throw std::runtime_error(
+        std::format("table '{}': {}", name, parsed.error()));
+  }
+  std::vector<Field> fields;
+  fields.reserve(parsed->header.size());
+  for (std::size_t i = 0; i < parsed->header.size(); ++i) {
+    fields.push_back(
+        {.name = std::move(parsed->header[i]), .type = parsed->types[i]});
+  }
+  auto table = make_table(std::move(fields), std::move(parsed->columns));
+  reject_nan_in_float_columns(*table, sealed.string());
+  return table;
+#endif
 }
 
 struct TableReader
@@ -224,11 +307,10 @@ struct TableReader
     {
       return normalize_integer_columns_to_int32(*sealed, path.string());
     }
-    auto t =
-        try_read_table(path,
-                       opts->input_format(),
-                       opts->resource_limits().effective_max_input_file_size(),
-                       opts->input_options());
+    auto t = try_read_table(path,
+                            opts->input_format(),
+                            opts->resource_limits().input_file_cap(),
+                            opts->input_options());
     if (!t) {
       throw std::runtime_error(std::format("table '{}': {}", name, t.error()));
     }
@@ -304,6 +386,7 @@ struct TableReader
   return *band;
 }
 
+#if GTOPT_USE_ARROW
 /// arrow::Buffer owning a std::string (a plaintext raw CSV file).
 class StringArrowBuffer final : public arrow::Buffer
 {
@@ -319,6 +402,7 @@ public:
 private:
   std::shared_ptr<std::string> m_s_;
 };
+#endif
 
 /// The option that selects each raw schema (for the messages).
 [[nodiscard]] std::string_view quantity_source_text(bool offer_quantity)
@@ -358,15 +442,11 @@ void check_raw_schema(std::string_view tag,
 /// A raw CSV buffer -> table.  An optional first line
 /// `# gtopt_schema: <tag>` is checked and skipped.  Arrow's messages are
 /// withheld (they could quote a cell).
-[[nodiscard]] ArrowTable parse_raw_csv(std::shared_ptr<arrow::Buffer> buf,
+[[nodiscard]] ArrowTable parse_raw_csv(std::string_view text,
                                        std::string_view name,
                                        bool offer_quantity)
 {
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): bytes
-  const auto* chars = reinterpret_cast<const char*>(buf->data());
-  const std::string_view text {chars, static_cast<std::size_t>(buf->size())};
   constexpr std::string_view tag_prefix = "# gtopt_schema:";
-  bool skip_first = false;
   if (text.starts_with('#')) {
     const auto nl = text.find('\n');
     auto line = text.substr(0, nl);
@@ -380,12 +460,12 @@ void check_raw_schema(std::string_view tag,
       }
       check_raw_schema(tag, name, offer_quantity);
     }
-    skip_first = true;
+    // The schema line is not part of the table: skip it.
+    text.remove_prefix(nl == std::string_view::npos ? text.size() : nl + 1);
   }
+#if GTOPT_USE_ARROW
   auto read_opts = arrow::csv::ReadOptions::Defaults();
   read_opts.use_threads = false;
-  // The schema line is not part of the table: Arrow skips it.
-  read_opts.skip_rows = skip_first ? 1 : 0;
   const auto parse_opts = arrow::csv::ParseOptions::Defaults();
   auto conv = arrow::csv::ConvertOptions::Defaults();
   for (const auto* c : {"config_id", "service", "block", "owner"}) {
@@ -401,7 +481,8 @@ void check_raw_schema(std::string_view tag,
   conv.column_types["day"] = arrow::int32();
   auto reader = arrow::csv::TableReader::Make(
       arrow::io::default_io_context(),
-      std::make_shared<arrow::io::BufferReader>(std::move(buf)),
+      std::make_shared<arrow::io::BufferReader>(
+          arrow::Buffer::FromString(std::string {text})),
       read_opts,
       parse_opts,
       conv);
@@ -419,6 +500,37 @@ void check_raw_schema(std::string_view tag,
                     table.status().CodeAsString()));
   }
   return *table;
+#else
+  // The native CSV reader (issue #1053) with the raw offer's typed
+  // columns.
+  CsvParseOptions parse;
+  parse.newlines_in_values = false;
+  const std::vector<CsvColumnTypeOverride> overrides {
+      {.name = "config_id", .type = ColumnType::string},
+      {.name = "service", .type = ColumnType::string},
+      {.name = "block", .type = ColumnType::string},
+      {.name = "owner", .type = ColumnType::string},
+      {.name = "hour", .type = ColumnType::float64},
+      {.name = "mw", .type = ColumnType::float64},
+      {.name = "price", .type = ColumnType::float64},
+      {.name = "band", .type = ColumnType::int32},
+      {.name = "day", .type = ColumnType::int32},
+  };
+  auto parsed = parse_csv_table(text, parse, name, overrides);
+  if (!parsed) {
+    throw std::runtime_error(
+        std::format("raw offer table '{}': cannot read the CSV ({})",
+                    name,
+                    parsed.error()));
+  }
+  std::vector<Field> fields;
+  fields.reserve(parsed->header.size());
+  for (std::size_t i = 0; i < parsed->header.size(); ++i) {
+    fields.push_back(
+        {.name = std::move(parsed->header[i]), .type = parsed->types[i]});
+  }
+  return make_table(std::move(fields), std::move(parsed->columns));
+#endif
 }
 
 /// Read the raw offer table `<name>`: `.parquet.gtseal`, `.csv.gtseal`,
@@ -462,10 +574,10 @@ void check_raw_schema(std::string_view tag,
       throw std::runtime_error(
           std::format("table '{}': {}", name, plain.error()));
     }
-    const auto t =
-        parse_raw_csv(std::make_shared<PlainArrowBuffer>(std::move(*plain)),
-                      name,
-                      offer_quantity);
+    // parse_raw_csv takes the text in both backends (its ON branch wraps
+    // it in an arrow Buffer itself); the sealed buffer's guarded memory
+    // stays alive through `plain` for the whole call.
+    const auto t = parse_raw_csv((*plain)->view(), name, offer_quantity);
     reject_nan_in_float_columns(*t, sealed_csv.string());
     return normalize_integer_columns_to_int32(t, sealed_csv.string());
   }
@@ -503,19 +615,25 @@ void check_raw_schema(std::string_view tag,
       variant = csv.extension() == ".gz" ? "csv.gz" : "csv.zst";
     }
     record_input_file(manifest_role::input_table, csv, variant);
-    t = parse_raw_csv(std::make_shared<StringArrowBuffer>(
-                          std::make_shared<std::string>(std::move(content))),
-                      name,
-                      offer_quantity);
+    t = parse_raw_csv(content, name, offer_quantity);
     reject_nan_in_float_columns(*t, csv.string());
     t = normalize_integer_columns_to_int32(t, csv.string());
   } else {
     t = reader.read(name);
+#if GTOPT_USE_ARROW
     if (const auto& md = t->schema()->metadata()) {
       if (const auto i = md->FindKey("gtopt_schema"); i >= 0) {
         check_raw_schema(md->value(i), name, offer_quantity);
       }
     }
+#else
+    if (const auto* tag = t->schema()->metadata() != nullptr
+            ? t->schema()->metadata()->get("gtopt_schema")
+            : nullptr)
+    {
+      check_raw_schema(*tag, name, offer_quantity);
+    }
+#endif
   }
   return t;
 }

@@ -328,15 +328,14 @@ TEST_CASE("make_default_domain_rules registers the seed rule FIRST")  // NOLINT
 {
   SUBCASE("empty seed → legacy three-rule pipeline")
   {
-    CHECK(
-        make_default_domain_rules(MipStartDomainRules {}, SeedCommitmentMap {})
-            .size()
-        == 3);
+    CHECK(make_default_domain_rules(MipStartDomainRules {}, CommitmentSeed {})
+              .size()
+          == 3);
   }
   SUBCASE("non-empty seed prepends a fourth rule")
   {
-    SeedCommitmentMap seed;
-    seed[seed_commitment_key(Uid {1}, Uid {1})] = 1.0;
+    CommitmentSeed seed;
+    seed.by_commitment[seed_commitment_key(Uid {1}, Uid {1})] = 1.0;
     CHECK(make_default_domain_rules(MipStartDomainRules {}, std::move(seed))
               .size()
           == 4);
@@ -360,10 +359,11 @@ TEST_CASE("load_seed_commitment reads a CSV through Arrow")  // NOLINT
   REQUIRE(seed.has_value());
   const auto get = [&](Uid g, Uid b) -> double
   {
-    const auto it = seed->find(seed_commitment_key(g, b));
-    return it != seed->end() ? it->second : -999.0;
+    const auto it = seed->by_generator.find(seed_commitment_key(g, b));
+    return it != seed->by_generator.end() ? it->second : -999.0;
   };
   CHECK(seed->size() == 3);
+  CHECK(seed->by_commitment.empty());
   CHECK(get(Uid {7}, Uid {10}) == doctest::Approx(1.0));
   CHECK(get(Uid {7}, Uid {11}) == doctest::Approx(0.0));
   CHECK(get(Uid {8}, Uid {10}) == doctest::Approx(0.75));

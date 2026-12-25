@@ -198,6 +198,8 @@ private:
   STBIndexHolder<RowIndex> tier_select_rows_;
   STBIndexHolder<RowIndex> hot_window_rows_;
   STBIndexHolder<RowIndex> warm_window_rows_;
+  /// One warning per element for a cut min up / down carry-over window.
+  bool carry_warned_ {false};
 };
 
 // Pin the data-struct constant value so an accidental rename of the

@@ -75,10 +75,13 @@
 #include <vector>
 
 #include <gtopt/ac_opf.hpp>
+#include <gtopt/block.hpp>
 #include <gtopt/error.hpp>
 #include <gtopt/model_options.hpp>
+#include <gtopt/scenario.hpp>
 #include <gtopt/solver_options.hpp>
 #include <gtopt/sparse_lu.hpp>
+#include <gtopt/stage.hpp>
 
 namespace gtopt
 {
@@ -316,6 +319,12 @@ struct AcCheckConfig
   /// `ac_check_lu_growth_limit`)
   sparse_lu::PivotMode lu_pivot_mode {sparse_lu::PivotMode::relative};
   double lu_growth_limit {1e8};
+  /// builtin LU: a static-order failure re-pivots the Jacobian with
+  /// threshold pivoting (`ac_check_lu_threshold_fallback`,
+  /// `sparse_lu::Options::threshold_fallback`, btf_amd,
+  /// u = 0.1) before the dense-LU fallback; false: straight to the
+  /// dense LU, as in 1.4.0 and earlier
+  bool lu_threshold_fallback {true};
   /// the LP's zero-impedance ties in the power flow
   /// (`ac_check_tie_mode`): `merge` (default) joins their buses, so the
   /// AC network is the LP's (the tie flows come from the bus balance);
@@ -446,6 +455,14 @@ struct AcCheckStats
   }
   return fixed_shift;
 }
+
+/// The `GTOPT_LU_DUMP_DIR` label of the Newton Jacobians of one island
+/// of one block: `acpf_s<scenario>_t<stage>_b<block>_isl<k>_n<buses>`.
+/// The scenarios and stages are solved in parallel and block uids repeat
+/// across them, so the label names all three (the dump files of one
+/// block would otherwise overwrite another's).
+[[nodiscard]] std::string ac_check_lu_dump_label(
+    ScenarioUid su, StageUid tu, BlockUid bu, int island, std::size_t n_buses);
 
 /// Run the AC check (and the derate iterations) of a solved system;
 /// a no-op returning empty stats when `ac_check` is off.

@@ -3,6 +3,9 @@
   "annual_discount_rate": 0.0,
   "output_format": "csv",
   "output_compression": "uncompressed",
+  "solver_options": {
+   "mip_gap": 1e-09
+  },
   "model_options": {
    "use_single_bus": false,
    "use_kirchhoff": true,
@@ -118,7 +121,8 @@
    {
     "uid": 1,
     "first_block": 0,
-    "count_block": 24
+    "count_block": 24,
+    "chronological": true
    }
   ],
   "scenario_array": [

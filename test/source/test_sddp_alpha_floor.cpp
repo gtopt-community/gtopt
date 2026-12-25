@@ -366,6 +366,43 @@ TEST_CASE(
   CHECK(*lowb == doctest::Approx(0.0));
 }
 
+TEST_CASE(
+    "apply_terminal_alpha_floor — a cut on a state without bound gives no "
+    "floor, never 0")
+{
+  // A ledger without `emax` (the La Invernada savings of the Maule
+  // agreement).  Cut: α + 2·v ≥ 100 with v free above: no box minimum.  The
+  // floor used to stay at the seed 0, which clamped every negative
+  // cost-to-go (irrigation revenues) to 0.
+  AlphaFloorFixture fix {2, /*scale_alpha=*/10.0};
+  auto& li = fix.plp->system(fix.scene, fix.last_phase).linear_interface();
+  li.set_col_upp_raw(fix.state_col, li.infinity());
+
+  SUBCASE("only unbounded cuts: alpha is free below")
+  {
+    fix.install_cut(/*coef=*/2.0, /*rhs=*/100.0);
+    apply_terminal_alpha_floor(*fix.plp, fix.scene);
+    const auto lowb = alpha_lowb_raw(*fix.plp, fix.scene, fix.last_phase);
+    CHECK(lowb.value_or(0.0) < -kFloorTestEffectivelyPlusInf);
+  }
+  SUBCASE("the worst side is bounded: the floor is exact")
+  {
+    // α − 3·v ≥ −50: sup(−3·v) is at v = 0.
+    fix.install_cut(/*coef=*/-3.0, /*rhs=*/-50.0);
+    apply_terminal_alpha_floor(*fix.plp, fix.scene);
+    const auto lowb = alpha_lowb_raw(*fix.plp, fix.scene, fix.last_phase);
+    CHECK(lowb.value_or(0.0) == doctest::Approx(-5.0));
+  }
+  SUBCASE("one bounded cut is enough")
+  {
+    fix.install_cut(/*coef=*/2.0, /*rhs=*/100.0);
+    fix.install_cut(/*coef=*/-3.0, /*rhs=*/-50.0);
+    apply_terminal_alpha_floor(*fix.plp, fix.scene);
+    const auto lowb = alpha_lowb_raw(*fix.plp, fix.scene, fix.last_phase);
+    CHECK(lowb.value_or(0.0) == doctest::Approx(-5.0));
+  }
+}
+
 // ───────────────────────────────────────────────────────────────────────────
 // Test 8 — multiple cuts → weakest wins
 // ───────────────────────────────────────────────────────────────────────────

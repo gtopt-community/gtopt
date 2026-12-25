@@ -9,7 +9,9 @@
  * Defines the Commitment structure which specifies unit commitment parameters
  * for a generator: startup/shutdown costs, no-load cost, minimum up/down
  * times, and initial conditions.  Each Commitment entry links to exactly one
- * Generator via a foreign key.
+ * Generator via a foreign key, or — a *configuration commitment* — to
+ * several generators through `members`: the fuel / contract variants of
+ * one physical unit share ONE on/off status (see `CommitmentMember`).
  *
  * Commitment constraints are only enforced on stages marked as chronological.
  * On non-chronological stages (e.g. duration-weighted representative blocks)
@@ -31,6 +33,21 @@
  * }
  * ```
  *
+ * Configuration commitment (one status for the fuel variants of a unit):
+ * ```json
+ * {
+ *   "uid": 2,
+ *   "name": "NEHUENCO_1",
+ *   "members": [
+ *     {"generator": "NEHUENCO_1_TG_DIE", "pmin": 120},
+ *     {"generator": "NEHUENCO_1_GNL_A", "pmin": 150}
+ *   ],
+ *   "startup_cost": 8000,
+ *   "min_up_time": 4,
+ *   "min_down_time": 4
+ * }
+ * ```
+ *
  * @see CommitmentLP for the LP formulation (three-bin u/v/w)
  * @see Generator for the linked generation unit
  */
@@ -39,6 +56,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -121,6 +140,98 @@ using CommitmentPeriodValue = std::variant<Real, Name>;
 using OptCommitmentPeriod = std::optional<CommitmentPeriodValue>;
 
 /**
+ * @struct ProhibitedZone
+ * @brief One prohibited (rough-running / forbidden) operating zone
+ *
+ * The unit may run at or below `lower` or at or above `upper` [MW], never
+ * strictly inside `(lower, upper)` (Lee & Breipohl 1993; PLEXOS
+ * `Rough Running Point` = `lower`, `Rough Running Range` = `upper − lower`).
+ * See `Commitment::prohibited_zones`.
+ */
+struct ProhibitedZone
+{
+  Real lower {0.0};  ///< Start of the zone [MW]
+  Real upper {0.0};  ///< End of the zone [MW]
+};
+
+/// Most zones of one unit (each zone adds a band binary per block).
+inline constexpr std::size_t max_prohibited_zones = 15;
+
+/// One allowed operating band [MW] left by the prohibited zones.
+struct OperatingBand
+{
+  Real lower {0.0};  ///< Lowest output of the band [MW]
+  Real upper {0.0};  ///< Highest output of the band [MW]
+};
+
+/// Allowed operating bands of a committed unit with range
+/// [@p pmin, @p pmax] and prohibited @p zones (any order): the closed
+/// intervals of [pmin, pmax] outside every open zone (lower, upper),
+/// sorted, with zero-width bands (width <= @p tol) dropped.  A zone that
+/// covers pmin raises the first band's lower end, one that covers pmax
+/// lowers the last band's upper end; zones outside the range are inert.
+/// Empty when the zones cover the whole range (the unit cannot run).
+[[nodiscard]] inline std::vector<OperatingBand> allowed_operating_bands(
+    double pmin,
+    double pmax,
+    std::span<const ProhibitedZone> zones,
+    double tol = 1e-9)
+{
+  std::vector<ProhibitedZone> sorted(zones.begin(), zones.end());
+  std::ranges::sort(sorted, {}, &ProhibitedZone::lower);
+  std::vector<OperatingBand> bands;
+  double cur = pmin;
+  for (const auto& z : sorted) {
+    if (z.upper <= cur || z.upper <= z.lower) {
+      continue;  // below the current band start, or empty
+    }
+    if (z.lower >= pmax) {
+      break;  // this and every later zone lie above the range
+    }
+    if (z.lower - cur > tol) {
+      bands.push_back({.lower = cur, .upper = z.lower});
+    }
+    cur = z.upper;
+  }
+  if (pmax - cur > tol) {
+    bands.push_back({.lower = cur, .upper = pmax});
+  }
+  return bands;
+}
+
+/**
+ * @struct CommitmentMember
+ * @brief One generator of a configuration commitment
+ *
+ * A configuration commitment (`Commitment.members`) gives several
+ * generators — typically the fuel or contract variants of one physical
+ * unit, which PLEXOS models as separate generators — ONE integer status
+ * y.  Each member k gets a continuous share u_k ∈ [0, 1] with
+ * Σ_k u_k = y and its own committed band
+ * `pmin_k·u_k ≤ p_k ≤ pmax_k·u_k`: the unit is either off or on burning
+ * one fuel mix, and switching fuel while on is no start.
+ */
+struct CommitmentMember
+{
+  SingleId generator {unknown_uid};  ///< FK to the member Generator
+  /// Name of the member's status element (the `Commitment` user
+  /// constraints reference as `commitment("<name>").status`).  Unset:
+  /// `"<configuration name>:<generator>"`.
+  OptName name {};
+  /// Minimum stable level of this member when it carries the unit [MW]
+  /// (the conditional floor `p_k ≥ pmin_k·u_k`).  Unset: the generator
+  /// column's lower bound (as `Commitment.pmin`).  Never
+  /// `Generator.pmin`, which is the always-on floor.
+  OptTBRealFieldSched pmin {};
+  /// No-load cost of this member [$/h], on u_k (in addition to the
+  /// configuration's `noload_cost` on y).
+  OptReal noload_cost {};
+  /// Start cost of this member [$/start]: used only with
+  /// `Commitment.startup_cost_mode = "member"` (fuel-weighted start).
+  OptTBRealFieldSched startup_cost {};
+};
+
+/**
  * @struct Commitment
  * @brief Unit commitment parameters for a generator
  *
@@ -164,12 +275,25 @@ struct Commitment
   /// Battery operating mode, with `battery` only: `"discharge"` (default)
   /// or `"charge"`.
   OptName mode {};
+  /// Configuration commitment: several generators sharing ONE status
+  /// (instead of `generator`).  See `CommitmentMember`.  The unit-level
+  /// fields (start / shutdown / no-load costs, `pmin`, min up / down,
+  /// ramps, starts, initial state, grid) act on the configuration status
+  /// y and on the configuration output Σ_k p_k.
+  std::vector<CommitmentMember> members {};
   /// @}
 
-  /// True when the commitment gates a Generator (the classic target).
+  /// True for a configuration commitment (`members` given).
+  [[nodiscard]] bool is_configuration() const noexcept
+  {
+    return !members.empty();
+  }
+
+  /// True when the commitment gates a single Generator (the classic
+  /// target; false for demand, battery and configuration targets).
   [[nodiscard]] bool targets_generator() const noexcept
   {
-    return !demand.has_value() && !battery.has_value();
+    return !demand.has_value() && !battery.has_value() && members.empty();
   }
 
   /// True for a battery charge-mode commitment.
@@ -246,13 +370,58 @@ struct Commitment
   OptTBRealFieldSched shutdown_ramp {};  ///< Max output in shutdown block [MW]
 
   OptReal initial_status {};  ///< Initial on/off (1.0 = online, 0.0 = offline)
-  OptReal initial_hours {};  ///< Hours in current state at t=0
+  /// Hours the unit has already spent in ``initial_status`` at the
+  /// horizon start t = 0 [h]: hours ON when ``initial_status = 1``, hours
+  /// OFF when ``initial_status = 0`` (non-negative; a negative value, the
+  /// former signed convention, is read as its magnitude and warned by the
+  /// validation).  Two uses:
+  ///
+  ///  * min up / down carry-over: an online unit with
+  ///    ``initial_hours < min_up_time`` stays ON (u = 1, column bound)
+  ///    over the first ``min_up_time − initial_hours`` hours of the
+  ///    horizon; an offline unit with ``initial_hours < min_down_time``
+  ///    stays OFF (u = 0, no start) over the first
+  ///    ``min_down_time − initial_hours`` hours.  Hours are counted with
+  ///    the real period durations; a commitment period (block, cell)
+  ///    that STARTS inside the window is fixed whole (a period partly
+  ///    inside counts as inside, the conservative rule).  Explicit data
+  ///    wins: a period whose data contradicts the window (fixed_status /
+  ///    must_run / Generator.pmin > 0 against OFF; fixed_status 0, no or
+  ///    zero pmax, pmax < Commitment.pmin, or a first-block ramp that
+  ///    cannot reach pmin from ``initial_power`` against ON) ends the
+  ///    window there, with a warning naming the unit and blocks.  Only
+  ///    at the horizon start (first stage, continued over the linked
+  ///    stages of the same phase); never on cyclic units.
+  ///  * hot / warm / cold start pricing of an initially offline unit.
+  ///
+  /// Unset → no carry-over (and an initially offline unit counts as
+  /// offline "forever" for the start tiers).
+  OptReal initial_hours {};
+
+  /// Length of the min up / down carry-over window [h] (see
+  /// ``initial_hours``): ``min_up_time − initial_hours`` when
+  /// ``initial_status = 1``, ``min_down_time − initial_hours`` when 0;
+  /// 0 when ``initial_hours`` or that minimum time is unset, when the
+  /// minimum time is already served, or on a cyclic unit.
+  [[nodiscard]] double initial_carry_hours() const noexcept
+  {
+    if (!initial_hours || is_cyclic()) {
+      return 0.0;
+    }
+    const bool on = initial_status.value_or(0.0) >= 0.5;
+    const auto min_time = on ? min_up_time : min_down_time;
+    if (!min_time) {
+      return 0.0;
+    }
+    return std::max(0.0, *min_time - std::abs(*initial_hours));
+  }
 
   /// Raw PLEXOS ``Gen_IniHoursUp.csv`` value [h]: hours the unit has
   /// been continuously online at t = 0.  Informational round-trip
-  /// field for the plexos2gtopt converter — the LP uses the collapsed
-  /// signed ``initial_hours`` (positive when ``initial_status = 1``)
-  /// for min-up / min-down enforcement.  Carrying the raw pair lets
+  /// field for the plexos2gtopt converter — the LP uses
+  /// ``initial_hours`` (the hours in ``initial_status``: the up hours
+  /// when online, the down hours when offline) for the min up / down
+  /// carry-over and the start tiers.  Carrying the raw pair lets
   /// downstream tooling (audits, PLEXOS diffs) inspect the original
   /// values without re-reading the CSV.  Unset → not published.
   OptReal ini_hours_up {};
@@ -314,9 +483,14 @@ struct Commitment
   OptName startup_tier_integrality {};
 
   /// Per-(stage, block) forced commitment status — pins the ``u`` variable
-  /// to a specific value at each (stage, block) where it is set.  Values
-  /// are interpreted as ``1.0 → committed``, ``0.0 → not committed``;
-  /// blocks where the schedule has no entry leave ``u`` free.  Generalises
+  /// to a specific value at each (stage, block) where it is set.  A value
+  /// in ``[0, 1]`` pins ``u`` (rounded at 0.5: ``1.0 → committed``,
+  /// ``0.0 → not committed``); a value outside ``[0, 1]`` (``-1``, the
+  /// converters' "un-pinned" marker) leaves ``u`` free, as does an unset
+  /// field.  In a long input file an ABSENT (stage, block) row reads as 0
+  /// (the long format drops exact zeros) and so pins the unit OFF: write
+  /// ``-1`` rows for the blocks that must stay free (empty / NaN cells are
+  /// rejected by the reader).  Generalises
   /// the all-or-nothing ``must_run`` flag to schedules like UC.jl's
   /// per-block ``Commitment status: [true, false, true, ...]`` field
   /// (case14/fixed.json), and is also useful for hot-start / scenario-
@@ -652,6 +826,42 @@ struct Commitment
   OptTBRealFieldSched wear_load_cost {};
   /// @}
 
+  /// Start cost of a configuration commitment (`members`):
+  /// `"configuration"` (default) — `startup_cost` / tiers on the
+  /// configuration start v, one value whatever the fuel; `"member"` —
+  /// fuel-weighted: in addition, each member k pays its
+  /// `CommitmentMember.startup_cost` c_k on s_k ≥ u_k + v − 1 (= u_k at a
+  /// start, 0 otherwise), so a start on a fuel mix pays Σ_k c_k·u_k.  A
+  /// fuel switch while on is never a start.
+  OptName startup_cost_mode {};
+
+  /// Prohibited (rough-running / forbidden) operating zones [MW], at most
+  /// `max_prohibited_zones`.  The committed output must lie in one of the
+  /// allowed bands that the zones leave inside [`pmin`, Pmax]: with zones
+  /// sorted by `lower`, the bands are [pmin, l_1], [u_1, l_2], ...,
+  /// [u_K, Pmax] (zones clipped to [pmin, Pmax], zero-width bands
+  /// dropped).  Several bands add one band binary y_k per block with
+  /// Σ_k y_k = u and Σ_k L_k·y_k ≤ p ≤ Σ_k U_k·y_k, and the up / down
+  /// reserve headroom of the unit stays inside the selected band.  Only
+  /// on an integer commitment (chronological stage, not `relax`, not a
+  /// continuous phase, energy-block formulation, `method = monolithic`)
+  /// and with `model_options.use_prohibited_zones` (default true);
+  /// anywhere else the zones are not emitted (INFO log).  Generator
+  /// targets only.  Empty (default) = no zone.
+  std::vector<ProhibitedZone> prohibited_zones {};
+
+  /// True for `startup_cost_mode = "member"`.
+  [[nodiscard]] bool member_startup_cost() const noexcept
+  {
+    return startup_cost_mode.value_or("configuration") == "member";
+  }
+
+  /// INTERNAL (not in the JSON contract): set on the member status
+  /// elements that `expand_commitment_members` derives from a
+  /// configuration commitment — the configuration's uid.  A member
+  /// builds only its continuous share u_k and its committed band.
+  OptUid configuration {};
+
   /// Resolved per-unit formulation: true for power-based, given the
   /// planning-wide default @p global_power_based.
   [[nodiscard]] bool is_power_based(bool global_power_based) const noexcept
@@ -718,5 +928,18 @@ struct Commitment
     return StartsScope::Horizon;
   }
 };
+
+/// Commitment list with the member status elements of every
+/// configuration commitment (`Commitment.members`) inserted right before
+/// their configuration (so their status columns exist when the
+/// configuration couples them).  Member k of configuration C becomes a
+/// `Commitment` with `generator` = the member, `pmin` / `noload_cost` /
+/// `startup_cost` from the member, `active` from C, `relax = true` and
+/// `configuration = C.uid`; its uid is allocated after the largest input
+/// uid (input order), its name is `CommitmentMember.name` or
+/// `"<C.name>:<generator>"`.  Returns an empty vector when there is no
+/// configuration commitment (callers keep the input as is).
+[[nodiscard]] std::vector<Commitment> expand_commitment_members(
+    std::span<const Commitment> commitments);
 
 }  // namespace gtopt

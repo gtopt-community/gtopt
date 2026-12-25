@@ -9,7 +9,10 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <format>
+#include <map>
 #include <mutex>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -69,6 +72,8 @@ void AsciiNameCache::populate() const
     });
   }
 
+  make_unique();
+
   // The registry is sorted by (class, name); probes are by (class, uid).
   // Stable, so among two names of one (class, uid) the first registered
   // (by name order) wins, deterministically.
@@ -78,6 +83,39 @@ void AsciiNameCache::populate() const
       [](const Entry& e)
       { return std::pair<std::string_view, Uid> {e.class_snake, e.uid}; });
   m_populated_.store(true, std::memory_order_release);
+}
+
+void AsciiNameCache::make_unique() const
+{
+  // ASCII-fication is not injective ("CC 1" and "CC-1" both give "CC_1"):
+  // two elements of one class would share every LP label.  Only the
+  // colliding names get the element uid appended.
+  using Key = std::pair<std::string_view, std::string_view>;
+  const auto key = [](const Entry& e)
+  { return Key {e.class_snake, e.ascii_name}; };
+
+  std::map<Key, std::pair<Uid, bool>> owners;  // first uid, shared?
+  for (const auto& e : m_entries_) {
+    const auto [it, inserted] =
+        owners.try_emplace(key(e), std::pair {e.uid, false});
+    if (!inserted && it->second.first != e.uid) {
+      it->second.second = true;
+    }
+  }
+  for (auto& e : m_entries_) {
+    const auto it = owners.find(key(e));
+    if (it == owners.end() || !it->second.second) {
+      continue;
+    }
+    auto name = std::format("{}_{}", e.ascii_name, e.uid);
+    // Another element may already carry the suffixed name.
+    while (owners.contains(Key {e.class_snake, std::string_view {name}})) {
+      name += '_';
+    }
+    // `deque`: the strings, and the views on them, never move.
+    e.ascii_name = m_unique_names_.emplace_back(std::move(name));
+    owners.try_emplace(key(e), std::pair {e.uid, false});
+  }
 }
 
 }  // namespace gtopt

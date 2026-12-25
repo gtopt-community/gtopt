@@ -30,7 +30,9 @@ struct json_data_contract<Bus>
                        json_bool_null<"ldf_radial", OptBool>,
                        json_string_null<"network_model", OptName>,
                        json_number_null<"lat", OptReal>,
-                       json_number_null<"lon", OptReal>>;
+                       json_number_null<"lon", OptReal>,
+                       json_bool_null<"pricing_node", OptBool>,
+                       json_string_null<"pricing_node_key", OptName>>;
 
   constexpr static auto to_json_data(Bus const& bus)
   {
@@ -50,7 +52,9 @@ struct json_data_contract<Bus>
                                  bus.ldf_radial,
                                  bus.network_model,
                                  bus.lat,
-                                 bus.lon);
+                                 bus.lon,
+                                 bus.pricing_node,
+                                 bus.pricing_node_key);
   }
 };
 

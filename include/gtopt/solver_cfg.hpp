@@ -166,6 +166,19 @@ inline constexpr auto cfg_bool_entries = std::to_array<EnumEntry<int>>({
   if (detail::cfg_value_is_number(value)) {
     return std::string {value};
   }
+  // The one key whose value is a path.  `filter_solver_params` drops it from
+  // case-supplied files (it is in `k_solver_file_params`).
+  if (detail::ascii_iequals(key, "crossover_highs_library")) {
+    if (std::filesystem::path {value}.is_absolute()) {
+      return std::string {value};
+    }
+    SPDLOG_WARN(
+        "solver cfg: '{}' for key '{}' is not an absolute path — "
+        "entry dropped",
+        value,
+        key);
+    return std::nullopt;
+  }
   for (const auto& ek : enum_keys) {
     if (detail::ascii_iequals(ek.key, key)) {
       if (const auto found = enum_from_name<int>(ek.entries, value)) {
@@ -233,8 +246,19 @@ inline constexpr std::string_view k_solver_param_allowlist_env =
 /// its own copy of this header (exactly like @ref solver_param_policy).
 /// It is not a user setting: `$GTOPT_PLUGIN_TRUST=permissive` and
 /// `--solver-param-allowlist` are the supported overrides.
+///
+/// Two special entries: @ref k_case_solver_param_all (`*`) makes every
+/// directory case data (written under a path sandbox, so a parameter file
+/// that was never resolved stays restricted), and `!<dir>` exempts one
+/// operator directory from that `*`.  A plain `<dir>` entry always wins
+/// over `!<dir>`.
 inline constexpr std::string_view k_case_solver_param_dirs_env =
     "GTOPT_CASE_SOLVER_PARAM_DIRS";
+
+/// `$GTOPT_CASE_SOLVER_PARAM_DIRS` entry: every directory is case data.
+inline constexpr std::string_view k_case_solver_param_all = "*";
+/// `$GTOPT_CASE_SOLVER_PARAM_DIRS` prefix of an operator directory.
+inline constexpr char k_operator_solver_param_mark = '!';
 
 /// Parameters that make a solver read or write a file of its choosing, or
 /// talk to a remote server.  Under `GTOPT_PLUGIN_TRUST=strict` they are
@@ -253,29 +277,56 @@ inline constexpr auto k_solver_file_params = std::to_array<std::string_view>({
     "read_solution_file",
     "read_basis_file",
     "write_basis_file",
+    "mip_improving_solution_file",
+    "mip_debug_solution_file",
+    "write_matrix_image",
+    "write_hessian_image",
     // CPLEX (CPXgetparamnum also resolves the legacy CPX_PARAM_* names:
     // list every spelling, or the legacy one bypasses the deny list)
     "CPXPARAM_WorkDir",
     "CPXPARAM_Output_CloneLog",
+    "CPXPARAM_Output_IntSolFilePrefix",
     "CPXPARAM_MIP_Strategy_File",
+    "CPXPARAM_Record",
     "CPX_PARAM_WORKDIR",
     "CPX_PARAM_CLONELOG",
+    "CPX_PARAM_INTSOLFILEPREFIX",
     "CPX_PARAM_NODEFILEIND",
-    // Gurobi
+    "CPX_PARAM_RECORD",
+    // Gurobi (LogFile and ResultFile are MindOpt names too)
     "LogFile",
     "ResultFile",
     "NodefileDir",
     "SolFiles",
     "InputFile",
+    "Record",
     "ComputeServer",
+    "ServerPassword",
     "CSManager",
+    "CSRouter",
+    "CSGroup",
+    "CSAuthToken",
+    "CSAPIAccessID",
+    "CSAPISecret",
+    "CSTLSInsecure",
     "CloudHost",
+    "CloudPool",
+    "CloudAccessID",
+    "CloudSecretKey",
     "WorkerPool",
+    "WorkerPassword",
     "TokenServer",
+    "WLSAccessID",
+    "WLSSecret",
+    "WLSToken",
+    "WLSProxy",
+    "WLSConfig",
     // cuOpt (its log_file / solution_file are covered by the HiGHS names;
     // presolve_file writes the presolved model, cuOpt >= 26.08)
     "user_problem_file",
     "presolve_file",
+    // cuOpt: a shared library it loads (code, not only a file)
+    "crossover_highs_library",
     // SCIP
     "visual/vbcfilename",
     "visual/bakfilename",
@@ -293,6 +344,33 @@ inline constexpr auto k_solver_file_params = std::to_array<std::string_view>({
                               const auto ly = static_cast<unsigned char>(y);
                               return std::tolower(lx) == std::tolower(ly);
                             });
+}
+
+/// Same solver parameter name for the deny list: case and underscores are
+/// ignored.  Gurobi ignores both (`GRBsetparam` takes `Log_File` for
+/// `LogFile`, checked with Gurobi 12.0.3), so a plain case-insensitive
+/// match would let that spelling through.
+[[nodiscard]] inline bool same_solver_param_name(std::string_view a,
+                                                 std::string_view b) noexcept
+{
+  while (true) {
+    while (!a.empty() && a.front() == '_') {
+      a.remove_prefix(1);
+    }
+    while (!b.empty() && b.front() == '_') {
+      b.remove_prefix(1);
+    }
+    if (a.empty() || b.empty()) {
+      return a.empty() && b.empty();
+    }
+    if (std::tolower(static_cast<unsigned char>(a.front()))
+        != std::tolower(static_cast<unsigned char>(b.front())))
+    {
+      return false;
+    }
+    a.remove_prefix(1);
+    b.remove_prefix(1);
+  }
 }
 
 /// Parse an allow-list text: one parameter name per line; blank lines and
@@ -395,7 +473,7 @@ struct SolverParamPolicy
     if ((strict || (case_supplied && !permissive))
         && std::ranges::any_of(k_solver_file_params,
                                [&](std::string_view f)
-                               { return cfg_iequals(f, name); }))
+                               { return same_solver_param_name(f, name); }))
     {
       return strict
           ? std::string_view {"it names a file or server "
@@ -430,7 +508,9 @@ inline constexpr char k_env_list_separator = ':';
 /// `input_directory` — including the `<input_directory>/solvers/`
 /// auto-discovery).  Both the parameter file itself and every sibling a
 /// plugin derives from it (`highs_warmstart.opts`, `cuopt.cfg`, ...)
-/// therefore share the parameter file's source classification.
+/// therefore share the parameter file's source classification.  With the
+/// `*` entry (path sandbox) every file is case-supplied except those of an
+/// operator directory (`!<dir>`) that no case file shares.
 [[nodiscard]] inline bool is_case_supplied_solver_param_file(
     const std::filesystem::path& file)
 {
@@ -439,17 +519,27 @@ inline constexpr char k_env_list_separator = ':';
     return false;
   }
   const auto parent = file.parent_path().lexically_normal().string();
+  bool all = false;
+  bool operator_dir = false;
   for (const auto part :
        std::string_view {dirs} | std::views::split(k_env_list_separator))
   {
-    if (!part.empty()
-        && std::string_view {parent}
-            == std::string_view {part.begin(), part.end()})
-    {
+    const std::string_view entry {part.begin(), part.end()};
+    if (entry.empty()) {
+      continue;
+    }
+    if (entry == parent) {
       return true;
     }
+    if (entry == k_case_solver_param_all) {
+      all = true;
+    } else if (entry.front() == k_operator_solver_param_mark
+               && entry.substr(1) == parent)
+    {
+      operator_dir = true;
+    }
   }
-  return false;
+  return all && !operator_dir;
 }
 
 /// Drop the pairs @p policy refuses, warning once per dropped entry.
@@ -882,6 +972,46 @@ inline void warn_warm_start_method_conflict_once(std::string_view solver,
 }
 
 /**
+ * @brief The one-time note for `algorithm = automatic` on a backend that
+ *        has no automatic / concurrent LP method (CLP / CBC, SCIP): the
+ *        solve runs the backend's default method.  `nullopt` for any other
+ *        algorithm.
+ */
+[[nodiscard]] inline std::optional<std::string> automatic_algo_unmapped_note(
+    std::string_view solver, LPAlgo algorithm)
+{
+  if (algorithm != LPAlgo::automatic) {
+    return std::nullopt;
+  }
+  return std::format(
+      "{}: solver_options.algorithm = automatic: this solver has no "
+      "automatic / concurrent LP method, it runs its default method",
+      solver);
+}
+
+/**
+ * @brief Log @ref automatic_algo_unmapped_note once per process and
+ *        solver (INFO).  No-op for any algorithm other than `automatic`.
+ */
+inline void note_automatic_algo_unmapped_once(std::string_view solver,
+                                              LPAlgo algorithm)
+{
+  const auto note = automatic_algo_unmapped_note(solver, algorithm);
+  if (!note.has_value()) {
+    return;
+  }
+  static std::mutex mutex;
+  static std::set<std::string, std::less<>> seen;
+  {
+    const std::scoped_lock lock {mutex};
+    if (!seen.emplace(solver).second) {
+      return;
+    }
+  }
+  SPDLOG_INFO("{}", *note);
+}
+
+/**
  * @brief Warn once per process and solver that the typed `dual_pricing`
  *        option is ignored by @p solver (only CPLEX and HiGHS map it).
  *        No-op when @p dual_pricing is unset.
@@ -915,9 +1045,16 @@ inline void warn_dual_pricing_ignored_once(
  * The main parameter file is the BASE; these typed fields are set on top of
  * it, so a ``.prm`` key for the same CPLEX parameter never takes effect when
  * the values differ.  ``presolve`` is a plain ``bool`` (default ``true``), so
- * ``CPX_PARAM_PREIND`` is ALWAYS written, and the SDDP passes resolve an
- * unset ``algorithm`` to ``barrier`` (``apply_sddp_pass_defaults``), so a
- * ``.prm`` ``LPMethod`` only survives a ``default_algo`` solve (monolithic).
+ * ``CPX_PARAM_PREIND`` is ALWAYS written.  An unset ``algorithm`` reaches
+ * CPLEX as ``barrier`` on every ``LinearInterface`` solve, monolithic
+ * included (the backend's ``optimal_options()`` pins it, and the SDDP passes
+ * resolve it the same way in ``apply_sddp_pass_defaults``), so a ``.prm``
+ * ``LPMethod`` only survives a solve that calls the backend with
+ * ``default_algo`` directly, outside ``LinearInterface``.
+ * To run CPLEX's automatic method (``LPMethod 0``) set the typed
+ * ``algorithm = automatic``: it is an explicit choice, so it survives the
+ * backend-optimal barrier and the SDDP pass defaults, and it is written
+ * after the ``.prm`` like every typed algorithm.
  */
 struct CplexTypedParams
 {
@@ -985,6 +1122,8 @@ struct ParamFileOverride
         return 2;
       case LPAlgo::barrier:
         return 4;
+      case LPAlgo::automatic:
+        return 0;  // CPX_ALG_AUTOMATIC
       case LPAlgo::default_algo:
       case LPAlgo::last_algo:
         break;

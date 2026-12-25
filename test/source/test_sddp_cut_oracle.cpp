@@ -420,6 +420,17 @@ struct OracleCutView
 
   const auto& svars = sim.state_variables(test_support::require_value(scene),
                                           test_support::require_value(phase));
+  // Multicut: the cell carries varphi_0..N-1 and the cut bounds the
+  // column it references.  `varphi_r` carries p_r·V_r (scene r's cuts are
+  // built on scene r's p_r-folded LP; M4 prices it p_s in scene s's LP so
+  // that p_s·Σ_r varphi_r = p_s·Σ_r p_r·Ṽ_r).  A resampled backward cut of
+  // driver s at realization r lands on varphi_r rescaled p_r/p_s
+  // (internal #1113), so it is valued against scene r's tail: probability
+  // p_r and r's data.  Under persistent sampling r == s.
+  const auto alpha_cols =
+      alpha_cols_on_cell(sim,
+                         test_support::require_value(scene),
+                         test_support::require_value(phase));
   bool alpha_seen = false;
   std::size_t n_state_coeffs = 0;
   for (const auto& [col, coeff] : sc.coefficients) {
@@ -433,6 +444,13 @@ struct OracleCutView
         // Cut row convention (§1): the α coefficient is exactly 1.
         CHECK(coeff == doctest::Approx(1.0));
         alpha_seen = true;
+        if (alpha_cols.size() > 1) {
+          for (std::size_t r = 0; r < alpha_cols.size(); ++r) {
+            if (alpha_cols[r].first == svar.col()) {
+              view.scene_pos = r;
+            }
+          }
+        }
       } else {
         view.state_coeff = coeff;
         ++n_state_coeffs;
@@ -1233,13 +1251,16 @@ TEST_CASE(  // NOLINT
 // phase)).  On IDENTICAL dynamics every drawn realization pins the SAME
 // bound values, so resampled ≡ persistent and the full strict M4 sweep
 // must hold unchanged — cuts and LB against the persistent tail oracle.
-// On HETEROGENEOUS dynamics the pure-Benders backward builds
-// scenario-s's cut from scene-s's LP carrying the SAMPLED realization's
-// bounds (the same realization the forward pass solved — cached on the
-// phase state), which certifies nothing against the persistent tails —
-// WARN-only, same tier as the persistent-forward heterogeneous case
-// (theorem doc §8 remark; the certified heterogeneous route is the
-// aperture backward pass, out of scope for this harness).
+// On HETEROGENEOUS dynamics a cell whose forward pass drew realization
+// r ≠ s gets two pure-Benders cuts (#1113): the cut at r's data on
+// `varphi_r`, rescaled by p_r/p_s, and the cut at the scene's own data on
+// `varphi_s`, which needs a re-solve at that data
+// (`backward_resolve_target`; without one it is dropped and counted in
+// `foreign_cuts_dropped`).  Both are valid for the stagewise-RESAMPLED
+// process the multicut LB certifies, not for the persistent tails this
+// harness stitches — hence WARN-only here.  The certified check of the
+// sampling modes is the deterministic-equivalent oracle of
+// `test_cut_oracle_forward_sampling.cpp`.
 // ═════════════════════════════════════════════════════════════════════════
 
 TEST_CASE(  // NOLINT
@@ -1294,11 +1315,12 @@ TEST_CASE(  // NOLINT
       {.prob = 0.4, .inflow = kOracleDryInflow},
   }};
 
-  // WARN-only: under resampled forward sampling the cut for varphi_s is
-  // built at whatever realization the forward pass drew for that cell,
-  // so the persistent-tail comparison is demonstrative (v1 caveat —
-  // theorem doc §8 remark), exactly like the persistent-forward
-  // heterogeneous case above.
+  // WARN-only: the drawn cut sits on varphi_r and the own-data cut on
+  // varphi_s (#1113), valid for the resampled process; the persistent
+  // tails stitched here are another process, so the comparison is
+  // demonstrative, exactly like the persistent-forward heterogeneous case
+  // above.  `test_cut_oracle_forward_sampling.cpp` certifies these cuts
+  // against the deterministic equivalent.
   const auto cuts = sddp.stored_cuts();
   const int n_checked =
       oracle_audit_cuts(plp.simulation(), cuts, scenes, /*strict=*/false);

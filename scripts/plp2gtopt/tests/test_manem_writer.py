@@ -360,3 +360,82 @@ def test_missing_base_emin_emax_no_nan(tmp_path):
     emax_col = next(c for c in df_emax.columns if c.startswith("uid:"))
     assert not df_emin[data_col].isna().any()
     assert not df_emax[emax_col].isna().any()
+
+
+class _StubBlocks:  # pylint: disable=too-few-public-methods
+    """Block parser stand-in: ``blocks`` with ``number`` / ``stage``."""
+
+    def __init__(self, per_stage: dict[int, int]):
+        self.blocks = []
+        number = 1
+        for stage, count in per_stage.items():
+            for _ in range(count):
+                self.blocks.append({"number": number, "stage": stage})
+                number += 1
+
+
+def _stage_end_writer(per_stage: dict[int, int] | None) -> ManemWriter:
+    blocks = _StubBlocks(per_stage) if per_stage is not None else None
+    return ManemWriter(MockEmptyManemParser(), block_parser=blocks)  # type: ignore[arg-type]
+
+
+def test_emin_stage_end_step_up_only_last_block():
+    """A minimum that steps up binds only at the new stage's last block."""
+    df = pd.DataFrame(
+        {"stage": [1, 2, 3], "uid:1": [100.0, 300.0, 300.0], "uid:2": [5.0, 4.0, 4.0]}
+    )
+    out = _stage_end_writer({1: 2, 2: 3, 3: 2})._emin_at_stage_end(df)
+    assert list(out.columns) == ["block", "stage", "uid:1", "uid:2"]
+    assert out["block"].tolist() == [1, 2, 3, 4, 5, 6, 7]
+    assert out["stage"].tolist() == [1, 1, 2, 2, 2, 3, 3]
+    # stage 1 (first): own value; stage 2: previous 100 except last block.
+    assert out["uid:1"].tolist() == [100.0, 100.0, 100.0, 100.0, 300.0, 300.0, 300.0]
+    # A falling minimum is never delayed.
+    assert out["uid:2"].tolist() == [5.0, 5.0, 4.0, 4.0, 4.0, 4.0, 4.0]
+
+
+def test_emin_stage_end_no_step_keeps_stage_frame():
+    """Without a step up the stage-indexed frame is returned unchanged."""
+    df = pd.DataFrame({"stage": [1, 2], "uid:1": [300.0, 200.0]})
+    out = _stage_end_writer({1: 2, 2: 2})._emin_at_stage_end(df)
+    assert out is df
+
+
+def test_emin_stage_end_gap_and_missing_blocks():
+    """A stage after a gap keeps its own value; no blocks = unchanged."""
+    df = pd.DataFrame({"stage": [1, 3], "uid:1": [100.0, 300.0]})
+    assert _stage_end_writer({1: 1, 3: 2})._emin_at_stage_end(df) is df
+    df2 = pd.DataFrame({"stage": [1, 2], "uid:1": [100.0, 300.0]})
+    assert _stage_end_writer(None)._emin_at_stage_end(df2) is df2
+    assert _stage_end_writer({1: 1})._emin_at_stage_end(pd.DataFrame()).empty
+
+
+def test_emin_step_option_through_to_dataframe(tmp_path):
+    """stage_end (default) adds the block index; every_block keeps stages."""
+    manem_f = tmp_path / "plpmanem.dat"
+    manem_f.write_text(
+        " 1\n'RESERVOIR1'\n   2\n   03     001  0.30  1.50\n   03     002  0.35  1.45\n"
+    )
+    manem_parser = ManemParser(manem_f)
+    manem_parser.parse()
+    central_parser = _make_central_parser(tmp_path, "RESERVOIR1")
+    stage_parser = _make_stage_parser(tmp_path, 2)
+    blocks = _StubBlocks({1: 2, 2: 2})
+
+    df_end, _ = ManemWriter(
+        manem_parser,
+        central_parser,
+        stage_parser,
+        block_parser=blocks,  # type: ignore[arg-type]
+    ).to_dataframe()
+    df_all, _ = ManemWriter(
+        manem_parser,
+        central_parser,
+        stage_parser,
+        {"emin_step": "every_block"},
+        block_parser=blocks,  # type: ignore[arg-type]
+    ).to_dataframe()
+    assert "block" in df_end.columns
+    assert "block" not in df_all.columns
+    col = [c for c in df_end.columns if c not in ("block", "stage")][0]
+    assert df_end[col].tolist() == pytest.approx([0.30, 0.30, 0.30, 0.35])

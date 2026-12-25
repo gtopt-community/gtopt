@@ -20,19 +20,26 @@
  *   - the hot start resumes that level and runs only the iterations
  *     left under its cap;
  *   - a level that reached its cap is `done`, even when the stop request
- *     arrives right after its last iteration.
+ *     arrives right after its last iteration;
+ *   - a stop DURING the backward pass of an iteration that would have met
+ *     the convergence criterion leaves the level `in_progress` (gtopt
+ *     1.5.0: it was recorded as `done` and converged).
  */
 
 #include <cstddef>
 #include <filesystem>
+#include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <doctest/doctest.h>
 #include <gtopt/cascade_method.hpp>
 #include <gtopt/cascade_progress.hpp>
+#include <gtopt/logging.hpp>
 #include <gtopt/sddp_enums.hpp>
 #include <gtopt/signal_manager.hpp>
+#include <spdlog/sinks/callback_sink.h>
 
 #include "cascade_helpers.hpp"
 #include "log_capture.hpp"
@@ -309,6 +316,72 @@ TEST_CASE(  // NOLINT
     REQUIRE(second.size() == 1);
     CHECK(second[0].name == "full_network");
   }
+}
+
+TEST_CASE(  // NOLINT
+    "Cascade stop during the backward pass of a converging iteration keeps "
+    "the level in_progress")
+{
+  // L0 stops on a gap test every iteration meets, from its 2nd iteration
+  // on.  The stop arrives when that iteration's backward pass starts, so
+  // the pass visits no phase and the iteration must not be judged.
+  const CascadeStopGuard guard;
+  const StopScratch scratch;
+  constexpr int stop_at = 2;
+
+  const auto run = [&](RecoveryMode recovery_mode, bool stop)
+  {
+    gtopt::test::LogCapture logs(1U << 16U);
+    if (stop) {
+      auto sink = std::make_shared<spdlog::sinks::callback_sink_mt>(
+          [seen = 0](const spdlog::details::log_msg& msg) mutable
+          {
+            const std::string_view text {msg.payload.data(),
+                                         msg.payload.size()};
+            if (text.starts_with("SDDP Backward [")
+                && text.contains("dispatching") && ++seen == stop_at)
+            {
+              ProcessControl::instance().request_stop(StopLevel::graceful,
+                                                      "SIGTERM");
+            }
+          });
+      // Removed with the capture's sinks at the end of the scope.
+      spdlog::default_logger()->sinks().push_back(std::move(sink));
+    }
+    auto cascade = make_stop_cascade();
+    auto& l0 = cascade.level_array.front().sddp_options;
+    REQUIRE(l0.has_value());
+    if (l0) {
+      l0->min_iterations = OptInt {stop_at};
+      l0->convergence_tol = OptReal {1e9};
+    }
+    auto opts = make_stop_base_opts(scratch.cuts_file, recovery_mode);
+    opts.stationary_tol = 0.0;  // the gap test is the criterion
+    PlanningLP plp(make_3phase_2bus_hydro_planning());
+    CascadePlanningMethod solver(std::move(opts), std::move(cascade));
+    const SolverOptions lp_opts;
+    REQUIRE(solver.solve(plp, lp_opts).has_value());
+    return solver.level_stats();
+  };
+
+  const auto first = run(RecoveryMode::none, /*stop=*/true);
+  REQUIRE(first.size() == 1);
+  CHECK(first[0].iterations == stop_at);
+  CHECK_FALSE(first[0].converged);
+  {
+    const auto progress = load_progress(scratch);
+    CHECK(progress.levels[0].status == CascadeLevelStatus::in_progress);
+    CHECK_FALSE(progress.levels[0].converged);
+  }
+
+  // The hot start resumes L0 instead of skipping it, and finishes it.
+  ProcessControl::instance().reset_for_testing();
+  const auto second = run(RecoveryMode::full, /*stop=*/false);
+  REQUIRE(second.size() == 2);
+  CHECK(second[0].name == "uninodal");
+  CHECK(second[0].converged);
+  const auto progress = load_progress(scratch);
+  CHECK(progress.levels[0].status == CascadeLevelStatus::done);
 }
 
 }  // namespace test_cascade_stop_resume

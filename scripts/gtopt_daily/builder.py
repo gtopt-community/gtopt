@@ -33,19 +33,48 @@ import copy
 import json
 import logging
 import shutil
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
-from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
+import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
 from gtopt_daily.base import BaseCase, find_case_json, load_base
-from gtopt_daily.calendar import Layout, LayoutOptions, build_layout
-from gtopt_daily.emissions import add_emissions, unit_fuels
+from gtopt_daily.battery_loss import (
+    BATTERY_SELF_DISCHARGE_MODES,
+    restore_lithium_loss,
+)
+from gtopt_daily.calendar import (
+    BLOCKS_PLP,
+    BLOCKS_SSCC_CNE,
+    KIND_WEEK,
+    MODE_MONTHS,
+    Layout,
+    LayoutOptions,
+    NewStage,
+    build_layout,
+    day_type_grids,
+    month_grid_at,
+    month_stage,
+    month_start,
+    month_tail_start,
+    set_periodic_storage,
+)
+from gtopt_daily.day_types import DayTypes, block_demand, classify_days, day_profiles
+from gtopt_daily.emissions import add_emissions, set_pcp_emissions, unit_fuels
+from gtopt_daily.inflow_condition import ConditionOptions, condition_inflows
+from gtopt_daily.irrigation import (
+    ledger_states,
+    remap_stage_sets,
+    remap_table_stages,
+    stage_map,
+)
+from gtopt_daily.month_shapes import MONTH_SHAPE_MODES, apply_month_shapes
 from gtopt_daily.names import load_aliases
 from gtopt_daily.pcp_base import (
     BASE_MODES,
@@ -62,29 +91,16 @@ from gtopt_daily.pcp_overlay import (
     OverlayOptions,
     OverlayReport,
     apply_overlay,
+    check_modes,
+    overlay_forced_flows,
+    overlay_inflows,
     overlay_initial_states,
 )
+from gtopt_daily.pcp_week import clip_pcp_week, pcp_case_date
 from gtopt_daily.pmin_check import (
-    DEFAULT_BATTERY_STANDING_LOSS,
     reconcile_battery_close,
     reconcile_initial_states,
     reconcile_pmin,
-)
-from gtopt_daily.uc_grid import (
-    apply_uc_grid,
-    cells_per_day,
-    mixed_fixed_cells,
-    parse_uc_grid,
-)
-from gtopt_daily.snowmelt import (
-    DEFAULT_SNOWMELT_APERTURES,
-    PHASE_FIELD,
-    aperture_composition,
-    base_stage_dependence,
-    describe_composition,
-    flag_daily_phases,
-    plan_apertures,
-    stage_inflow,
 )
 from gtopt_daily.resample import (
     Resampler,
@@ -92,13 +108,53 @@ from gtopt_daily.resample import (
     resample_file,
     resample_inline_system,
 )
+from gtopt_daily.reserve_usage import BESS_ENERGY_USAGE_MODES, drop_energy_usage
+from gtopt_daily.service_dates import (
+    apply_service_dates,
+    load_service_dates,
+    week_power,
+    week_service_dates,
+)
+from gtopt_daily.snowmelt import (
+    DEFAULT_SNOWMELT_APERTURES,
+    PHASE_FIELD,
+    aperture_composition,
+    base_plp_directory,
+    base_stage_dependence,
+    describe_composition,
+    flag_daily_phases,
+    plan_apertures,
+    stage_inflow,
+)
+from gtopt_daily.uc_grid import (
+    MIDNIGHT_MODES,
+    apply_uc_cells,
+    apply_uc_grid,
+    cell_labels,
+    cells_per_day,
+    incompatible_breaks,
+    mixed_fixed_cells,
+    parse_uc_grid,
+)
+from gtopt_shared.agreement_files import (
+    case_file_names,
+    exclude_from_uninodal,
+    split_agreements,
+)
 from gtopt_shared.aperture_merge import (
     PHASE_PROBABILITIES_FIELD,
     deshielo_warning,
     format_ranges,
 )
+from gtopt_shared.battery_loss import LITHIUM_ANNUAL_STANDING_LOSS
+from gtopt_shared.case_files import load_case_planning
 from gtopt_shared.cli_flags import apply_spill_om_cost
-from gtopt_shared.json_input import load_json
+from gtopt_shared.cyclic_reservoirs import (
+    DEFAULT_DAILY_CYCLE_RESERVOIRS,
+    daily_cycle_names,
+    drop_volume_state,
+    reservoir_key,
+)
 from gtopt_shared.scene_exchange import apply_exchange_groups
 
 _LOG = logging.getLogger("gtopt_daily.builder")
@@ -122,13 +178,15 @@ _MONTHS = (
 )
 
 #: Files of a converter output dir that are not case inputs.
-_SKIP_NAMES = frozenset({"README.md", "logs"})
+_SKIP_NAMES = frozenset({"README.md", "logs", "gtopt_case.cred.json"})
 
 METHODS = ("cascade", "sddp")
 #: LP levels of the cascade ahead of the MIP level: ``plp`` = plp2gtopt's
 #: default cascade (warmup 1 aperture -> uninodal 4 -> transport 8 ->
 #: full_network all), ``single`` = one ``L0_lp`` level (the old layout).
 SDDP_LEVELS = ("plp", "single")
+#: Commitment structure of the SDDP phase LPs (:attr:`BuildOptions.sddp_uc`).
+SDDP_UC_MODES = ("skip", "relaxed")
 #: Name of the MIP (PCP week) level.
 MIP_LEVEL = "L1_week1_mip"
 
@@ -138,7 +196,17 @@ class BuildOptions:
     """Everything ``gtopt-daily build`` can tune."""
 
     layout: LayoutOptions = field(default_factory=LayoutOptions)
+    #: ``months`` layout (:mod:`gtopt_daily.month_shapes`): ``hourly``
+    #: (default) = solar, wind and demand with their hour-of-day shape and
+    #: PLP's energy; ``plp`` = the 5 PLP bands copied onto the blocks.
+    month_shapes: str = MONTH_SHAPE_MODES[0]
     overlay: OverlayOptions = field(default_factory=OverlayOptions)
+    #: Published PLP results (``OPLP.zip`` or its directory): the irrigation
+    #: ledgers start from their value on the daily date.
+    plp_results: Path | None = None
+    #: ``months`` layout with PCP inflows: known weeks after the PCP week
+    #: and hydrologies conditioned on it (:mod:`gtopt_daily.inflow_condition`).
+    inflow: ConditionOptions = field(default_factory=ConditionOptions)
     method: str = "cascade"
     #: Fixed iteration caps of the LP level (L0, or the plain SDDP) and the
     #: MIP level (L1).  None (default): no cap is written and the base's
@@ -150,6 +218,16 @@ class BuildOptions:
     mip_iterations: int | None = None
     #: LP levels ahead of the MIP level (:data:`SDDP_LEVELS`).
     sddp_levels: str = "plp"
+    #: Commitments in the SDDP phase LPs (:data:`SDDP_UC_MODES`): ``skip``
+    #: (default) builds none (``skip_commitment``, SDDP sin UC);
+    #: ``relaxed`` keeps the PCP week's commitments as their LP relaxation
+    #: (u, v, w in [0, 1]: Commitment.pmin * u, start-up costs), so the
+    #: water values see the week's UC costs; needs the PCP commitments
+    #: (not ``--no-commitments``).
+    sddp_uc: str = "skip"
+    #: L0 hydrology of the ``plp`` levels (plp2gtopt
+    #: ``--cascade-l0-hydrology``): ``p0`` (default), ``pNN`` or ``legacy``.
+    cascade_l0_hydrology: str = "p0"
     name: str | None = None
     aliases_file: Path | None = None
     force: bool = False
@@ -161,12 +239,21 @@ class BuildOptions:
     #: PCP unit -> plant map (``plexos_hydro_map.csv``) for ``base = pcp``;
     #: None = the packaged table when present, else the ``_U<n>`` rule.
     hydro_map_file: Path | None = None
+    #: ``--base pcp``: CSV of earlier service dates of PLP batteries and
+    #: generators (:mod:`gtopt_daily.service_dates`); None = the PLP dates.
+    service_dates_file: Path | None = None
     #: ``--base pcp``: keep the PCP hydro units (``units``) or absorb them
     #: into the PLP turbine generator (``absorb``)
     hydro_units: str = "units"
     #: Commitment grid of the PCP week (``gtopt_daily.uc_grid``), e.g.
     #: ``"1h:2d,2h:1d,4h:rest"``; None = one commitment per (hourly) block.
     uc_grid: str | None = None
+    #: ``--phase0-stages week`` only (:data:`gtopt_daily.uc_grid.
+    #: MIDNIGHT_MODES`): ``merge`` (default) joins the cell that ends a day
+    #: with the one that starts the next when both days share the grid and
+    #: midnight is not a break (``sscc_cne`` 23-02); ``split`` cuts every
+    #: cell at midnight (the cells of the day layout).
+    uc_grid_midnight: str = "merge"
     #: Emission accounting from the PCP fuels (gtopt_daily.emissions).
     emissions: bool = True
     #: Carbon price [USD/tCO2e] on the global_ghg zone; None = accounting only.
@@ -177,12 +264,29 @@ class BuildOptions:
     #: ``annual_standing_loss`` in those stages (changes the physics, an
     #: explicit stop-gap until gtopt can relax the close per stage).
     battery_no_loss_unchargeable: bool = False
+    #: ``--base pcp``: ``lithium`` (default) puts the PCP batteries on
+    #: gtopt's 2 %/month self-discharge, also when the PCP case was
+    #: converted with explicit zeros (:mod:`gtopt_daily.battery_loss`);
+    #: ``pcp`` keeps the values of the PCP case.
+    battery_self_discharge: str = BATTERY_SELF_DISCHARGE_MODES[0]
+    #: ``--base pcp``: ``off`` (default) drops the expected-deployment
+    #: coefficients of the PCP battery reserves (``ur/dr_energy_usage``,
+    #: ``reserve_energy_usage_*``); ``pcp`` keeps them
+    #: (:mod:`gtopt_daily.reserve_usage`).
+    bess_energy_usage: str = BESS_ENERGY_USAGE_MODES[0]
     #: Storage cycle close of the batteries on the phase-0 (PCP week)
     #: stages, ``Battery.cycle_close``: ``"week"`` (default) =
-    #: one cyclic week: ``none`` on days 1..6 (SoC carried day to day) and
-    #: ``le`` on day 7 (efin_week <= eini_week); ``"none"`` / ``"le"`` on
+    #: one circular week: ``none`` on days 1..6 (SoC carried day to day),
+    #: ``equal`` on day 7 (efin_week == start of the week) and no ``eini``
+    #: (a storage without a state variable has no given start level: the
+    #: start is free and the week returns to it); ``"none"`` / ``"le"`` on
     #: every PCP stage; ``"equal"`` / None = gtopt's daily close.
     phase0_cycle_close: str | None = "week"
+    #: Uninodal cascade levels solve without the irrigation agreements.
+    cascade_exclude_agreements: bool = True
+    #: Reservoirs without a volume state between stages (``NAME[,NAME...]``
+    #: or ``none`` = as the base case).
+    daily_cycle_reservoirs: str = DEFAULT_DAILY_CYCLE_RESERVOIRS
     #: Social prices of emissions (gtopt_shared.social_costs):
     #: carbon schedule off / constant (emission_price, default 35) / psc-cl
     #: (Chilean social price of each stage's year), CH4/N2O pricing, and
@@ -206,10 +310,39 @@ class BuildOptions:
     #: None keeps the base case's value, else the converter default 0.1;
     #: a number (0 = off) replaces it.
     spill_om_cost: float | None = None
+    #: Lines taken out of service in every stage (``--open-line NAME``):
+    #: the operating measure that removes a negative CMg made by the angle
+    #: coupling of parallel corridors (a run without losses keeps it).
+    open_lines: tuple[str, ...] = ()
+    #: ``FutureCost.mode`` / ``cut_filter`` of the base boundary cuts
+    #: (``--boundary-cuts-mode`` / ``--boundary-cut-filter``): None keeps
+    #: the base's (plp2gtopt) values.  ``run_gtopt --stage mip
+    #: --mip-boundary-mode case --mip-cut-filter case`` gives the UC week's
+    #: imported SDDP cuts the same values, so both boundaries are set here.
+    boundary_mode: str | None = None
+    boundary_cut_filter: str | None = None
 
     def social_costs_on(self) -> bool:
         """True when a social price is asked for."""
         return self.carbon_price_schedule != "off" or self.local_pollutants != "off"
+
+
+def open_lines(system: dict[str, Any], names: Iterable[str]) -> list[str]:
+    """Set ``active = 0`` on the named lines; ``ValueError`` on unknown names.
+
+    A name that several circuits share opens all of them.  Returns the
+    opened names in the order given.
+    """
+    wanted = list(dict.fromkeys(names))
+    lines = system.get("line_array", [])
+    known = {ln["name"] for ln in lines}
+    missing = [n for n in wanted if n not in known]
+    if missing:
+        raise ValueError(f"--open-line: no line named {missing} in the case")
+    for ln in lines:
+        if ln["name"] in wanted:
+            ln["active"] = 0
+    return wanted
 
 
 def _phase_apertures(base: BaseCase) -> list[dict[str, Any]]:
@@ -242,14 +375,28 @@ CYCLE_CLOSE_FIELD = "cycle_close"
 CYCLE_CLOSE_MODES = ("week", "none", "le", "equal")
 
 
+def _self_discharge_note(rep: dict[str, Any], loss: float) -> str:
+    """One line on the self-discharge of the PCP batteries."""
+    return (
+        f"PCP batteries, self-discharge {rep['mode']!r}: "
+        f"{len(rep['changed'])} explicit zeros of the PCP case removed, "
+        f"{len(rep['already_default'])} already on the default "
+        f"({loss:g} p.u./year), {len(rep['kept'])} keep the PCP value, "
+        f"{len(rep['soc_hold'])} held at a SoC by a hard row"
+    )
+
+
 def set_phase0_cycle_close(
     system: dict[str, Any], n_phase0_stages: int, mode: str | None
 ) -> int:
     """``Battery.cycle_close`` on the PCP-week stages.
 
     Batteries are cyclic (no state into the PLP phases).  ``week``: one
-    cycle over the week, ``["none"] * (n - 1) + ["le"]``; other modes: the
-    same value on the *n* stages.  One entry per active stage in simulation
+    circular week, ``["none"] * (n - 1) + ["equal"]`` (gtopt closes day 7
+    back to the start of the week; with phase 0 as one stage, ``n = 1``,
+    that is the stage's own ``["equal"]`` close) with ``eini`` removed, so the start
+    level is free and the end equals it; other modes: the same value on
+    the *n* stages.  One entry per active stage in simulation
     order; the missing trailing entries keep gtopt's default (``equal``,
     the daily close of the PLP phases).  Only batteries on the daily-cycle
     path (no state variable) take the field.  Returns the number written.
@@ -263,11 +410,160 @@ def set_phase0_cycle_close(
         if bat.get("daily_cycle") is False or bat.get("use_state_variable"):
             continue
         if mode == "week":
-            bat[CYCLE_CLOSE_FIELD] = ["none"] * (n_phase0_stages - 1) + ["le"]
+            bat[CYCLE_CLOSE_FIELD] = ["none"] * (n_phase0_stages - 1) + ["equal"]
+            bat.pop("eini", None)
         else:
             bat[CYCLE_CLOSE_FIELD] = [mode] * n_phase0_stages
         n += 1
     return n
+
+
+def set_cyclic_reservoirs(
+    system: dict[str, Any], n_phase0_stages: int, mode: str | None, names: str
+) -> list[str]:
+    """Reservoirs without a volume state between stages.
+
+    The listed reservoirs lose their state also when the base case was
+    converted with one.  Every ``daily_cycle`` reservoir is then circular
+    over the PCP week, as the batteries under ``week``.  It has no given
+    start level, so ``none`` / ``le`` (an open end) would give it free
+    water: only ``equal`` (a close per stage) changes the week.  Returns
+    the names of the cyclic reservoirs.
+    """
+    wanted = daily_cycle_names(names)
+    out: list[str] = []
+    for res in system.get("reservoir_array", []):
+        if reservoir_key(str(res["name"])) in wanted:
+            if not res.get("daily_cycle"):
+                _LOG.warning(
+                    "reservoir %s has a volume state in the base case: dropped "
+                    "(its spill route stays; convert the base again to send it "
+                    "to the river)",
+                    res["name"],
+                )
+            drop_volume_state(res)
+        elif not res.get("daily_cycle"):
+            continue
+        out.append(str(res["name"]))
+        if mode not in (None, "equal") and n_phase0_stages > 0:
+            res[CYCLE_CLOSE_FIELD] = ["none"] * (n_phase0_stages - 1) + ["equal"]
+            res.pop("eini", None)
+    return out
+
+
+def _split_agreements(
+    base: BaseCase,
+    system: dict[str, Any],
+    options: dict[str, Any],
+    out_dir: Path,
+    opts: BuildOptions,
+    notes: list[str],
+) -> list[str]:
+    """Agreements in their own files, left out of the uninodal levels."""
+    split_agreements(system, base.agreements, out_dir)
+    if not opts.cascade_exclude_agreements:
+        return []
+    names = case_file_names(base.agreements)
+    levels = exclude_from_uninodal(options, names)
+    if levels:
+        notes.append(
+            f"cascade: levels {', '.join(levels)} solve without the irrigation "
+            "agreements (uninodal), the network levels with them"
+        )
+    elif not names and system.get("volume_right_array") and opts.method == "cascade":
+        msg = (
+            "WARNING: the base has irrigation agreements inside its main JSON: "
+            "the uninodal cascade levels cannot leave them out (convert the "
+            "base again)"
+        )
+        _LOG.warning("%s", msg)
+        notes.append(msg)
+    return levels
+
+
+def typical_day_fields(st: NewStage) -> dict[str, Any]:
+    """``Stage`` fields of a typical-day stage.
+
+    The ``months`` layout has ``start_hour`` only (a grid that wraps
+    midnight): its stages are not periodic.  ``workday_holiday``:
+
+    ``period_hours`` (one circular day), ``start_hour`` (only when not
+    midnight), ``cycle_group`` and ``cycle_weight`` (days of the type);
+    empty for the other stages.
+    """
+    out: dict[str, Any] = {}
+    if st.period_hours is not None:
+        out["period_hours"] = st.period_hours
+    if st.start_hour:
+        out["start_hour"] = st.start_hour
+    if st.cycle_group is not None:
+        out["cycle_group"] = st.cycle_group
+        out["cycle_weight"] = st.cycle_weight
+    return out
+
+
+def check_typical_day_commitment(
+    layout: Layout, stages: list[dict[str, Any]], model_options: dict[str, Any]
+) -> None:
+    """Commitment grid of a chronological typical day = union of its blocks.
+
+    The ``commitment_breaks`` that gtopt applies on the stage (its own,
+    else ``model_options.commitment_breaks``) must all be block breaks,
+    else a commitment cell boundary would cut a load block.  Stages that
+    are not chronological build no commitment and are not checked.
+    """
+    default = model_options.get("commitment_breaks") or []
+    for st, stage in zip(layout.stages, stages, strict=True):
+        if st.breaks is None or not stage.get("chronological"):
+            continue
+        brk = stage.get("commitment_breaks") or default
+        if bad := incompatible_breaks(brk, st.breaks):
+            raise ValueError(
+                f"stage {stage['name']}: commitment breaks {bad} are not block "
+                f"breaks {list(st.breaks)} of the typical day"
+            )
+
+
+def week2_day_types(base: BaseCase, day: date, opt: LayoutOptions) -> DayTypes | None:
+    """Day types of week 2 (``workday_holiday``; else None).
+
+    ``demand``: from the base's hourly demand when every hour of the week
+    lies in a 1-hour base block, else the calendar (reason recorded).
+    """
+    if opt.mode != "splice" or opt.week2_blocks != "workday_holiday":
+        return None
+    first = date.fromordinal(day.toordinal() + opt.phase0_days)
+    dates = [date.fromordinal(first.toordinal() + k) for k in range(7)]
+    h0 = int(
+        (datetime(first.year, first.month, first.day) - base.origin).total_seconds()
+    )
+    h0 //= 3600
+    hours = range(h0, h0 + 168)
+    profiles = None
+    if opt.day_types == "demand" and hours.stop <= len(base.hour_block):
+        blocks = base.simulation["block_array"]
+        idx = [int(base.hour_block[h]) for h in hours]
+        if all(float(blocks[i]["duration"]) == 1.0 for i in idx):
+            uids = [int(blocks[i]["uid"]) for i in idx]
+            demand = block_demand(base.input_directory, base.system, uids)
+            profiles = day_profiles(uids, demand)
+    hol = opt.holiday_names(dates[0], dates[-1])
+    return classify_days(dates, profiles, hol, opt.day_types)
+
+
+def day_types_note(dt: DayTypes) -> str:
+    """One report note on how the typical days were typed."""
+    n_work = dt.types.count("workday")
+    text = (
+        f"workday_holiday week: {n_work} working days, "
+        f"{len(dt.types) - n_work} holidays by {dt.method}"
+    )
+    if dt.reason:
+        text += f" ({dt.reason})"
+    if dt.disagreements:
+        days = ", ".join(f"{r['date']} {r['weekday']}" for r in dt.disagreements)
+        text += f"; demand differs from the calendar on {days}"
+    return text
 
 
 def make_simulation(
@@ -296,7 +592,7 @@ def make_simulation(
         src = base_stages[int(base.hour_stage[st.last_hour])]
         stage: dict[str, Any] = {
             "uid": s_idx + 1,
-            "name": f"{st.kind}_{st.start:%Y%m%d}",
+            "name": st.label,
             "first_block": first,
             "count_block": len(st.blocks),
             "active": 1,
@@ -305,12 +601,14 @@ def make_simulation(
         }
         if st.chronological:
             stage["chronological"] = True
+        stage.update(typical_day_fields(st))
         stages.append(stage)
     ap_of_stage = _phase_apertures(base)
     phases = []
     for p_idx, (first, count) in enumerate(layout.phases):
         st = layout.stages[first]
-        first_hour = min(st.blocks[0])
+        # phase start (typical-day stages hold the week's hours out of order)
+        first_hour = int((st.start - layout.origin) / timedelta(hours=1))
         aps: dict[str, Any] = (
             {"apertures": []}
             if p_idx == 0
@@ -512,11 +810,15 @@ def _lp_levels(opts: BuildOptions, mo: dict[str, Any], sddp: dict[str, Any]) -> 
         # pylint: disable-next=import-outside-toplevel
         from plp2gtopt.gtopt_writer import default_cascade_options
 
-        levels = default_cascade_options(copy.deepcopy(mo), copy.deepcopy(sddp))[
-            "level_array"
-        ]
+        levels = default_cascade_options(
+            copy.deepcopy(mo), copy.deepcopy(sddp), opts.cascade_l0_hydrology
+        )["level_array"]
     for lvl in levels:
         lvl.setdefault("model_options", {})["continuous_phases"] = "all"
+        # skip: SDDP sin UC, the LP levels carry no commitment structure
+        # at all (no u/v/w, no rows, not even Commitment.pmin as a floor).
+        # relaxed: the commitments stay, relaxed by continuous_phases.
+        lvl["model_options"]["skip_commitment"] = opts.sddp_uc == "skip"
         lso = lvl.setdefault("sddp_options", {})
         lso.pop("max_iterations", None)
         if opts.lp_iterations is not None:
@@ -546,9 +848,16 @@ def make_options(base: BaseCase, opts: BuildOptions, out_name: str) -> dict[str,
     # Explicit --spill-om-cost > the base's value > the converter default.
     apply_spill_om_cost(mo, opts.spill_om_cost)
     o.get("sddp_options", {}).pop("max_iterations", None)
+    if opts.sddp_uc not in SDDP_UC_MODES:
+        raise ValueError(f"sddp uc mode {opts.sddp_uc!r} not in {SDDP_UC_MODES}")
     if opts.method == "sddp":
         o["method"] = "sddp"
-        mo["continuous_phases"] = "1:"
+        if opts.sddp_uc == "relaxed":
+            mo["continuous_phases"] = "all"
+            mo["skip_commitment"] = False
+        else:
+            mo["continuous_phases"] = "1:"
+            mo["skip_commitment"] = True
         if opts.lp_iterations is not None:
             o.setdefault("sddp_options", {})["max_iterations"] = opts.lp_iterations
         return o
@@ -561,7 +870,19 @@ def make_options(base: BaseCase, opts: BuildOptions, out_name: str) -> dict[str,
     l1: dict[str, Any] = {
         "uid": len(levels) + 1,
         "name": MIP_LEVEL,
-        "model_options": {"continuous_phases": "1:"},
+        # Inert inside the cascade: the week runs as a standalone
+        # monolithic MIP (`--stage mip`, UC sin SDDP), never as an
+        # SDDP level.  Kept as the model-options source of the mip
+        # stage (`run_gtopt --stage mip` reads it via
+        # `_mip_model_options`).
+        "active": False,
+        # ``lossless`` stated, not inherited: the plp LP levels before it
+        # are lossless relaxations (cascade levels inherit model_options
+        # cumulatively); the week MIP follows the case.
+        "model_options": {
+            "continuous_phases": "1:",
+            "lossless": bool(mo.get("lossless", False)),
+        },
         "transition": {
             "inherit_optimality_cuts": -1,
             "inherit_cuts_missing_key": "skip_cut",
@@ -584,7 +905,8 @@ def _iterations_note(opts: BuildOptions) -> str:
     lp = (
         "L0_lp"
         if opts.sddp_levels == "single"
-        else "the plp2gtopt LP levels (warmup, uninodal, transport, full_network)"
+        else "the plp2gtopt LP levels (warmup, uninodal, transport, "
+        "full_network_lossless, full_network)"
     )
     return (
         f"iterations: {lp} stop on {cap(opts.lp_iterations)}, "
@@ -593,9 +915,14 @@ def _iterations_note(opts: BuildOptions) -> str:
     )
 
 
-def _copy_aux(base: BaseCase, out_dir: Path) -> list[str]:
-    """Copy non-parquet inputs (cut files, solver params, PAMPL) verbatim."""
+def _copy_aux(base: BaseCase, out_dir: Path, layout: Layout) -> list[str]:
+    """Copy non-parquet inputs (cut files, solver params, PAMPL).
+
+    Verbatim, except the stage sets of a PAMPL file, which name PLP stages
+    (:func:`gtopt_daily.irrigation.remap_stage_sets`).
+    """
     copied = []
+    shared = stage_map(np.asarray(base.hour_stage), layout.stages)
     src_root = base.input_directory
     for p in sorted(src_root.rglob("*")):
         rel = p.relative_to(src_root)
@@ -605,6 +932,14 @@ def _copy_aux(base: BaseCase, out_dir: Path) -> list[str]:
             continue
         dst = out_dir / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
+        if p.suffix == ".pampl":
+            text, n = remap_stage_sets(
+                p.read_text(encoding="utf-8"), shared, base.stage_uids()
+            )
+            if n:
+                dst.write_text(text, encoding="utf-8")
+                copied.append(str(rel))
+                continue
         shutil.copy2(p, dst)
         copied.append(str(rel))
     return copied
@@ -627,6 +962,90 @@ def _resample_all(base: BaseCase, rs: Resampler, out_dir: Path) -> dict[str, int
     return rows
 
 
+def month_blocks_report(
+    base: BaseCase, layout: Layout, opt: LayoutOptions
+) -> dict[str, Any]:
+    """Block source, the week's blocks for ``coarsen`` and the short blocks.
+
+    ``week_groups`` = hours of the PCP week (0..167) of every block,
+    ``week_start_hour`` = clock hour of the first one on a grid that wraps
+    midnight.  ``short_blocks`` = blocks of less than one hour per day.
+    """
+    n_p0 = layout.phases[0][1]
+    first, last = layout.stages[0], layout.stages[n_p0 - 1]
+    position = base.hour_position.tolist()
+    week = month_stage(
+        0, KIND_WEEK, layout.origin, first.start, last.end, opt, position
+    )
+    h0 = first.blocks[0][0]
+    rows = []
+    for st in (week, *layout.stages[n_p0:]):
+        days = st.hours / 24
+        rows += [
+            {
+                "stage": st.label,
+                "block": k + 1,
+                "hours_per_day": round(len(b) / days, 3),
+            }
+            for k, b in enumerate(st.blocks)
+            if len(b) < days
+        ]
+    return {
+        "source": opt.month_blocks,
+        **(
+            {}
+            if opt.month_days == "one"
+            else {
+                "days": opt.month_days,
+                "week_day_grids": day_type_grids(first.start, last.end, opt),
+            }
+        ),
+        "week_groups": [[h - h0 for h in b] for b in week.blocks],
+        "week_start_hour": week.start_hour,
+        "short_blocks": rows,
+    }
+
+
+def month_tail_report(
+    base: BaseCase, layout: Layout, opt: LayoutOptions
+) -> dict[str, Any]:
+    """Where the block grid switches, next to where the base goes monthly.
+
+    ``base_monthly_from`` = first month from which every base month is one
+    base stage (the CEN monthly PLP: weekly stages, then monthly ones).
+    """
+    switch = month_tail_start(layout.origin, opt)
+    n_stages: dict[datetime, set[int]] = {}
+    for d in range(0, len(base.hour_stage), 24):
+        month = month_start(layout.origin + timedelta(hours=d))
+        n_stages.setdefault(month, set()).add(int(base.hour_stage[d]))
+    monthly: datetime | None = None
+    for month in sorted(n_stages, reverse=True):
+        if len(n_stages[month]) > 1:
+            break
+        monthly = month
+    if opt.month_tail_grid is not None and opt.month_tail_after == 0:
+        note = f"block grid {opt.month_tail_grid} in every stage"
+    elif switch is None or switch >= layout.end:
+        note = f"block grid {opt.month_grid} in every stage (no tail)"
+        switch = None
+    else:
+        note = (
+            f"block grid {opt.month_grid} up to {switch:%Y-%m} (excluded), "
+            f"{opt.month_tail_grid} from there ({opt.month_tail_after} months "
+            "after the base start)"
+        )
+        if monthly is not None and monthly != switch:
+            note += f"; the base itself goes monthly in {monthly:%Y-%m}"
+    return {
+        "grid": opt.month_tail_grid,
+        "after_base_months": opt.month_tail_after,
+        "from": f"{switch:%Y-%m-%d}" if switch else None,
+        "base_monthly_from": f"{monthly:%Y-%m-%d}" if monthly else None,
+        "note": note,
+    }
+
+
 def layout_summary(layout: Layout) -> list[dict[str, Any]]:
     """One row per phase for the report."""
     out = []
@@ -645,6 +1064,12 @@ def layout_summary(layout: Layout) -> list[dict[str, Any]]:
                 "chronological": a.chronological,
             }
         )
+        if layout.mode == MODE_MONTHS:
+            group = layout.stages[first : first + count]
+            out[-1]["hours"] = sum(s.hours for s in group)
+            starts = [list(s.breaks) if s.breaks else None for s in group]
+            two = p_idx > 0 and count > 1
+            out[-1]["block_start_hours"] = starts if two else starts[0]
     return out
 
 
@@ -664,8 +1089,8 @@ def _apply_social_costs(
 
     if not case["system"].get("emission_source_array"):
         raise ValueError(
-            "social prices need the emission accounting: give --pcp-case and "
-            "drop --no-emissions"
+            "social prices need the emission accounting of --base plp: give "
+            "--pcp-case and drop --no-emissions and --base pcp"
         )
     if opts.local_pollutants != "off" and opts.commune_map is None:
         raise ValueError("--local-pollutants green-tax needs --commune-map")
@@ -695,11 +1120,38 @@ def _apply_pcp_base(  # noqa: PLR0913
     layout: Any,
     n0: int,
     opts: BuildOptions,
+    n_scenarios: int = 1,
+    report_flows: dict[int, str] | None = None,
 ) -> dict[str, Any]:
     """``--base pcp``: the PCP electrical system on every phase."""
     # pylint: disable=too-many-arguments,too-many-positional-arguments
+    check_modes(opts.overlay)
     stash_base_files(out_dir, PCP_FILE_CLASSES)
+    grid = make_grid(layout, n0)
     aliases = load_aliases(opts.aliases_file)
+    rows = (
+        load_service_dates(opts.service_dates_file) if opts.service_dates_file else []
+    )
+    dated = {(r.cls, r.name) for r in rows}
+    rows += [
+        r
+        for r in week_service_dates(
+            pcp["system"],
+            system,
+            aliases.get("generator"),
+            layout.stages[0].start.date(),
+        )
+        if (r.cls, r.name) not in dated
+    ]
+    service_dates = apply_service_dates(
+        rows,
+        system,
+        out_dir,
+        layout.stages,
+        {int(b): h for b, h in zip(grid.block, grid.hours, strict=True)},
+        grid.n0_stages,
+        week_power(pcp["system"]),
+    )
     hmap_path = opts.hydro_map_file or default_hydro_map_path()
     rep = apply_pcp_base(
         PcpBaseInputs(
@@ -707,18 +1159,41 @@ def _apply_pcp_base(  # noqa: PLR0913
             pcp_dir=pcp_dir,
             system=system,
             out_dir=out_dir,
-            grid=make_grid(layout, n0),
+            grid=grid,
             aliases=aliases,
             hydro_map=load_hydro_map(hmap_path),
             hydro_elements=load_hydro_elements(hmap_path),
             hydro_units=opts.hydro_units,
+            n_scenarios=n_scenarios,
+            commitments=opts.overlay.commitments,
+            phase0_plp=frozenset(
+                key
+                for key, mode in (
+                    (("Demand", "lmax"), opts.overlay.demand),
+                    (("Generator", "pmax"), opts.overlay.pmax),
+                )
+                if mode == "plp"
+            ),
         )
     )
     rep.lists["hydro_map"] = str(hmap_path) if hmap_path else None
+    rep.lists["service_dates"] = service_dates
     ov = OverlayReport()
+    if opts.overlay.inflows == "pcp":
+        # the hydro system is the PLP base under ``--base pcp`` too: the
+        # PCP hourly inflows replace its phase-0 flows on request
+        overlay_inflows(pcp, system, out_dir, n0, ov, opts.layout.phase0_stage_hours())
     if opts.overlay.initial_states:
+        # the gas tanks already carry their PCP level (same element, not a
+        # PLP reservoir in another volume frame)
+        tanks = set(rep.lists.get("gas_tanks", []))
+        hydro = [
+            r
+            for r in pcp["system"].get("reservoir_array", [])
+            if r["name"] not in tanks
+        ]
         overlay_initial_states(
-            pcp,
+            {**pcp, "system": {**pcp["system"], "reservoir_array": hydro}},
             system,
             aliases,
             ov,
@@ -727,7 +1202,201 @@ def _apply_pcp_base(  # noqa: PLR0913
         )
     out = rep.to_json()
     out["initial_states"] = ov.to_json()
+    out["phase0_inflows"] = {
+        "mode": opts.overlay.inflows,
+        "overlaid": ov.counts.get("phase0_inflows_overlaid", 0),
+    }
+    if report_flows is not None:
+        report_flows.update(ov.inflow_flows)
     return out
+
+
+def _apply_uc_grid(  # noqa: PLR0913
+    opts: BuildOptions,
+    simulation: dict[str, Any],
+    system: dict[str, Any],
+    out_dir: Path,
+    case_options: dict[str, Any],
+    n_p0: int,
+    notes: list[str],
+) -> dict[str, Any]:
+    """``--uc-grid`` on phase 0; returns the report section.
+
+    One stage per day: ``Stage.commitment_breaks`` day by day.  Phase 0 as
+    one stage (``--phase0-stages week``): ``Block.commitment_cell`` on its
+    hourly blocks (the grid changes from day to day, a stage pattern is
+    daily), cells merged across midnight with ``uc_grid_midnight =
+    merge``.
+    """
+    # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
+    if opts.uc_grid_midnight not in MIDNIGHT_MODES:
+        raise ValueError(
+            f"uc grid midnight {opts.uc_grid_midnight!r} not in {MIDNIGHT_MODES}"
+        )
+    n_days = opts.layout.phase0_days
+    n0 = 24 * n_days
+    day_grid = parse_uc_grid(opts.uc_grid or "", n_days)
+    week = opts.layout.phase0_stages == "week"
+    merge = week and opts.uc_grid_midnight == "merge"
+    labels = cell_labels(day_grid, merge)
+    split_cells = len(set(cell_labels(day_grid, False)))
+    if week:
+        if case_options.get("model_options", {}).get("commitment_breaks"):
+            raise ValueError(
+                "--uc-grid with --phase0-stages week writes Block.commitment_cell, "
+                "which model_options.commitment_breaks would override: drop it"
+            )
+        n_set = apply_uc_cells(simulation["block_array"][:n0], labels)
+    else:
+        n_set = apply_uc_grid(simulation["stage_array"][:n_p0], day_grid)
+    by_uid = {int(c["uid"]): c["name"] for c in system.get("commitment_array", [])}
+    mixed = mixed_fixed_cells(
+        out_dir / "Commitment" / "fixed_status.parquet", day_grid, n0, merge
+    )
+    for row in mixed:
+        row["commitment"] = by_uid.get(row["uid"])
+    # A fixed schedule that changes inside a coarse cell (e.g. a solar
+    # unit's sunrise) cannot live on the cell: that unit keeps one
+    # commitment per block.  Day stages: Commitment.commitment_grid =
+    # "block", which gtopt ranks above Stage.commitment_breaks.  Week
+    # stage: a 1 h commitment_period (Block.commitment_cell applies to
+    # every unit without its own period, "block" included).
+    per_block = {row["commitment"] for row in mixed}
+    for c in system.get("commitment_array", []):
+        if c["name"] not in per_block or c.get("commitment_period"):
+            continue
+        if week:
+            if c.get("commitment_grid") == "block":
+                c.pop("commitment_grid")
+            c["commitment_period"] = 1.0
+        else:
+            c["commitment_grid"] = "block"
+    where = (
+        f"Block.commitment_cell on {n_set} phase-0 blocks"
+        if week
+        else f"Stage.commitment_breaks on {n_set} PCP days"
+    )
+    notes.append(
+        f"UC grid {opts.uc_grid}: {where}, {len(set(labels))} cells "
+        f"(midnight {'merged' if merge else 'split'}; {split_cells} with every "
+        f"cell cut at midnight); {len(per_block)} units whose fixed commitment "
+        "changes inside a cell keep one commitment per block"
+    )
+    return {
+        "spec": opts.uc_grid,
+        "layout": "block_commitment_cell" if week else "stage_commitment_breaks",
+        "midnight": "merge" if merge else "split",
+        "breaks_per_day": day_grid,
+        "cells_per_day": [cells_per_day(x) for x in day_grid],
+        "cells_total": len(set(labels)),
+        "cells_total_split_at_midnight": split_cells,
+        "stages_with_breaks": 0 if week else n_set,
+        "blocks_with_cell": n_set if week else 0,
+        "fixed_status_mixed_in_cell": mixed,
+        "units_kept_per_block": sorted(x for x in per_block if x),
+    }
+
+
+def _irrigation_states(
+    base: BaseCase,
+    layout: Layout,
+    system: dict[str, Any],
+    opts: BuildOptions,
+    report: dict[str, Any],
+    notes: list[str],
+) -> None:
+    """Opening balance of the irrigation ledgers at the daily start."""
+    rights = system.get("volume_right_array", [])
+    if not rights:
+        notes.append(
+            "WARNING: the PLP base has no irrigation agreements (convert it with "
+            "plp2gtopt --expand-water-rights): Laja and Maule run without them"
+        )
+        return
+    start = int((layout.stages[0].start - layout.origin) / timedelta(hours=1))
+    if start == 0:
+        return
+    if opts.plp_results is None:
+        notes.append(
+            "WARNING: the irrigation ledgers keep their balance of the PLP start "
+            f"({layout.origin:%Y-%m-%d}); --plp-results takes the one of the day"
+        )
+        return
+    stage = int(base.hour_stage[start])
+    hours = np.flatnonzero(np.asarray(base.hour_stage) == stage)
+    part = float(start - hours[0]) / len(hours)
+    states = ledger_states(opts.plp_results, rights, stage + 1, part)
+    rows = []
+    for right in rights:
+        if right["name"] in states:
+            rows.append(
+                {
+                    "right": right["name"],
+                    "plp_start": right.get("eini"),
+                    "day": states[right["name"]],
+                }
+            )
+            right["eini"] = states[right["name"]]
+    report["irrigation_ledgers"] = rows
+    notes.append(f"{len(rows)} irrigation ledgers start from the PLP results")
+
+
+def _known_stages(layout: Layout, weeks: int) -> list[int]:
+    """Uids of the stages that start in the *weeks* after the PCP week."""
+    first = layout.phases[0][1]
+    end = layout.stages[first - 1].end + timedelta(days=7 * weeks)
+    return [
+        uid
+        for uid, st in enumerate(layout.stages[first:], start=first + 1)
+        if st.start < end
+    ]
+
+
+def _join_inflows(
+    base: BaseCase,
+    layout: Layout,
+    out_dir: Path,
+    simulation: dict[str, Any],
+    flows: Mapping[int, str],
+    options: ConditionOptions,
+) -> dict[str, Any]:
+    """Join the PCP inflow with the PLP hydrologies (``condition_inflows``)."""
+    hours: dict[tuple[int, int], float] = {}
+    days: dict[int, float] = {}
+    blocks = base.simulation["block_array"]
+    for st in base.simulation["stage_array"]:
+        first, count = int(st["first_block"]), int(st["count_block"])
+        span = [
+            (int(b["uid"]), float(b["duration"])) for b in blocks[first : first + count]
+        ]
+        hours.update({(int(st["uid"]), b): h for b, h in span})
+        days[int(st["uid"])] = sum(h for _, h in span) / 24.0
+    first, count = layout.phases[0]
+    after = min(
+        layout.stages[first + count - 1].last_hour + 1, len(base.hour_stage) - 1
+    )
+    return condition_inflows(
+        out_dir,
+        simulation,
+        flows,
+        pd.read_parquet(base.input_directory / "Flow" / "discharge.parquet"),
+        hours,
+        days,
+        int(base.simulation["stage_array"][int(base.hour_stage[after])]["uid"]),
+        options,
+        _known_stages(layout, options.known_weeks),
+    ).to_json()
+
+
+def _refuse_input_as_output(out_dir: Path, inputs: Iterable[Path | None]) -> None:
+    """Raise when writing (or ``--force`` emptying) *out_dir* hits an input."""
+    out = out_dir.resolve()
+    for path in filter(None, inputs):
+        src = Path(path).resolve()
+        if out == src or out in src.parents:
+            raise ValueError(
+                f"the output directory {out_dir} is or contains the input {path}"
+            )
 
 
 def build_case(
@@ -741,7 +1410,28 @@ def build_case(
     opts = options or BuildOptions()
     if opts.method not in METHODS:
         raise ValueError(f"method {opts.method!r} not in {METHODS}")
+    if opts.emission_price is not None and not opts.emissions:
+        raise ValueError("--emission-price and --no-emissions exclude each other")
     out_dir = Path(out_dir)
+    # before anything is deleted (--force) or written
+    _refuse_input_as_output(
+        out_dir,
+        (
+            base_dir,
+            pcp_dir,
+            opts.plp_results,
+            opts.aliases_file,
+            opts.hydro_map_file,
+            opts.commune_map,
+            opts.social_costs_file,
+        ),
+    )
+    pcp_day = pcp_case_date(Path(pcp_dir)) if pcp_dir is not None else None
+    if pcp_day is not None and pcp_day != day:
+        raise ValueError(
+            f"the PCP case {pcp_dir} starts on {pcp_day.isoformat()}, not on the "
+            f"programme day {day.isoformat()}"
+        )
     if out_dir.exists() and any(out_dir.iterdir()):
         if not opts.force:
             raise FileExistsError(f"{out_dir} exists and is not empty (use --force)")
@@ -749,10 +1439,33 @@ def build_case(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     base = load_base(base_dir)
-    layout = build_layout(day, base.origin, base.hour_position.tolist(), opts.layout)
+    week_types = week2_day_types(base, day, opts.layout)
+    layout = build_layout(
+        day,
+        base.origin,
+        base.hour_position.tolist(),
+        opts.layout,
+        week_types.of() if week_types else None,
+    )
     rs = make_resampler(base, layout)
     rows = _resample_all(base, rs, out_dir)
-    aux = _copy_aux(base, out_dir)
+    if opts.month_shapes not in MONTH_SHAPE_MODES:
+        raise ValueError(
+            f"month shapes {opts.month_shapes!r} not in {MONTH_SHAPE_MODES}"
+        )
+    shapes = None
+    plain = opts.month_shapes == "plp" or opts.layout.month_blocks == BLOCKS_PLP
+    if layout.mode == MODE_MONTHS and not plain:
+        shapes = apply_month_shapes(
+            base,
+            layout,
+            out_dir,
+            base_plp_directory(base),
+            load_case_planning(find_case_json(Path(pcp_dir)))
+            if pcp_dir is not None
+            else None,
+        )
+    aux = _copy_aux(base, out_dir, layout)
     write_block_hour_map(layout, out_dir / "BlockHourMap" / "block_hour_map.parquet")
 
     system = copy.deepcopy(base.system)
@@ -779,9 +1492,24 @@ def build_case(
         # discount rate and would break the copied stage factors.
         fc.setdefault("cut_splice", "auto")
         fc.setdefault("cut_scale", 1.0)
+        if opts.boundary_mode is not None:
+            fc["mode"] = opts.boundary_mode
+        if opts.boundary_cut_filter is not None:
+            fc["cut_filter"] = opts.boundary_cut_filter
+        if opts.boundary_mode is not None or opts.boundary_cut_filter is not None:
+            notes.append(
+                f"boundary cuts {fc.get('cuts_file')}: mode "
+                f"{fc.get('mode', 'separated')}, cut_filter "
+                f"{fc.get('cut_filter', 'none')}"
+            )
         notes.append(
             f"boundary cuts {fc.get('cuts_file')}: identity splice, PV origin "
             f"{base.origin:%Y-%m-%d} kept for stages and cuts"
+        )
+    if pcp_dir is not None and pcp_day is None:
+        notes.append(
+            "WARNING: the PCP case does not state its date (no provenance "
+            f"sidecar): not checked against {day.isoformat()}"
         )
     name = opts.name or f"daily_{day:%Y%m%d}"
     system["name"] = name
@@ -797,24 +1525,102 @@ def build_case(
         "copied_files": aux,
         "notes": notes,
     }
+    if layout.mode == MODE_MONTHS:
+        report["month_blocks"] = month_blocks_report(base, layout, opts.layout)
+        if opts.layout.month_blocks == BLOCKS_SSCC_CNE:
+            report["month_grid"] = month_grid_at(base.origin, base.origin, opts.layout)
+            report["month_tail"] = tail = month_tail_report(base, layout, opts.layout)
+            notes.append(tail["note"])
+        else:
+            notes.append(f"blocks of every stage: {opts.layout.month_blocks}")
+        if opts.layout.month_days != "one":
+            work, free = opts.layout.day_type_blocks
+            notes.append(
+                f"two typical days, {work} working-day and {free} holiday blocks, "
+                "in the weeks, the bridge and the first "
+                f"{opts.layout.day_type_months} months"
+            )
+    if shapes is not None:
+        report["month_shapes"] = shapes
+        notes.append(
+            "hour-of-day shapes after the PCP week: solar from the sun of each "
+            "date (PLP energy per day), wind smoothed and demand from "
+            f"{shapes['demand_shape']} (PLP energy per band)"
+        )
     n0 = 24 * opts.layout.phase0_days
+    p0_stage_hours = opts.layout.phase0_stage_hours()
+    keys, b = [], 0
+    for s_idx, st in enumerate(layout.stages):
+        keys += [(s_idx + 1, b + k + 1) for k in range(len(st.blocks))]
+        b += len(st.blocks)
     pcp_model_options: dict[str, Any] | None = None
+    loss = float(
+        base.data.get("options", {})
+        .get("model_options", {})
+        .get("battery_annual_standing_loss", LITHIUM_ANNUAL_STANDING_LOSS)
+    )
+    bat_loss: dict[str, Any] = {"changed": [], "soc_hold": {}}
     fuels_of_units: dict[str, tuple[dict[str, Any], float]] = {}
+    #: base flows (uid -> name) on PCP inflows
+    inflow_flows: dict[int, str] = {}
     if opts.base not in BASE_MODES:
         raise ValueError(f"base {opts.base!r} not in {BASE_MODES}")
     if opts.base == "pcp":
         if pcp_dir is None:
             raise ValueError("--base pcp needs --pcp-case")
         pcp_json = find_case_json(Path(pcp_dir))
-        pcp = load_json(pcp_json)
+        pcp = load_case_planning(pcp_json)
         report["pcp"] = pcp_json.name
-        report["pcp_base"] = _apply_pcp_base(
-            pcp, Path(pcp_dir), system, out_dir, layout, n0, opts
+        week_dir, clipped = clip_pcp_week(pcp, Path(pcp_dir), n0, out_dir / ".pcp_week")
+        if clipped is not None:
+            report["pcp_week_clipped"] = clipped
+            lost_rows = clipped["constraints_beyond_phase0"]
+            notes.append(
+                f"phase 0 takes the first {n0} of the {clipped['pcp_hours']} PCP "
+                "hours: schedules cut, fuel budgets prorated, "
+                f"{len(lost_rows)} constraint(s) on later hours dropped"
+            )
+        bat_loss = restore_lithium_loss(
+            pcp,
+            week_dir,
+            [len(st.blocks) for st in layout.stages[: layout.phases[0][1]]],
+            loss=loss,
+            cyclic=opts.phase0_cycle_close == "week",
+            mode=opts.battery_self_discharge,
         )
+        report["battery_self_discharge"] = bat_loss
+        report["emissions"] = set_pcp_emissions(
+            pcp["system"], opts.emissions, opts.emission_price
+        )
+        usage = drop_energy_usage(pcp["system"], opts.bess_energy_usage)
+        report["bess_energy_usage"] = usage
+        if usage["coefficients"]:
+            done = "dropped" if usage["mode"] == "off" else "KEPT"
+            msg = (
+                f"PCP battery reserves: {usage['coefficients']} expected-"
+                f"deployment coefficients on {len(usage['elements'])} elements "
+                f"{done} (--bess-energy-usage {usage['mode']})"
+            )
+            _LOG.info("%s", msg)
+            notes.append(msg)
+        notes.append(_self_discharge_note(bat_loss, loss))
+        report["pcp_base"] = _apply_pcp_base(
+            pcp,
+            week_dir,
+            system,
+            out_dir,
+            layout,
+            n0,
+            opts,
+            max(1, len(base.simulation.get("scenario_array", []))),
+            inflow_flows,
+        )
+        if clipped is not None:
+            shutil.rmtree(week_dir)
         pcp_model_options = pcp.get("options", {}).get("model_options", {})
     elif pcp_dir is not None:
         pcp_json = find_case_json(Path(pcp_dir))
-        pcp = load_json(pcp_json)
+        pcp = load_case_planning(pcp_json)
         ov = apply_overlay(
             pcp,
             system,
@@ -822,9 +1628,12 @@ def build_case(
             n0,
             opts.overlay,
             load_aliases(opts.aliases_file),
+            p0_stage_hours,
+            [kb for kb in keys if kb[1] > n0],
         )
         report["pcp"] = pcp_json.name
         report["overlay"] = ov.to_json()
+        inflow_flows.update(ov.inflow_flows)
         if opts.emissions:
             report["emissions"] = add_emissions(
                 system, pcp["system"], ov.maps["generator"], opts.emission_price
@@ -835,19 +1644,37 @@ def build_case(
             "no PCP week given: phase 0 uses the base data only (no unit "
             "commitment, base initial states)"
         )
-    keys, b = [], 0
-    for s_idx, st in enumerate(layout.stages):
-        keys += [(s_idx + 1, b + k + 1) for k in range(len(st.blocks))]
-        b += len(st.blocks)
+    if pcp_dir is not None and opts.overlay.inflows == "pcp":
+        forced = overlay_forced_flows(
+            load_case_planning(find_case_json(Path(pcp_dir))), system, out_dir, keys, n0
+        )
+        report["pcp_forced_flows"] = forced
+        notes.extend(
+            f"PCP forced flow {f['pcp_flow']}: {f['week_mean']:.1f} m3/s in the PCP "
+            f"week, {f['later']:.1f} m3/s after it, on {f['target']}"
+            if f["target"]
+            else f"PCP forced flow {f['pcp_flow']}: {f['week_mean']:.1f} m3/s not "
+            f"added, already withdrawn by {', '.join(f['covered_by'])}"
+            for f in forced
+        )
+    remap_table_stages(
+        system.get("operation_table_array", []),
+        stage_map(np.asarray(base.hour_stage), layout.stages),
+    )
+    _irrigation_states(base, layout, system, opts, report, notes)
     pmin = reconcile_pmin(system, out_dir, n0, keys)
     pmin["initial_states_clamped"] = reconcile_initial_states(system, out_dir)
-    loss = (
-        base.data.get("options", {})
-        .get("model_options", {})
-        .get("battery_annual_standing_loss", DEFAULT_BATTERY_STANDING_LOSS)
-    )
+    if opts.open_lines:
+        report["open_lines"] = open_lines(system, opts.open_lines)
+        notes.append(
+            f"{len(report['open_lines'])} line(s) out of service in every stage "
+            f"(--open-line): {', '.join(report['open_lines'])}"
+        )
     n_p0 = layout.phases[0][1] if layout.phases else 0
     n_cc = set_phase0_cycle_close(system, n_p0, opts.phase0_cycle_close)
+    report["cyclic_reservoirs"] = set_cyclic_reservoirs(
+        system, n_p0, opts.phase0_cycle_close, opts.daily_cycle_reservoirs
+    )
     report["battery_cycle_close"] = {
         "phase0": opts.phase0_cycle_close or "equal",
         "stages": n_p0,
@@ -856,24 +1683,47 @@ def build_case(
     if n_cc:
         notes.append(
             f"{n_cc} batteries: Battery.cycle_close = {opts.phase0_cycle_close!r} on "
-            f"the {n_p0} PCP-week stages (week = one cycle: no per-day close, "
-            "efin_week <= eini_week; the PCP itself has a free end); daily "
+            f"the {n_p0} PCP-week stage(s) (week = one circular cycle: no per-day "
+            "close, free start, efin_week == start of the week); daily "
             "close from week 2 on, no state into the PLP phases.  Needs "
             "Battery.cycle_close support in gtopt"
         )
     fix = opts.battery_no_loss_unchargeable
     bat_rows = reconcile_battery_close(
-        system, out_dir, len(layout.stages), float(loss), apply=fix
+        system,
+        out_dir,
+        len(layout.stages),
+        loss,
+        apply=fix,
+        hold={n: h["stages"] for n, h in bat_loss["soc_hold"].items()},
+        close_no_loss=(
+            bat_loss["changed"] if opts.phase0_cycle_close in (None, "equal") else ()
+        ),
+        n_pinned=n_p0,
     )
+    held_rows = [r for r in bat_rows if r["reason"] == "soc_hold"]
+    bat_rows = [r for r in bat_rows if r["reason"] != "soc_hold"]
+    for row in held_rows:
+        msg = (
+            f"battery {row['name']}: a hard PCP row holds its SoC in hour(s) "
+            f"{bat_loss['soc_hold'][row['name']]['hours']} above what the "
+            f"self-discharge allows: no loss in {row['stages_without_loss']} "
+            "PCP-week stage(s)"
+        )
+        _LOG.warning("%s", msg)
+        notes.append(f"WARNING: {msg}")
     key = "battery_no_loss_while_unchargeable" if fix else "battery_close_conflicts"
     pmin[key] = bat_rows
-    week_le = n_cc > 0 and opts.phase0_cycle_close in ("week", "le")
+    relaxed = n_cc > 0 and opts.phase0_cycle_close in ("week", "le")
     for row in bat_rows:
-        row["resolved_by_cycle_close"] = week_le and row["first_stage"] <= n_p0
-        if fix:
-            what = "no self-discharge set"
+        row["resolved_by_cycle_close"] = relaxed and row["first_stage"] <= n_p0
+        if row["stages_without_loss"]:
+            what = f"no self-discharge in {row['stages_without_loss']} stage(s)"
         elif row["resolved_by_cycle_close"]:
-            what = "daily close would be infeasible; the week close (le) holds"
+            what = (
+                "daily close would be infeasible; the week close "
+                f"({opts.phase0_cycle_close}) holds"
+            )
         else:
             what = "WARNING: daily close efin == eini infeasible with the standing loss"
         notes.append(
@@ -911,13 +1761,46 @@ def build_case(
     notes.append(_iterations_note(opts))
 
     case_options = make_options(base, opts, name)
+    if opts.sddp_uc == "relaxed" and not opts.overlay.commitments:
+        notes.append(
+            "WARNING: --sddp-uc relaxed with --no-commitments: the case has "
+            "no PCP commitments, so the SDDP phase LPs carry no UC to relax"
+        )
     if pcp_model_options is not None:
         case_options["model_options"] = merge_model_options(
             case_options.get("model_options", {}), pcp_model_options
         )
+        mode = case_options["model_options"].get("contingency_mode", "off")
+        if mode != "off":
+            # gtopt has the N-1 rows on method = monolithic only
+            case_options["model_options"]["contingency_mode"] = "off"
+            report["contingency_mode_week"] = mode
+            notes.append(
+                f"contingency_mode {mode!r} of the PCP is off in the SDDP / "
+                "cascade (gtopt builds the N-1 rows on method = monolithic "
+                "only): set it again on the monolithic PCP week"
+            )
     base_dep, dep_source = base_stage_dependence(base)
     simulation = make_simulation(base, layout, opts.snowmelt_apertures, base_dep)
+    check_typical_day_commitment(
+        layout, simulation["stage_array"], case_options.get("model_options", {})
+    )
+    if week_types is not None:
+        report["day_types"] = week_types.to_json()
+        notes.append(day_types_note(week_types))
+    note = set_periodic_storage(case_options, simulation["stage_array"])
+    if note:
+        notes.append(note)
     snow_phases = simulation.pop("_snowmelt_phases")
+    if layout.mode == MODE_MONTHS and inflow_flows:
+        report["inflow_condition"] = cond = _join_inflows(
+            base, layout, out_dir, simulation, inflow_flows, opts.inflow
+        )
+        notes.append(
+            f"inflows: PCP week, {opts.inflow.known_weeks} known week(s) at its "
+            f"mean level, then PLP hydrologies ({opts.inflow.mode}) on "
+            f"{len(cond['flows'])} river flows"
+        )
     ap_dir = case_options.get("sddp_options", {}).get("aperture_directory")
     merged = plan_apertures(
         simulation,
@@ -953,37 +1836,10 @@ def build_case(
             )
         )
     if opts.uc_grid:
-        day_grid = parse_uc_grid(opts.uc_grid, n_p0)
-        n_set = apply_uc_grid(simulation["stage_array"][:n_p0], day_grid)
-        by_uid = {int(c["uid"]): c["name"] for c in system.get("commitment_array", [])}
-        mixed = mixed_fixed_cells(
-            out_dir / "Commitment" / "fixed_status.parquet", day_grid, n0
+        report["uc_grid"] = _apply_uc_grid(
+            opts, simulation, system, out_dir, case_options, n_p0, notes
         )
-        for row in mixed:
-            row["commitment"] = by_uid.get(row["uid"])
-        # A fixed schedule that changes inside a coarse cell (e.g. a solar
-        # unit's sunrise) cannot live on the cell: that unit keeps one
-        # commitment per block (Commitment.commitment_grid = "block", which
-        # gtopt ranks above Stage.commitment_breaks).
-        per_block = {row["commitment"] for row in mixed}
-        for c in system.get("commitment_array", []):
-            if c["name"] in per_block and not c.get("commitment_period"):
-                c["commitment_grid"] = "block"
-        report["uc_grid"] = {
-            "spec": opts.uc_grid,
-            "breaks_per_day": day_grid,
-            "cells_per_day": [cells_per_day(x) for x in day_grid],
-            "stages_with_breaks": n_set,
-            "fixed_status_mixed_in_cell": mixed,
-            "units_kept_per_block": sorted(x for x in per_block if x),
-        }
-        notes.append(
-            f"UC grid {opts.uc_grid}: Stage.commitment_breaks on {n_set} PCP "
-            f"days; {len(per_block)} units whose fixed commitment changes inside "
-            "a cell keep one commitment per block (needs Stage.commitment_breaks "
-            "support in gtopt)"
-        )
-    case = {
+    case: dict[str, Any] = {
         "options": case_options,
         "simulation": simulation,
         "system": system,
@@ -999,6 +1855,9 @@ def build_case(
         "deshielo_phases": exch.deshielo_phases,
     }
     notes.extend(f"exchange groups: split: {r}" for r in exch.reasons)
+    report["levels_without_agreements"] = _split_agreements(
+        base, system, case_options, out_dir, opts, notes
+    )
     with (out_dir / f"{name}.json").open("w", encoding="utf-8") as fh:
         json.dump(case, fh, indent=1)
     report["case_json"] = f"{name}.json"

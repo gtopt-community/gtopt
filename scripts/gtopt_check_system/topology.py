@@ -13,14 +13,14 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from gtopt_shared.json_input import load_json
+from gtopt_shared.case_files import load_case_planning
 
 
 def run_topology(case_json: str | Path) -> dict[str, Any]:
     """Both reports as one JSON-able dict (``hydro`` is ``None`` when
     the hydro checks are not available in this install)."""
     path = Path(case_json)
-    planning = load_json(path)
+    planning = load_case_planning(path)
     # pylint: disable-next=import-outside-toplevel
     from gtopt_check_topology import analyse_planning
 

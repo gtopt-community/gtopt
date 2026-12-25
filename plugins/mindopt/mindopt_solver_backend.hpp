@@ -17,6 +17,7 @@
 #include <vector>
 
 #include <gtopt/solver_backend.hpp>
+#include <gtopt/solver_backend_prep.hpp>
 #include <gtopt/solver_options.hpp>
 
 // MindOpt opaque types (typedef void)
@@ -31,13 +32,7 @@ namespace gtopt
 /// clone() and load_problem() paths read this cache and apply its fields
 /// to the new (env,model) pair so backend state survives a deep-copy
 /// clone or a load_problem() cycle.
-struct MindOptPrep
-{
-  std::optional<SolverOptions> options {};
-  std::string log_filename {};
-  int log_level {0};
-  std::string prob_name {};
-};
+using MindOptPrep = SolverBackendPrep;
 
 /**
  * @brief Solver backend using the MindOpt C API (Alibaba DAMO Academy).

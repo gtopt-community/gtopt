@@ -60,7 +60,7 @@ permissions:
 jobs:
   unit:
     name: install.sh unit tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -74,7 +74,7 @@ jobs:
   install:
     needs: unit
     name: ${{ matrix.image }} / ${{ matrix.source }} / ${{ matrix.mode }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
       fail-fast: false

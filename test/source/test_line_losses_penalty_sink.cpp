@@ -37,7 +37,7 @@
 //
 //   mode                     ε      deep off  deep on   kink off  kink on
 //   tangent_signed_flow S=1  0–10     200       2.0       100       2.0
-//   tangent_signed_flow S=4  0–10     200       2.0       100       2.0
+//   tangent_signed_flow S=4  0–10     200       2.0³      100       2.0³
 //   bidirectional            0–10     384       2.65      100       2.65
 //   piecewise + midpoint     0–10     384¹      2.65      100       2.65
 //   piecewise + tangent      0–10     200       2.0       100       2.0
@@ -50,6 +50,14 @@
 //   ¹ was 400 before the midpoint loss row became two-sided (it was a
 //     one-sided `≥`, so the loss column was free up to c·fmax²).
 //   ² was 383 when piecewise_direct ignored loss_envelope.
+//   ³ history: with the former default |f| proxy (see below).
+//
+// tangent_signed_flow "on" rows are HISTORY: since 2026-12-21 (S = 1)
+// and 2026-12-22 (S > 1, the |f| proxy is opt-in via loss_flow_abs_cost
+// and off by default) a tangent_signed_flow line with a finite tmax has
+// no overflow tier (no |f| column to price), so with headroom it reads as
+// "off" whatever the price; ε on ℓ is its only guard.  The overflow-price
+// tests below use `bidirectional`.  Unlimited lines keep the price.
 //
 // Reading:
 //   1. ε is a PRICE FLOOR, not a blocker: while ε < incentive an
@@ -83,6 +91,7 @@
 #include <gtopt/gtopt_json_io.hpp>
 #include <gtopt/line_lp.hpp>
 #include <gtopt/planning_lp.hpp>
+#include <gtopt/planning_options_lp.hpp>
 #include <gtopt/solver_registry.hpp>
 #include <gtopt/system_lp.hpp>
 
@@ -163,7 +172,7 @@ struct SinkCase
   "options": {{
     "model_options": {{"use_single_bus": false, "use_kirchhoff": true,
       "scale_objective": 1.0,
-      "loss_cost_eps": {}{}}}}},
+      "loss_thermal_cost": {}{}}}}},
   "simulation": {{
     "block_array": [{{"uid": 1, "duration": 1}}],
     "stage_array": [{{"uid": 1, "first_block": 0, "count_block": 1}}],
@@ -306,30 +315,43 @@ TEST_CASE(
     "for every eps, without it eps is only a price floor")  // NOLINT
 {
   using namespace penalty_sink_test;
-  // Production mode (tangent_signed_flow, S = 1), requirement cured after
-  // 100 MW of extra generation.
+  // Requirement cured after 100 MW of extra generation.  `bidirectional`
+  // has the priced overflow tier; tangent_signed_flow (any S, no |f|
+  // proxy by default) has none: with headroom it is the unguarded sink at
+  // any price.
   for (const double eps : {0.0, 0.1, 1.0, 10.0}) {
     CAPTURE(eps);
     // REGRESSION GUARD: the default overflow price leaves only the
-    // in-envelope residual (≤ c·env²), the shortage stays and the bus
-    // keeps its true price.
-    const auto r = sink_solve({.eps = eps, .alpha = kSinkAlphaKink});
-    CHECK(r.burned <= kSinkCapEnv + 1e-6);
-    CHECK(r.fictitious() <= kSinkCapEnv);
+    // in-envelope residual, the shortage stays and the bus keeps its true
+    // price.
+    const auto r = sink_solve(
+        {.mode = "bidirectional", .eps = eps, .alpha = kSinkAlphaKink});
+    const double sent = r.load + r.burned;
+    CHECK(r.burned <= 2.7);
+    CHECK(r.burned <= (kSinkC * sent * sent) + kSinkCapEnv + 1e-6);
     CHECK(r.lambda1 == doctest::Approx(-kSinkIncentive));
 
+    // tangent_signed_flow S = 4 builds the same LP as S = 1 (no |f|
+    // proxy): the same sink.
+    const auto s1 = sink_solve({.eps = eps, .alpha = kSinkAlphaKink});
+    const auto s4 =
+        sink_solve({.eps = eps, .alpha = kSinkAlphaKink, .secant = 4});
+    CHECK(s4.ncols == s1.ncols);
+    CHECK(s4.nrows == s1.nrows);
+    CHECK(s4.burned == doctest::Approx(s1.burned).epsilon(1e-6));
+
     // Guard disabled (the ladder as merged): ε is a price FLOOR — the
-    // sink cures the requirement (100 MW burned) and pins λ1 + λ2 = −2ε,
-    // lowered (ε > 0 only) by the loss_flow_abs_cost pin: burning one
-    // more MWh of loss also raises v by 1/chord_slope, so the floor is
-    // −2·(ε + pin/slope) — about −2ε − 0.008 $/MWh here.
-    const auto off =
-        sink_solve({.eps = eps, .alpha = kSinkAlphaKink, .overflow_cost = 0.0});
-    CHECK(off.burned == doctest::Approx(100.0).epsilon(1e-4));
-    CHECK(off.fictitious() > 90.0);
-    const double pin_floor = eps > 0.0 ? 0.01 : 1e-3;
-    CHECK(off.lambda1 + off.lambda2 <= (-2.0 * eps) + 1e-3);
-    CHECK(off.lambda1 + off.lambda2 >= (-2.0 * eps) - pin_floor);
+    // sink cures the requirement (100 MW burned) and pins λ1 + λ2 = −2ε.
+    for (const std::optional<double> price :
+         {std::optional {0.0}, std::optional<double> {}})
+    {
+      const auto off = sink_solve(
+          {.eps = eps, .alpha = kSinkAlphaKink, .overflow_cost = price});
+      CHECK(off.burned == doctest::Approx(100.0).epsilon(1e-4));
+      CHECK(off.fictitious() > 90.0);
+      CHECK(off.lambda1 + off.lambda2
+            == doctest::Approx(-2.0 * eps).epsilon(1e-3));
+    }
   }
 
   // ε above the incentive (134 $/MWh) also closes the in-envelope
@@ -355,9 +377,11 @@ TEST_CASE(
       const auto wide = sink_solve({.eps = eps, .secant = secant});
       const auto tight =
           sink_solve({.eps = eps, .tmax = kSinkRating, .secant = secant});
-      // REGRESSION GUARD: headroom no longer multiplies the cap.
-      CHECK(wide.loss == doctest::Approx(kSinkCapEnv).epsilon(1e-4));
-      CHECK(wide.burned == doctest::Approx(kSinkCapEnv).epsilon(1e-4));
+      // No overflow tier for tangent_signed_flow with a finite tmax (any
+      // S: no |f| proxy by default): ℓ ≤ c·tmax².
+      const double cap = kSinkCapFmax;
+      CHECK(wide.loss == doctest::Approx(cap).epsilon(1e-4));
+      CHECK(wide.burned == doctest::Approx(cap).epsilon(1e-4));
       CHECK(tight.loss == doctest::Approx(kSinkCapEnv).epsilon(1e-4));
       CHECK(wide.lambda1 == doctest::Approx(-kSinkIncentive));
 
@@ -375,11 +399,19 @@ TEST_CASE(
 {
   using namespace penalty_sink_test;
   // Incentive 134 $/MWh: a price below it reopens the overflow sink, a
-  // price above it closes it.
-  const auto cheap = sink_solve({.overflow_cost = 0.5 * kSinkIncentive});
-  CHECK(cheap.burned == doctest::Approx(kSinkCapFmax).epsilon(1e-4));
-  const auto dear = sink_solve({.overflow_cost = 1.5 * kSinkIncentive});
-  CHECK(dear.burned == doctest::Approx(kSinkCapEnv).epsilon(1e-4));
+  // price above it closes it (`bidirectional`, which has the priced
+  // overflow tier; tangent_signed_flow with a finite tmax has none).
+  const auto cheap = sink_solve(
+      {.mode = "bidirectional", .overflow_cost = 0.5 * kSinkIncentive});
+  CHECK(cheap.burned > 100.0);
+  const auto dear = sink_solve(
+      {.mode = "bidirectional", .overflow_cost = 1.5 * kSinkIncentive});
+  // `bidirectional` has one loss column per direction, each capped at
+  // c·env², so a priced-out overflow tier still lets both directions burn
+  // up to 2·c·env² (4 MW; measured 3.88 MW), far below the 100+ MW of the
+  // cheap tier.
+  CHECK(dear.burned <= (2.0 * kSinkCapEnv) + 1e-6);
+  CHECK(dear.burned < 0.05 * cheap.burned);
   CHECK(dear.lambda1 == doctest::Approx(-kSinkIncentive));
 }
 
@@ -499,55 +531,52 @@ TEST_CASE(
 {
   using namespace penalty_sink_test;
   // No incentive (exogenous term); the load exceeds the 100 MW rating.
-  // Measured λ2 [$/MWh]: guard off 10.41 / 10.58 / 11.15, on 59.18 /
-  // 78.88 / 146.62 for loads 110 / 150 / 300.  The rise is the overflow
-  // price on the marginal loss, E·c·(b_{j−1}+b_j) ≈ 2·E·c·|f|, times the
-  // loss-adjusted delivery factor; it is the least any LP guard must
-  // charge (formulation doc, "Overflow-Tier Price").
-  struct Row
-  {
-    double load;
-    double lambda2_on;
-  };
-  for (const auto& row :
-       {
-           Row {
-               .load = 110.0,
-               .lambda2_on = 59.1775,
-           },
-           Row {
-               .load = 150.0,
-               .lambda2_on = 78.8794,
-           },
-           Row {
-               .load = 300.0,
-               .lambda2_on = 146.6198,
-           },
-       })
-  {
-    CAPTURE(row.load);
+  // The λ2 rise is the overflow price on the marginal loss,
+  // E·c·(b_{j−1}+b_j) ≈ 2·E·c·|f|, times the loss-adjusted delivery
+  // factor; it is the least any LP guard must charge (formulation doc,
+  // "Overflow-Tier Price").  `bidirectional` carries the priced overflow
+  // tier (tangent_signed_flow with a finite tmax has none; its former
+  // S = 4 pins 59.18 / 78.88 / 146.62 $/MWh came from the |f| proxy, now
+  // opt-in).  Lower bound: half of 2·E·c·|f|.
+  for (const double load : {110.0, 150.0, 300.0}) {
+    CAPTURE(load);
     // Explicit 1000 $/MWh (the fixture's demand_fail_cost default would be
-    // 1e5) so the pinned distortion is the one of a 1000 $/MWh guard.
+    // 1e5) so the distortion is the one of a 1000 $/MWh guard.
     const SinkCase base {
+        .mode = "bidirectional",
         .load_term = "exogenous",
-        .load = row.load,
+        .load = load,
         .overflow_cost = 1000.0,
     };
     auto off_case = base;
     off_case.overflow_cost = 0.0;
     const auto r = sink_solve(base);
     const auto off = sink_solve(off_case);
-    CHECK(r.load == doctest::Approx(row.load));
-    CHECK(r.flow > row.load);
+    CHECK(r.load == doctest::Approx(load));
+    CHECK(r.flow > load);
     CHECK(r.loss >= kSinkC * r.flow * r.flow * 0.97);
     CHECK(r.loss <= kSinkC * r.flow * r.flow * 1.03);
     // Dispatch and loss unchanged by the guard (radial: no alternative).
     CHECK(r.flow == doctest::Approx(off.flow).epsilon(1e-6));
     CHECK(r.loss == doctest::Approx(off.loss).epsilon(1e-6));
     CHECK(r.lambda1 == doctest::Approx(kSinkGcost));
-    // The price distortion, pinned.
-    CHECK(r.lambda2 == doctest::Approx(row.lambda2_on).epsilon(1e-4));
+    // The price distortion.
+    CHECK(r.lambda2 > kSinkGcost + (1000.0 * kSinkC * r.flow));
     CHECK(off.lambda2 < kSinkGcost * 1.2);
+    // tangent_signed_flow, S = 1 and S = 4 alike: same physical dispatch,
+    // no overflow price on the overload.
+    for (const int secant : {1, 4}) {
+      CAPTURE(secant);
+      const auto tsf = sink_solve({
+          .secant = secant,
+          .load_term = "exogenous",
+          .load = load,
+          .overflow_cost = 1000.0,
+      });
+      CHECK(tsf.load == doctest::Approx(load));
+      CHECK(tsf.flow > load);
+      CHECK(tsf.lambda2 < kSinkGcost * 1.2);
+    }
   }
 }
 
@@ -626,6 +655,7 @@ TEST_CASE(
       [](std::optional<double> fail_cost, std::optional<double> price)
   {
     return sink_solve({
+                          .mode = "bidirectional",
                           .load_term = "exogenous",
                           .load = 150.0,
                           .overflow_cost = price,
@@ -651,8 +681,8 @@ TEST_CASE(
         == doctest::Approx(lambda2(0.0, 1000.0)).epsilon(1e-9));
 
   // The VoLL default (467.19 > the 134 $/MWh incentive) closes the sink.
-  const auto sink = sink_solve({.fail_cost = 467.19});
-  CHECK(sink.burned == doctest::Approx(kSinkCapEnv).epsilon(1e-4));
+  const auto sink = sink_solve({.mode = "bidirectional", .fail_cost = 467.19});
+  CHECK(sink.burned <= 2.7);
   CHECK(sink.lambda1 == doctest::Approx(-kSinkIncentive));
 }
 
@@ -691,7 +721,8 @@ struct FinitePin
 /// LP size and optimum of the finite-tmax fixture (deep requirement,
 /// default ε and overflow price), measured with CPLEX on master BEFORE
 /// the unlimited-line overflow tier (GTOPT_TEST_DUMP_PINS=1 re-prints
-/// them).
+/// them); the single-piece no-headroom tangent_signed_flow pin re-measured
+/// after the |f| proxy was dropped there.
 [[nodiscard]] std::vector<FinitePin> finite_pins()
 {
   return {
@@ -700,18 +731,21 @@ struct FinitePin
           .layout = "",
           .tmax = kSinkHeadroom,
           .secant = 1,
-          .ncols = 19,
-          .nrows = 32,
-          .obj = 139012.2999999998,
+          // No overflow tier (2026-12-21): f and ℓ only, ℓ ≤ c·tmax².
+          .ncols = 11,
+          .nrows = 29,
+          .obj = 112500.0,
       },
       FinitePin {
           .mode = "tangent_signed_flow",
           .layout = "",
           .tmax = kSinkHeadroom,
           .secant = 4,
-          .ncols = 22,
-          .nrows = 32,
-          .obj = 139012.30000000168,
+          // No |f| proxy by default (2026-12-22): the same LP as S = 1
+          // (was 22 / 32 / 139012.30000000168 with the v proxy).
+          .ncols = 11,
+          .nrows = 29,
+          .obj = 112500.0,
       },
       FinitePin {
           .mode = "bidirectional",
@@ -772,18 +806,24 @@ struct FinitePin
           .layout = "",
           .tmax = kSinkRating,
           .secant = 1,
-          .ncols = 12,
-          .nrows = 16,
-          .obj = 139012.2999999998,
+          // Two-sided single piece without headroom: no |f| proxy v, abs
+          // rows or chord: 1 col + 3 rows fewer, and the objective drops
+          // by the former 0.001 USD/MWh |f| toll × 100 MW × 1 h = 0.1 USD
+          // (was 12 / 16 / 139012.2999999998 USD).
+          .ncols = 11,
+          .nrows = 13,
+          .obj = 139012.20000000019,
       },
       FinitePin {
           .mode = "tangent_signed_flow",
           .layout = "",
           .tmax = kSinkRating,
           .secant = 4,
-          .ncols = 15,
-          .nrows = 16,
-          .obj = 139012.30000000168,
+          // No |f| proxy by default (2026-12-22): the same LP as S = 1
+          // (was 15 / 16 / 139012.30000000168 with the v proxy).
+          .ncols = 11,
+          .nrows = 13,
+          .obj = 139012.20000000019,
       },
       FinitePin {
           .mode = "bidirectional",

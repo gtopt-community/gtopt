@@ -104,6 +104,25 @@ MODELS: dict[str, ModelSchema] = {
         frozenset({"d", "s10", "s12"}),
         _MACHINE_EXTRA,
     ),
+    # GENROE / GENSAE: GENROU / GENSAL with exponential saturation
+    "genroe": ModelSchema(
+        "GENROE",
+        "genroe_array",
+        "machine",
+        (),
+        _t("td0p td0pp tq0p tq0pp h d xd xq xdp xqp xdpp xl s10 s12"),
+        frozenset({"d", "s10", "s12"}),
+        _MACHINE_EXTRA,
+    ),
+    "gensae": ModelSchema(
+        "GENSAE",
+        "gensae_array",
+        "machine",
+        (),
+        _t("td0p td0pp tq0pp h d xd xq xdp xdpp xl s10 s12"),
+        frozenset({"d", "s10", "s12"}),
+        _MACHINE_EXTRA,
+    ),
     "regca": ModelSchema(
         "REGCA1",
         "regca_array",

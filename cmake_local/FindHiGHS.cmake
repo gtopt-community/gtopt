@@ -25,7 +25,9 @@ Cache variables
   the general search runs only when it holds no HiGHS.  Headers and
   library must come from one install (else FATAL_ERROR).  Defaults to
   ``$ENV{HIGHS_ROOT_DIR}``, else ``HiGHS_ROOT`` (variable or environment),
-  else ``$HOME/opt/highs-<GTOPT_HIGHS_PIN_VERSION>-hipo`` or
+  else (``GTOPT_HIGHS_DSE``) the newest
+  ``$HOME/opt/highs-<GTOPT_HIGHS_PIN_VERSION>-dse.<N>`` with HiPO, else
+  ``$HOME/opt/highs-<GTOPT_HIGHS_PIN_VERSION>-hipo`` or
   ``$HOME/opt/highs-<GTOPT_HIGHS_PIN_VERSION>`` when it exists, else
   ``/opt/highs``.  ``plugins/CMakeLists.txt`` checks that the HiGHS found
   has HiPO (``GTOPT_HIGHS_REQUIRE_HIPO``).
@@ -37,14 +39,38 @@ Cache variables
   vertex, so dual and cost goldens of degenerate cases can differ.
 
 ``GTOPT_HIGHS_DSE``
-  Consume the gtopt HiGHS DSE fork (``marcelomatus/HiGHS``, branch
-  ``gtopt/dse-carryover-<pin>``, tag ``gtopt-<pin>-dse.1``) instead of
-  upstream HiGHS: carry-over of dual steepest-edge weights when rows are
-  added (runtime option, default off in the library).  Default OFF.  When
-  ON and ``HIGHS_ROOT_DIR`` is not given, the default prefix becomes
-  ``$HOME/opt/highs-<GTOPT_HIGHS_PIN_VERSION>-dse.1`` (see
-  ``scripts/install-highs-dse.sh``).  The fork reports the same version as
-  the pin, so the plugin version check passes unchanged.
+  Prefer the gtopt HiGHS DSE fork (public, MIT:
+  https://github.com/gtopt-community/HiGHS-dse, branch
+  ``gtopt/dse-carryover-<pin>``) over upstream HiGHS.  Tags:
+
+  - ``gtopt-<pin>-dse.1``: carry-over of dual steepest-edge weights when
+    rows are added (runtime option, default off in the library);
+  - ``gtopt-<pin>-dse.2``: the same carry-over, default off, when an
+    identical basis is set;
+  - ``gtopt-<pin>-dse.3``: forwards the MIP user interrupt to the inner LP
+    solves (a MIP stops promptly on a callback interrupt);
+  - ``gtopt-<pin>-dse.4``: adaptive HiPO engine (``hipo_engine``), crossover
+    from a stalled interior point, the user's scaling inside the MIP;
+  - ``gtopt-<pin>-dse.5``: crossover straight from HiPO's point when it
+    ends close to optimal, bounded exact dual steepest-edge weights;
+  - ``gtopt-<pin>-dse.6``: primal simplex clean-up after an imprecise
+    crossover;
+  - ``gtopt-<pin>-dse.7``: the dual simplex no longer stalls on infeasible
+    LPs with very large rays; the clean-up after postsolve does not perturb
+    bounds; HiPO claims infeasibility only with a proof;
+  - ``gtopt-<pin>-dse.8``: gtopt-lu 0.4.0 and the fix of a wrong MIP optimum
+    with ``simplex_lu_backend = gtlu_basis``; the LU can be switched between
+    solves; fixes of upstream HiGHS after 1.16.1.
+
+  Default ON.  When ON and ``HIGHS_ROOT_DIR`` is not given, the default
+  prefix is the NEWEST ``$HOME/opt/highs-<GTOPT_HIGHS_PIN_VERSION>-dse.<N>``
+  built with HiPO (``tools/build_highs_hipo.sh --fork pinned``, or
+  ``scripts/install-highs-dse.sh``); with none installed the upstream
+  ``-hipo`` / plain prefixes below are used, so hosts without the fork
+  (CI) are unaffected.  ``OFF`` never picks a fork prefix.  The fork
+  reports the same version as the pin, so the plugin version check passes
+  unchanged.  ``GTOPT_HIGHS_IS_DSE`` (internal) is TRUE when the HiGHS
+  found is the fork (its ``HighsOptions.h`` has the carry-over options).
 
 #]=======================================================================]
 
@@ -56,9 +82,29 @@ set(GTOPT_HIGHS_PIN_VERSION
 )
 
 option(GTOPT_HIGHS_DSE
-       "Build against the gtopt HiGHS DSE fork (carry-over of dual steepest-edge weights)"
-       OFF
+       "Prefer the gtopt HiGHS DSE fork (gtopt-community/HiGHS-dse) when installed"
+       ON
 )
+
+# Newest ~/opt/highs-<pin>-dse.<N> built with HiPO (HConfig.h
+# `#define HIPO` and lib/libhighs_extras.so; empty when none):
+# dse.8 wins over dse.7 over dse.6 over dse.5 (natural sort, so dse.10 > dse.9).
+set(_highs_dse_default "")
+if(GTOPT_HIGHS_DSE)
+  file(GLOB _highs_dse_candidates LIST_DIRECTORIES true
+       "$ENV{HOME}/opt/highs-${GTOPT_HIGHS_PIN_VERSION}-dse.*")
+  list(SORT _highs_dse_candidates COMPARE NATURAL ORDER DESCENDING)
+  foreach(_c IN LISTS _highs_dse_candidates)
+    if(EXISTS "${_c}/include/highs/HConfig.h")
+      file(STRINGS "${_c}/include/highs/HConfig.h" _c_hipo
+           REGEX "^#define HIPO$")
+      if(_c_hipo AND EXISTS "${_c}/lib/libhighs_extras.so")
+        set(_highs_dse_default "${_c}")
+        break()
+      endif()
+    endif()
+  endforeach()
+endif()
 
 if(DEFINED ENV{HIGHS_ROOT_DIR})
   set(_highs_root_default "$ENV{HIGHS_ROOT_DIR}")
@@ -66,9 +112,8 @@ elseif(HiGHS_ROOT)
   set(_highs_root_default "${HiGHS_ROOT}")
 elseif(DEFINED ENV{HiGHS_ROOT})
   set(_highs_root_default "$ENV{HiGHS_ROOT}")
-elseif(GTOPT_HIGHS_DSE
-       AND EXISTS "$ENV{HOME}/opt/highs-${GTOPT_HIGHS_PIN_VERSION}-dse.1/include")
-  set(_highs_root_default "$ENV{HOME}/opt/highs-${GTOPT_HIGHS_PIN_VERSION}-dse.1")
+elseif(_highs_dse_default)
+  set(_highs_root_default "${_highs_dse_default}")
 elseif(EXISTS "$ENV{HOME}/opt/highs-${GTOPT_HIGHS_PIN_VERSION}-hipo/include")
   # The HiPO build tools/setup_sandbox.sh makes next to an older
   # ~/opt/highs-<pin> built without HiPO (gtopt 1.4.0 requires HiPO).
@@ -194,6 +239,18 @@ find_package_handle_standard_args(
   REQUIRED_VARS HIGHS_LIBRARY HIGHS_INCLUDE_DIR
   VERSION_VAR HIGHS_VERSION
 )
+
+# The fork is recognised by its headers, not by the prefix name: its
+# HighsOptions.h declares the DSE carry-over options.
+set(GTOPT_HIGHS_IS_DSE FALSE)
+if(HIGHS_INCLUDE_DIR
+   AND EXISTS "${HIGHS_INCLUDE_DIR}/lp_data/HighsOptions.h")
+  file(STRINGS "${HIGHS_INCLUDE_DIR}/lp_data/HighsOptions.h" _highs_dse_opt
+       REGEX "carry_over_dse_weights_when_adding_rows")
+  if(_highs_dse_opt)
+    set(GTOPT_HIGHS_IS_DSE TRUE)
+  endif()
+endif()
 
 if(HIGHS_FOUND)
   set(HIGHS_INCLUDE_DIRS ${HIGHS_INCLUDE_DIR})

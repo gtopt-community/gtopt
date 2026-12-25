@@ -75,3 +75,15 @@ def test_scenario_values_1d_and_fallback() -> None:
     two_d = np.array([[1.0, 2.0], [3.0, 4.0]])
     got = f(two_d, 0, {1: 1, 2: 7}, np.array([1, 2]), {1: 1, 2: 2})
     assert got.tolist() == [2.0, 3.0]  # stage 2 col 7 out of range -> static
+
+
+def test_scenario_values_shares_the_block_columns() -> None:
+    f = AflceWriter._scenario_values  # pylint: disable=protected-access
+    index = np.array([1, 2])
+    columns: dict[int, np.ndarray] = {}
+    first = np.array([[1.0, 2.0], [3.0, 4.0]])
+    second = first * 10
+    args = (0, {1: 1, 2: 0}, index, {1: 1, 2: 2}, columns)
+    assert f(first, *args).tolist() == [2.0, 3.0]
+    assert list(columns) == [2]
+    assert f(second, *args).tolist() == [20.0, 30.0]

@@ -11,10 +11,13 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <expected>
 #include <format>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include <gtopt/confidential_mode.hpp>
@@ -27,6 +30,7 @@
 #include <gtopt/mip_start.hpp>
 #include <gtopt/mip_start_dive.hpp>
 #include <gtopt/scope_exit.hpp>
+#include <gtopt/signal_manager.hpp>
 #include <gtopt/solver_options.hpp>
 
 namespace gtopt
@@ -442,6 +446,137 @@ private:
 
 }  // namespace
 
+double repair_sub_mip_time_limit(std::optional<double> configured,
+                                 double relax_seconds) noexcept
+{
+  if (configured.has_value()) {
+    return *configured;
+  }
+  const double scaled =
+      std::isfinite(relax_seconds) ? kSubMipRelaxFactor * relax_seconds : 0.0;
+  return std::max(kSubMipTimeLimitFloor, scaled);
+}
+
+std::optional<double> repair_elastic_lp_time_limit(
+    std::optional<double> configured,
+    double relax_seconds,
+    std::optional<double> inherited) noexcept
+{
+  const auto whole = (inherited.has_value() && *inherited > 0.0)
+      ? inherited
+      : std::optional<double> {};
+  if (configured.has_value() && *configured <= 0.0) {
+    return whole;
+  }
+  double own = 0.0;
+  if (configured.has_value()) {
+    own = *configured;
+  } else {
+    const double scaled = std::isfinite(relax_seconds)
+        ? kElasticRelaxFactor * relax_seconds
+        : 0.0;
+    own = std::max(kElasticTimeLimitFloor, scaled);
+  }
+  return whole.has_value() ? std::min(own, *whole) : own;
+}
+
+int unit_repair_targets(std::span<const CommitmentRunInfo> units,
+                        std::span<const double> cand,
+                        std::span<const double> elastic,
+                        std::span<double> target,
+                        std::span<double> priority,
+                        std::span<char> handled,
+                        double move_tol)
+{
+  const double kMoveTol = move_tol;
+  const auto n = std::min({cand.size(),
+                           elastic.size(),
+                           target.size(),
+                           priority.size(),
+                           handled.size()});
+  const auto valid = [n](int c) { return c >= 0 && std::cmp_less(c, n); };
+  const auto col_at = [](const std::vector<int>& cols, std::size_t t)
+  { return t < cols.size() ? cols[t] : -1; };
+
+  int rounded = 0;
+  for (const auto& unit : units) {
+    const auto nt = unit.status_cols.size();
+    // Largest move of the elastic LP over the unit's u, v and w cells.
+    double max_move = 0.0;
+    for (std::size_t t = 0; t < nt; ++t) {
+      for (const int c : {unit.status_cols[t],
+                          col_at(unit.startup_cols, t),
+                          col_at(unit.shutdown_cols, t)})
+      {
+        if (valid(c)) {
+          const auto j = static_cast<std::size_t>(c);
+          max_move = std::max(max_move, std::abs(elastic[j] - cand[j]));
+        }
+      }
+    }
+    if (max_move <= kMoveTol) {
+      continue;
+    }
+    // Round u only: raised cells up, lowered cells down, the rest kept.
+    std::vector<double> u(nt, 0.0);
+    bool u_changed = false;
+    for (std::size_t t = 0; t < nt; ++t) {
+      const int c = unit.status_cols[t];
+      if (!valid(c)) {
+        continue;
+      }
+      const auto j = static_cast<std::size_t>(c);
+      const double d = elastic[j] - cand[j];
+      u[t] = (std::abs(d) > kMoveTol)
+          ? repair_cell_target(cand[j], elastic[j], kMoveTol)
+          : cand[j];
+      u_changed = u_changed || std::abs(u[t] - cand[j]) > kIntTol;
+    }
+    if (!u_changed) {
+      continue;  // only v / w moved: left to the per-cell rounding
+    }
+    ++rounded;
+    const double prio = 2.0 + max_move;
+    const auto set = [&](int c, double v)
+    {
+      if (valid(c)) {
+        const auto j = static_cast<std::size_t>(c);
+        target[j] = v;
+        priority[j] = prio;
+        handled[j] = 1;
+      }
+    };
+    double prev = unit.initial_status;
+    for (std::size_t t = 0; t < nt; ++t) {
+      if (!valid(unit.status_cols[t])) {
+        continue;
+      }
+      set(unit.status_cols[t], u[t]);
+      set(col_at(unit.startup_cols, t), std::max(0.0, u[t] - prev));
+      set(col_at(unit.shutdown_cols, t), std::max(0.0, prev - u[t]));
+      prev = u[t];
+    }
+  }
+  return rounded;
+}
+
+double resolve_repair_move_tol(std::optional<double> v) noexcept
+{
+  if (v.has_value() && std::isfinite(*v) && *v > 0.0) {
+    return *v;
+  }
+  return k_default_repair_move_tol;
+}
+
+double repair_cell_target(double cand, double el, double move_tol) noexcept
+{
+  const double d = el - cand;
+  if (std::abs(d) <= move_tol) {
+    return cand;
+  }
+  return (d > 0.0) ? std::ceil(el - kIntTol) : std::floor(el + kIntTol);
+}
+
 DiveOutput propagation_dive(const DiveInput& in)
 {
   DiveOutput out;
@@ -603,10 +738,58 @@ std::map<std::string, int> row_families(const LinearInterface& li,
   return fam;
 }
 
+bool mip_start_stop_requested() noexcept
+{
+  return ProcessControl::instance().stop_requested()
+      || solver_interrupt_requested();
+}
+
+namespace
+{
+
+/// Whether `opts` is a barrier solve WITHOUT crossover whose non-optimal
+/// result is re-decided by one barrier + primal crossover re-solve.
+[[nodiscard]] bool retry_with_crossover(const SolverOptions& opts) noexcept
+{
+  return opts.algorithm == LPAlgo::barrier
+      && opts.crossover == CrossoverMode::none && !opts.force_barrier_crossover;
+}
+
+/// Resolve one MIP-start LP; a barrier solve without `advanced_basis` is
+/// COLD: the start resident from the previous solve (the verify's interior
+/// point, a basis) is dropped first.  CPLEX's default ADVIND = 1 otherwise
+/// skips presolve and barrier and crosses over from that point on the
+/// unpresolved model; HiGHS skips presolve when a basis is resident.
+[[nodiscard]] std::expected<int, Error> resolve_mip_start_lp(
+    LinearInterface& li, const SolverOptions& opts)
+{
+  if (!opts.advanced_basis
+      && (opts.algorithm == LPAlgo::barrier || opts.force_barrier_crossover))
+  {
+    li.clear_basis();
+  }
+  return li.resolve(opts);
+}
+
+/// `opts` with the forced cold barrier + primal crossover (the options the
+/// MIP-start LPs used before the no-crossover default).
+[[nodiscard]] SolverOptions with_forced_crossover(SolverOptions opts)
+{
+  opts.algorithm = LPAlgo::barrier;
+  opts.crossover = CrossoverMode::primal;
+  opts.force_barrier_crossover = true;
+  opts.advanced_basis = false;
+  return opts;
+}
+
+}  // namespace
+
 FixedLpResult solve_fixed_integer_lp(LinearInterface& li,
                                      std::span<const int> int_cols,
                                      std::span<const double> candidate,
-                                     const SolverOptions& opts)
+                                     const SolverOptions& opts,
+                                     bool unclear_retry,
+                                     double accept_primal_tol)
 {
   FixedLpResult res;
   const auto n = int_cols.size();
@@ -647,27 +830,223 @@ FixedLpResult solve_fixed_integer_lp(LinearInterface& li,
   const ScopeExit restore_bounds {[&]
                                   { li.set_col_bounds_raw(ridx, rlu, rvals); }};
 
-  bool ok = false;
-  try {
-    const auto rr = li.resolve(opts);
-    ok = rr.has_value() && li.is_optimal();
-  } catch (const std::exception& e) {
-    SPDLOG_WARN("MIP-start[dive]: fixed-integer LP solve threw: {}", e.what());
+  // Status classification (see the header): optimal ⇒ feasible; proven
+  // primal infeasible ⇒ infeasible; any other status of a barrier solve
+  // WITHOUT crossover (an interior point that missed its tolerances) ⇒ one
+  // re-solve with barrier + primal crossover decides.
+  const auto solve_once = [&](const SolverOptions& o, bool& infeasible)
+  {
+    infeasible = false;
+    try {
+      const auto rr = resolve_mip_start_lp(li, o);
+      if (rr.has_value() && li.is_optimal()) {
+        return true;
+      }
+      infeasible = li.is_prim_infeasible();
+    } catch (const std::exception& e) {
+      SPDLOG_WARN("MIP-start[dive]: fixed-integer LP solve threw: {}",
+                  e.what());
+    }
+    return false;
+  };
+  bool infeasible = false;
+  bool ok = solve_once(opts, infeasible);
+  if (!ok && !infeasible) {
+    const auto [scode, sname] = li.raw_solver_status();
+    if (const auto q = li.solution_quality()) {
+      SPDLOG_INFO(
+          "MIP-start[dive]: fixed-integer LP quality: status {} ({}): primal "
+          "infeas {:.3g} (scaled {:.3g}), dual infeas {:.3g} (scaled "
+          "{:.3g}), comp slack {:.3g}, max|x| {:.3g}, max|pi| {:.3g}, "
+          "obj {:.10g}",
+          scode,
+          sname,
+          q->primal_infeas,
+          q->scaled_primal_infeas,
+          q->dual_infeas,
+          q->scaled_dual_infeas,
+          q->comp_slack.value_or(-1.0),
+          q->max_x,
+          q->max_pi.value_or(-1.0),
+          q->obj);
+    } else {
+      SPDLOG_INFO(
+          "MIP-start[dive]: fixed-integer LP status {} ({}), "
+          "no quality available",
+          scode,
+          sname);
+    }
+    if (accept_primal_tol > 0.0) {
+      const auto q = li.solution_quality();
+      // Relative to the largest primal value: a stalled-but-feasible point
+      // (CEN week: 5.9e-5 over max|x| 1.8e6 = 3e-11) versus a diverged one
+      // on an infeasible LP (3.2e4 over 1.2e6 = 3e-2).  A barrier that
+      // diverges also inflates max|x|, hence the cap and the
+      // complementarity test of `fixed_lp_point_acceptable`.
+      if (q && fixed_lp_point_acceptable(*q, accept_primal_tol)) {
+        SPDLOG_INFO(
+            "MIP-start[dive]: fixed-integer LP: barrier without crossover "
+            "ended neither optimal nor proven infeasible, but its point is "
+            "primal feasible (max infeasibility {:.3g} <= {:.3g} x max|x| "
+            "{:.3g}): accepted as a feasible start",
+            q->primal_infeas,
+            accept_primal_tol,
+            q->max_x);
+        ok = true;
+        res.accepted_by_quality = true;
+      }
+    }
+  }
+  if (!ok && mip_start_stop_requested()) {
+    // An interrupted solve is no verdict on the candidate: no retry.
+    SPDLOG_INFO(
+        "MIP-start[dive]: fixed-integer LP interrupted on request (not "
+        "classified)");
+    res.interrupted = true;
+    return res;
+  }
+  if (!ok && !infeasible && retry_with_crossover(opts) && !unclear_retry) {
+    SPDLOG_INFO(
+        "MIP-start[dive]: fixed-integer LP: barrier without crossover "
+        "ended neither optimal nor proven infeasible; taken as not "
+        "feasible, repairing (dive.verify_unclear_retry = true re-solves "
+        "with crossover instead)");
+    res.unclear = true;
+    return res;
+  }
+  if (!ok && !infeasible && retry_with_crossover(opts)) {
+    SPDLOG_INFO(
+        "MIP-start[dive]: fixed-integer LP: barrier without crossover "
+        "ended neither optimal nor proven infeasible; re-solving with "
+        "barrier + primal crossover");
+    ok = solve_once(with_forced_crossover(opts), infeasible);
   }
   if (ok) {
     res.feasible = true;
     res.obj = li.get_obj_value();
     const auto sol = li.get_col_sol_raw();
     res.solution.assign(sol.begin(), sol.end());
+    res.basis = li.get_basis();
+    if (!res.accepted_by_quality) {
+      const auto dual = li.get_row_dual_raw();
+      const auto cost = li.get_col_cost_raw();
+      if (dual.size() == static_cast<std::size_t>(li.get_numrows())
+          && cost.size() == res.solution.size())
+      {
+        res.duals = FixedLpDuals {
+            .row_dual = {dual.begin(), dual.end()},
+            .col_cost = {cost.begin(), cost.end()},
+            .obj_raw = li.get_obj_value_raw(),
+        };
+      }
+    }
   }
   return res;
+}
+
+SolverOptions elastic_lp_options(SolverOptions lp_opts,
+                                 const MipStartDive& dopts)
+{
+  switch (dopts.elastic_algorithm.value_or(LPAlgo::barrier)) {
+    case LPAlgo::primal:
+      lp_opts.algorithm = LPAlgo::primal;
+      break;
+    case LPAlgo::dual:
+      lp_opts.algorithm = LPAlgo::dual;
+      break;
+    case LPAlgo::default_algo:
+    case LPAlgo::last_algo:
+      lp_opts.algorithm = LPAlgo::default_algo;
+      lp_opts.advanced_basis = false;
+      break;
+    case LPAlgo::automatic:
+      // The solver's own method choice, cold like default_algo.
+      lp_opts.algorithm = LPAlgo::automatic;
+      lp_opts.advanced_basis = false;
+      break;
+    case LPAlgo::barrier:
+      // Cold barrier.  A warm primal simplex re-optimises the whole
+      // relaxation for the new objective: on the CEN PCP week (1.5 M
+      // columns) that took more than 30 min per round.  The repair reads
+      // only the column values, so by default no crossover
+      // (`elastic_crossover` unset / false): on the daily weekly UC the
+      // forced primal crossover of the MIP-start LPs ran a devex cleanup of
+      // more than 50 min.  `elastic_crossover = true`: forced barrier +
+      // primal crossover (vertex solution), the previous behaviour.
+      lp_opts.algorithm = LPAlgo::barrier;
+      lp_opts.advanced_basis = false;
+      if (dopts.elastic_crossover.value_or(false)) {
+        // Forced crossover: an inherited `crossover = none` (the case's
+        // relax options) must not switch it off again.
+        lp_opts.crossover = CrossoverMode::primal;
+        lp_opts.force_barrier_crossover = true;
+      } else {
+        lp_opts.crossover = CrossoverMode::none;
+        lp_opts.force_barrier_crossover = false;
+      }
+      break;
+  }
+  return lp_opts;
+}
+
+SolverOptions make_verify_lp_options(SolverOptions relax_opts,
+                                     const MipStartDive& dopts)
+{
+  // No algorithm-fallback ladder, no .prm (the method is chosen here).  The
+  // fixed-integer LP is solved COLD: with every integer fixed, presolve
+  // removes most of the model, whereas a warm dual simplex from the
+  // relaxation basis cannot presolve and, on a weekly UC with ~10^5
+  // binaries, needs tens of thousands of iterations.
+  SolverOptions opts = std::move(relax_opts);
+  opts.max_fallbacks = 0;
+  opts.param_file.reset();
+  opts.advanced_basis = false;
+  if (dopts.verify_crossover.value_or(false)) {
+    // Previous behaviour: dual simplex overridden by the forced barrier +
+    // primal crossover (vertex solution).  The crossover is set explicitly:
+    // a case whose `mip_start.relax.solver_options.crossover` is `none`
+    // (gtopt-daily writes it) passed `none` on to this verify LP, and CPLEX
+    // then skipped the forced crossover (SolutionType NONBASIC), leaving no
+    // basis for `reuse_verify_basis`.
+    opts.algorithm = LPAlgo::dual;
+    opts.crossover = CrossoverMode::primal;
+    opts.force_barrier_crossover = true;
+  } else {
+    // Barrier, no crossover: the verify reads the status, the objective
+    // and the primal only.
+    opts.algorithm = LPAlgo::barrier;
+    opts.crossover = CrossoverMode::none;
+    opts.force_barrier_crossover = false;
+  }
+  return opts;
+}
+
+SolverOptions make_polish_lp_options(SolverOptions relax_opts, LPAlgo algo)
+{
+  SolverOptions opts = std::move(relax_opts);
+  opts.max_fallbacks = 0;
+  opts.param_file.reset();
+  opts.algorithm = algo;
+  if (polish_uses_basis(algo)) {
+    opts.advanced_basis = true;
+    opts.crossover = CrossoverMode::none;
+    opts.force_barrier_crossover = false;
+  } else if (algo == LPAlgo::barrier) {
+    opts.advanced_basis = false;
+    opts.crossover = CrossoverMode::automatic;
+    opts.force_barrier_crossover = true;
+  } else {
+    opts.advanced_basis = false;
+  }
+  return opts;
 }
 
 std::vector<double> solve_elastic_lp(LinearInterface& li,
                                      std::span<const int> int_cols,
                                      std::span<const double> candidate,
                                      double penalty,
-                                     const SolverOptions& opts)
+                                     const SolverOptions& opts,
+                                     ElasticLpStats* stats)
 {
   const auto obj = li.get_obj_coeff();
   const std::vector<double> orig(obj.begin(), obj.end());
@@ -692,15 +1071,53 @@ std::vector<double> solve_elastic_lp(LinearInterface& li,
   li.set_obj_coeffs_raw(mod);
   // Restore the objective on every exit.
   const ScopeExit restore_obj {[&] { li.set_obj_coeffs_raw(orig); }};
+  // Status: optimal (CPLEX OPTIMAL_INFEAS too, under accept_optimal_infeas)
+  // ⇒ use the column values.  Any other result of a barrier solve WITHOUT
+  // crossover ⇒ one re-solve with barrier + primal crossover decides (the
+  // elastic LP is feasible by construction, so no infeasibility verdict is
+  // trusted from an interior point) — unless the solve was stopped by its
+  // time limit: that limit keeps the MIP's time, and a retry would double it.
   std::vector<double> sol;
-  try {
-    const auto rr = li.resolve(opts);
-    if (rr.has_value() && li.is_optimal()) {
-      const auto s = li.get_col_sol_raw();
-      sol.assign(s.begin(), s.end());
+  ElasticLpStats local;
+  ElasticLpStats& st = (stats != nullptr) ? *stats : local;
+  st = {};
+  const auto solve_once = [&](const SolverOptions& o)
+  {
+    ++st.solves;
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto timed_out = [&]
+    {
+      const std::chrono::duration<double> dt =
+          std::chrono::steady_clock::now() - t0;
+      return stopped_by_time_limit(dt.count(), o.time_limit);
+    };
+    try {
+      const auto rr = resolve_mip_start_lp(li, o);
+      if (rr.has_value() && li.is_optimal()) {
+        const auto s = li.get_col_sol_raw();
+        sol.assign(s.begin(), s.end());
+        return true;
+      }
+    } catch (const std::exception& e) {
+      SPDLOG_WARN("MIP-start[dive]: elastic LP solve threw: {}", e.what());
     }
-  } catch (const std::exception& e) {
-    SPDLOG_WARN("MIP-start[dive]: elastic LP solve threw: {}", e.what());
+    st.timed_out = timed_out();
+    return false;
+  };
+  if (!solve_once(opts) && !mip_start_stop_requested()
+      && retry_with_crossover(opts))
+  {
+    if (st.timed_out) {
+      SPDLOG_INFO(
+          "MIP-start[dive]: elastic LP stopped by its time limit ({:.0f}s); "
+          "not re-solved with crossover",
+          opts.time_limit.value_or(0.0));
+      return sol;
+    }
+    SPDLOG_INFO(
+        "MIP-start[dive]: elastic LP: barrier without crossover ended not "
+        "optimal; re-solving with barrier + primal crossover");
+    (void)solve_once(with_forced_crossover(opts));
   }
   return sol;
 }
@@ -714,6 +1131,12 @@ namespace
 void flush_log()
 {
   flush_default_logger_best_effort(log_phase_flush_timeout);
+}
+
+/// "<n>s" for an elastic LP time limit, "none" when unset.
+[[nodiscard]] std::string elastic_time_limit_text(std::optional<double> tl)
+{
+  return tl.has_value() ? std::format("{:.0f}s", *tl) : std::string {"none"};
 }
 
 /// Log `rows` grouped by label family (top entries only).
@@ -789,7 +1212,8 @@ void log_families(const LinearInterface& li,
     const auto rr = li.resolve(opts);
     (void)rr;  // a time-limited sub-MIP is rarely "optimal"; verify instead
     const auto s = li.get_col_sol_raw();
-    if (s.size() == candidate.size()) {
+    // An interrupted sub-MIP's incumbent is not read (the caller stops).
+    if (!mip_start_stop_requested() && s.size() == candidate.size()) {
       sol.assign(s.begin(), s.end());
     }
   } catch (const std::exception& e) {
@@ -807,6 +1231,26 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
   const auto t0 = clock::now();
   const auto secs = [&]
   { return std::chrono::duration<double>(clock::now() - t0).count(); };
+
+  // A stop request ends the stage at once with no start (never "infeasible",
+  // never another solve): the MIP solve that follows sees the stop.
+  const auto stopped = [&](std::string_view where)
+  {
+    if (!mip_start_stop_requested()) {
+      return false;
+    }
+    summary.interrupted = true;
+    summary.verified = false;
+    SPDLOG_WARN(
+        "MIP-start[dive]: stop requested ({}); abandoning the MIP start "
+        "({:.1f}s)",
+        where,
+        secs());
+    return true;
+  };
+  if (stopped("before the dive")) {
+    return std::nullopt;
+  }
 
   auto& li = ctx.li;
   const auto sol0 =
@@ -839,18 +1283,8 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
     const double frac = relax[j] - std::floor(relax[j]);
     priority[j] = std::abs(frac - 0.5) * 2.0;
   }
-  if (const auto& sf = ctx.opts.seed_solution_file;
-      sf.has_value() && !sf->empty())
-  {
-    if (auto seed = load_seed_commitment(*sf)) {
-      const SeedCommitmentRule rule(std::move(*seed));
-      const int n = rule.apply(target,
-                               DomainRuleContext {
-                                   .commitments = ctx.commitments,
-                               });
-      SPDLOG_INFO("MIP-start[dive]: seed overrode {} status targets", n);
-    }
-  }
+  // External seed overlay (clamped to the column bounds; one summary log).
+  (void)detail::apply_commitment_seed(ctx, target, "dive");
 
   const FlatLinearProblem* flat = ctx.flat_lp;
   const bool have_flat = flat != nullptr && !flat->matbeg.empty()
@@ -883,6 +1317,8 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
                            DomainRuleContext {
                                .commitments = ctx.commitments,
                                .injections = ctx.injections,
+                               .col_lower = col_lo,
+                               .col_upper = col_up,
                            });
       return cand;
     }
@@ -913,6 +1349,7 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
   };
 
   std::vector<double> cand = run_dive(target, priority);
+  summary.first_candidate = cand;
   if (have_flat) {
     const auto bad = violated_integer_rows(
         *flat, row_lo, row_up, ctx.int_cols, cand, infinity);
@@ -921,30 +1358,38 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
   }
   flush_log();
 
+  if (stopped("after the dive")) {
+    return std::nullopt;
+  }
   if (!dopts.verify.value_or(true)) {
     return cand;
   }
 
-  // LP options for the verify / elastic solves: no algorithm-fallback
-  // ladder, no .prm (the method is chosen here, per solve).
-  SolverOptions lp_opts = ctx.relax_opts;
-  lp_opts.max_fallbacks = 0;
-  lp_opts.param_file.reset();
-  lp_opts.algorithm = LPAlgo::dual;
-  SolverOptions elastic_opts = lp_opts;
-  elastic_opts.algorithm = LPAlgo::primal;
-  // The fixed-integer LP is solved COLD by barrier + crossover: with every
-  // integer fixed, presolve removes most of the model, whereas a warm dual
-  // simplex from the relaxation basis cannot presolve and, on a weekly UC
-  // with ~10^5 binaries, needs tens of thousands of iterations.
-  lp_opts.force_barrier_crossover = true;
-  lp_opts.advanced_basis = false;
+  // LP options of the elastic solves: no algorithm-fallback ladder, no
+  // .prm (the method is chosen here, per solve).
+  SolverOptions elastic_base = ctx.relax_opts;
+  elastic_base.max_fallbacks = 0;
+  elastic_base.param_file.reset();
+  elastic_base.algorithm = LPAlgo::dual;
+  SolverOptions elastic_opts =
+      elastic_lp_options(std::move(elastic_base), dopts);
+  // Its own budget (`dive.elastic_time_limit`), not the relaxation's whole
+  // `time_limit`: a stalled elastic solve must not eat the MIP's time.
+  elastic_opts.time_limit = repair_elastic_lp_time_limit(
+      dopts.elastic_time_limit, ctx.relax_seconds, elastic_opts.time_limit);
+  // The fixed-integer verify LP (also the sub-MIP's): cold barrier, without
+  // crossover unless `dive.verify_crossover` (make_verify_lp_options).
+  const SolverOptions lp_opts = make_verify_lp_options(ctx.relax_opts, dopts);
+  // Elastic-LP moves at or below this are the barrier's residual, not a
+  // repair (`dive.repair_move_tol`).
+  const double move_tol = resolve_repair_move_tol(dopts.repair_move_tol);
 
   // Unset penalty ⇒ pure-feasibility elastic LP (see solve_elastic_lp).
   const double penalty = dopts.penalty.value_or(0.0);
 
   // The relaxation's optimal basis: re-installed before every elastic
-  // solve, for which it is primal feasible (warm primal, no phase 1).  Backends
+  // solve, for which it is primal feasible (warm primal, no phase 1, with
+  // `elastic_algorithm = primal`; a cold barrier ignores it).  Backends
   // without basis I/O return nullopt and simply warm-start from their last
   // basis.
   const auto relax_basis = li.get_basis();
@@ -955,22 +1400,89 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
     }
   };
 
+  // `dive.polish_vertex`: the verified (barrier) start re-solved once by a
+  // warm dual simplex from the relaxation basis; an optimal vertex replaces
+  // it.  Without a relaxation basis (backend without basis I/O) the polish
+  // is skipped: a cold dual simplex is what the verify avoids.
+  const bool want_polish = dopts.polish_vertex.value_or(false);
+  const auto polish_algo = dopts.polish_algorithm.value_or(LPAlgo::dual);
+  const auto polish = [&](std::vector<double> verified) -> std::vector<double>
+  {
+    if (!want_polish) {
+      return verified;
+    }
+    const bool warm = polish_uses_basis(polish_algo);
+    if (warm && !relax_basis.has_value()) {
+      SPDLOG_INFO(
+          "MIP-start[dive]: vertex polish skipped: no relaxation basis");
+      return verified;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    if (warm) {
+      reset_basis();
+    }
+    auto px = solve_fixed_integer_lp(
+        li,
+        ctx.int_cols,
+        verified,
+        make_polish_lp_options(ctx.relax_opts, polish_algo));
+    const double dt =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+            .count();
+    summary.polish_seconds = dt;
+    if (px.feasible && !px.interrupted) {
+      summary.vertex = true;
+      summary.start_obj = px.obj;
+      // The polished vertex carries a basis (the barrier verify, without
+      // crossover, has none): it is the one `reuse_verify_basis` reuses.
+      if (px.basis.has_value()) {
+        summary.verify_basis = std::move(px.basis);
+      }
+      // The duals always follow the returned primal.
+      summary.verify_duals = std::move(px.duals);
+      SPDLOG_INFO("MIP-start[dive]: vertex polish ({}{}): obj={} ({:.1f}s)",
+                  warm ? "warm " : "cold ",
+                  enum_name(polish_algo),
+                  confidential_value(px.obj.value_or(0.0), 10),
+                  dt);
+      return std::move(px.solution);
+    }
+    SPDLOG_WARN(
+        "MIP-start[dive]: vertex polish did not end optimal ({:.1f}s); "
+        "keeping the barrier start",
+        dt);
+    return verified;
+  };
+
   const int rounds =
       std::max(0, static_cast<int>(dopts.repair_rounds.value_or(3)));
   std::vector<char> trouble(ncols, 0);
   bool any_trouble = false;
   for (int r = 0;; ++r) {
-    auto fx = solve_fixed_integer_lp(li, ctx.int_cols, cand, lp_opts);
+    auto fx = solve_fixed_integer_lp(
+        li,
+        ctx.int_cols,
+        cand,
+        lp_opts,
+        ctx.opts.dive.verify_unclear_retry.value_or(false),
+        ctx.opts.dive.verify_accept_tol.value_or(
+            dive_default_verify_accept_tol));
+    if (fx.interrupted || stopped("fixed-integer LP")) {
+      summary.interrupted = true;
+      return std::nullopt;
+    }
     if (fx.feasible) {
       summary.verified = true;
       summary.start_obj = fx.obj;
+      summary.verify_basis = std::move(fx.basis);
+      summary.verify_duals = std::move(fx.duals);
       SPDLOG_INFO(
           "MIP-start[dive]: start VERIFIED feasible after {} repair round(s) "
           "— fixed-integer LP obj={} ({:.1f}s)",
           r,
           confidential_value(fx.obj.value_or(0.0), 10),
           secs());
-      return std::move(fx.solution);
+      return polish(std::move(fx.solution));
     }
     SPDLOG_INFO(
         "MIP-start[dive]: fixed-integer LP infeasible (round {}, {:.1f}s)",
@@ -981,23 +1493,51 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
       break;
     }
     ++summary.repair_rounds;
+    summary.elastic_time_limit = elastic_opts.time_limit;
     reset_basis();
     const auto el =
         solve_elastic_lp(li, ctx.int_cols, cand, penalty, elastic_opts);
+    if (stopped("elastic repair LP")) {
+      return std::nullopt;
+    }
     if (el.size() != ncols) {
-      SPDLOG_WARN("MIP-start[dive]: elastic LP failed; stopping repair");
+      SPDLOG_WARN(
+          "MIP-start[dive]: elastic LP failed (time_limit {}); stopping "
+          "repair ({:.1f}s)",
+          elastic_time_limit_text(elastic_opts.time_limit),
+          secs());
       break;
     }
     int moved = 0;
+    // Largest shift the elastic LP asked for, BEFORE any rounding: a unit
+    // pulled from 1 to 0.7 rounds back to 1 (`moved` stays 0) although the
+    // candidate is not feasible.
+    double max_shift = 0.0;
+    // `dive.repair_by_unit` (default): commitment units are rounded as a
+    // whole (u rounded, v / w derived), the other cells per cell below.
+    std::vector<char> by_unit(ncols, 0);
+    int units_rounded = 0;
+    if (dopts.repair_by_unit.value_or(true)) {
+      units_rounded = unit_repair_targets(
+          ctx.commitments, cand, el, target, priority, by_unit, move_tol);
+    }
     for (const int jj : ctx.int_cols) {
       const auto j = static_cast<std::size_t>(jj);
       const double d = el[j] - cand[j];
-      target[j] = cand[j];
-      if (std::abs(d) <= 1e-6) {
+      max_shift = std::max(max_shift, std::abs(d));
+      if (by_unit[j] != 0) {
+        if (std::abs(target[j] - cand[j]) > kIntTol) {
+          trouble[j] = 1;
+          any_trouble = true;
+          ++moved;
+        }
         continue;
       }
-      target[j] =
-          (d > 0.0) ? std::ceil(el[j] - kIntTol) : std::floor(el[j] + kIntTol);
+      target[j] = cand[j];
+      if (std::abs(d) <= move_tol) {
+        continue;
+      }
+      target[j] = repair_cell_target(cand[j], el[j], move_tol);
       priority[j] = 2.0 + std::abs(d);  // decide the repaired cells first
       trouble[j] = 1;
       any_trouble = true;
@@ -1005,12 +1545,60 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
     }
     SPDLOG_INFO(
         "MIP-start[dive]: repair round {}: elastic LP moves {} integer cells "
+        "({} commitment units rounded as a whole, largest shift {:.2g}) "
         "({:.1f}s)",
         r + 1,
         moved,
+        units_rounded,
+        max_shift,
         secs());
     flush_log();
+    if (moved == 0 && max_shift <= 1e-6) {
+      // The elastic LP (integrality relaxed, a PURE feasibility objective
+      // pulling every integer toward the candidate) kept every integer cell
+      // where the candidate has it: its own point is feasible, so the
+      // candidate IS feasible and the fixed-integer LP that ended unclear
+      // was a numerical non-decision.  Never a sub-MIP over the same
+      // candidate.  Re-verify once with barrier + primal crossover (the
+      // LP is known feasible, so it cannot spend a phase I on an infeasible
+      // LP); if that is unclear too, the proof itself stands.
+      SPDLOG_INFO(
+          "MIP-start[dive]: the elastic LP moves no integer cell: the "
+          "candidate is feasible (proof); re-verifying with crossover "
+          "({:.1f}s)",
+          secs());
+      flush_log();
+      reset_basis();
+      auto fx = solve_fixed_integer_lp(
+          li, ctx.int_cols, cand, lp_opts, /*unclear_retry=*/true);
+      if (fx.interrupted || stopped("proof re-verify LP")) {
+        summary.interrupted = true;
+        return std::nullopt;
+      }
+      summary.verified = true;
+      if (fx.feasible) {
+        summary.start_obj = fx.obj;
+        summary.verify_basis = std::move(fx.basis);
+        summary.verify_duals = std::move(fx.duals);
+        SPDLOG_INFO(
+            "MIP-start[dive]: start VERIFIED feasible after {} repair "
+            "round(s) (elastic proof, crossover verify) — fixed-integer LP "
+            "obj={} ({:.1f}s)",
+            r + 1,
+            confidential_value(fx.obj.value_or(0.0), 10),
+            secs());
+        return polish(std::move(fx.solution));
+      }
+      SPDLOG_WARN(
+          "MIP-start[dive]: start feasible by the elastic proof; its "
+          "fixed-integer LP is unclear even with crossover, so no start "
+          "objective ({:.1f}s)",
+          secs());
+      return cand;
+    }
     if (moved == 0) {
+      // Fractional shifts that all rounded back: another round would solve
+      // the same elastic LP; the repair sub-MIP decides.
       break;
     }
     cand = run_dive(target, priority);
@@ -1068,32 +1656,59 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
     const auto nfree = std::ranges::count(free_mask, char {1});
     SolverOptions sub_opts = ctx.relax_opts;
     sub_opts.max_fallbacks = 0;
-    sub_opts.time_limit = dopts.sub_mip_time_limit.value_or(120.0);
+    sub_opts.time_limit =
+        repair_sub_mip_time_limit(dopts.sub_mip_time_limit, ctx.relax_seconds);
+    summary.sub_mip_time_limit = sub_opts.time_limit;
     SPDLOG_INFO(
         "MIP-start[dive]: repair sub-MIP over {} free integer cells "
-        "(time_limit {:.0f}s)",
+        "(time_limit {:.0f}s{})",
         nfree,
-        sub_opts.time_limit.value_or(0.0));
+        sub_opts.time_limit.value_or(0.0),
+        dopts.sub_mip_time_limit.has_value()
+            ? std::string {}
+            : std::format(" = max({:.0f}s, {:.0f} x relaxation {:.1f}s)",
+                          kSubMipTimeLimitFloor,
+                          kSubMipRelaxFactor,
+                          ctx.relax_seconds));
     const auto sub =
         solve_repair_sub_mip(li, ctx.int_cols, cand, free_mask, sub_opts);
+    if (stopped("repair sub-MIP")) {
+      return std::nullopt;
+    }
     if (sub.size() == ncols) {
       reset_basis();
-      auto fx = solve_fixed_integer_lp(li, ctx.int_cols, sub, lp_opts);
+      auto fx = solve_fixed_integer_lp(
+          li,
+          ctx.int_cols,
+          sub,
+          lp_opts,
+          ctx.opts.dive.verify_unclear_retry.value_or(false),
+          ctx.opts.dive.verify_accept_tol.value_or(
+              dive_default_verify_accept_tol));
+      if (fx.interrupted || stopped("sub-MIP fixed-integer LP")) {
+        summary.interrupted = true;
+        return std::nullopt;
+      }
       if (fx.feasible) {
         summary.verified = true;
         summary.sub_mip_used = true;
         summary.start_obj = fx.obj;
+        summary.verify_basis = std::move(fx.basis);
+        summary.verify_duals = std::move(fx.duals);
         SPDLOG_INFO(
             "MIP-start[dive]: start VERIFIED feasible by the repair sub-MIP — "
             "fixed-integer LP obj={} ({:.1f}s)",
             confidential_value(fx.obj.value_or(0.0), 10),
             secs());
-        return std::move(fx.solution);
+        return polish(std::move(fx.solution));
       }
     }
     SPDLOG_WARN("MIP-start[dive]: repair sub-MIP found no feasible start");
   }
 
+  if (stopped("before the unverified fallback")) {
+    return std::nullopt;
+  }
   SPDLOG_WARN(
       "MIP-start[dive]: could not verify a feasible start; injecting the dive "
       "candidate for backend repair ({:.1f}s)",

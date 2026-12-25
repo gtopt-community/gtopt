@@ -16,6 +16,7 @@
 #include <string_view>
 
 #include <gtopt/solver_backend.hpp>
+#include <gtopt/solver_backend_prep.hpp>
 #include <gtopt/solver_options.hpp>
 
 class CoinMessageHandler;
@@ -28,13 +29,7 @@ namespace gtopt
 /// OsiSolverInterface.  Mirrors the CPLEX plugin's CplexPrep: reset_solver_()
 /// and clone() read this cache and apply its fields to the new solver so
 /// backend state survives a load_problem() cycle or a deep-copy clone.
-struct OsiPrep
-{
-  std::optional<SolverOptions> options {};
-  std::string log_filename {};
-  int log_level {0};
-  std::string prob_name {};
-};
+using OsiPrep = SolverBackendPrep;
 
 /**
  * @brief Solver backend using COIN-OR Open Solver Interface.

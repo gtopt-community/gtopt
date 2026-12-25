@@ -1,0 +1,4 @@
+pcp_flow,base_waterway,base_junction,covered_by,horizon,reason
+Caudal_Eco_Ralco,RALCO_extrac_2_65_66,,,all,ecological flow of Ralco through Palmucho: a permanent obligation
+Riego_RUCUE,RUCUE_ver_44_46,,,week,irrigation water that by-passes the Rucue and Quilleco turbines
+Riego_NoGen_Colbun,,COLBUN,maule_resolucion_105+retiro_CMNA+retiro_CMNB+retiro_Maitenes,week,irrigation taken from Colbun without generation

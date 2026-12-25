@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -51,10 +52,90 @@ def test_parse_cpm_short_form_and_tag_pin() -> None:
         "repo": "Owner/bar",
         "version": "",
         "commit": SHA_A,
+        "url": "https://github.com/Owner/bar",
     }
     assert deps[1]["commit"] == ""
     assert deps[1]["tag"] == "v2.0"
     assert deps[1]["version"] == "2.0"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://github.com/acme/lu.git",
+        "https://github.com/acme/lu",
+        "git@github.com:acme/lu.git",
+        "git@github.com:acme/lu",
+        "ssh://git@github.com/acme/lu.git",
+    ],
+)
+def test_parse_cpm_git_repository_forms(url: str) -> None:
+    """GIT_REPOSITORY deps (https and git@) are in the SBOM and --check-pins."""
+    text = (
+        "CPMAddPackage(\n  NAME lu\n"
+        f"  GIT_REPOSITORY {url}\n  VERSION 0.1.0\n"
+        f"  GIT_TAG {SHA_A} # master after 0.1.0\n)\n"
+    )
+    deps = sbom.parse_cpm_blocks(text)
+    assert len(deps) == 1
+    assert deps[0]["name"] == "lu"
+    assert deps[0]["repo"] == "acme/lu"
+    assert deps[0]["url"] == url
+    assert deps[0]["commit"] == SHA_A
+    assert deps[0]["version"] == "0.1.0"
+
+
+def test_git_repository_unpinned_is_reported(tmp_path: Path) -> None:
+    (tmp_path / "CMakeLists.txt").write_text(
+        "CPMAddPackage(\n  NAME lu\n"
+        "  GIT_REPOSITORY https://github.com/acme/lu.git\n  GIT_TAG main\n)\n",
+        encoding="utf-8",
+    )
+    assert sbom.unpinned_cpm_dependencies(tmp_path) == [
+        "CMakeLists.txt: acme/lu (main)"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("url", "public"),
+    [
+        ("https://github.com/gtopt-community/gtopt-lu.git", True),
+        ("git@github.com:gtopt-community/gtopt-lu.git", False),
+        ("ssh://git@github.com/gtopt-community/gtopt-lu.git", False),
+        ("http://github.com/gtopt-community/gtopt-lu.git", False),
+        ("https://github.com/marcelomatus/gtopt-lu.git", False),  # port-hygiene: ok
+        ("https://github.com/gtopt-community/gtopt-lu-dev.git", False),
+    ],
+)
+def test_non_public_cpm_url_is_reported(tmp_path: Path, url: str, public: bool) -> None:
+    (tmp_path / "CMakeLists.txt").write_text(
+        f"CPMAddPackage(\n  NAME lu\n  GIT_REPOSITORY {url}\n  GIT_TAG {SHA_A}\n)\n",
+        encoding="utf-8",
+    )
+    bad = sbom.non_public_cpm_dependencies(tmp_path)
+    assert (bad == []) is public, bad
+
+
+def test_github_repository_of_private_owner_is_reported(tmp_path: Path) -> None:
+    (tmp_path / "CMakeLists.txt").write_text(
+        f"CPMAddPackage(\n  NAME x\n  GITHUB_REPOSITORY marcelomatus/x\n  GIT_TAG {SHA_A}\n)\n",
+        encoding="utf-8",
+    )
+    assert sbom.non_public_cpm_dependencies(tmp_path)
+
+
+def test_repository_gtopt_lu_is_in_the_sbom() -> None:
+    names = {
+        d["name"]
+        for d in sbom.parse_cpm_blocks(
+            (sbom.REPO / "CMakeLists.txt").read_text(encoding="utf-8")
+        )
+    }
+    assert "gtopt_lu" in names
+
+
+def test_repository_cpm_dependencies_are_public() -> None:
+    assert sbom.non_public_cpm_dependencies() == []
 
 
 def test_parse_lock_file() -> None:
@@ -105,7 +186,25 @@ def test_build_sbom_is_cyclonedx_and_deterministic(tmp_path: Path) -> None:
     names = {c["name"]: c for c in a["components"]}
     assert "spdlog" in names
     assert names["spdlog"]["purl"].startswith("pkg:github/gabime/spdlog@")
-    assert "HiGHS" in names
+    # The shipped HiGHS is the gtopt fork (tools/highs_pin.sh), MIT, with
+    # its tag, commit and upstream origin.
+    pin = sbom.read_highs_pin()
+    highs = names["HiGHS-dse"]
+    assert highs["version"] == pin["HIGHS_FORK_TAG"]
+    assert highs["licenses"] == [{"expression": "MIT"}]
+    assert (
+        highs["purl"] == f"pkg:github/gtopt-community/highs-dse@{pin['HIGHS_FORK_TAG']}"
+    )
+    assert highs["externalReferences"][0]["url"] == (
+        "https://github.com/gtopt-community/HiGHS-dse"
+    )
+    props = {q["name"]: q["value"] for q in highs["properties"]}
+    assert props["gtopt:git_commit"] == pin["HIGHS_FORK_COMMIT"]
+    assert props["gtopt:upstream"].startswith("https://github.com/ERGO-Code/HiGHS v")
+    ancestor = highs["pedigree"]["ancestors"][0]
+    assert ancestor["name"] == "HiGHS"
+    assert ancestor["purl"].startswith("pkg:github/ergo-code/highs@v")
+    assert "HiGHS" not in names  # upstream only as the fork's ancestor
     # HiPO (required since 1.4.0): the bundled / linked components.
     lic = {
         k: v["licenses"][0]["expression"] for k, v in names.items() if "licenses" in v
@@ -202,3 +301,47 @@ def test_default_build_has_no_sealed_entries(tmp_path: Path) -> None:
     doc = sbom.build_sbom(build_dir=build, timestamp="2026-01-01T00:00:00Z")
     props = {p["name"] for p in doc["metadata"]["component"]["properties"]}
     assert "gtopt:linkage" not in props
+
+
+def test_docs_name_the_pinned_gtopt_lu_commit() -> None:
+    """THIRD_PARTY_NOTICES.md / BUILDING.md name the commit gtopt ships.
+
+    The pin is a commit after the 0.1.0 tag: calling it "0.1.0" claimed a
+    release whose code is not the one compiled in.
+    """
+    deps = {
+        d["name"]: d
+        for d in sbom.parse_cpm_blocks(
+            (sbom.REPO / "CMakeLists.txt").read_text(encoding="utf-8")
+        )
+    }
+    short = deps["gtopt_lu"]["commit"][:12]
+    assert len(short) == 12
+    for rel in ("THIRD_PARTY_NOTICES.md", "BUILDING.md"):
+        text = (sbom.REPO / rel).read_text(encoding="utf-8")
+        assert f"gtopt-lu commit `{short}`" in text or f"(commit `{short}`" in text, rel
+        assert "gtopt-lu) 0.1.0" not in text, rel
+
+
+def test_check_public_urls_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "CMakeLists.txt").write_text(
+        "CPMAddPackage(\n  NAME lu\n"
+        f"  GIT_REPOSITORY git@github.com:acme/lu.git\n  GIT_TAG {SHA_A}\n)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sbom, "REPO", tmp_path)
+    assert sbom.main(["--check-public-urls"]) == 1
+    assert sbom.main(["--check-public-urls", "--warn"]) == 0
+
+
+def test_public_url_check_is_wired() -> None:
+    """Release and the public port fail on a private URL; dev only warns."""
+    release = (sbom.REPO / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    assert re.search(
+        r"generate_sbom\.py --check-public-urls\s*$", release, re.MULTILINE
+    )
+    port = sbom.REPO / "tools/port_to_public.sh"
+    if port.is_file():  # not in the public repository
+        assert "--check-public-urls" in port.read_text(encoding="utf-8")
+    hooks = (sbom.REPO / ".pre-commit-config.yaml").read_text(encoding="utf-8")
+    assert "id: check-public-cpm-urls" in hooks

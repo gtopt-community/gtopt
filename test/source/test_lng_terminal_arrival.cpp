@@ -4,14 +4,18 @@
  * @brief     LngTerminal `delivery_mode = "arrival"` and the hard room
  *            bound of a landing cargo (`room_bound`)
  */
+#include <algorithm>
 #include <cmath>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <vector>
 
 #include <doctest/doctest.h>
 #include <gtopt/bus_lp.hpp>
 #include <gtopt/cost_helper.hpp>
+#include <gtopt/gas_node.hpp>
 #include <gtopt/generator_lp.hpp>
 #include <gtopt/lng_terminal.hpp>
 #include <gtopt/lng_terminal_lp.hpp>
@@ -20,6 +24,7 @@
 #include <gtopt/simulation.hpp>
 #include <gtopt/system.hpp>
 #include <gtopt/system_lp.hpp>
+#include <gtopt/validate_planning.hpp>
 
 using namespace gtopt;
 
@@ -30,7 +35,8 @@ namespace
 /// non-fuel VOM (3 $/MWh: the tank gas is paid on the ship), and a
 /// thermal BACKUP (50 $/MWh) it displaces; `nstages` stages of `nblocks`
 /// blocks of `hours` each.  The plant cannot burn more than 300 m³ in a
-/// 10-h stage: a surplus it cannot take before a ship is flared.
+/// 10-h stage: a surplus it cannot take before a ship needs an outlet
+/// (`surplus_mode`), else the LP is infeasible.
 struct ArrivalCase
 {
   Real demand {100.0};
@@ -46,8 +52,10 @@ struct ArrivalCase
   int nstages {2};
   int nblocks {1};
   Real hours {10.0};
-  /// Emergency flare enabled explicitly (`spillway_capacity` 1 000 m³/h);
-  /// off by default, as in production.
+  /// Gas-side flare: a terminal GasNode `gnl_gas`, ``surplus_mode =
+  /// "flare"`` and `flare_capacity` 600 km³/h (= 1 000 m³_LNG/h, never
+  /// binding here; tests that probe the capacity reset it).  The flare
+  /// costs 1.1/0.6 $/km³ = 1.1 $/m³_LNG.  Off by default.
   bool flare {false};
 
   System system;
@@ -99,7 +107,6 @@ struct ArrivalCase
                     .emax = emax,
                     .eini = eini,
                     .annual_standing_loss = bog,
-                    .spillway_capacity = flare ? OptReal {1'000.0} : OptReal {},
                     .use_state_variable = true,
                     .generators =
                         {
@@ -111,6 +118,18 @@ struct ArrivalCase
                 },
             },
     };
+    if (flare) {
+      system.gas_node_array = {
+          {
+              .uid = Uid {1},
+              .name = "gnl_gas",
+          },
+      };
+      auto& t = system.lng_terminal_array.front();
+      t.gas_node = SingleId {Uid {1}};
+      t.surplus_mode = "flare";
+      t.flare_capacity = 600.0;
+    }
     simulation = Simulation {};
     for (int t = 0; t < nstages; ++t) {
       for (int k = 0; k < nblocks; ++k) {
@@ -233,6 +252,16 @@ struct ArrivalSolved
     return it->second;
   }
 
+  /// Gas-side flare [km³/h] in the first block of stage `t` (−1 = none).
+  [[nodiscard]] double flare(int t)
+  {
+    const auto it = lng().flare_cols().find({scenario().uid(), stage(t).uid()});
+    if (it == lng().flare_cols().end() || it->second.empty()) {
+      return -1.0;
+    }
+    return sol(it->second.begin()->second);
+  }
+
   bool solve()
   {
     const auto r = li().resolve();
@@ -253,6 +282,12 @@ void arrival_with_cargo(ArrivalCase& c, std::optional<std::string> mode)
 /// Literature-scale terminal (cases/lng_bog_room_2w): 160 000 m³ tank,
 /// heel 10 000 m³, BOG 0.1 %/day, CCGTs at 0.3 m³/MWh with VOM 3 $/MWh,
 /// 2 000 MW of free renewables, demand 2 500 MW, 168-h weeks.
+/// Boil-off handling of the literature terminal: 0.7 % of the stock
+/// boils off per 168-h week, handled at the default 1.1 $/m³ (the flare
+/// O&M): 0.0077 $ per m³ held into a week, 840 m³ of the initial
+/// 120 000 m³ in week 1 (924 $).
+constexpr double bog_hold = 0.007 * 1.1;
+
 [[nodiscard]] ArrivalCase literature_terminal()
 {
   ArrivalCase c;
@@ -339,18 +374,18 @@ TEST_CASE("LngTerminal arrival lands the cargo in the first block")  // NOLINT
 }
 
 TEST_CASE(  // NOLINT
-    "LngTerminal room bound: an enabled emergency flare takes what the "
-    "plant cannot")
+    "LngTerminal room bound: the gas-side flare takes what the plant "
+    "cannot")
 {
   // eini 900, emax 1000, cargo 600 lands at the start of stage 2: the
   // ship berths only if V_end(1) ≤ 400.  The 30 MW plant burns at most
-  // 300 m³ in stage 1 (and does: 3 $/MWh against the 50 $/MWh backup),
-  // so with the flare enabled the remaining 200 m³ are flared
-  // (20 m³/h × 10 h, 1.1 $/m³).
+  // 300 m³ in stage 1 (and does: 3 $/MWh against the 50 $/MWh backup);
+  // the vaporizers send out 20 m³/h more = 12 km³/h of gas that the flare
+  // at `gnl_gas` burns (1.1/0.6 $/km³ = 1.1 $/m³_LNG).
   // Objective 3·600 + 50·1400 + 1.1·200 = 72 020 $; one more m³ of room
   // saves one m³ of flare: room dual 1.1 $/m³.
   ArrivalCase c;
-  c.flare = true;  // emergency flare, enabled explicitly
+  c.flare = true;
   arrival_with_cargo(c, "arrival");
   ArrivalSolved s(c);
   REQUIRE(s.room(1).has_value());
@@ -359,11 +394,12 @@ TEST_CASE(  // NOLINT
   CHECK(s.gen(Uid {1}, 0) == doctest::Approx(30.0));
   CHECK(s.gen(Uid {2}, 0) == doctest::Approx(70.0));
   CHECK(s.gen(Uid {1}, 1) == doctest::Approx(30.0));
+  CHECK(s.flare(0) == doctest::Approx(12.0));
   CHECK(s.vend(0) == doctest::Approx(400.0));
   CHECK(s.vend(1) == doctest::Approx(700.0));
   CHECK(s.li().get_obj_value() == doctest::Approx(72'020.0));
   CHECK(std::abs(s.li().get_row_dual()[s.room(1).value_or(RowIndex {})])
-        == doctest::Approx(LngTerminal::default_flare_cost));
+        == doctest::Approx(LngTerminal::default_flare_cost * 0.6));
 }
 
 TEST_CASE("LngTerminal room bound is hard without flare or release")  // NOLINT
@@ -411,7 +447,7 @@ TEST_CASE(
 TEST_CASE("LngTerminal arrival under lp_reduction folds the cargo")  // NOLINT
 {
   ArrivalCase c;
-  c.flare = true;  // emergency flare, enabled explicitly
+  c.flare = true;
   arrival_with_cargo(c, "arrival");
   c.tank().delivery_cost = 2.0;  // $/m³: constant 1 200 $
   ArrivalSolved s(c, /*lp_reduction=*/true);
@@ -448,12 +484,13 @@ TEST_CASE("LngTerminal BOG + heel + room: hand-verified terminal")  // NOLINT
   // 160 000 m³ tank, heel 10 000 m³, BOG 0.1 %/day (0.365 p.u./year,
   // 0.7 % per 168-h week), eini 120 000 m³, one 150 000 m³ cargo at the
   // start of week 2.  CCGTs at 0.3 m³/MWh, VOM 3 $/MWh; 2 000 MW of
-  // free renewables, demand 2 500 MW.  Burn route only (no flare, as in
-  // the case; with the flare the LP flares, see "flare against free
-  // renewables" below).  Room before the ship:
+  // free renewables, demand 2 500 MW.  Burn route only (hard mode, as
+  // in the case; the flare / reroute variants are below).  Room before
+  // the ship:
   //   120 000 · (1 − 0.007) − b1 ≤ 160 000 − 150 000  →  b1 = 109 160 m³
   // = 363 866.67 MWh = 2 165.873 MW in week 1 (renewables curtailed).
-  // Week 2 burns the economic 500 MW = 25 200 m³.
+  // Week 2 burns the economic 500 MW = 25 200 m³.  BOG handled at
+  // 1.1 $/m³: (840 + 70) m³ → 1 001 $.
   ArrivalCase c = literature_terminal();
   c.flare = false;
   c.build();
@@ -467,10 +504,12 @@ TEST_CASE("LngTerminal BOG + heel + room: hand-verified terminal")  // NOLINT
   // 10 000 · 0.993 + 150 000 − 25 200 = 134 730 m³
   CHECK(s.vend(1) == doctest::Approx(134'730.0));
   CHECK(s.li().get_obj_value()
-        == doctest::Approx(3.0 * ((109'160.0 + 25'200.0) / 0.3)));
-  // One more m³ of room saves 1/0.3 MWh of forced gas at 3 $/MWh.
+        == doctest::Approx((3.0 * ((109'160.0 + 25'200.0) / 0.3))
+                           + (1.1 * (840.0 + 70.0))));
+  // One more m³ of room saves 1/0.3 MWh of forced gas at 3 $/MWh, less
+  // the handling of the 0.007 m³ it then boils off in week 2.
   CHECK(std::abs(s.li().get_row_dual()[s.room(1).value_or(RowIndex {})])
-        == doctest::Approx(3.0 / 0.3));
+        == doctest::Approx((3.0 / 0.3) - bog_hold));
 
   // Uniform delivery: the room comes from week 2's own burn (cheaper by
   // the BOG factor): 0.993·b1 + b2 ≥ 108 325.88 with b1 = 25 200.
@@ -483,13 +522,52 @@ TEST_CASE("LngTerminal BOG + heel + room: hand-verified terminal")  // NOLINT
   CHECK(su.gen(Uid {1}, 1) == doctest::Approx(b2 / 0.3 / 168.0));
 }
 
-// ── Cargo release (diversion / cancellation) ──────────────────────────────
+// ── Cargo reroute (surplus_mode = "reroute") ─────────────────────────────
 //
-// The toy room case: the 30 MW plant cannot burn the 200 m³ of room the
-// ship needs.  Hard take-or-pay without a flare is infeasible; with the
-// emergency flare enabled they are flared (1.1 $/m³, 72 020 $).
-// Rerouting a share x of the 600 m³ cargo at c $/m³ relaxes the room row
-// by 600·x m³: 71 800 + 200·c.
+// The rerouted share x of the stage cargo earns its net-back v
+// (`diversion_value`, required) less the optional `diversion_cost` c
+// (default 0): column cost (c − v)·D·x ≤ 0, a legitimate revenue.  The
+// tank gas then carries the opportunity cost v − c ≥ 0, so rerouting
+// never makes a price negative.
+
+namespace
+{
+
+/// The toy room case (900 m³ + a 600 m³ cargo at stage 2, 30 MW plant)
+/// with the reroute outlet and net-back `value` [$/m³].
+[[nodiscard]] ArrivalCase toy_reroute(double value)
+{
+  ArrivalCase c;
+  arrival_with_cargo(c, "arrival");
+  c.tank().surplus_mode = "reroute";
+  c.tank().diversion_value = value;
+  return c;
+}
+
+/// Scarce-gas reroute case (the scipy check of the branch): one 1 000 m³
+/// cargo lands at stage 1 into an empty tank; a 200 MW unit (VOM
+/// 3 $/MWh, 0.3 m³/MWh) against a 150 $/MWh diesel, demand 100 MW, two
+/// 10-h stages.  Cargo price 214 $/m³ (sunk), net-back 214 − 3.21 =
+/// 210.79 $/m³.
+[[nodiscard]] ArrivalCase scarce_reroute(double cargo)
+{
+  ArrivalCase c;
+  c.gas_capacity = 200.0;
+  c.backup_cost = 150.0;
+  c.backup_capacity = 100.0;
+  c.heat_rate = 0.3;
+  c.eini = 0.0;
+  c.build();
+  c.tank().delivery = std::vector<Real> {cargo, 0.0};
+  c.tank().delivery_mode = "arrival";
+  c.tank().delivery_cost = 214.0;
+  c.tank().surplus_mode = "reroute";
+  c.tank().diversion_cost = 3.21;
+  c.tank().diversion_value = 214.0;
+  return c;
+}
+
+}  // namespace
 
 TEST_CASE("LngTerminal diversion fields default to unset")  // NOLINT
 {
@@ -498,10 +576,11 @@ TEST_CASE("LngTerminal diversion fields default to unset")  // NOLINT
   CHECK_FALSE(t.diversion_value.has_value());
   CHECK_FALSE(t.diversion_max.has_value());
   CHECK_FALSE(t.diversion_integer.has_value());
+  CHECK(LngTerminal::default_diversion_cost == doctest::Approx(0.0));
 
-  // No contract data → no column, same LP (the flare makes the room).
+  // Flare mode: no reroute column (the flare makes the room).
   ArrivalCase c;
-  c.flare = true;  // emergency flare, enabled explicitly
+  c.flare = true;
   arrival_with_cargo(c, "arrival");
   ArrivalSolved s(c);
   CHECK(s.lng().diversion_cols().empty());
@@ -511,9 +590,10 @@ TEST_CASE("LngTerminal diversion fields default to unset")  // NOLINT
 
 TEST_CASE("LngTerminal diversion column coefficients")  // NOLINT
 {
-  ArrivalCase c;
-  arrival_with_cargo(c, "arrival");
-  c.tank().diversion_cost = 10.0;
+  // The column acts on the cargo before it enters the tank: +600 in the
+  // landing block's balance, −600 in the room row; its cost is the
+  // revenue (0 − 20)·600 < 0.
+  auto c = toy_reroute(20.0);
   ArrivalSolved s(c);
   CHECK_FALSE(s.diversion(0).has_value());  // no cargo in stage 1
   const auto x = s.diversion(1).value_or(ColIndex {});
@@ -526,115 +606,139 @@ TEST_CASE("LngTerminal diversion column coefficients")  // NOLINT
   CHECK(s.li().get_coeff(erow, x) == doctest::Approx(600.0));
   CHECK(s.li().get_coeff(s.room(1).value_or(RowIndex {}), x)
         == doctest::Approx(-600.0));
+  CHECK(s.li().get_obj_coeff()[x] < 0.0);
 }
 
-TEST_CASE("LngTerminal diversion makes the room the plant cannot")  // NOLINT
+TEST_CASE("LngTerminal reroute sells the cargo the plant cannot use")  // NOLINT
 {
-  // No flare: c = 10 $/m³ releases just the 200 m³ the room needs
-  // (x = 1/3), 71 800 + 200 · 10 = 73 800 $; the room dual is −c.
-  ArrivalCase c;
-  c.flare = false;
-  arrival_with_cargo(c, "arrival");
-  c.tank().diversion_cost = 10.0;
+  // Net-back 20 $/m³ < the 47 $/m³ the plant saves: the plant still
+  // burns 300 m³ per stage; the gas it cannot use (no end value) is
+  // rerouted whole, x = 1: 71 800 − 20·600 = 59 800 $.  The backup sets
+  // both prices (50 $/MWh); the room is slack.  The backup gets head room
+  // (100 MW): at exactly 70 MW both units sit on their caps and the bus
+  // dual is any value in [50, demand_fail_cost] (CPLEX returns 10 000).
+  auto c = toy_reroute(20.0);
+  c.system.generator_array[1].capacity = 100.0;
   ArrivalSolved s(c);
   REQUIRE(s.solve());
-  CHECK(s.sol(s.diversion(1).value_or(ColIndex {}))
-        == doctest::Approx(1.0 / 3.0));
-  CHECK(s.li().get_obj_value() == doctest::Approx(73'800.0));
+  CHECK(s.sol(s.diversion(1).value_or(ColIndex {})) == doctest::Approx(1.0));
   CHECK(s.gen(Uid {1}, 0) == doctest::Approx(30.0));
-  CHECK(std::abs(s.li().get_row_dual()[s.room(1).value_or(RowIndex {})])
-        == doctest::Approx(10.0));
+  CHECK(s.gen(Uid {1}, 1) == doctest::Approx(30.0));
+  CHECK(s.li().get_obj_value() == doctest::Approx(59'800.0));
+  CHECK(s.price(0) == doctest::Approx(50.0));
+  CHECK(s.price(1) == doctest::Approx(50.0));
+  CHECK(s.vend(1) == doctest::Approx(300.0));
 }
 
-TEST_CASE("LngTerminal diversion dearer than the flare is not used")  // NOLINT
+TEST_CASE(  // NOLINT
+    "LngTerminal reroute: bus price = VOM + heat_rate x net-back")
 {
-  // c = 60 > 1.1 $/m³: the 200 m³ are flared, x = 0, 72 020 $.
-  ArrivalCase c;
-  c.flare = true;  // emergency flare, enabled explicitly
-  arrival_with_cargo(c, "arrival");
-  c.tank().diversion_cost = 60.0;
-  ArrivalSolved s(c);
-  REQUIRE(s.solve());
-  CHECK(s.sol(s.diversion(1).value_or(ColIndex {})) == doctest::Approx(0.0));
-  CHECK(s.li().get_obj_value() == doctest::Approx(72'020.0));
-  CHECK(s.vend(0) == doctest::Approx(400.0));
+  SUBCASE("ORV (alpha = 0)")
+  {
+    // The gas is scarce: 600 m³ cover the 2 000 MWh of demand, the other
+    // 400 m³ are rerouted (x = 0.4).  The marginal m³ is sold at
+    // 210.79 $/m³ or burnt: price 3 + 0.3·210.79 = 66.237 $/MWh in both
+    // stages.  214·1 000 − 210.79·400 + 3·2 000 = 135 684 $ (scipy).
+    auto c = scarce_reroute(1'000.0);
+    ArrivalSolved s(c);
+    REQUIRE(s.solve());
+    CHECK(s.sol(s.diversion(0).value_or(ColIndex {})) == doctest::Approx(0.4));
+    CHECK(s.price(0) == doctest::Approx(3.0 + (0.3 * 210.79)));
+    CHECK(s.price(1) == doctest::Approx(3.0 + (0.3 * 210.79)));
+    CHECK(s.li().get_obj_value() == doctest::Approx(135'684.0));
+  }
+
+  SUBCASE("SCV (alpha = 2 %): the heat rate grows by 1/(1 - alpha)")
+  {
+    // The vaporizer burns 2 % of the gas: the plant draws 0.3/0.98
+    // m³/MWh of LNG; price 3 + 0.3/0.98·210.79 = 67.5276 $/MWh,
+    // x = 1 − 600/0.98/1 000 (scipy: 138 265.102 $).
+    auto c = scarce_reroute(1'000.0);
+    c.tank().regas_fuel_share = 0.02;
+    ArrivalSolved s(c);
+    REQUIRE(s.solve());
+    CHECK(s.sol(s.diversion(0).value_or(ColIndex {}))
+          == doctest::Approx(1.0 - (600.0 / 0.98 / 1'000.0)));
+    CHECK(s.price(0) == doctest::Approx(3.0 + (0.3 / 0.98 * 210.79)));
+    CHECK(s.li().get_obj_value() == doctest::Approx(138'265.102));
+  }
+
+  SUBCASE("no surplus: no reroute")
+  {
+    // A 500 m³ cargo covers 1 666.67 MWh: all burnt (490 $/m³ of diesel
+    // saved > 210.79), x = 0, diesel sets 150 $/MWh: 162 000 $.
+    auto c = scarce_reroute(500.0);
+    ArrivalSolved s(c);
+    REQUIRE(s.solve());
+    CHECK(s.sol(s.diversion(0).value_or(ColIndex {}))
+          == doctest::Approx(0.0).epsilon(1e-9).scale(1.0));
+    CHECK(s.price(0) == doctest::Approx(150.0));
+    CHECK(s.li().get_obj_value() == doctest::Approx(162'000.0));
+  }
 }
 
-TEST_CASE("LngTerminal diversion_value nets the resale")  // NOLINT
+TEST_CASE(  // NOLINT
+    "LngTerminal reroute under room pressure with free renewables: no "
+    "negative price")
 {
-  // No flare; c = 30, net-back 25 → net 5 $/m³: 71 800 + 200 · 5 =
-  // 72 800 $.
-  ArrivalCase c;
-  c.flare = false;
-  arrival_with_cargo(c, "arrival");
-  c.tank().diversion_cost = 30.0;
-  c.tank().diversion_value = 25.0;
+  // 900 m³ in the tank, a 600 m³ cargo at stage 2, 100 MW of free solar
+  // in stage 1 only.  Hard mode would burn 500 m³ in stage 1 against the
+  // sun; the reroute sells the cargo instead (x = 1): stage 1 runs on
+  // solar, stage 2 burns 300 m³: 214·600 − 210.79·600 + 3·1 000 =
+  // 4 926 $.  Prices never negative: stage 1 in [0, 3], stage 2 the VOM.
+  auto c = scarce_reroute(0.0);
+  c.eini = 900.0;
+  c.build();
+  c.system.generator_array.push_back(Generator {
+      .uid = Uid {3},
+      .name = "solar",
+      .bus = Uid {1},
+      .gcost = 0.0,
+      .capacity = std::vector<Real> {100.0, 0.0},
+  });
+  c.tank().delivery = std::vector<Real> {0.0, 600.0};
+  c.tank().delivery_mode = "arrival";
+  c.tank().delivery_cost = 214.0;
+  c.tank().surplus_mode = "reroute";
+  c.tank().diversion_cost = 3.21;
+  c.tank().diversion_value = 214.0;
   ArrivalSolved s(c);
   REQUIRE(s.solve());
-  CHECK(s.li().get_obj_value() == doctest::Approx(72'800.0));
+  CHECK(s.sol(s.diversion(1).value_or(ColIndex {})) == doctest::Approx(1.0));
+  CHECK(s.li().get_obj_value() == doctest::Approx(4'926.0));
+  CHECK(s.price(0) >= -1e-9);
+  CHECK(s.price(0) <= 3.0 + 1e-9);
+  CHECK(s.price(1) == doctest::Approx(3.0));
 }
 
 TEST_CASE("LngTerminal diversion_max caps the release")  // NOLINT
 {
-  // At most 20 % = 120 m³ released at 0.5 $/m³ (cheaper than the
-  // flare); the other 80 m³ of room are flared at 1.1:
-  // 71 800 + 60 + 88 = 71 948 $.
-  ArrivalCase c;
-  c.flare = true;  // emergency flare, enabled explicitly
-  arrival_with_cargo(c, "arrival");
-  c.tank().diversion_cost = 0.5;
-  c.tank().diversion_max = 0.2;
+  // At most 50 % = 300 m³ of the cargo rerouted (the room needs 200):
+  // x = 0.5, 71 800 − 20·300 = 65 800 $.  At 20 % the room cannot be
+  // made (needs x ≥ 1/3): infeasible, a data signal.
+  auto c = toy_reroute(20.0);
+  c.tank().diversion_max = 0.5;
   ArrivalSolved s(c);
   REQUIRE(s.solve());
-  CHECK(s.sol(s.diversion(1).value_or(ColIndex {})) == doctest::Approx(0.2));
-  CHECK(s.vend(0) == doctest::Approx(520.0));
-  CHECK(s.li().get_obj_value() == doctest::Approx(71'948.0));
+  CHECK(s.sol(s.diversion(1).value_or(ColIndex {})) == doctest::Approx(0.5));
+  CHECK(s.li().get_obj_value() == doctest::Approx(65'800.0));
+
+  auto c2 = toy_reroute(20.0);
+  c2.tank().diversion_max = 0.2;
+  ArrivalSolved s2(c2);
+  CHECK_FALSE(s2.solve());
 }
 
 TEST_CASE("LngTerminal binary diversion is all or nothing")  // NOLINT
 {
-  // Whole cargo or nothing: releasing 600 m³ costs 600·c against the
-  // 220 $ of flare.  c = 0.3 → 180 < 220: released, 71 980 $.  c = 1 →
-  // 600 > 220: flared, 72 020 $ (the continuous release, x = 1/3, pays
-  // 200: 72 000 $).  Without the flare the release is the only route:
-  // c = 10, x = 1, 71 800 + 6 000 = 77 800 $.
-  ArrivalCase c;
-  c.flare = true;  // emergency flare, enabled explicitly
-  arrival_with_cargo(c, "arrival");
-  c.tank().diversion_cost = 0.3;
+  auto c = toy_reroute(20.0);
   c.tank().diversion_integer = true;
   ArrivalSolved s(c);
   const auto x = s.diversion(1).value_or(ColIndex {});
   CHECK(s.li().is_integer(x));
   REQUIRE(s.solve());
   CHECK(s.sol(x) == doctest::Approx(1.0));
-  CHECK(s.li().get_obj_value() == doctest::Approx(71'980.0));
-
-  ArrivalCase c1;
-  c1.flare = true;  // emergency flare, enabled explicitly
-  arrival_with_cargo(c1, "arrival");
-  c1.tank().diversion_cost = 1.0;
-  c1.tank().diversion_integer = true;
-  ArrivalSolved s1(c1);
-  REQUIRE(s1.solve());
-  CHECK(s1.sol(s1.diversion(1).value_or(ColIndex {})) == doctest::Approx(0.0));
-  CHECK(s1.li().get_obj_value() == doctest::Approx(72'020.0));
-
-  c1.tank().diversion_integer = false;
-  ArrivalSolved s1c(c1);
-  REQUIRE(s1c.solve());
-  CHECK(s1c.li().get_obj_value() == doctest::Approx(72'000.0));
-
-  ArrivalCase nf;
-  nf.flare = false;
-  arrival_with_cargo(nf, "arrival");
-  nf.tank().diversion_cost = 10.0;
-  nf.tank().diversion_integer = true;
-  ArrivalSolved snf(nf);
-  REQUIRE(snf.solve());
-  CHECK(snf.sol(snf.diversion(1).value_or(ColIndex {}))
-        == doctest::Approx(1.0));
-  CHECK(snf.li().get_obj_value() == doctest::Approx(77'800.0));
+  CHECK(s.li().get_obj_value() == doctest::Approx(59'800.0));
 }
 
 TEST_CASE(
@@ -648,7 +752,8 @@ TEST_CASE(
   c.eini = 100.0;
   c.build();
   c.tank().delivery = 600.0;
-  c.tank().diversion_cost = 1.0;
+  c.tank().surplus_mode = "reroute";
+  c.tank().diversion_value = 1.0;
   ArrivalSolved s(c);
   const auto x = s.diversion(0).value_or(ColIndex {});
   REQUIRE(s.diversion(0).has_value());
@@ -660,175 +765,11 @@ TEST_CASE(
   }
 }
 
-TEST_CASE("LngTerminal diversion: literature-scale terminal")  // NOLINT
-{
-  // cases/lng_bog_divert_2w: the 160 000 m³ terminal of the BOG
-  // case, a reroute cost of 2.9 $/m³ (≈ 0.12 $/MMBtu at 24 MMBtu/m³)
-  // against 3/0.3 = 10 $/m³ of burn that only curtails free renewables;
-  // no flare (release route only, as in the case).  Week 1 burns only
-  // the economic 25 200 m³ and ends at 93 960 m³; the room row then
-  // needs x = 83 960 / 150 000 of the cargo released.  Objective:
-  // 3·50 400/0.3 + 2.9·83 960 = 504 000 + 243 484 = 747 484 $.
-  ArrivalCase c = literature_terminal();
-  c.flare = false;
-  c.build();
-  c.tank().delivery = std::vector<Real> {0.0, 150'000.0};
-  c.tank().delivery_mode = "arrival";
-  c.tank().diversion_cost = 2.9;
-  ArrivalSolved s(c);
-  REQUIRE(s.solve());
-  CHECK(s.sol(s.diversion(1).value_or(ColIndex {}))
-        == doctest::Approx(83'960.0 / 150'000.0));
-  CHECK(s.vend(0) == doctest::Approx(93'960.0));
-  CHECK(s.gen(Uid {1}, 0) == doctest::Approx(500.0));
-  CHECK(s.li().get_obj_value() == doctest::Approx(747'484.0));
-}
-
-TEST_CASE("LngTerminal flare is off by default, enabled explicitly")  // NOLINT
-{
-  // No spillway field: no flare column (the former LP).  A positive
-  // `spillway_capacity` enables it at `default_flare_cost`; a set
-  // `spillway_cost` enables it at `default_spillway_capacity`.
-  ArrivalCase off;
-  arrival_with_cargo(off, "arrival");
-  CHECK_FALSE(off.tank().spillway_cost.has_value());
-  CHECK_FALSE(off.tank().spillway_capacity.has_value());
-  ArrivalSolved s_off(off);
-  CHECK_FALSE(s_off.lng().flare_enabled());
-  CHECK_FALSE(s_off.lng().has_flare());
-  CHECK_FALSE(s_off.lng().spillway_cost().has_value());
-  CHECK(s_off.lng().find_drain_cols(s_off.scenario(), s_off.stage(0))
-        == nullptr);
-
-  ArrivalCase on;
-  on.flare = true;
-  arrival_with_cargo(on, "arrival");
-  ArrivalSolved s_on(on);
-  CHECK(s_on.lng().has_flare());
-  CHECK(s_on.lng().spillway_cost().value_or(-1.0)
-        == doctest::Approx(LngTerminal::default_flare_cost));
-  for (int t = 0; t < 2; ++t) {
-    const auto* cols =
-        s_on.lng().find_drain_cols(s_on.scenario(), s_on.stage(t));
-    REQUIRE(cols != nullptr);
-    CHECK(cols->size() == 1);
-  }
-  CHECK(s_on.li().get_numcols() == s_off.li().get_numcols() + 2);
-
-  ArrivalCase by_cost;
-  arrival_with_cargo(by_cost, "arrival");
-  by_cost.tank().spillway_cost = 2.0;
-  ArrivalSolved s_cost(by_cost);
-  CHECK(s_cost.lng().has_flare());
-  CHECK(s_cost.lng().spillway_capacity()
-        == doctest::Approx(LngTerminal::default_spillway_capacity));
-
-  ArrivalCase zero;
-  arrival_with_cargo(zero, "arrival");
-  zero.tank().spillway_capacity = 0.0;
-  ArrivalSolved s_zero(zero);
-  CHECK_FALSE(s_zero.lng().has_flare());
-}
-
-TEST_CASE(  // NOLINT
-    "LngTerminal flare only for what the plants cannot use (use first)")
-{
-  // The tank gas is paid on the ship: the plant burns it at its VOM
-  // (3 $/MWh) and displaces the 50 $/MWh backup, a 47 $/m³ saving
-  // against a 1.1 $/m³ flare that produces nothing.  The flare takes
-  // only what the plant cannot burn before the ship.
-  const auto flare_sol = [](ArrivalSolved& s)
-  {
-    const auto* cols = s.lng().find_drain_cols(s.scenario(), s.stage(0));
-    return cols == nullptr ? -1.0 : s.sol(cols->begin()->second);
-  };
-
-  SUBCASE("30 MW plant: 200 m³ it cannot burn are flared")
-  {
-    const double f = LngTerminal::default_flare_cost;
-    ArrivalCase c;
-    c.flare = true;  // emergency flare, enabled explicitly
-    arrival_with_cargo(c, "arrival");
-    ArrivalSolved s(c);
-    REQUIRE(s.solve());
-    CHECK(flare_sol(s) == doctest::Approx(20.0));
-    CHECK(s.gen(Uid {1}, 0) == doctest::Approx(30.0));
-    CHECK(s.gen(Uid {2}, 0) == doctest::Approx(70.0));
-    CHECK(s.vend(0) == doctest::Approx(400.0));
-    CHECK(s.li().get_obj_value() == doctest::Approx(71'800.0 + (200.0 * f)));
-    CHECK(std::abs(s.li().get_row_dual()[s.room(1).value_or(RowIndex {})])
-          == doctest::Approx(f));
-  }
-
-  SUBCASE("500 MW plant absorbs the surplus: no flare, any flare cost")
-  {
-    // The plant burns all 1 500 m³ (stage 1 at least the 500 m³ the
-    // ship needs; the split is degenerate): 3·1 500 + 50·500 =
-    // 29 500 $.
-    for (const double f : {0.01, LngTerminal::default_flare_cost, 100.0}) {
-      ArrivalCase c;
-      c.gas_capacity = 500.0;
-      c.flare = true;  // emergency flare, enabled explicitly
-      arrival_with_cargo(c, "arrival");
-      c.tank().spillway_cost = f;
-      ArrivalSolved s(c);
-      REQUIRE(s.solve());
-      CHECK(flare_sol(s) == doctest::Approx(0.0).epsilon(1e-9));
-      CHECK(s.gen(Uid {1}, 0) + s.gen(Uid {1}, 1) == doctest::Approx(150.0));
-      CHECK(s.vend(0) <= 400.0 + 1e-6);
-      CHECK(s.vend(1) == doctest::Approx(0.0).epsilon(1e-9));
-      CHECK(s.li().get_obj_value() == doctest::Approx(29'500.0));
-    }
-  }
-
-  SUBCASE("a dear flare is still the last resort")
-  {
-    // 50 $/m³: the plant still cannot burn more, the room is hard.
-    ArrivalCase c;
-    c.flare = true;  // emergency flare, enabled explicitly
-    arrival_with_cargo(c, "arrival");
-    c.tank().spillway_cost = 50.0;
-    ArrivalSolved s(c);
-    REQUIRE(s.solve());
-    CHECK(flare_sol(s) == doctest::Approx(20.0));
-    CHECK(s.li().get_obj_value() == doctest::Approx(81'800.0));
-    CHECK(std::abs(s.li().get_row_dual()[s.room(1).value_or(RowIndex {})])
-          == doctest::Approx(50.0));
-  }
-
-  SUBCASE("spillway_capacity caps the flare, the release does the rest")
-  {
-    // 5 m³/h × 10 h = 50 m³ flared; the other 150 m³ of room come from
-    // the cargo (x = 0.25 at 10 $/m³): 71 800 + 55 + 1 500 = 73 355 $.
-    ArrivalCase c;
-    c.flare = true;  // emergency flare, enabled explicitly
-    arrival_with_cargo(c, "arrival");
-    c.tank().spillway_capacity = 5.0;
-    c.tank().diversion_cost = 10.0;
-    ArrivalSolved s(c);
-    REQUIRE(s.solve());
-    CHECK(flare_sol(s) == doctest::Approx(5.0));
-    CHECK(s.sol(s.diversion(1).value_or(ColIndex {})) == doctest::Approx(0.25));
-    CHECK(s.li().get_obj_value() == doctest::Approx(73'355.0));
-  }
-
-  SUBCASE("no surplus: the flare stays at zero")
-  {
-    ArrivalCase c;
-    c.flare = true;
-    c.build();
-    ArrivalSolved s(c);
-    REQUIRE(s.solve());
-    CHECK(flare_sol(s) == doctest::Approx(0.0).epsilon(1e-9));
-  }
-}
-
 // ── surplus_mode on the literature terminal with free renewables ─────────
 //
 // The ship needs 83 960 m³ of room that the economic burn (500 MW) does
 // not make.  Burning them only curtails free renewables (3/0.3 = 10 $/m³
-// of VOM).  The outlet is the terminal's mode, never a penalty, so the
-// LNG room never drives the bus price below −(outlet cost) · heat_rate.
+// of VOM).
 
 namespace
 {
@@ -836,6 +777,7 @@ namespace
 [[nodiscard]] ArrivalCase literature_with_mode(std::string_view mode)
 {
   ArrivalCase c = literature_terminal();
+  c.flare = mode == "flare";
   c.build();
   c.tank().delivery = std::vector<Real> {0.0, 150'000.0};
   c.tank().delivery_mode = "arrival";
@@ -852,99 +794,136 @@ TEST_CASE(
   // (2 165.873 MW, renewables curtailed to 334.127 MW):
   // 3·134 360/0.3 = 1 343 600 $.  Room dual −10 $/m³, but the bus
   // price is the curtailed renewables' 0 $/MWh (3 − 0.3·10), not
-  // negative; 3 $/MWh in week 2.
+  // negative; 3 $/MWh in week 2.  BOG handling (840 + 70) m³ · 1.1 $.
   auto c = literature_with_mode("hard");
   ArrivalSolved s(c);
   CHECK_FALSE(s.lng().reroute());
   CHECK_FALSE(s.lng().has_flare());
   CHECK(s.lng().diversion_cols().empty());
-  CHECK(s.lng().find_drain_cols(s.scenario(), s.stage(0)) == nullptr);
+  CHECK(s.lng().flare_cols().empty());
   REQUIRE(s.solve());
   CHECK(s.gen(Uid {1}, 0) == doctest::Approx(109'160.0 / 0.3 / 168.0));
   CHECK(s.gen(Uid {2}, 0) == doctest::Approx(2'500.0 - (109'160.0 / 50.4)));
   CHECK(s.vend(0) == doctest::Approx(10'000.0));
-  CHECK(s.li().get_obj_value() == doctest::Approx(1'343'600.0));
+  CHECK(s.li().get_obj_value() == doctest::Approx(1'343'600.0 + 1'001.0));
   CHECK(std::abs(s.li().get_row_dual()[s.room(1).value_or(RowIndex {})])
-        == doctest::Approx(10.0));
+        == doctest::Approx(10.0 - bog_hold));
   CHECK(s.price(0) == doctest::Approx(0.0).epsilon(1e-9).scale(1.0));
   CHECK(s.price(1) == doctest::Approx(3.0));
 }
 
 TEST_CASE(  // NOLINT
-    "LngTerminal surplus_mode reroute: contract cost against the burn value")
+    "LngTerminal surplus_mode reroute: literature-scale terminal")
 {
-  SUBCASE("default reroute cost 3.21 $/m³ < 10: reroute")
-  {
-    // 0.15 $/MMBtu × 21.4 MMBtu/m³; x = 83 960/150 000;
-    // 504 000 + 3.21·83 960 = 773 511.6 $.  Week-1 price
-    // 3 − 0.3·3.21 = 2.037 $/MWh.
-    auto c = literature_with_mode("reroute");
-    ArrivalSolved s(c);
-    CHECK(s.lng().reroute());
-    CHECK_FALSE(s.lng().has_flare());
-    REQUIRE(s.solve());
-    CHECK(s.sol(s.diversion(1).value_or(ColIndex {}))
-          == doctest::Approx(83'960.0 / 150'000.0));
-    CHECK(s.gen(Uid {1}, 0) == doctest::Approx(500.0));
-    CHECK(s.li().get_obj_value()
-          == doctest::Approx(
-              504'000.0 + (LngTerminal::default_diversion_cost * 83'960.0)));
-    CHECK(std::abs(s.li().get_row_dual()[s.room(1).value_or(RowIndex {})])
-          == doctest::Approx(LngTerminal::default_diversion_cost));
-    CHECK(
-        s.price(0)
-        == doctest::Approx(3.0 - (0.3 * LngTerminal::default_diversion_cost)));
-  }
-
-  SUBCASE("reroute cost 12 $/m³ > 10: burn")
-  {
-    auto c = literature_with_mode("reroute");
-    c.tank().diversion_cost = 12.0;
-    ArrivalSolved s(c);
-    REQUIRE(s.solve());
-    CHECK(s.sol(s.diversion(1).value_or(ColIndex {}))
-          == doctest::Approx(0.0).epsilon(1e-9));
-    CHECK(s.li().get_obj_value() == doctest::Approx(1'343'600.0));
-    CHECK(std::abs(s.li().get_row_dual()[s.room(1).value_or(RowIndex {})])
-          == doctest::Approx(10.0));
-    CHECK(s.price(0) >= -1e-9);
-  }
+  // cases/lng_bog_divert_2w: cargo price 300 $/m³ (sunk), net-back
+  // 150 $/m³ (≈ 7 $/MMBtu).  The tank stays ample (week 1 burns the
+  // economic 25 200 m³ and ends at 93 960 m³), so the whole cargo is
+  // sold: 300·150 000 − 150·150 000 + 3·50 400/0.3 = 23 004 000 $, plus
+  // the BOG handling 1.1·(840 + 0.007·93 960) = 1 647.492 $.  The CCGT
+  // is marginal: 3 $/MWh in week 2, 3 − 0.3·0.0077 in week 1 (a m³ held
+  // into week 2 costs its boil-off handling).
+  auto c = literature_with_mode("reroute");
+  c.tank().delivery_cost = 300.0;
+  c.tank().diversion_value = 150.0;
+  ArrivalSolved s(c);
+  CHECK(s.lng().reroute());
+  CHECK_FALSE(s.lng().has_flare());
+  REQUIRE(s.solve());
+  CHECK(s.sol(s.diversion(1).value_or(ColIndex {})) == doctest::Approx(1.0));
+  CHECK(s.vend(0) == doctest::Approx(93'960.0));
+  CHECK(s.gen(Uid {1}, 0) == doctest::Approx(500.0));
+  CHECK(s.li().get_obj_value() == doctest::Approx(23'005'647.492));
+  CHECK(s.price(0) == doctest::Approx(3.0 - (0.3 * bog_hold)));
+  CHECK(s.price(1) == doctest::Approx(3.0));
 }
 
 TEST_CASE(  // NOLINT
-    "LngTerminal surplus_mode flare: O&M only, bus price not below "
-    "-flare cost x heat rate")
+    "LngTerminal surplus_mode flare: the capacity binds, the burn takes "
+    "the rest")
 {
-  // The flare (1.1 $/m³, O&M only) undercuts curtailing free
-  // renewables: 83 960 m³ flared in week 1 (499.76 m³/h);
-  // 504 000 + 1.1·83 960 = 596 356 $.  Room dual −1.1 $/m³; week-1
-  // price 3 − 0.3·1.1 = 2.67 $/MWh ≥ −1.1·0.3.  Emissions reported only.
+  // Default flare capacity 12 km³/h = 20 m³_LNG/h: 3 360 m³ flared in
+  // the week, the CCGT burns the other 105 800 m³ (2 099.206 MW, the
+  // renewables curtailed).  1 310 000 + 1.1·3 360 = 1 313 696 $, plus
+  // the BOG handling 1 001 $.  The burn is marginal: room dual
+  // −(10 − 0.0077) $/m³, bus price 0 $/MWh (curtailed renewables),
+  // never negative.
   auto c = literature_with_mode("flare");
+  c.tank().flare_capacity.reset();
   ArrivalSolved s(c);
   CHECK(s.lng().has_flare());
-  CHECK_FALSE(s.lng().reroute());
-  CHECK(s.lng().spillway_cost().value_or(-1.0)
-        == doctest::Approx(LngTerminal::default_flare_cost));
+  CHECK(s.lng().flare_capacity()
+        == doctest::Approx(LngTerminal::default_flare_capacity));
   REQUIRE(s.solve());
-  const auto* cols = s.lng().find_drain_cols(s.scenario(), s.stage(0));
-  REQUIRE(cols != nullptr);
-  CHECK(s.sol(cols->begin()->second) == doctest::Approx(83'960.0 / 168.0));
-  CHECK(s.gen(Uid {1}, 0) == doctest::Approx(500.0));
-  CHECK(s.li().get_obj_value() == doctest::Approx(596'356.0));
+  CHECK(s.flare(0) == doctest::Approx(12.0));
+  CHECK(s.gen(Uid {1}, 0) == doctest::Approx(105'800.0 / 0.3 / 168.0));
+  CHECK(s.li().get_obj_value() == doctest::Approx(1'313'696.0 + 1'001.0));
   CHECK(std::abs(s.li().get_row_dual()[s.room(1).value_or(RowIndex {})])
-        == doctest::Approx(LngTerminal::default_flare_cost));
-  CHECK(s.price(0) >= -(LngTerminal::default_flare_cost * 0.3) - 1e-9);
-  CHECK(s.price(0)
-        == doctest::Approx(3.0 - (0.3 * LngTerminal::default_flare_cost)));
+        == doctest::Approx(10.0 - bog_hold));
+  CHECK(s.price(0) == doctest::Approx(0.0).epsilon(1e-9).scale(1.0));
+}
+
+TEST_CASE(  // NOLINT
+    "LngTerminal surplus_mode flare: a loose flare prices the room at its "
+    "O&M")
+{
+  // flare_capacity 600 km³/h: 83 960 m³ flared in week 1 (299.857
+  // km³/h); 504 000 + 1.1·83 960 = 596 356 $, plus the BOG handling
+  // 1 001 $.  Room dual −(1.1 − 0.0077) $/m³; week-1 price
+  // 3 − 0.3·1.1 = 2.67 $/MWh ≥ −1.1·0.3.
+  auto c = literature_with_mode("flare");
+  ArrivalSolved s(c);
+  REQUIRE(s.solve());
+  CHECK(s.flare(0) == doctest::Approx(83'960.0 * 0.6 / 168.0));
+  CHECK(s.gen(Uid {1}, 0) == doctest::Approx(500.0));
+  CHECK(s.li().get_obj_value() == doctest::Approx(596'356.0 + 1'001.0));
+  const double f = LngTerminal::default_flare_cost * 0.6;  // $/m³_LNG
+  CHECK(std::abs(s.li().get_row_dual()[s.room(1).value_or(RowIndex {})])
+        == doctest::Approx(f - bog_hold));
+  CHECK(s.price(0) >= -(f * 0.3) - 1e-9);
+  CHECK(s.price(0) == doctest::Approx(3.0 - (0.3 * f)));
+
+  // Emissions are reported on the gas legs, never priced: the flare
+  // leg is (flare column, Δ = 168 h); the regas legs add up to the gas
+  // regasified, 0.6 × (25 200 + 83 960) m³ in week 1.
+  const auto& legs = s.lng().gas_emission_legs();
+  const auto key = std::tuple {s.scenario().uid(), s.stage(0).uid()};
+  const auto first = s.stage(0).blocks().front().uid();
+  REQUIRE(legs.flare.contains(key));
+  const auto& fl = legs.flare.at(key).at(first);
+  REQUIRE(fl.size() == 1);
+  CHECK(fl.front().second == doctest::Approx(168.0));
+  REQUIRE(legs.regas.contains(key));
+  double gas = 0.0;
+  for (const auto& [col, k] : legs.regas.at(key).at(first)) {
+    gas += k * s.sol(col);
+  }
+  CHECK(gas == doctest::Approx(0.6 * (25'200.0 + 83'960.0)));
+}
+
+TEST_CASE(  // NOLINT
+    "LngTerminal surplus_mode flare: no surplus, no trace in the price")
+{
+  // No cargo: the tank covers both weeks, nothing is flared and the bus
+  // price is the CCGT VOM, 3 $/MWh, in week 2; in week 1 a m³ held into
+  // week 2 costs its boil-off handling, 3 − 0.3·0.0077 $/MWh (no flare
+  // or reroute signature).
+  auto c = literature_with_mode("flare");
+  c.tank().delivery = std::vector<Real> {0.0, 0.0};
+  ArrivalSolved s(c);
+  REQUIRE(s.solve());
+  CHECK(s.flare(0) == doctest::Approx(0.0).epsilon(1e-9).scale(1.0));
+  CHECK(s.flare(1) == doctest::Approx(0.0).epsilon(1e-9).scale(1.0));
+  CHECK(s.price(0) == doctest::Approx(3.0 - (0.3 * bog_hold)));
+  CHECK(s.price(1) == doctest::Approx(3.0));
 }
 
 TEST_CASE("LngTerminal surplus_mode resolution")  // NOLINT
 {
   LngTerminal t;
   CHECK_FALSE(t.reroute_enabled());
-  CHECK_FALSE(t.flare_enabled());  // unset, no data: hard
-  t.diversion_cost = 2.0;
-  CHECK(t.reroute_enabled());  // former LP: diversion data
+  CHECK_FALSE(t.flare_enabled());  // unset: hard
+  t.diversion_value = 2.0;
+  CHECK_FALSE(t.reroute_enabled());  // data alone never picks the mode
   t.surplus_mode = "hard";
   CHECK_FALSE(t.reroute_enabled());
   t.surplus_mode = "reroute";
@@ -953,7 +932,7 @@ TEST_CASE("LngTerminal surplus_mode resolution")  // NOLINT
   t.surplus_mode = "flare";
   CHECK(t.flare_enabled());
   CHECK_FALSE(t.reroute_enabled());
-  t.spillway_capacity = 0.0;
+  t.flare_capacity = 0.0;
   CHECK_FALSE(t.flare_enabled());
   t.surplus_mode = "bogus";
   CHECK_FALSE(t.surplus_mode_valid());
@@ -965,49 +944,61 @@ TEST_CASE("LngTerminal surplus_mode resolution")  // NOLINT
   CHECK_THROWS(ArrivalSolved {c});
 }
 
-TEST_CASE("LngTerminal diversion and flare are separate releases")  // NOLINT
+TEST_CASE("validate_planning - LngTerminal surplus outlets")  // NOLINT
 {
-  // The 200 m³ of room the plant cannot burn come either from flaring
-  // (cost f per m³, a tank outflow in stage 1) or from releasing part of
-  // the stage-2 cargo (cost c per m³, `diversion`, out of the room row).
-  // The cheaper one is used alone; the room dual is min(f, c).
-  const auto release = [](double f, double c_div)
+  const auto has_error = [](const ValidationResult& r, std::string_view needle)
   {
-    ArrivalCase c;
-    c.flare = true;  // emergency flare, enabled explicitly
-    arrival_with_cargo(c, "arrival");
-    c.tank().spillway_cost = f;
-    c.tank().diversion_cost = c_div;
-    return c;
+    return std::ranges::any_of(r.errors,
+                               [needle](const std::string& m)
+                               { return m.contains(needle); });
+  };
+  const auto validate = [](const ArrivalCase& c)
+  {
+    Planning p;
+    p.system = c.system;
+    p.simulation = c.simulation;
+    return validate_planning(p);
   };
 
-  SUBCASE("flare cheaper than the diversion")
+  SUBCASE("reroute needs a net-back")
   {
-    auto c = release(5.0, 10.0);
-    ArrivalSolved s(c);
-    REQUIRE(s.solve());
-    const auto* cols = s.lng().find_drain_cols(s.scenario(), s.stage(0));
-    REQUIRE(cols != nullptr);
-    CHECK(s.sol(cols->begin()->second) == doctest::Approx(20.0));
-    CHECK(s.sol(s.diversion(1).value_or(ColIndex {}))
-          == doctest::Approx(0.0).epsilon(1e-9));
-    CHECK(s.li().get_obj_value() == doctest::Approx(72'800.0));
-    CHECK(std::abs(s.li().get_row_dual()[s.room(1).value_or(RowIndex {})])
-          == doctest::Approx(5.0));
+    auto c = toy_reroute(20.0);
+    c.tank().diversion_value.reset();
+    c.tank().delivery_cost = 200.0;  // never a default for the net-back
+    CHECK(has_error(validate(c), "unset with surplus_mode 'reroute'"));
   }
 
-  SUBCASE("diversion cheaper than the flare")
+  SUBCASE("a net-back below the diversion cost is rejected")
   {
-    auto c = release(5.0, 2.0);
-    ArrivalSolved s(c);
-    REQUIRE(s.solve());
-    const auto* cols = s.lng().find_drain_cols(s.scenario(), s.stage(0));
-    REQUIRE(cols != nullptr);
-    CHECK(s.sol(cols->begin()->second) == doctest::Approx(0.0).epsilon(1e-9));
-    CHECK(s.sol(s.diversion(1).value_or(ColIndex {}))
-          == doctest::Approx(1.0 / 3.0));
-    CHECK(s.li().get_obj_value() == doctest::Approx(72'200.0));
-    CHECK(std::abs(s.li().get_row_dual()[s.room(1).value_or(RowIndex {})])
-          == doctest::Approx(2.0));
+    auto c = toy_reroute(2.0);
+    c.tank().diversion_cost = 5.0;
+    CHECK(has_error(validate(c), "below the diversion_cost"));
+  }
+
+  SUBCASE("a valid reroute passes")
+  {
+    auto c = toy_reroute(20.0);
+    CHECK_FALSE(has_error(validate(c), "LngTerminal"));
+  }
+
+  SUBCASE("flare needs a gas node")
+  {
+    ArrivalCase c;
+    arrival_with_cargo(c, "arrival");
+    c.tank().surplus_mode = "flare";
+    CHECK(has_error(validate(c), "unset with surplus_mode 'flare'"));
+  }
+
+  SUBCASE("one outlet per terminal")
+  {
+    ArrivalCase c;
+    c.flare = true;
+    arrival_with_cargo(c, "arrival");
+    c.tank().diversion_value = 20.0;
+    CHECK(has_error(validate(c), "conflicts with the"));
+
+    auto h = toy_reroute(20.0);
+    h.tank().surplus_mode.reset();  // unset = hard
+    CHECK(has_error(validate(h), "conflicts with the"));
   }
 }

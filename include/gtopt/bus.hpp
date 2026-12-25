@@ -92,6 +92,23 @@ struct Bus
   OptReal lat {};  ///< Latitude [deg], -90..90 (north positive)
   OptReal lon {};  ///< Longitude [deg], -180..180 (east positive)
 
+  /// @name Pricing node (settlement) metadata
+  /// Pure metadata: never read by the LP.  A pricing node (Pnode, the
+  /// ISO-market term; ERCOT "settlement point", CEN "barra de
+  /// transferencia") is a bus where the market prices energy: the
+  /// marginal cost (CMg / LMP) of every element is settled at one of them
+  /// (the element's `pricing_node`).  Network reductions
+  /// (`gtopt_reduce_network`) retain pricing nodes first.
+  /// @{
+  /// Whether this bus is a pricing node.  Unset means true: in a PLP /
+  /// PLEXOS case every bus is one; only an explicit `false` marks a bus
+  /// that is not (e.g. an auxiliary or collector bus of a full network).
+  OptBool pricing_node {};
+  /// Operator key of the pricing node (CEN BARRA_TRANSF key, e.g.
+  /// `A.JAHUEL______220`); unset when the bus is not a pricing node.
+  OptName pricing_node_key {};
+  /// @}
+
   /**
    * @brief Determines if Kirchhoff's law should be applied
    * @param v_threshold Minimum voltage threshold for application

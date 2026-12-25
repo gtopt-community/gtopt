@@ -356,4 +356,6 @@ def test_case_name_and_write(workbook: Path, tmp_path: Path) -> None:
     case = build_case(data, CaseOptions())
     path = write_case(case, tmp_path / "out")
     assert path.name == "cuc39_r10_s2.json"
-    assert json.loads(path.read_text())["system"]["name"] == "cuc39_r10_s2"
+    assert (
+        json.loads(path.read_text(encoding="utf-8"))["system"]["name"] == "cuc39_r10_s2"
+    )

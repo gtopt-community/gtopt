@@ -35,7 +35,9 @@ from typing import Any, Optional
 import pandas as pd
 
 from gtopt_marginal_units._lp_duals import _read_long
-from gtopt_shared.json_input import load_json, resolve_json_path
+from gtopt_shared.case_files import load_case_planning
+from gtopt_shared.check_options import parse_args_checked
+from gtopt_shared.json_input import resolve_json_path
 
 _LOG = logging.getLogger("gtopt_marginal_units.storage_impact")
 
@@ -264,7 +266,7 @@ def _load_planning(output_dir: Path, planning: Optional[Path]) -> dict[str, Any]
         raise FileNotFoundError(
             f"{path} not found; pass --planning (the case JSON) explicitly"
         )
-    return load_json(path)
+    return dict(load_case_planning(path))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -306,7 +308,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[list[str]] = None) -> int:
     """Entry point of ``gtopt-marginal-units storage-impact``."""
-    args = build_parser().parse_args(argv)
+    args = parse_args_checked(build_parser(), argv)
     planning = _load_planning(args.project_output, args.planning)
     units = storage_units(planning)
     if not units:

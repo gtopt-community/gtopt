@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <format>
 #include <limits>
 #include <span>
 #include <string>
@@ -338,6 +339,26 @@ TEST_CASE("emin ramp LP floors (monolithic)")  // NOLINT
           == doctest::Approx(24.0).epsilon(1e-6));
   }
 
+  SUBCASE("inflow: a priced Flow (fcost band) is not counted (#1161)")
+  {
+    // A non-physical inflow slack of up to 100 m3/s at the reservoir
+    // junction is a decision (the band [0, 100] at fcost), like an
+    // upstream release: the floor stays 3 / 4 / 5.
+    auto p = make_case(Ramp::inflow);
+    p.system.flow_array.push_back(Flow {
+        .uid = Uid {2},
+        .name = "nphi",
+        .direction = 1,
+        .junction = Uid {1},
+        .discharge = 100.0,
+        .fcost = 1000.0,
+    });
+    PlanningLP plp(std::move(p));
+    CHECK(energy_lowb(plp, 0, 0, 0) == doctest::Approx(3.0));
+    CHECK(energy_lowb(plp, 0, 0, 1) == doctest::Approx(4.0));
+    CHECK(energy_lowb(plp, 0, 0, 2) == doctest::Approx(5.0));
+  }
+
   SUBCASE("no penalty columns: same LP size as without the ramp")
   {
     auto lax = make_case(Ramp::none);
@@ -424,6 +445,79 @@ TEST_CASE("emin ramp under SDDP: same floor in every scene")  // NOLINT
     CHECK(last.upper_bound == doctest::Approx(mono).epsilon(1e-6));
     CHECK(last.lower_bound == doctest::Approx(mono).epsilon(1e-6));
   }
+}
+
+TEST_CASE(  // NOLINT
+    "emin ramp on periodic stages grows on real hours (#1214)")
+{
+  // Two typical 2 h periods (period_hours = 2) of two blocks weighted 10
+  // each (n = 10 repetitions), `periodic_storage`: the balance of a stage
+  // runs ONE period on real 1 h steps, so from eini = 2 at 0.5 hm³/h the
+  // deliverable level is 2.5, 3.0 inside stage 1; its end state is
+  // efin = 2 + 10·(3.0 − 2) = 12 ≥ emin, the ramp ends at stage 2.  The
+  // ramp used to add 0.5 · 10 (the weight) per block: 7 ≥ emin at block 0,
+  // a hard floor of 5 one real hour after eini = 2.
+  const auto json = [](bool periodic_storage)
+  {
+    return std::format(R"({{
+  "options": {{
+    "annual_discount_rate": 0.0,
+    "model_options": {{"use_single_bus": true, "scale_objective": 1.0,
+                       "demand_fail_cost": 1000.0,
+                       "strict_storage_emin": true,
+                       "periodic_storage": {}}}}},
+  "simulation": {{
+    "block_array": [{{"uid": 1, "duration": 10}}, {{"uid": 2, "duration": 10}},
+                    {{"uid": 3, "duration": 10}}, {{"uid": 4, "duration": 10}}],
+    "stage_array": [
+      {{"uid": 1, "first_block": 0, "count_block": 2, "period_hours": 2}},
+      {{"uid": 2, "first_block": 2, "count_block": 2, "period_hours": 2}}],
+    "scenario_array": [{{"uid": 1, "probability_factor": 1}}]}},
+  "system": {{
+    "name": "emin_ramp_periodic",
+    "bus_array": [{{"uid": 1, "name": "b1"}}],
+    "junction_array": [{{"uid": 1, "name": "j_top"}},
+                       {{"uid": 2, "name": "j_mid"}}],
+    "waterway_array": [
+      {{"uid": 1, "name": "ww_turb", "junction_a": "j_top",
+        "junction_b": "j_mid", "fmin": 0.0, "fmax": 50.0}},
+      {{"uid": 3, "name": "ww_river", "junction_a": "j_mid", "fmin": 0.0}}],
+    "reservoir_array": [
+      {{"uid": 1, "name": "rsv", "junction": "j_top", "capacity": 15.0,
+        "emin": 5.0, "emax": 15.0, "eini": 2.0, "flow_conversion_rate": 1.0,
+        "emin_ramp": "from_eini", "emin_ramp_rate": 0.5}}],
+    "flow_array": [{{"uid": 1, "name": "inflow", "direction": 1,
+                     "junction": "j_top", "discharge": 1.0}}],
+    "generator_array": [
+      {{"uid": 1, "name": "g_hydro", "bus": 1, "gcost": 0.0,
+        "capacity": 50.0}},
+      {{"uid": 2, "name": "g_thermal", "bus": 1, "gcost": 1.0,
+        "capacity": 100.0}}],
+    "turbine_array": [{{"uid": 1, "name": "t", "waterway": "ww_turb",
+                        "generator": "g_hydro", "production_factor": 1.0}}],
+    "demand_array": [{{"uid": 1, "name": "d", "bus": 1, "capacity": 7.5}}]
+  }}
+}})",
+                       periodic_storage ? "true" : "false");
+  };
+  const auto schedule = [&](bool periodic_storage)
+  {
+    PlanningLP plp(test_json::planning_from_json(json(periodic_storage)));
+    auto& sys = plp.system(SceneIndex {0}, PhaseIndex {0});
+    return sys.elements<ReservoirLP>().front().emin_ramp_schedule();
+  };
+  const auto real = schedule(true);
+  REQUIRE(real.active);
+  REQUIRE(real.caps.size() == 4);
+  CHECK(real.caps[0] == doctest::Approx(2.5));
+  CHECK(real.caps[1] == doctest::Approx(3.0));
+  CHECK(real.caps[2] == kInf);  // efin 12 + 0.5 ≥ emin: the ramp ends
+  CHECK(real.end_block.value_or(99) == 2);
+  // Without periodic_storage the balance runs on the weights (10 h per
+  // block): 2 + 5 = 7 ≥ emin at block 0, no cap — unchanged.
+  const auto weighted = schedule(false);
+  CHECK(weighted.end_block.value_or(99) == 0);
+  CHECK(weighted.caps[0] == kInf);
 }
 
 TEST_CASE("emin ramp validation")  // NOLINT

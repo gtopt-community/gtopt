@@ -43,7 +43,7 @@ Originally signed in 1947 and updated in 1983, the agreement divides the
 Colbun reservoir volume into three operational zones, each with different
 rights allocation between the electric company and irrigators.
 
-Additional features include Resolution 105 (mandatory ecological flow),
+Additional features include Resolution 105 (the river's monthly irrigation rights curve),
 La Invernada seasonal storage, Bocatoma Canelon canal intake, and
 proportional allocation among 7 irrigation districts.
 
@@ -63,9 +63,15 @@ proportional allocation among 7 irrigation districts.
 ### Key Design Difference: PLP vs gtopt
 
 PLP uses a monolithic Fortran callback (`FijaMaule`) with if/else logic to
-activate one zone at a time based on Colbun reservoir volume.  gtopt uses
-overlapping `bound_rule` segments with step functions that achieve zone
-exclusivity — same result, data-driven rather than procedural.
+activate one zone at a time based on the Laguna del Maule volume.  gtopt
+keeps the same calculation as data, in one of two forms
+(`--irrigation-option operation_tables=tables|rules`):
+
+- **Operation tables** (default of the `plp` model with SDDP): the values PLP
+  computes between stages, as named expressions.  See
+  [Operation Tables](#operation-tables).
+- **Bound rules**: overlapping `bound_rule` segments with step functions,
+  plus the `reset_*` fields of the volume rights.
 
 ```pampl maule_agreement.tampl
 # -*- mode: ampl; -*-
@@ -284,7 +290,7 @@ $$\text{cost}_{\text{emb}} = F_{\text{cau}} \cdot C_{\text{embalsar}} \cdot q_{\
 
 ## Three-Zone Reservoir Operation
 
-The Colbun reservoir is divided into three zones with different extraction
+The Laguna del Maule is divided into three zones with different extraction
 rules.  Unlike Laja (piecewise-linear), Maule uses a simpler step-function
 model:
 
@@ -319,17 +325,18 @@ The 3-segment pattern for ordinary reserve achieves zone exclusivity:
 
 The effective flow upper bound for any FlowRight is:
 
-$$\bar{q}_j = \min\bigl(f_{\max}(m),\ \text{bound-rule}(V_{\text{Colbun}})\bigr)$$
+$$\bar{q}_j = \min\bigl(f_{\max}(m),\ \text{bound-rule}(V_{\text{LMaule}})\bigr)$$
 
-where $f_{\max}(m)$ is the monthly-modulated cap and $V_{\text{Colbun}}$ is the
-current Colbun reservoir volume.
+where $f_{\max}(m)$ is the monthly-modulated cap and $V_{\text{LMaule}}$ is the
+volume of the Laguna del Maule at the stage start.
 
 ### update_lp() Behavior
 
-PLP's `FijaMaule` callback reads Colbun reservoir volume each stage and
-sets column bounds.  In gtopt, each FlowRight with a `bound_rule` has
-`HasUpdateLP`.  During `SystemLP::update_lp()`, the bound_rule step function
-is evaluated using Colbun reservoir volume:
+PLP's `FijaMaule` callback reads the Laguna del Maule volume each stage and
+sets column bounds.  With operation tables gtopt evaluates the tables
+before each solve and writes their outputs.  With bound rules each
+FlowRight with a `bound_rule` has `HasUpdateLP`, and during
+`SystemLP::update_lp()` the step function is evaluated at that volume:
 
 - `V < 129`: all segments evaluate to 0 → no extraction
 - `129 <= V < 581`: ordinary segments active, normal OFF
@@ -347,9 +354,53 @@ VolumeRight reset behavior:
 
 **Conditional bound flipping** (La Invernada, `plp-maule1.f`): PLP flips
 `IQIDN`/`IQISD` upper bounds based on whether current irrigation demand
-exceeds available surface inflow.  This is a simulation-level conditional,
-NOT a pure LP constraint.  gtopt: NOT YET MODELED — would need a custom
-`update_lp` rule or a `bound_rule` referencing the demand-inflow gap.
+exceeds available surface inflow.  gtopt does it with the table
+`maule_invernada` (outputs `max_deficit` and `max_sin_deficit`).
+
+### Operation Tables
+
+Written to `maule_water_rights.json` under `operation_table_array`, next to
+the rights that use them, and evaluated in this order:
+
+| Table | Main outputs | Used by |
+|-------|--------------|---------|
+| `maule_regimen` | `normal` (0/1), `max_normal`, `max_ordinario` (m³/s), `reserva_set` (0/1), `reserva_elec`, `reserva_riego` (hm³), `temporada_set` (0/1), `temporada_saldo` (hm³) | `fmax_table` of the normal, ordinary and compensation flows; `start_set_if` / `start_set` of the two reserve rights and of the seasonal right |
+| `maule_riego` | `q_def`, `q_reserva` (m³/s) | `fmin_table` = `fmax_table` of `maule_qdef_riego` and `maule_aporte_reserva` |
+| `maule_compensacion` | `tope` (0/1), `saldo`, `deposito` (hm³) | `start_set_if`, `start_set`, `start_add` of `maule_vol_compensacion_elec` |
+| `maule_invernada` | `max_deficit`, `max_sin_deficit` (m³/s), `econ_set` (0/1), `econ_inicial`, `econ_deposito` (hm³) | `fmax_table` of `invernada_deficit` and `invernada_sin_deficit`; balance of `invernada_vol_econ` |
+| `maule_colbun_425` | `extraccion_max` (m³/s) | `fmax_table` of `maule_cota_425` |
+
+For example, the regime and one reserve right:
+
+```json
+{
+  "operation_table_array": [
+    {
+      "name": "maule_regimen",
+      "params": {"v_extraord": 129, "v_ordinaria": 452, "p_riego": 0.8},
+      "inputs": [
+        {"name": "v", "volume": "LMAULE"},
+        {"name": "normal_prev", "prev": "normal", "initial": 1}
+      ],
+      "outputs": [
+        {"name": "normal", "expr": "v >= v_ordinaria + v_extraord"},
+        {"name": "entering", "expr": "not normal and normal_prev"},
+        {"name": "january", "expr": "month == 1 and month_start"},
+        {"name": "reserva_set", "expr": "normal or entering or january"},
+        {"name": "reserva_riego",
+         "expr": "if(normal, 0, p_riego * (v - v_extraord))"}
+      ]
+    }
+  ],
+  "volume_right_array": [
+    {
+      "name": "maule_vol_reserva_ord_riego",
+      "start_set_if": "maule_regimen.reserva_set",
+      "start_set": "maule_regimen.reserva_riego"
+    }
+  ]
+}
+```
 
 ### Zone Thresholds
 
@@ -447,7 +498,7 @@ rights, subject to daily/monthly caps and seasonal modulation.
 
 ### Normal Electric Rights (maule_gasto_normal_elec)
 
-Active only when Colbun volume is in the normal zone.  PLP creates `m_qmne_j`
+Active only when the Laguna del Maule volume is in the normal zone.  PLP creates `m_qmne_j`
 per block; `FijaMaule` sets upper bound to `gasto_elec_dia_max` (30 m3/s) when
 in normal zone, 0 otherwise.
 

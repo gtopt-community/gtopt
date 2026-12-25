@@ -148,3 +148,73 @@ def test_pairs_and_units():
     assert state_unit("Reservoir") == "hm3"
     assert state_unit("LngTerminal") == "unknown"
     assert state_unit("Reservoir", "x") == "unknown"
+
+
+def _with_scenes(manifest, scenes, folded=True):
+    m = json.loads(json.dumps(manifest))
+    m["scenarios"]["scenes"] = [{"uid": u, "probability": p} for u, p in scenes]
+    m["discount"]["probability_folded"] = folded
+    return m
+
+
+@pytest.mark.parametrize(
+    "target_scenes",
+    [
+        [(1, 0.6), (2, 0.4)],
+        [(u, 1.0 / 18.0) for u in range(1, 19)],
+        [(1, 1.0)],
+        [],
+    ],
+    ids=["2_scenes", "18_scenes", "1_scene", "no_scenes"],
+)
+def test_folded_scene_factor_divides_source_probability(src, fixtures, target_scenes):
+    """Folded cuts go to UNIT probability: factor 1/p_src, target-independent.
+
+    The target weight is applied by gtopt at load, so a 25-, 18- or
+    1-scene target gets the very same spliced file (2026-12-19).
+    """
+    table, manifest = src
+    m = _with_scenes(manifest, [(1, 0.25), (2, 0.75)])
+    tgt = target_from_planning(fixtures / "splice_target.json")
+    tgt.scenes = target_scenes
+    plan = plan_splice(table, m, tgt, SpliceOverrides(target_currency="USD"))
+    assert plan.scene_factor == pytest.approx({1: 4.0, 2: 4.0 / 3.0})
+    out = apply_splice(table, plan)
+    by_scene = {r.scene: r.rhs for r in out.rows}
+    # phase 2 rows only: scene 1 rhs 800, scene 2 rhs 900 (kUSD -> USD x1000)
+    tf = plan.time_factor
+    assert by_scene[1] == pytest.approx(800.0 * 4.0 * tf * 1000.0)
+    assert by_scene[2] == pytest.approx(900.0 * (4.0 / 3.0) * tf * 1000.0)
+    ops = plan.operations()
+    shift = next(o for o in ops if o["op"] == "discount_shift")
+    assert shift["scene_factor"] == pytest.approx({"1": 4.0, "2": 4.0 / 3.0})
+
+
+def test_unfolded_manifest_has_no_scene_factor(src, fixtures):
+    """Unfolded cuts (PLP, PLEXOS, gtopt cut schema v5) pass unweighted."""
+    table, manifest = src
+    m = _with_scenes(manifest, [(1, 0.25), (2, 0.75)], folded=False)
+    tgt = target_from_planning(fixtures / "splice_target.json")
+    plan = plan_splice(table, m, tgt, SpliceOverrides(target_currency="USD"))
+    assert not plan.scene_factor
+    assert all(
+        "scene_factor" not in o or not o["scene_factor"] for o in plan.operations()
+    )
+
+
+def test_scene_factor_skips_unit_and_zero_probability(src, fixtures):
+    """p = 1 needs no factor; p = 0 cannot be divided out (left as is)."""
+    table, manifest = src
+    m = _with_scenes(manifest, [(1, 1.0), (2, 0.0)])
+    tgt = target_from_planning(fixtures / "splice_target.json")
+    plan = plan_splice(table, m, tgt, SpliceOverrides(target_currency="USD"))
+    assert not plan.scene_factor
+
+
+def test_manual_scale_disables_scene_factor(src, fixtures):
+    """An explicit ``scale`` replaces the automatic probability factor."""
+    table, manifest = src
+    m = _with_scenes(manifest, [(1, 0.25), (2, 0.75)])
+    tgt = target_from_planning(fixtures / "splice_target.json")
+    plan = plan_splice(table, m, tgt, SpliceOverrides(scale=0.5))
+    assert not plan.scene_factor

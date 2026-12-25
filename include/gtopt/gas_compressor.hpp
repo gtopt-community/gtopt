@@ -19,10 +19,12 @@
  *     ``allow_bypass`` make it a lossless regulator);
  *   * ``fixed_fraction`` — ``LC = γ_ff Ψ``; ``γ_ff = fuel_fraction`` or
  *     ``γ (max_ratio^α − 1)`` (the Saldarriaga fuel at the maximum ratio);
- *   * ``saldarriaga`` — ``LC ≥ c_Ψ Ψ + c_π (π_out − β0² π_in)``, the
+ *   * ``saldarriaga`` — ``LC = max(0, c_Ψ Ψ + c_π (π_out − β0² π_in))``, the
  *     first-order Taylor plane in π of ``LC = γ (β^α − 1) Ψ`` at the
  *     operating point (``op_flow``, ``op_ratio``, ``op_suction_pressure``);
  *     several ``op_ratio`` values give one plane each (max of planes).
+ *     The maximum is exact (one binary per plane and block), so a negative
+ *     price cannot make the station burn more than its flow needs.
  *
  * ``γ`` defaults to the adiabatic-head value from ``efficiency`` and
  * ``driver_efficiency``; ``α`` to (κ − 1)/κ = 0.2308.
@@ -111,6 +113,11 @@ struct GasCompressor
   OptReal motor_efficiency {};
   /// Electric drive rating [MW].  Unset = unbounded.
   OptReal power_max {};
+
+  /// Maintenance cost per MWh of compression (shaft) work [$/MWh],
+  /// ≥ 0; shaft work = fuel · LHV · ``driver_efficiency`` for both
+  /// drives.  Unset = 0.
+  OptTRealFieldSched vom_cost {};
 
   /// Parsed ``fuel_model`` (``fixed_fraction`` when unset, nullopt =
   /// unknown).

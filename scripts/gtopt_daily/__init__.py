@@ -6,8 +6,9 @@ base and the PCP weekly PLEXOS unit-commitment base) build ONE gtopt
 case with the short / medium-term phase structure of the internal
 coupling analysis:
 
-* phase 0: days D..D+6, one stage per day, 24 hourly blocks,
-  chronological, deterministic, unit commitment (MIP);
+* phase 0: days D..D+6, hourly blocks, ONE stage (or one stage per day
+  with ``--phase0-stages day``), chronological, deterministic, unit
+  commitment (MIP);
 * phases 1-2: one stochastic week each (LP, reduced chronological
   blocks);
 * bridge phase: the remaining days to the end of the month;

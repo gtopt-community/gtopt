@@ -111,7 +111,9 @@ struct Flow
   /// "Non-physical Inflow Penalty" — a costed slack column that the
   /// solver only activates when the junction balance cannot otherwise
   /// close.  When unset the legacy hard-forced semantics are
-  /// preserved (no cost, ``flow = discharge`` exactly).
+  /// preserved (no cost, ``flow = discharge`` exactly).  Before
+  /// #1161 a ``discharge`` forced the column even with
+  /// ``fcost`` set, pinning a priced cap at the cap.
   OptTBRealFieldSched fcost {};
 
   /// Opt-in AR(1) inflow model (see InflowModel).  Absent = the

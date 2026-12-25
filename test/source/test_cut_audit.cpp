@@ -131,6 +131,13 @@ TEST_CASE("cut_audit: CSV parse / write round trip")  // NOLINT
   SUBCASE("errors")
   {
     CHECK_FALSE(parse_cut_csv("scene,A\n1,2\n").has_value());  // no rhs
+    // A leading `name` column is ignored, as the boundary-cut loader does.
+    const auto named =
+        parse_cut_csv("name,iteration,scene,rhs,A\nbc_1,1,2,-5,0.5\n");
+    REQUIRE(named.has_value());
+    CHECK(named->states == std::vector<std::string> {"A"});
+    REQUIRE(named->rows.size() == 1);
+    CHECK(named->rows[0].scene == 2);
     CHECK_FALSE(parse_cut_csv("scene,rhs,A\n1,x,2\n").has_value());
     CHECK_FALSE(parse_cut_csv("scene,rhs,A\n1,inf,2\n").has_value());
     CHECK_FALSE(parse_cut_csv("scene,rhs,A,A\n1,1,2,3\n").has_value());
@@ -446,7 +453,9 @@ TEST_CASE("cut_audit: splice matches the Python fixture")  // NOLINT
           == doctest::Approx(discount_factor_at(0.08, 17520.0)
                              / discount_factor_at(0.1, 17520.0)));
     CHECK(plan->rhs_factor == doctest::Approx(1000.0));
-    CHECK(plan->scene_factor.at(1) == doctest::Approx(1.2));
+    // probability_folded source (p = 0.5): divided out to unit probability
+    CHECK(plan->scene_factor.at(1) == doctest::Approx(2.0));
+    CHECK(plan->scene_factor.at(2) == doctest::Approx(2.0));
     CHECK(plan->unit_factor.at("Reservoir:new_name") == doctest::Approx(1e6));
     // rate change + unmatched target state are reported
     CHECK(plan->warnings.size() == 2);

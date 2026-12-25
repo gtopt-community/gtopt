@@ -35,6 +35,11 @@ _SDDP = {"iteration": 8, "max_iterations": 100, "gap": 0.0004}
             "NOT converged (iteration limit)",
         ),
         (
+            {"returncode": 0, "status": {**_SDDP, "status": "stalled"}},
+            "not_converged",
+            "NOT converged (stalled",
+        ),
+        (
             {"returncode": 0, "status": {**_SDDP, "status": "stopped"}},
             "stopped",
             "Stopped on request",

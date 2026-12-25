@@ -298,14 +298,15 @@ def test_screen_cuts_irrigation_first_then_both_minimums() -> None:
     assert a.min_outflow == pytest.approx([3.0] * 3)
 
 
-def test_cascade_screen_nets_upstream_floor_and_shared_storage() -> None:
-    # Regression for 41577168f4 (cascade-aware hard screen), --qmin hard.
-    # R (storage, 1 m3/s inflow, 0.72 hm3 = 2 m3/s for one 100 h stage)
-    # turbines into U (QMin 2), which turbines into D (QMin 4, own 3 m3/s).
-    # U draws the whole shared storage (stages 1-2) and is cut to 1 m3/s in
-    # stage 3.  D sees the closure inflow 1 + 3 less U's SCREENED floor and
-    # NO storage left: [2, 2, 3].  Crediting the shared storage twice would
-    # give D 4 m3/s in stage 1; ignoring U's floor would give 4 in every one.
+def test_cascade_screen_upstream_release_reaches_downstream_plant() -> None:
+    # --qmin hard.  R (storage, 1 m3/s inflow, 0.72 hm3 = 2 m3/s for one
+    # 100 h stage) turbines into U (QMin 2), which turbines into D (QMin 4,
+    # own 3 m3/s).  U draws the shared storage in stages 1-2 and is cut to
+    # 1 m3/s in stage 3.  U's release flows on to D, so D gets 3 + U's
+    # release (5, 5, 4 m3/s): its floor of 4 is deliverable in every stage.
+    # (41577168f4 netted U's floor out of D's water as if it were lost and
+    # cut D to [2, 2, 3]: on the PSR Brazil GEP case it cut the Parana
+    # chain -- P. PRIMAVERA, ITAIPU -- by tens of thousands of hm3.)
     r = _hydro(3, downstream=1, fp=[0.0] * 3, vmin=0.0, vmax=0.72, eini=0.72)
     u = _hydro(1, downstream=2, station=None, min_turbine=[2.0] * 3)
     d = _hydro(2, min_turbine=[4.0] * 3)
@@ -315,9 +316,45 @@ def test_cascade_screen_nets_upstream_floor_and_shared_storage() -> None:
         [r, u, d], inflows, _STAGES, 1000.0, {}, "hard", notes, qmin_mode="hard"
     )
     assert u.min_turbine == pytest.approx([2.0, 2.0, 1.0])
-    assert d.min_turbine == pytest.approx([2.0, 2.0, 3.0])
+    assert d.min_turbine == pytest.approx([4.0, 4.0, 4.0])
     assert u.min_turbine_cost == 0.0 and d.min_turbine_cost == 0.0
     assert "minimum turbined: hard for 2 plant(s)" in notes[-1]
+    assert "H2 -" not in notes[-1]  # D is not cut
+
+
+def test_cascade_screen_nets_diverted_upstream_floor_and_shared_storage() -> None:
+    # Regression for 41577168f4 (Guatemala AMM): U's TURBINED water leaves
+    # the basin (TAA blank) and only its spill reaches D, so U's floor and
+    # the storage it draws for it are lost to D.  The closure water is
+    # 1 (R) + 3 (D) less U's screened floor, with no storage left: [2, 2, 3].
+    r = _hydro(3, downstream=1, fp=[0.0] * 3, vmin=0.0, vmax=0.72, eini=0.72)
+    u = _hydro(1, downstream=None, spill_to=2, station=None, min_turbine=[2.0] * 3)
+    d = _hydro(2, min_turbine=[4.0] * 3)
+    notes: list[str] = []
+    inflows = {3: [[1.0] * 3], 2: [[3.0] * 3]}
+    _apply_outflow_rules(
+        [r, u, d], inflows, _STAGES, 1000.0, {}, "hard", notes, qmin_mode="hard"
+    )
+    assert u.min_turbine == pytest.approx([2.0, 2.0, 1.0])
+    assert d.min_turbine == pytest.approx([2.0, 2.0, 3.0])
+
+
+def test_cascade_screen_minimum_outflow_chain_is_not_summed() -> None:
+    # A series chain A -> B -> C with hard minimum total outflows 4, 5, 6
+    # and 7 m3/s of natural inflow at A only: every floor is deliverable
+    # (the same water passes A, B and C).  Netting the upstream floors out
+    # as if consumed would leave C with 7 - 4 - 5 < 0.
+    a = _hydro(1, downstream=2, spill_to=2, min_outflow=[4.0] * 3)
+    b = _hydro(2, downstream=3, spill_to=3, station=None, min_outflow=[5.0] * 3)
+    c = _hydro(3, station=None, min_outflow=[6.0] * 3)
+    notes: list[str] = []
+    _apply_outflow_rules(
+        [a, b, c], {1: [[7.0] * 3]}, _STAGES, 1000.0, {}, "hard", notes
+    )
+    assert a.min_outflow == pytest.approx([4.0] * 3)
+    assert b.min_outflow == pytest.approx([5.0] * 3)
+    assert c.min_outflow == pytest.approx([6.0] * 3)
+    assert "all deliverable" in notes[-1]
 
 
 def test_soft_qmin_stays_out_of_the_hard_irrigation_screen() -> None:
@@ -478,6 +515,21 @@ def test_dat_floors_caps_and_screen() -> None:
     assert 3 not in floors  # committed off: no turbining
     assert 4 not in floors  # driest day 0 m3/s, no storage
     assert 1 not in floors
+
+
+def test_dat_floors_upstream_floor_reaches_downstream() -> None:
+    # A turbines into B: A's 4 m3/s floor flows on to B, so B (5 m3/s
+    # floor, 1 m3/s own inflow) has the 6 m3/s of the closure.  A plant
+    # whose turbined water leaves the basin (TAA blank, spill to B) takes
+    # its floor out of B's water.
+    a = _spec(1, "A", qmin=4.0, inflow=5.0, downstream_code=2)
+    b = _spec(2, "B", qmin=5.0, inflow=1.0)
+    floors = _qmin_floors([a, b], _study())
+    assert floors[1] == pytest.approx(4.0)
+    assert floors[2] == pytest.approx(5.0)
+    a_div = _spec(1, "A", qmin=4.0, inflow=5.0, spill_downstream_code=2)
+    floors = _qmin_floors([a_div, b], _study())
+    assert floors[2] == pytest.approx(2.0)  # 5 + 1 - 4
 
 
 def test_dat_water_network_emits_floor() -> None:

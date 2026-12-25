@@ -20,7 +20,13 @@ from typing import Any, Dict, List, Optional, Set, cast, TypedDict
 import pandas as pd
 
 from gtopt_expand.ror_expand import RorSpec
+from gtopt_shared.cyclic_reservoirs import (
+    daily_cycle_names,
+    drop_volume_state,
+    reservoir_key as _spillway_key,
+)
 from gtopt_shared.element_options import split_names
+from gtopt_shared.hydro_network import load_no_spill_by_design
 from gtopt_shared.water_values import WaterValueResolver
 
 from .base_writer import BaseWriter
@@ -65,7 +71,7 @@ _logger = logging.getLogger(__name__)
 #: efficiency so that the pmax each plant sees is the one plpmance.dat
 #: defines; in gtopt the plant takes the plpmance / base pmax directly, so
 #: plpcenpmax.dat is not needed (no pmax, no constraint written).
-#: ``discharge_limit`` (PLP's flow cap, ``--legacy-profile cen``) and
+#: ``discharge_limit`` (a flow cap from the curve, explicit only) and
 #: ``production_factor`` stay reachable.
 CENPMAX_MODES = ("off", "discharge_limit", "production_factor")
 DEFAULT_CENPMAX_MODE = "off"
@@ -112,11 +118,21 @@ def _is_plp_no_limit(value: float) -> bool:
     return value >= _PLP_NO_LIMIT_SENTINEL
 
 
-#: Fallback spill-drain capacity [m3/s] when neither PLP ``VertMax`` nor
-#: the cited table gives one (``--spillway-capacity source|legal``).
+#: Filler spill-drain capacity [m3/s] when neither PLP ``VertMax`` nor the
+#: cited table gives one (``--spillway-capacity source|default``).  Not a
+#: legal or physical limit: no law or regulation sets such a cap (Ley 20.304
+#: only works through per-reservoir flood-alert rules).
 SPILLWAY_CAPACITY_FALLBACK = 6000.0
 
 _SPILLWAY_TABLE = Path(__file__).parent / "data" / "cl_spillway_capacity.csv"
+
+#: ``{RESERVOIR: reason}``: CEN reservoirs modelled WITHOUT a spill route
+#: on purpose (``gtopt_shared/data/hydro_network/no_spill_by_design.csv``,
+#: ELTORO = Lago Laja).  They are the never-drain sentinels of
+#: :pyattr:`JunctionWriter._DRAIN_KILLED_RESERVOIRS` and carry the reason
+#: as ``Reservoir.no_spill_reason`` (metadata: no LP effect), so the hydro
+#: check reports them as an intentional design, not a modelling gap.
+_NO_SPILL_BY_DESIGN: Dict[str, str] = load_no_spill_by_design("cen")
 
 
 _OUTLET_TABLE = Path(__file__).parent / "data" / "cl_outlet_capacity.csv"
@@ -125,12 +141,6 @@ _OUTLET_TABLE = Path(__file__).parent / "data" / "cl_outlet_capacity.csv"
 def _outlet_capacity_table(path: Optional[Path] = None) -> Dict[str, float]:
     """Read the cited bottom-outlet capacity table (name -> m3/s)."""
     return _spillway_capacity_table(path or _OUTLET_TABLE)
-
-
-def _spillway_key(name: str) -> str:
-    """Table key of a central name: upper case, no ``CL_`` prefix."""
-    key = name.strip().upper()
-    return key[3:] if key.startswith("CL_") else key
 
 
 def _spillway_capacity_table(path: Path = _SPILLWAY_TABLE) -> Dict[str, float]:
@@ -417,6 +427,7 @@ class _ReservoirOptional(TypedDict, total=False):
     daily_cycle: bool
     efin_cost: float
     emin_ramp: str
+    no_spill_reason: str
 
 
 class Reservoir(_ReservoirRequired, _ReservoirOptional):
@@ -637,7 +648,9 @@ class JunctionWriter(BaseWriter):
     # seepage (``filt_ELTORO``) arcs.  Every OTHER reservoir gets the drain ENABLED
     # (``spillway_cost = 0`` emitted, ``spillway_capacity`` omitted → C++
     # +6000 m³/s default).  Mirrors plexos2gtopt's ``build_reservoir_array``.
-    _DRAIN_KILLED_RESERVOIRS = frozenset({"ELTORO"})
+    # Data-driven: the CEN rows of ``no_spill_by_design.csv`` (the same
+    # table stamps ``Reservoir.no_spill_reason``).
+    _DRAIN_KILLED_RESERVOIRS = frozenset(_NO_SPILL_BY_DESIGN)
 
     def __init__(  # pylint: disable=too-many-arguments
         self,
@@ -734,7 +747,7 @@ class JunctionWriter(BaseWriter):
         # the LP, which improves scaling and removes a class of spurious
         # binding-bound duals.
         #
-        # Default flipped to False after the large-hydrothermal-case investigation
+        # Default flipped to False after the a large hydrothermal case investigation
         # (2026-04-28) showed the suppress-mode topology was implicated
         # in the SDDP elastic-cut degeneracy chain at LMAULE / ELTORO.
         # PLP-faithful spillway topology (``_ver`` waterway + per-flow
@@ -801,11 +814,19 @@ class JunctionWriter(BaseWriter):
         self._pehuenche_spill_route = str(
             self.options.get("pehuenche_spill_route", "direct") or "direct"
         )
-        # ``--cipreses-outlet`` (default ``plp``): ``capped`` models the
-        # reservoir's non-turbine outlet as a capped bottom-outlet waterway
-        # (data/cl_outlet_capacity.csv) and makes the drain an overflow
-        # spillway; needs a cited outlet capacity.
-        self._cipreses_outlet = str(self.options.get("cipreses_outlet", "plp") or "plp")
+        # ``--cipreses-outlet`` (default ``river``): ``river`` models the
+        # reservoir's non-turbine release as an uncapped bottom-outlet
+        # waterway to the river (PLP SerVer, B_C_Isla) and makes the drain
+        # an overflow spillway (owner decision 2026-12-23); ``capped`` caps
+        # that outlet at a cited capacity (data/cl_outlet_capacity.csv);
+        # ``plp`` keeps the drain as the release.
+        self._cipreses_outlet = str(
+            self.options.get("cipreses_outlet", "river") or "river"
+        )
+        # ``--daily-cycle-reservoirs``: embalses without a volume state.
+        self._daily_cycle_reservoirs = daily_cycle_names(
+            self.options.get("daily_cycle_reservoirs")
+        )
         # Centrals whose gen Waterway is needed downstream by
         # ``pmin_flowright_writer`` (FlowRight attached to waterway uid)
         # or by ``_ror_reservoir_spec`` (reservoir at gen_waterway's
@@ -1370,7 +1391,7 @@ class JunctionWriter(BaseWriter):
         # Three regimes:
         #
         # 0. ``--drop-spillway-waterway`` (default False — opt-in;
-        #    flipped from True after the 2026-04-28 large-hydrothermal-case
+        #    flipped from True after the 2026-04-28 a large hydrothermal case
         #    investigation pinned the SDDP elastic-cut degeneracy at
         #    LMAULE/ELTORO on this regime).  When enabled, the entire
         #    ``_ver`` topology is suppressed — no waterway is created
@@ -1507,7 +1528,7 @@ class JunctionWriter(BaseWriter):
                 vert_fcost = cvert_global
 
         # PLP "no limit" sentinel applies to vert_min too — sentinel-encoded
-        # minimum-spillage caps are not real limits and would over-constrain the
+        # minimum-spillage caps are nonsense and would over-constrain the
         # ``_ver`` arc.  Drop them to 0 (no forced minimum spill).
         vert_min_raw = float(central.get("vert_min", 0.0) or 0.0)
         if _is_plp_no_limit(vert_min_raw):
@@ -2376,6 +2397,7 @@ class JunctionWriter(BaseWriter):
                 reservoir["spill_junction"] = spill_junction_name
             self._apply_spill_mode(reservoir, central)
             self._apply_bottom_outlet(system, reservoir, central)
+            self._apply_no_spill_reason(reservoir, central_name)
 
             # Energy scaling mode: energy scale for LP variables is now handled
             # exclusively via the ``variable_scales`` option in the planning
@@ -2421,8 +2443,10 @@ class JunctionWriter(BaseWriter):
             # ``--soft-efin`` (hard_first): the efin target only.
             self._apply_soft_efin(reservoir, central_name, central)
 
+            self._apply_daily_cycle(reservoir, central_name)
+
             # vmin is hard from the first block: a reservoir that starts
-            # below it ramps up from eini.
+            # below it ramps up from eini (internal #1030).
             self._apply_emin_ramp(reservoir, central)
 
             system["reservoir_array"].append(reservoir)
@@ -2431,11 +2455,15 @@ class JunctionWriter(BaseWriter):
         """True when a reservoir's spill goes to PLP's ``ser_ver`` junction.
 
         ``--spill-destination downstream`` routes every reservoir; under the
-        default ``sink`` only the ``--spill-downstream`` exceptions are.
+        default ``sink`` only the ``--spill-downstream`` exceptions and the
+        ``--daily-cycle-reservoirs`` are: a cyclic pond spills into its own
+        river (owner rule 2026-12-24).
         """
+        key = _spillway_key(central_name)
         return (
             self._spill_destination == "downstream"
-            or _spillway_key(central_name) in self._spill_downstream
+            or key in self._spill_downstream
+            or key in self._daily_cycle_reservoirs
         )
 
     def _reservoir_spills_via_waterway(self, central: Dict[str, Any]) -> bool:
@@ -2493,40 +2521,97 @@ class JunctionWriter(BaseWriter):
         reservoir: Reservoir,
         central: Dict[str, Any],
     ) -> None:
-        """``--cipreses-outlet capped``: capped bottom outlet + spillway.
+        """``--cipreses-outlet river|capped``: bottom outlet + spillway.
 
         The non-turbine release of CIPRESES (Laguna La Invernada) becomes a
-        cost-free waterway ``<name>_outlet`` to the PLP SerVer junction,
-        capped at the cited outlet capacity; the drain keeps only the
-        overflow role (``spill_mode = overflow``, capped by the spillway
-        capacity).  Raises when no cited capacity exists.
+        cost-free waterway ``<name>_outlet`` to the PLP SerVer junction
+        (the river at B_C_Isla), where the release reaches the irrigators;
+        the drain keeps only the overflow role (``spill_mode = overflow``,
+        capped by the spillway capacity), so it spills only when full and
+        never carries the agreement release.  ``river`` (default): the
+        outlet is the tunnel's drain valve, capped jointly with the
+        turbine at the tunnel capacity by ``_writer_hydro`` (the spillway,
+        400 m3/s, is an emergency overflow to the sink; owner decision
+        2026-12-23); ``capped`` caps it at the cited outlet capacity and
+        raises when none exists.
         """
         name = str(central["name"])
-        if self._cipreses_outlet != "capped" or _spillway_key(name) != "CIPRESES":
+        if self._cipreses_outlet not in ("river", "capped") or (
+            _spillway_key(name) != "CIPRESES"
+        ):
             return
-        row = _outlet_capacity_table().get(_spillway_key(name))
-        if row is None:
-            raise ValueError(
-                "--cipreses-outlet capped needs a cited CIPRESES outlet "
-                f"capacity in {_OUTLET_TABLE.name} (none found); use plp"
-            )
+        row: float | None = None
+        if self._cipreses_outlet == "capped":
+            row = _outlet_capacity_table().get(_spillway_key(name))
+            if row is None:
+                raise ValueError(
+                    "--cipreses-outlet capped needs a cited CIPRESES outlet "
+                    f"capacity in {_OUTLET_TABLE.name} (none found); use river"
+                )
         ser_ver = int(central.get("ser_ver", 0) or 0)
         target = self._junction_names.get(ser_ver) if ser_ver else None
+        if self._cipreses_outlet == "river" and (
+            target is None or "spillway_cost" not in reservoir
+        ):
+            # default mode: a case without the river node (reduced cases)
+            # or without a drain (spill via a _ver waterway) keeps the
+            # drain / waterway release; only an explicit capped request
+            # is an error.
+            _logger.info(
+                "%s: --cipreses-outlet river skipped (%s); the release "
+                "stays on the drain / spill waterway",
+                name,
+                "no SerVer junction" if target is None else "no drain",
+            )
+            return
         if target is None:
             raise ValueError(f"{name}: bottom outlet needs a SerVer junction")
         self._waterway_counter += 1
-        system["waterway_array"].append(
-            {
-                "uid": self._waterway_counter,
-                "name": f"{name}_outlet",
-                "junction_a": str(reservoir["junction"]),
-                "junction_b": target,
-                "fmin": 0.0,
-                "fmax": row,
-            }
-        )
+        outlet: Waterway = {
+            "uid": self._waterway_counter,
+            "name": f"{name}_outlet",
+            "junction_a": str(reservoir["junction"]),
+            "junction_b": target,
+            "fmin": 0.0,
+        }
+        tunnel = self._tunnel_capacity(central)
+        if tunnel is not None:
+            # The drain valve sits on the turbine's adduction tunnel: the
+            # turbine and the valve share its capacity (taken as the
+            # turbine's PotMax / Rendi, 37.77 m3/s at CIPRESES; ENDESA
+            # 1955 gives ~36 m3/s for the tunnel; owner 2026-12-23).
+            row = tunnel if row is None else min(row, tunnel)
+        if row is not None:
+            outlet["fmax"] = row
+        system["waterway_array"].append(outlet)
         reservoir["spill_mode"] = "overflow"
         reservoir["spillway_cost"] = 0.0
+        if tunnel is not None:
+            ucs = system.setdefault("user_constraint_array", [])  # type: ignore[typeddict-item]
+            uid = 1 + max((int(u.get("uid", 0)) for u in ucs), default=0)
+            ucs.append(
+                {
+                    "uid": uid,
+                    "name": f"{name}_tunnel",
+                    "expression": (
+                        f"turbine('{name}').flow + "
+                        f"waterway('{outlet['name']}').flow <= {tunnel:.10g}"
+                    ),
+                    "description": (
+                        f"{name} tunnel: turbine + drain valve <= "
+                        f"{tunnel:.6g} m3/s (shared adduction tunnel)"
+                    ),
+                }
+            )
+
+    @staticmethod
+    def _tunnel_capacity(central: Dict[str, Any]) -> float | None:
+        """Turbine flow capacity ``PotMax / Rendi`` [m3/s], or ``None``."""
+        pmax = float(central.get("pmax", 0.0) or 0.0)
+        eff = float(central.get("efficiency", 0.0) or 0.0)
+        if pmax <= 0.0 or eff <= 0.0 or int(central.get("bus", 0) or 0) <= 0:
+            return None
+        return pmax / eff
 
     def _apply_spill_mode(self, reservoir: Reservoir, central: Dict[str, Any]) -> None:
         """Write ``spill_mode`` / ``spill_crest`` / the VertMax capacity.
@@ -2544,7 +2629,7 @@ class JunctionWriter(BaseWriter):
         if (
             vert_max is not None
             and "spillway_capacity" not in reservoir
-            and self._spillway_capacity_mode != "legal"
+            and self._spillway_capacity_mode != "default"
             and 0.0 < float(vert_max)
             and not _is_plp_no_limit(float(vert_max))
         ):
@@ -2586,6 +2671,22 @@ class JunctionWriter(BaseWriter):
         emax = central.get("emax")
         if crest > 0.0 and (emax is None or crest < float(emax)):
             reservoir["spill_crest"] = crest
+
+    @staticmethod
+    def _apply_no_spill_reason(reservoir: Reservoir, central_name: str) -> None:
+        """Stamp ``no_spill_reason`` on a no-spill-by-design reservoir.
+
+        Only when the reservoir really has no spill route here (no drain
+        cost, no spill junction): the flag documents the missing route,
+        it never hides one that exists.  Metadata only (no LP effect).
+        """
+        reason = _NO_SPILL_BY_DESIGN.get(central_name.upper())
+        if (
+            reason is not None
+            and "spillway_cost" not in reservoir
+            and "spill_junction" not in reservoir
+        ):
+            reservoir["no_spill_reason"] = reason
 
     def _spillway_fields(
         self, central_name: str, *, drain_disabled: bool = False
@@ -2845,6 +2946,25 @@ class JunctionWriter(BaseWriter):
                 floor = float(emin)
         return floor
 
+    def _apply_daily_cycle(self, reservoir: Reservoir, central_name: str) -> None:
+        """``--daily-cycle-reservoirs``: no volume state between stages.
+
+        The level closes inside every stage, so the initial and final
+        volumes (and the price of the final one) have no meaning.  The
+        spill goes to the river, so it is an overflow (never more than the
+        inflow) unless ``--spill-mode`` already set a law: a free drain
+        would release a day of storage in one block to feed the plant below.
+        """
+        if _spillway_key(central_name) not in self._daily_cycle_reservoirs:
+            return
+        drop_volume_state(cast(Dict[str, Any], reservoir))
+        if "spillway_cost" in reservoir:
+            reservoir.setdefault("spill_mode", "overflow")
+        _logger.info(
+            "daily cycle: reservoir '%s' has no volume state between stages",
+            central_name,
+        )
+
     def _apply_emin_ramp(self, reservoir: Reservoir, central: Dict[str, Any]) -> None:
         """``emin_ramp = from_eini`` for a reservoir that starts below vmin.
 
@@ -2922,7 +3042,7 @@ class JunctionWriter(BaseWriter):
         # An efin at or below the hard floor (PLP vmin / the plpmanem
         # emin of the last stage) is that floor, not a target: it stays
         # hard.  Under strict_storage_emin = true (plp2gtopt's default
-        # since) the column bound already holds it; under
+        # since internal #1030) the column bound already holds it; under
         # a user-selected lax mode the efin row is the only terminal
         # floor, and pricing it would soften vmin too.
         floor = self._terminal_volume_floor(central) if central else 0.0
@@ -3034,7 +3154,9 @@ class JunctionWriter(BaseWriter):
         # reservoirs keep the EPF estimate, cut reservoirs use the
         # SDDP-revealed marginal water value.
         efin = reservoir.get("efin")
-        if efin is not None and efin > 0:
+        if efin is not None and efin > 0 and cost > 0.0:
+            # A 0 water value is never written: a bare ``efin_cost: 0`` is
+            # an input error in gtopt (#1104); no cost keeps efin hard.
             reservoir["efin_cost"] = cost
 
         # ─── maintenance emin → soft_emin (if not already populated) ────
@@ -3639,7 +3761,9 @@ class JunctionWriter(BaseWriter):
 
         Creates ReservoirDischargeLimit elements that constrain the stage-average
         discharge from a reservoir as a piecewise-linear function of volume.
-        The waterway reference is resolved from the reservoir's turbine.
+        By default the cap is on the net drawdown (turbine + spill net of
+        inflows, as PLP); with ``--no-ralco-net-drawdown`` it is on the
+        turbine flow, whose reference is resolved from the turbine.
 
         Reservoirs listed in ``--disable-discharge-limit-for`` are skipped:
         gtopt models the discharge-limit row as a hard inequality, but PLP
@@ -3710,16 +3834,14 @@ class JunctionWriter(BaseWriter):
                 "name": f"{rsv['name']}_dlim_{ddl_idx}",
                 "reservoir": rsv["name"],
             }
-            # The discharge limit caps the same flow column regardless of
-            # whether it is reached via a ``_gen`` Waterway (coupling
-            # turbine) or the built-in Turbine — ``ReservoirDischargeLimit``
-            # treats the two refs identically.
-            if self.options.get("ralco_net_drawdown"):
-                # ``--ralco-net-drawdown``: cap the net storage drawdown
-                # (turbine + spill net of inflows, PLP ``qe``) — no flow
-                # source needed, spill cannot bypass the cap.
+            if (self.options or {}).get("ralco_net_drawdown", True):
+                # Default: cap the net storage drawdown (turbine + spill net
+                # of inflows, PLP ``qe``) — no flow source needed, spill
+                # cannot bypass the cap.
                 ddl["applies_to"] = "net_drawdown"
             elif ww_name:
+                # ``--no-ralco-net-drawdown``: cap the turbine flow only; a
+                # ``_gen`` Waterway and a built-in Turbine are equivalent.
                 ddl["waterway"] = ww_name
             elif rsv_name in builtin_turbines:
                 ddl["turbine"] = rsv_name
@@ -3829,7 +3951,7 @@ class JunctionWriter(BaseWriter):
         sees the plpmance pmax; gtopt takes that pmax directly
         (``--cenpmax-check`` still compares it, see ``_check_cenpmax``).
 
-        ``cenpmax_mode = discharge_limit`` (``--legacy-profile cen``): each
+        ``cenpmax_mode = discharge_limit`` (explicit only): each
         curve becomes a
         turbine ``ReservoirDischargeLimit`` (PLP's flow cap, see
         ``_emit_cenpmax_discharge_limit``) and the turbine flow cap is set
@@ -4245,7 +4367,11 @@ class JunctionWriter(BaseWriter):
         )
         output_dir.mkdir(parents=True, exist_ok=True)
         manem_writer = ManemWriter(
-            self.manem_parser, self.central_parser, self.stage_parser, self.options
+            self.manem_parser,
+            self.central_parser,
+            self.stage_parser,
+            self.options,
+            block_parser=self.block_parser,
         )
         manem_cols = manem_writer.to_parquet(output_dir)
 

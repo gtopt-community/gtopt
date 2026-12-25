@@ -587,15 +587,22 @@ TEST_SUITE("ConstraintParser")
         std::invalid_argument);
   }
 
-  TEST_CASE("Error: non-linear product of two element references")
+  TEST_CASE("Error: non-linear product of two sums of element references")
   {
     using namespace gtopt;
 
-    // Product of two decision variables is bilinear and must be rejected.
+    // Two variable-bearing sums are bilinear and rejected at parse time.
     CHECK_THROWS_AS(static_cast<void>(ConstraintParser::parse(
-                        R"(generator('G1').generation *
-                           generator('G2').generation <= 100)")),
+                        R"((generator('G1').generation + 1) *
+                           (generator('G2').generation + 1) <= 100)")),
                     std::invalid_argument);
+    // A product of two single element references parses: either may be
+    // an element parameter (a coefficient); the LP assembly rejects it
+    // when both are variables.
+    const auto expr = ConstraintParser::parse(
+        R"(generator('G1').generation * generator('G2').generation <= 100)");
+    REQUIRE(expr.terms.size() == 1);
+    CHECK(expr.terms.front().element_param_factors.size() == 1);
   }
 
   // ── Bare numeric UID identification ──────────────────────────────────
@@ -1452,7 +1459,10 @@ TEST_SUITE("ConstraintParser")
     CHECK(ref0.element_type == "reservoir");
     CHECK(ref0.attribute == "extraction");
     CHECK(ref1.element_type == "lng_terminal");
-    CHECK(ref1.attribute == "drain");  // `spill` alias folded
+    // No alias since LNG flare v2: the terminal has no drain column (its
+    // outlet is the gas-side `flare`), so `spill` stays as written and the
+    // resolver rejects it with the flare hint.
+    CHECK(ref1.attribute == "spill");
   }
 
   // ── Additional error paths ──────────────────────────────────────────────
@@ -1979,7 +1989,7 @@ TEST_SUITE("ConstraintParser")
 
     try {
       [[maybe_unused]] auto expr = ConstraintParser::parse(
-          R"(generator('G1').generation * generator('G2').generation <= 100)");
+          R"((generator('G1').generation + 1) * (generator('G2').generation + 1) <= 100)");
       FAIL("expected ConstraintParseError");
     } catch (const ConstraintParseError& e) {
       const std::string what = e.what();
@@ -2056,7 +2066,8 @@ TEST_SUITE("ConstraintParser")
 
     try {
       [[maybe_unused]] auto expr = ConstraintParser::parse(
-          R"(generator('G1').generation * generator('G2').generation <= 100)");
+          R"((generator('G1').generation + 1) * generator('G2').generation
+             * (generator('G3').generation + 1) <= 100)");
       FAIL("expected ConstraintParseError");
     } catch (const ConstraintParseError& e) {
       CHECK(!e.hint().empty());
@@ -2763,13 +2774,16 @@ TEST_SUITE("ConstraintParserParamProducts")
 
   TEST_CASE("variable * variable is still rejected")  // NOLINT
   {
+    // Products of two single element references are classified at LP
+    // assembly (an element parameter is a coefficient); the parser
+    // rejects every product whose two sides cannot both be one element.
     for (const auto* src :
          {
-             "generator('G1').generation * generator('G2').generation <= 1",
-             "a * generator('G1').generation * generator('G2').generation "
-             "<= 1",
-             "(a + generator('G1').generation) * generator('G2').generation "
-             "<= 1",
+             "(generator('G1').generation + 1) * generator('G2').generation "
+             "* (generator('G3').generation + 1) <= 1",
+             "(a + generator('G1').generation) * "
+             "(generator('G2').generation - 2) <= 1",
+             "stage.month * generator('G1').generation <= 1",
          })
     {
       INFO(src);

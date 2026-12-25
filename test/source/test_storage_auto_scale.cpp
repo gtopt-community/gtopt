@@ -150,6 +150,8 @@ void check_same_physics(const std::vector<StorageSnapshot>& a,
 // 0.5 MWh (scale 0.1).  A 10 TWh-class reservoir (emax 1e7 hm³ with a
 // unit flow conversion, auto scale 1e4) must end where it started, so
 // its water value is the peak price it displaces.
+/// Each battery has its own standing loss: with one common value the two
+/// larger ones are interchangeable and the optimal SoC is not unique.
 [[nodiscard]] std::string mixed_case_json(bool batteries_on,
                                           bool with_reservoir = true)
 {
@@ -232,16 +234,19 @@ void check_same_physics(const std::vector<StorageSnapshot>& a,
       {{"uid": 1, "name": "bess_big", "bus": 1,
         "input_efficiency": 0.9, "output_efficiency": 0.9,
         "emin": 0, "emax": 5000, "eini": 2500, "capacity": 5000,
+        "annual_standing_loss": 0.24,
         "pmax_charge": 150, "pmax_discharge": 150,
         "use_state_variable": false, "daily_cycle": false}},
       {{"uid": 2, "name": "bess_mid", "bus": 1,
         "input_efficiency": 0.9, "output_efficiency": 0.9,
         "emin": 0, "emax": 100, "eini": 50, "capacity": 100,
+        "annual_standing_loss": 0.12,
         "pmax_charge": 25, "pmax_discharge": 25,
         "use_state_variable": false, "daily_cycle": false}},
       {{"uid": 3, "name": "bess_tiny", "bus": 1,
         "input_efficiency": 0.9, "output_efficiency": 0.9,
         "emin": 0, "emax": 0.5, "eini": 0.25, "capacity": 0.5,
+        "annual_standing_loss": 0.06,
         "pmax_charge": 0.25, "pmax_discharge": 0.25,
         "use_state_variable": false, "daily_cycle": false}}
     ]{}
@@ -1222,7 +1227,6 @@ TEST_CASE("Storage auto-scale - LNG terminal keeps its rule")  // NOLINT
           .eini = 50'000.0,
           .sendout_max = 10'000.0,
           .delivery = 20'000.0,
-          .spillway_cost = 100.0,
           .use_state_variable = true,
           .generators = {{
               .generator = Uid {1},
@@ -1297,16 +1301,17 @@ namespace
   return planning;
 }
 
-struct SddpRun
+struct StorageAutoScaleSddpRun
 {
   double ub {};
   double lb {};
   std::vector<double> state_scales;
 };
 
-[[nodiscard]] SddpRun run_sddp(Planning planning,
-                               const std::string& cuts_out = {},
-                               const std::string& cuts_in = {})
+[[nodiscard]] StorageAutoScaleSddpRun run_storage_sddp(
+    Planning planning,
+    const std::string& cuts_out = {},
+    const std::string& cuts_in = {})
 {
   PlanningLP planning_lp(std::move(planning));
   SDDPOptions opts;
@@ -1325,7 +1330,7 @@ struct SddpRun
   const auto results = sddp.solve();
   REQUIRE(results.has_value());
   REQUIRE_FALSE(results->empty());
-  SddpRun out {
+  StorageAutoScaleSddpRun out {
       .ub = results->back().upper_bound,
       .lb = results->back().lower_bound,
       .state_scales = {},
@@ -1345,8 +1350,10 @@ struct SddpRun
 
 TEST_CASE("Storage auto-scale - SDDP battery state cuts: same LB/UB")  // NOLINT
 {
-  const auto on = run_sddp(make_sddp_battery_planning(/*batteries_on=*/true));
-  const auto off = run_sddp(make_sddp_battery_planning(/*batteries_on=*/false));
+  const auto on =
+      run_storage_sddp(make_sddp_battery_planning(/*batteries_on=*/true));
+  const auto off =
+      run_storage_sddp(make_sddp_battery_planning(/*batteries_on=*/false));
 
   REQUIRE(on.state_scales.size() == 2);
   CHECK(on.state_scales[0] == doctest::Approx(10.0));
@@ -1369,17 +1376,17 @@ TEST_CASE(
   const auto cuts_on = (dir / "cuts_on.parquet").string();
   const auto cuts_off = (dir / "cuts_off.parquet").string();
 
-  const auto ref_on =
-      run_sddp(make_sddp_battery_planning(/*batteries_on=*/true), cuts_on);
-  const auto ref_off =
-      run_sddp(make_sddp_battery_planning(/*batteries_on=*/false), cuts_off);
+  const auto ref_on = run_storage_sddp(
+      make_sddp_battery_planning(/*batteries_on=*/true), cuts_on);
+  const auto ref_off = run_storage_sddp(
+      make_sddp_battery_planning(/*batteries_on=*/false), cuts_off);
   REQUIRE(std::filesystem::exists(cuts_on));
   REQUIRE(std::filesystem::exists(cuts_off));
 
-  const auto warm_off =
-      run_sddp(make_sddp_battery_planning(/*batteries_on=*/false), {}, cuts_on);
-  const auto warm_on =
-      run_sddp(make_sddp_battery_planning(/*batteries_on=*/true), {}, cuts_off);
+  const auto warm_off = run_storage_sddp(
+      make_sddp_battery_planning(/*batteries_on=*/false), {}, cuts_on);
+  const auto warm_on = run_storage_sddp(
+      make_sddp_battery_planning(/*batteries_on=*/true), {}, cuts_off);
 
   CHECK(warm_off.lb == doctest::Approx(ref_on.lb).epsilon(1e-5));
   CHECK(warm_on.lb == doctest::Approx(ref_off.lb).epsilon(1e-5));

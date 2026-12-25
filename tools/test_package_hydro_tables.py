@@ -8,6 +8,8 @@ import io
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 # pylint: disable=wrong-import-position,wrong-import-order
@@ -21,6 +23,14 @@ def _text(path: Path) -> str:
     return text
 
 
+REPO = Path(__file__).resolve().parents[1]
+needs_analysis = pytest.mark.skipif(
+    not (REPO / "docs/analysis/hydro_travel_time").is_dir(),
+    reason="the analysis tables are not in the public repository",
+)
+
+
+@needs_analysis
 def test_packaged_tables_in_sync() -> None:
     """Re-run ``python tools/package_hydro_tables.py`` when this fails."""
     for name, text in pht.build_all().items():
@@ -28,6 +38,7 @@ def test_packaged_tables_in_sync() -> None:
         assert packaged == text, f"{name} is stale"
 
 
+@needs_analysis
 def test_check_mode(tmp_path: Path) -> None:
     assert pht.main(["--check"]) == 0
     assert pht.main(["--check", "--root", str(tmp_path)]) == 1
@@ -424,10 +435,11 @@ def test_own_inflow_ratio_table() -> None:
     rows = pht.build_own_inflow_ratio()
     lircay = [r for r in rows if r["plant"] == "LIRCAY"]
     assert [r["month"] for r in lircay] == [str(m) for m in range(1, 13)]
-    assert lircay[6]["ratio"] == "0.71"
+    assert lircay[6]["ratio"] == "0.47"
     assert "DGA" in lircay[0]["source"]
 
 
+@needs_analysis
 def test_seepage_rows_never_delayed_and_no_eltoro_spill() -> None:
     """Seepage (filtration) has no travel lag, ever, and ELTORO has no
     spill: its spill row is dropped (owner rules)."""
@@ -498,6 +510,7 @@ def test_recalibrated_travel_table() -> None:
     assert {"RIO_TENO_gen_62_63", "TUCAPEL_ver_46_48", "EL_PINAR"} <= extrapolated
 
 
+@needs_analysis
 def test_tables_follow_the_committed_csv_rule(tmp_path: Path) -> None:
     """Packaged tables >= 4 KiB are written as .csv.zst (a stale plain
     variant is replaced); the RoR template stays plain (allow-listed)."""

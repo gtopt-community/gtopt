@@ -11,24 +11,30 @@
  * success exit codes of a real run, and the logging side effects.
  */
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <string>
 #include <vector>
 
+#include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
 #include <gtopt/build_info.hpp>
 #include <gtopt/builtin_defaults.hpp>
 #include <gtopt/gtopt_cli.hpp>
+#include <gtopt/json/json_option_registry.hpp>
 #include <gtopt/json_schema.hpp>
 #include <gtopt/kappa_mode.hpp>
 #include <gtopt/names_registry.hpp>
 #include <gtopt/path_sandbox.hpp>
+#include <gtopt/platform/dynlib.hpp>
 #include <gtopt/platform/platform.hpp>
 #include <gtopt/plugin_integrity.hpp>
+#include <gtopt/process_util.hpp>
 #include <gtopt/security_checks.hpp>
 #include <gtopt/solver_registry.hpp>
 #include <spdlog/spdlog.h>
@@ -157,7 +163,51 @@ TEST_CASE("gtopt_cli_main - informational commands")  // NOLINT
                   "defaults file: {} (schema {}, sha256 {}, verified)\n",
                   builtin_defaults().path().string(),
                   builtin_defaults().schema_version(),
-                  builtin_defaults().sha256()));
+                  builtin_defaults().sha256())
+              + describe_solver_libraries(SolverRegistry::instance()));
+  }
+
+  SUBCASE("--version opens only the open-source plugins, unprobed")
+  {
+    const auto r = run_cli({"--version"});
+    CHECK(r.code == 0);
+    CHECK(contains(r.out,
+                   "  (run `gtopt --solvers` for all solver libraries)\n"));
+    for (const auto* commercial : {"cplex", "gurobi", "mindopt", "cuopt"}) {
+      CAPTURE(commercial);
+      CHECK_FALSE(contains(r.out, std::format("\n  {:<10} ", commercial)));
+    }
+  }
+
+  SUBCASE("--version restores the default logger after loading plugins")
+  {
+    // The plugin-load logs of --version go to a stderr-only, warn-level
+    // logger (never stdout); the caller's logger is back afterwards.
+    const auto before = spdlog::default_logger();
+    const auto r = run_cli({"--version"});
+    CHECK(r.code == 0);
+    CHECK(spdlog::default_logger() == before);
+  }
+
+  SUBCASE("--version names each solver library build (#1120)")
+  {
+    const auto r = run_cli({"--version"});
+    CHECK(r.code == 0);
+    CHECK(contains(r.out, "\nLP solver libraries:\n"));
+    // `head -1` stays the bare gtopt version.
+    CHECK(r.out.starts_with(build_info().version_string() + "\n"));
+    for (const auto& rep : SolverRegistry::instance().plugin_reports()) {
+      for (const auto& lib : rep.solvers) {
+        CHECK(contains(
+            r.out,
+            std::format(
+                "  {:<10} {}\n", lib.solver, solver_library_summary(lib))));
+        if (lib.solver == "highs") {
+          CHECK(contains(r.out, "HiGHS "));
+          CHECK(contains(r.out, "HiPO)"));
+        }
+      }
+    }
   }
 
   SUBCASE("--version / --solvers show the security-check mode")
@@ -209,6 +259,18 @@ TEST_CASE("gtopt_cli_main - informational commands")  // NOLINT
     CHECK(pairs == d.size());
   }
 
+  SUBCASE("--options-registry-json prints one entry per default (#1103)")
+  {
+    const auto r = run_cli({"--options-registry-json"});
+    CHECK(r.code == 0);
+    CHECK(r.err.empty());
+    const auto reg = daw::json::from_json<OptionRegistry>(r.out);
+    const auto& d = builtin_defaults();
+    CHECK(reg.options.size() == d.size());
+    CHECK(reg.defaults_sha256 == d.sha256());
+    CHECK(reg.schema_version == d.schema_version());
+  }
+
   SUBCASE("--plugin-check on the command line shows as its source")
   {
     const auto r = run_cli({"--plugin-check", "warning", "--version"});
@@ -249,6 +311,17 @@ TEST_CASE("gtopt_cli_main - informational commands")  // NOLINT
       CHECK(contains(r.out, "\n\nPlugin details:\n"));
       CHECK(contains(r.out, "    build-id   "));
       CHECK(contains(r.out, "    build tag  "));
+      // Each solver's own build description (HiGHS: fork, githash, HiPO).
+      for (const auto& rep : SolverRegistry::instance().plugin_reports()) {
+        for (const auto& lib : rep.solvers) {
+          if (!lib.library_description.empty()) {
+            CHECK(contains(
+                r.out,
+                std::format(
+                    "    {:<10} {}\n", lib.solver, lib.library_description)));
+          }
+        }
+      }
     }
     CHECK(contains(r.out, "\nplugin check: "));
   }
@@ -567,3 +640,42 @@ TEST_CASE("gtopt_cli_main - --sandbox-root confines the run")  // NOLINT
     CHECK(r.code == 2);
   }
 }
+
+#ifdef GTOPT_TEST_FAKE_COMMERCIAL_PLUGIN
+TEST_CASE(  // NOLINT
+    "gtopt --version never opens a commercial plugin nor creates its env")
+{
+  // internal #1120: --version must stay cheap and side-effect free.  A
+  // commercial plugin can open a vendor environment or check a licence
+  // when loaded or asked for a backend; the fake one records both.
+  const auto plugin = executable_directory() / "fake_commercial_plugins"
+      / "libgtopt_solver_cplex.so";
+  REQUIRE(std::filesystem::exists(plugin));
+  const auto marker = scratch_dir("fake_cplex") / "marker.txt";
+  const test::config::ScopedEnv env {"GTOPT_TEST_FAKE_PLUGIN_MARKER",
+                                     marker.string()};
+
+  auto& reg = SolverRegistry::instance();
+  reg.discover_plugins(plugin.parent_path());
+  const auto r = run_cli({"--version"});
+  // Still pending: --version saw it and left it alone.
+  const bool was_pending = reg.forget_pending_plugin(plugin);
+  CHECK(r.code == 0);
+  CHECK(was_pending);
+  CHECK_FALSE(std::filesystem::exists(marker));  // never opened, no env
+
+  // Control: opening the fake plugin and asking it for a backend IS
+  // recorded, so the absent marker above means something.
+  auto* handle = platform::dynlib_open(plugin);
+  REQUIRE(handle != nullptr);
+  auto* create = platform::dynlib_function<void* (*)(const char*)>(
+      handle, "gtopt_create_backend");
+  REQUIRE(create != nullptr);
+  CHECK(create("cplex") == nullptr);
+  CHECK(platform::dynlib_close(handle));
+  std::ifstream in {marker};
+  const std::string text {std::istreambuf_iterator<char> {in},
+                          std::istreambuf_iterator<char> {}};
+  CHECK(text == "open\nenv\n");
+}
+#endif

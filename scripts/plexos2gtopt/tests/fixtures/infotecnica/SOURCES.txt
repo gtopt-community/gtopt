@@ -1,0 +1,6 @@
+Recorded responses of the CEN Infotécnica public API (fetched 2026-12-19/20,
+trimmed to the rows read by plexos2gtopt.infotecnica_pmin), for the tests:
+  u<ID>.json       https://api-infotecnica.coordinador.cl/v1/unidades-generadoras/<ID>/fichas-tecnicas/general/?format=json
+  turb_u<ID>.json  https://api-infotecnica.coordinador.cl/v1/unidades-generadoras/<ID>/fichas-tecnicas/turbinas-hidraulicas/?format=json
+  unidades-generadoras.json  https://api-infotecnica.coordinador.cl/v1/unidades-generadoras/?format=json (subset, id/central/nombre)
+Source: Coordinador Eléctrico Nacional (CEN), public data.

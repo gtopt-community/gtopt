@@ -25,9 +25,15 @@
 #include <gtopt/ammonia_node_lp.hpp>
 #include <gtopt/bus_lp.hpp>
 #include <gtopt/carrier.hpp>
+#include <gtopt/coal_node_lp.hpp>
 #include <gtopt/commodity_node_lp.hpp>
+#include <gtopt/diesel_node_lp.hpp>
+#include <gtopt/firewood_node_lp.hpp>
+#include <gtopt/fuel_oil_node_lp.hpp>
 #include <gtopt/hydrogen_node_lp.hpp>
 #include <gtopt/junction_lp.hpp>
+#include <gtopt/kerosene_node_lp.hpp>
+#include <gtopt/lpg_node_lp.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/thermal_node_lp.hpp>
 
@@ -62,6 +68,36 @@ template<>
 struct carrier_node_lp<Carrier::Ammonia>
 {
   using type = AmmoniaNodeLP;
+};
+template<>
+struct carrier_node_lp<Carrier::Diesel>
+{
+  using type = DieselNodeLP;
+};
+template<>
+struct carrier_node_lp<Carrier::FuelOil>
+{
+  using type = FuelOilNodeLP;
+};
+template<>
+struct carrier_node_lp<Carrier::Coal>
+{
+  using type = CoalNodeLP;
+};
+template<>
+struct carrier_node_lp<Carrier::Firewood>
+{
+  using type = FirewoodNodeLP;
+};
+template<>
+struct carrier_node_lp<Carrier::Lpg>
+{
+  using type = LpgNodeLP;
+};
+template<>
+struct carrier_node_lp<Carrier::Kerosene>
+{
+  using type = KeroseneNodeLP;
 };
 template<>
 struct carrier_node_lp<Carrier::Commodity>

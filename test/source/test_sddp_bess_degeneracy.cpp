@@ -4,7 +4,7 @@
  * @brief     SDDP end-of-phase battery SoC degeneracy (charge vs curtail)
  *
  * The battery analogue of the spilling-reservoir face of
- * test_sddp_simulation_state_mode.cpp.  Phase 1 is a morning with a solar
+ * test_sddp_simulation_ub_check.cpp.  Phase 1 is a morning with a solar
  * surplus: charging the battery from curtailed solar and curtailing it
  * cost the same (zero), so the end-of-phase SoC is only priced by the
  * future-cost cuts.  Phase 2 tops the battery up in the afternoon (3 h x
@@ -20,8 +20,9 @@
  * and the simulation upper bound departs from the converged training one
  * (CPLEX: 21,264.99 vs 20,803.99 USD, +2.2 %).
  *
- * - `simulation_state_mode = training` (default) pins the simulation to the
- *   training states: sim UB = training UB.
+ * - The departure is structural (it is not repaired since 1.5.0, when the
+ *   1.4.0 `simulation_state_mode = training` re-run was removed):
+ *   `simulation_ub_check` flags exactly the departing runs.
  * - `daily_cycle = true` (default for batteries) carries no SoC across
  *   phases: no face, no departure.
  * - `model_options.battery_cost_eps = 0.1` USD/MWh makes charging strictly
@@ -151,7 +152,6 @@ struct BessRun
 };
 
 [[nodiscard]] BessRun run_bess_case(const std::string& solver,
-                                    SimulationStateMode mode,
                                     bool daily_cycle = false,
                                     double cost_eps = 0.0)
 {
@@ -173,7 +173,6 @@ struct BessRun
   opts.enable_api = false;
   opts.apertures = std::vector<Uid> {Uid {1}};
   opts.forward_crossover_with_simulation = false;
-  opts.simulation_state_mode = mode;
   opts.simulation_ub_check = SimulationUbCheck::warn;
 
   SDDPMethod sddp(plp, opts);
@@ -214,7 +213,7 @@ constexpr double soc_kink = 400.0 - (3.0 * 100.0 * 0.95);
 
 }  // namespace
 
-TEST_CASE("SDDP BESS end-of-phase SoC face: simulation follows training"
+TEST_CASE("SDDP BESS end-of-phase SoC face: the UB check flags a departure"
           * doctest::test_suite("solver_matrix"))  // NOLINT
 {
   const auto solvers = barrier_solvers();
@@ -227,33 +226,12 @@ TEST_CASE("SDDP BESS end-of-phase SoC face: simulation follows training"
     const bool ran = solver_test::run_or_skip_license(
         [&]
         {
-          // training (default): the simulation keeps the training end SoC,
-          // so its upper bound is the converged training bound.
-          const auto tr = run_bess_case(solver, SimulationStateMode::training);
+          // The simulation vertex may leave the training point.  It can
+          // only cost more (the training bound is the converged optimum),
+          // and the check must flag exactly the departures.
+          const auto fr = run_bess_case(solver);
           MESSAGE(solver,
-                  " training: lb=",
-                  tr.train_lb,
-                  " ub=",
-                  tr.train_ub,
                   " sim_ub=",
-                  tr.sim_ub,
-                  " soc=",
-                  tr.train_soc);
-          CHECK(tr.train_converged);
-          REQUIRE(tr.phase0_links == 1);  // the battery SoC
-          CHECK(rel_close(tr.train_ub, tr.train_lb, 1e-5));
-          CHECK(rel_close(tr.sim_ub, tr.train_ub, 1e-7));
-          CHECK_FALSE(tr.ub_mismatch);
-          CHECK(tr.sim_soc == doctest::Approx(tr.train_soc));
-          // The training end SoC is in the face: at or above s*.
-          CHECK(tr.train_soc >= soc_kink - 1.0);
-
-          // free: the vertex may leave the training point.  It can only
-          // cost more (the training bound is the converged optimum), and
-          // the check must flag exactly the departures.
-          const auto fr = run_bess_case(solver, SimulationStateMode::free);
-          MESSAGE(solver,
-                  " free: sim_ub=",
                   fr.sim_ub,
                   " soc=",
                   fr.sim_soc,
@@ -261,6 +239,10 @@ TEST_CASE("SDDP BESS end-of-phase SoC face: simulation follows training"
                   fr.train_soc,
                   ")");
           CHECK(fr.train_converged);
+          REQUIRE(fr.phase0_links == 1);  // the battery SoC
+          CHECK(rel_close(fr.train_ub, fr.train_lb, 1e-5));
+          // The training end SoC is in the face: at or above s*.
+          CHECK(fr.train_soc >= soc_kink - 1.0);
           CHECK(fr.sim_ub >= fr.train_lb * (1.0 - 1e-6));
           const bool departs = !rel_close(fr.sim_ub, fr.train_ub, 1e-4);
           CHECK(fr.ub_mismatch == departs);
@@ -288,8 +270,7 @@ TEST_CASE("SDDP BESS daily_cycle control: no SoC state, no face"
     const bool ran = solver_test::run_or_skip_license(
         [&]
         {
-          const auto fr = run_bess_case(
-              solver, SimulationStateMode::free, /*daily_cycle=*/true);
+          const auto fr = run_bess_case(solver, /*daily_cycle=*/true);
           CHECK(fr.phase0_links == 0);
           CHECK(fr.train_converged);
           CHECK(rel_close(fr.sim_ub, fr.train_ub, 1e-7));
@@ -318,7 +299,6 @@ TEST_CASE("SDDP BESS degeneracy: battery_cost_eps collapses the face"
           // is s* (plus the battery standing loss), in training and in a
           // free simulation alike.
           const auto fr = run_bess_case(solver,
-                                        SimulationStateMode::free,
                                         /*daily_cycle=*/false,
                                         /*cost_eps=*/0.1);
           CHECK(fr.train_converged);

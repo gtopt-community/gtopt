@@ -11,6 +11,8 @@ import re
 import sys
 from typing import Any
 
+import numpy as np
+
 from plp2gtopt.line_repair import UNBOUNDED_RATING
 from plp2gtopt.plp_parser import PLPParser
 
@@ -404,7 +406,7 @@ def _plp_indicators(
                 continue  # maintenance → Parquet ref; skipped by compute_indicators
             # A rating >= UNBOUNDED_RATING is PLP's "no limit" placeholder
             # (9999): LineWriter emits no tmax for it (unlimited in gtopt,
-            #), so it is no capacity on either side.
+            # ), so it is no capacity on either side.
             for tmax in (line.get("tmax_ab", 0.0), line.get("tmax_ba", 0.0)):
                 if isinstance(tmax, (int, float)) and tmax < UNBOUNDED_RATING:
                     total_line_cap += float(tmax)
@@ -421,19 +423,22 @@ def _plp_indicators(
 
     if demand_parser and block_parser:
         num_blocks = getattr(block_parser, "num_blocks", 0)
-        block_totals = [0.0] * num_blocks
+        totals = np.zeros(num_blocks)
 
         for dem in demand_parser.demands:
             blocks = dem.get("blocks")
             values = dem.get("values")
             if blocks is not None and values is not None:
-                for i, blk_num in enumerate(blocks):
-                    if i >= len(values):
-                        break
-                    idx = int(blk_num) - 1  # block numbers are 1-based
-                    if 0 <= idx < num_blocks:
-                        block_totals[idx] += float(values[i])
-                        has_demand = True
+                count = min(len(blocks), len(values))
+                # block numbers are 1-based
+                idx = np.asarray(blocks[:count], dtype=np.int64) - 1
+                valid = (idx >= 0) & (idx < num_blocks)
+                if valid.any():
+                    np.add.at(
+                        totals, idx[valid], np.asarray(values[:count], float)[valid]
+                    )
+                    has_demand = True
+        block_totals = totals.tolist()
 
         if has_demand and num_blocks > 0:
             # Compute total energy and total hours
@@ -470,7 +475,13 @@ def _plp_indicators(
     total_water_vol_hm3 = 0.0
     num_active_flows = 0
     if aflce_parser and block_parser:
-        import numpy as np  # noqa: PLC0415
+        block_hours: dict[int, float] = {}
+
+        def _hours(number: int) -> float:
+            if number not in block_hours:
+                block = block_parser.get_item_by_number(number) or {}
+                block_hours[number] = block.get("duration", 1.0)
+            return block_hours[number]
 
         for flow in aflce_parser.flows:
             # Skip flows that have no central definition in plpcnfce.dat
@@ -517,12 +528,7 @@ def _plp_indicators(
 
             # Build durations array for all blocks
             durations = np.array(
-                [
-                    (block_parser.get_item_by_number(int(bn)) or {}).get(
-                        "duration", 1.0
-                    )
-                    for bn in block_arr
-                ],
+                [_hours(int(bn)) for bn in block_arr],
                 dtype=np.float64,
             )
             total_water_vol_hm3 += float(

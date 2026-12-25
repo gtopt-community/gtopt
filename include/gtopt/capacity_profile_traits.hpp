@@ -84,9 +84,8 @@ struct CapacityProfileTraits<DemandLP>
   static constexpr ProfileOwnerKind kind = ProfileOwnerKind::Demand;
   static constexpr std::string_view slack_name = "unserved";
   static constexpr LPClassName output_class_name {"DemandProfile"};
-  /// Unserved demand keeps its (penalised) slack column and is not
-  /// clamped by `lmax`: curtailment of profile·capacity above the load
-  /// limit is still unserved energy.
+  /// Unserved demand keeps its slack column and is not clamped: profile
+  /// load above the load limit `lmax` stays in it and pays `scost` only.
   static constexpr ProfileLPMode lp_mode {};
   static constexpr std::string_view capacity_warning =
       "DemandProfile requires that Demand defines capacity or expansion";

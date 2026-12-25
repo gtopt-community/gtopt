@@ -671,6 +671,7 @@ TEST_CASE("SddpOptions JSON - full-population round-trip")  // NOLINT
   opts.apertures = Array<Uid> {Uid {3}, Uid {5}};
   opts.num_apertures = 4;
   opts.aperture_selection_mode = "stride";
+  opts.aperture_order = "given";
   opts.aperture_solve_order = "reverse";
   opts.dependent_hydrology_mode = "off";
   opts.aperture_dedup = false;
@@ -712,11 +713,11 @@ TEST_CASE("SddpOptions JSON - full-population round-trip")  // NOLINT
   opts.memory_codec = CompressionCodec::lz4;
   opts.cut_coeff_eps = 0.03125;
   opts.convergence_mode = ConvergenceMode::gap_stationary;
-  opts.state_variable_lookup_mode = StateVariableLookupMode::cross_phase;
   opts.stationary_tol = 0.0625;
   opts.stationary_window = 5;
   opts.convergence_confidence = 0.75;
-  opts.stationary_gap_ceiling = 0.125;
+  opts.stationary_lb_tol = 0.125;
+  opts.stationary_stop_with_fcuts = false;
   opts.stationary_gap_floor = -0.25;
   opts.terminal_failure_threshold = 11;
   opts.forward_max_fallbacks = 21;
@@ -764,6 +765,7 @@ TEST_CASE("SddpOptions JSON - full-population round-trip")  // NOLINT
   CHECK(rt.apertures == opts.apertures);
   CHECK(rt.num_apertures == opts.num_apertures);
   CHECK(rt.aperture_selection_mode == opts.aperture_selection_mode);
+  CHECK(rt.aperture_order == opts.aperture_order);
   CHECK(rt.aperture_solve_order == opts.aperture_solve_order);
   CHECK(rt.dependent_hydrology_mode == opts.dependent_hydrology_mode);
   CHECK(rt.aperture_dedup == opts.aperture_dedup);
@@ -805,11 +807,11 @@ TEST_CASE("SddpOptions JSON - full-population round-trip")  // NOLINT
   CHECK(rt.memory_codec == opts.memory_codec);
   CHECK(rt.cut_coeff_eps == opts.cut_coeff_eps);
   CHECK(rt.convergence_mode == opts.convergence_mode);
-  CHECK(rt.state_variable_lookup_mode == opts.state_variable_lookup_mode);
   CHECK(rt.stationary_tol == opts.stationary_tol);
   CHECK(rt.stationary_window == opts.stationary_window);
   CHECK(rt.convergence_confidence == opts.convergence_confidence);
-  CHECK(rt.stationary_gap_ceiling == opts.stationary_gap_ceiling);
+  CHECK(rt.stationary_lb_tol == opts.stationary_lb_tol);
+  CHECK(rt.stationary_stop_with_fcuts == opts.stationary_stop_with_fcuts);
   CHECK(rt.stationary_gap_floor == opts.stationary_gap_floor);
   CHECK(rt.terminal_failure_threshold == opts.terminal_failure_threshold);
   CHECK(rt.forward_max_fallbacks == opts.forward_max_fallbacks);

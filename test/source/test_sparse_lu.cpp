@@ -1,4 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
+/**
+ * @file      test_sparse_lu.cpp
+ * @brief     gtopt's sparse LU: the gtopt-lu adapter and the plugins
+ *
+ * The numerical tests of the LU live in gtopt-lu (its own doctest
+ * suite).  Here: the adapter (gtopt names are the gtlu types, the
+ * registry readers see the plugins), the plugin loader (search path,
+ * pre-load checks, ABI) and every backend this build has (builtin, and
+ * KLU / SuperLU / Eigen when configured) on the same systems.
+ */
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -6,17 +16,26 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <limits>
+#include <optional>
 #include <random>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 #include <doctest/doctest.h>
+#include <gtlu/sparse_lu.hpp>
+#include <gtopt/closed_runtime.hpp>
+#include <gtopt/index_vector.hpp>
 #include <gtopt/platform/platform.hpp>
 #include <gtopt/sparse_lu.hpp>
 #include <gtopt/sparse_lu_backend.hpp>
 #include <unistd.h>
+
+#include "config_test_helpers.hpp"
+#include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
 // inside the layer's namespace: no using-directive leaks into the
@@ -31,7 +50,7 @@ namespace
 std::vector<Backend> backends()
 {
   std::vector<Backend> out;
-  for (const auto& b : available_backends()) {
+  for (const auto& b : sparse_lu::available_backends()) {
     if (b.available) {
       out.push_back(b.backend);
     }
@@ -119,7 +138,7 @@ double solve_error(Backend backend,
                    const LuSystem& s,
                    const std::vector<double>& xs)
 {
-  auto sym = analyze(backend, s.pattern);
+  auto sym = sparse_lu::analyze(backend, s.pattern);
   REQUIRE(sym.has_value());
   Numeric num(*sym);
   REQUIRE(num.factor(s.values).has_value());
@@ -132,23 +151,25 @@ double solve_error(Backend backend,
 
 TEST_CASE("sparse LU: backend registry and names")  // NOLINT
 {
-  const auto& all = available_backends();
+  const auto all = sparse_lu::available_backends();
   REQUIRE(all.size() == 4);
   CHECK(all[0].backend == Backend::builtin);
   CHECK(all[0].available);
-  CHECK(is_available(Backend::builtin));
+  CHECK(sparse_lu::is_available(Backend::builtin));
   for (const auto& b : all) {
     CHECK(parse_backend(backend_name(b.backend)) == b.backend);
     CHECK_FALSE(b.license.empty());
     if (!b.available) {
       CHECK_FALSE(b.note.empty());
-      // opt-in at configure time: a backend that is not built names
-      // the CMake option that builds it
-      if (b.backend == Backend::eigen || b.note.contains("not found")) {
+      // opt-in at configure time: a plugin that is not built names the
+      // gtopt option that builds it, Eigen the gtopt-lu one
+      if (b.backend == Backend::eigen) {
+        CHECK(b.note.contains("-DGTLU_EIGEN=ON"));
+      } else if (b.note.contains("not found")) {
         CHECK(b.note.contains("-DGTOPT_SPARSE_LU_"));
       }
-      auto sym = analyze(b.backend,
-                         Pattern {.n = 1, .col_ptr = {0, 1}, .row_idx = {0}});
+      auto sym = sparse_lu::analyze(
+          b.backend, Pattern {.n = 1, .col_ptr = {0, 1}, .row_idx = {0}});
       REQUIRE_FALSE(sym.has_value());
       CHECK(sym.error().status == Status::unavailable);
     }
@@ -163,8 +184,8 @@ TEST_CASE("sparse LU: backend registry and names")  // NOLINT
   CHECK_FALSE(parse_backend("umfpack").has_value());
   CHECK_FALSE(parse_backend("").has_value());
   CHECK_FALSE(parse_backend("kl").has_value());
-  CHECK(is_available(choose_auto(200, 1)));
-  CHECK(is_available(choose_auto(20000, 16)));
+  CHECK(sparse_lu::is_available(choose_auto(200, 1)));
+  CHECK(sparse_lu::is_available(choose_auto(20000, 16)));
 }
 
 TEST_CASE("sparse LU: pattern builder merges duplicates")  // NOLINT
@@ -183,13 +204,13 @@ TEST_CASE("sparse LU: pattern builder merges duplicates")  // NOLINT
   CHECK(p.row_idx == std::vector<int> {0, 2, 1, 0, 2});
   CHECK(slot == std::vector<int> {1, 0, 2, 0, 4, 3});
   // malformed patterns are refused
-  auto bad = analyze(Backend::builtin,
-                     Pattern {.n = 2, .col_ptr = {0, 1}, .row_idx = {0}});
+  auto bad = sparse_lu::analyze(
+      Backend::builtin, Pattern {.n = 2, .col_ptr = {0, 1}, .row_idx = {0}});
   REQUIRE_FALSE(bad.has_value());
   CHECK(bad.error().status == Status::invalid);
-  auto unsorted =
-      analyze(Backend::builtin,
-              Pattern {.n = 2, .col_ptr = {0, 2, 3}, .row_idx = {1, 0, 1}});
+  auto unsorted = sparse_lu::analyze(
+      Backend::builtin,
+      Pattern {.n = 2, .col_ptr = {0, 2, 3}, .row_idx = {1, 0, 1}});
   REQUIRE_FALSE(unsorted.has_value());
   CHECK(unsorted.error().status == Status::invalid);
 }
@@ -255,7 +276,7 @@ TEST_CASE(
   for (const auto be : backends()) {
     CAPTURE(std::string {backend_name(be)});
     auto s = random_system(120, 0.05, 11, /*dominant=*/true);
-    auto sym = analyze(be, s.pattern, Options {.profile = true});
+    auto sym = sparse_lu::analyze(be, s.pattern, Options {.profile = true});
     REQUIRE(sym.has_value());
     Numeric num(*sym);
     CHECK_FALSE(num.factored());
@@ -309,7 +330,7 @@ TEST_CASE("sparse LU: singular systems are reported")  // NOLINT
     IndexVector<Index> slot;
     auto p = pb.finish(slot);
     const std::vector<double> vals {1, 1, 2, 2, 2, 4, 3, 3, 5};  // CSC
-    auto sym = analyze(be, p);
+    auto sym = sparse_lu::analyze(be, p);
     if (!sym) {
       CHECK(sym.error().status == Status::singular);
       continue;
@@ -322,7 +343,7 @@ TEST_CASE("sparse LU: singular systems are reported")  // NOLINT
     CHECK_FALSE(num.factored());
     // structurally singular: an empty column
     const Pattern hole {.n = 2, .col_ptr = {0, 2, 2}, .row_idx = {0, 1}};
-    auto hs = analyze(be, hole);
+    auto hs = sparse_lu::analyze(be, hole);
     if (hs) {
       Numeric hn(*hs);
       CHECK_FALSE(hn.factor(std::vector<double> {1.0, 2.0}).has_value());
@@ -339,7 +360,7 @@ TEST_CASE("sparse LU: one shared Symbolic, many threads")  // NOLINT
   for (const auto be : backends()) {
     CAPTURE(std::string {backend_name(be)});
     const auto base = random_system(150, 0.04, 23, /*dominant=*/true);
-    auto sym = analyze(be, base.pattern);
+    auto sym = sparse_lu::analyze(be, base.pattern);
     REQUIRE(sym.has_value());
     const SymbolicPtr& shared = *sym;
     constexpr int threads = 16;
@@ -450,7 +471,7 @@ TEST_CASE("sparse LU plugins: solve before / after a failed factor")  // NOLINT
   // through the plugin's own table: the layer's Numeric already refuses
   // such calls before reaching the plugin.
   int tested = 0;
-  for (const auto& b : available_backends()) {
+  for (const auto& b : sparse_lu::available_backends()) {
     if (!b.available
         || (b.backend != Backend::klu && b.backend != Backend::superlu))
     {
@@ -459,12 +480,12 @@ TEST_CASE("sparse LU plugins: solve before / after a failed factor")  // NOLINT
     CAPTURE(std::string {backend_name(b.backend)});
     // the plugin's own table, through the layer's typed accessor (the
     // layer keeps the plugin loaded)
-    const auto an = analyze(b.backend,
-                            Pattern {
-                                .n = 1,
-                                .col_ptr = {0, 1},
-                                .row_idx = {0},
-                            });
+    const auto an = sparse_lu::analyze(b.backend,
+                                       Pattern {
+                                           .n = 1,
+                                           .col_ptr = {0, 1},
+                                           .row_idx = {0},
+                                       });
     REQUIRE(an.has_value());
     REQUIRE((an && (*an)->backend() == b.backend));
     const Symbolic::Ops* ops = an ? (*an)->ops() : nullptr;
@@ -507,6 +528,195 @@ TEST_CASE("sparse LU plugins: solve before / after a failed factor")  // NOLINT
   if (tested == 0) {
     MESSAGE("no KLU / SuperLU plugin built: skipped");
   }
+}
+
+TEST_CASE("sparse LU adapter: gtopt names are the gtopt-lu types")  // NOLINT
+{
+  static_assert(std::is_same_v<sparse_lu::Pattern, gtlu::Pattern>);
+  static_assert(std::is_same_v<sparse_lu::Numeric, gtlu::Numeric>);
+  static_assert(std::is_same_v<sparse_lu::Options, gtlu::Options>);
+  static_assert(std::is_same_v<sparse_lu::Backend, gtlu::Backend>);
+  // composition, not inheritance: gtlu::SymbolicCache::get is not
+  // virtual, so a gtopt cache reached as a gtlu::SymbolicCache& would
+  // skip the plugin probe; the adapter must not convert to it
+  static_assert(!std::is_base_of_v<gtlu::SymbolicCache, SymbolicCache>);
+  static_assert(!std::is_convertible_v<SymbolicCache&, gtlu::SymbolicCache&>);
+  // one strict index type set for gtopt, gtopt-lu and gtopt-dynamics
+  static_assert(std::is_same_v<gtopt::Index, gtlu::Index>);
+  static_assert(std::is_same_v<gtopt::IndexVector<Index>,
+                               gtlu::IndexVector<gtlu::Index>>);
+  static_assert(std::is_same_v<gtopt::Idx<LuRowTag>, LuRow>);
+  static_assert(std::is_same_v<gtopt::MaybeIdx<LuColTag>,
+                               gtlu::MaybeIdx<gtlu::LuColTag>>);
+  CHECK(lu_version() == gtlu::version());
+  CHECK_FALSE(lu_version().empty());
+  // the builtin backend is gtopt-lu's, under its own licence
+  const auto info = sparse_lu::backend_info(Backend::builtin);
+  CHECK(info.available);
+  CHECK(info.license.contains("MIT OR Apache-2.0"));
+}
+
+TEST_CASE("sparse LU adapter: the pinned gtopt-lu defaults")  // NOLINT
+{
+  // gtopt's docs and CHANGELOG describe these library defaults of the
+  // pinned gtopt-lu (CMakeLists.txt, CPMAddPackage gtopt_lu): a repin
+  // that changes one of them must trip here and update the docs
+  // (docs/planning-options.md, "Threshold pivoting" and following)
+  const Options o {};
+  CHECK(o.pivoting == Pivoting::static_order);
+  CHECK(o.ordering == Ordering::btf_amd);
+  CHECK(o.threshold_u == doctest::Approx(0.1));
+  CHECK_FALSE(o.threshold_fallback);  // on in the AC check, not here
+  CHECK(o.threshold_retry_partial);
+  CHECK(o.pivot_mode == PivotMode::relative);
+  CHECK(o.pivot_tolerance == doctest::Approx(1e-12));
+  CHECK(o.growth_limit == doctest::Approx(1e8));
+  CHECK(o.scaling == Scaling::none);
+  CHECK(o.refine_max_iter == 0);
+  CHECK(o.refine_tol
+        == doctest::Approx(4.0 * std::numeric_limits<double>::epsilon()));
+  // the always-on roundoff floor of the builtin pivot tests:
+  // |d| <= 1e3·eps·s fails whatever pivot_tolerance / pivot_mode say
+  static_assert(gtlu::detail::k_pivot_roundoff
+                == 1e3 * std::numeric_limits<double>::epsilon());
+  // [[1, 1], [1, 1 + 1e-15]]: the second pivot cancels to ~4.4 eps,
+  // under the floor (2.2e-13); it fails also in absolute mode with a
+  // zero tolerance (before the floor, it factored on it)
+  const Pattern p {
+      .n = 2,
+      .col_ptr = {0, 2, 4},
+      .row_idx = {0, 1, 0, 1},
+  };
+  const std::vector<double> vals {1.0, 1.0, 1.0, 1.0 + 1e-15};
+  for (const auto mode : {PivotMode::relative, PivotMode::absolute}) {
+    CAPTURE(std::string {pivot_mode_name(mode)});
+    Options strict0;
+    strict0.pivot_mode = mode;
+    strict0.pivot_tolerance = 0.0;
+    auto sym = sparse_lu::analyze(Backend::builtin, p, strict0);
+    REQUIRE(sym.has_value());
+    Numeric num(*sym);
+    const auto r = num.factor(vals);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().status == Status::tiny_pivot);
+  }
+}
+
+TEST_CASE("sparse LU adapter: readers install the plugin probe")  // NOLINT
+{
+  // after any gtopt reader, a plugin backend that is not built says why
+  // (gtopt's note, not gtopt-lu's "no probe installed"), also when it
+  // is read through gtlu:: directly
+  CHECK(sparse_lu::is_available(Backend::builtin));
+  for (const auto b : {Backend::klu, Backend::superlu}) {
+    const auto info = gtlu::backend_info(b);
+    CAPTURE(std::string {backend_name(b)});
+    CHECK_FALSE(info.note.contains("set_external_backend_probe"));
+    CHECK(info.available == sparse_lu::is_available(b));
+  }
+  install_plugin_backends();  // idempotent
+  SymbolicCache cache(4);
+  const Pattern p {
+      .n = 1,
+      .col_ptr = {0, 1},
+      .row_idx = {0},
+  };
+  auto sym = cache.get(Backend::builtin, p);
+  REQUIRE(sym.has_value());
+  CHECK(cache.size() == 1);
+}
+
+TEST_CASE("sparse LU: exe_dir and the closed plugin search path")  // NOLINT
+{
+  namespace fs = std::filesystem;
+  namespace pd = plugin_detail;
+  const auto dir = gtopt::test::unique_test_dir("sparse_lu_exe_dir");
+
+  SUBCASE("exe_dir is the parent of the link target")
+  {
+    if constexpr (gtopt::platform::is_windows) {
+      return;  // needs a symlink (a Windows privilege)
+    }
+    const auto link = dir / "self";
+    fs::create_symlink("/opt/gtopt/bin/gtopt", link);
+    CHECK(pd::exe_dir(link) == fs::path {"/opt/gtopt/bin"});
+  }
+
+  SUBCASE("a long target is read whole, never truncated")
+  {
+    if constexpr (gtopt::platform::is_windows) {
+      return;  // needs a symlink (a Windows privilege)
+    }
+    // close to PATH_MAX: the old fixed 4096-byte readlink buffer kept
+    // only a prefix of a longer target without an error
+    fs::path target {"/"};
+#ifdef __APPLE__
+    // Darwin caps a symlink target at PATH_MAX = 1024 (ENAMETOOLONG).
+    constexpr int segments = 9;
+#else
+    constexpr int segments = 39;
+#endif
+    for (int i = 0; i < segments; ++i) {
+      target /= std::string(100, static_cast<char>('a' + (i % 26)));
+    }
+    target /= "gtopt";
+    const auto link = dir / "long";
+    fs::create_symlink(target, link);
+    CHECK(pd::exe_dir(link) == target.parent_path());
+  }
+
+  SUBCASE("an unreadable link gives an empty path")
+  {
+    CHECK(pd::exe_dir(dir / "missing").empty());
+    CHECK(pd::exe_dir(dir).empty());  // a directory, not a link
+  }
+
+  SUBCASE("the running test binary has a directory")
+  {
+    CHECK_FALSE(pd::exe_dir().empty());
+  }
+
+  SUBCASE("the search path is closed: an external GTOPT_PLUGIN_DIR is out")
+  {
+    // gtoptTests runs in its build tree; the scratch dir lies outside it.
+    REQUIRE_FALSE(path_inside(dir, running_own_tree().root));
+    const test::config::ScopedEnv env {"GTOPT_PLUGIN_DIR", dir.string()};
+    const test::config::ScopedEnv allow {"GTOPT_ALLOW_EXTERNAL_PLUGINS",
+                                         std::nullopt};
+    const auto dirs = pd::plugin_search_dirs();
+    CHECK(std::ranges::find(dirs, dir) == dirs.end());
+    CHECK(std::ranges::find(dirs, fs::path {"/usr/local/lib/gtopt/plugins"})
+          == dirs.end());
+  }
+
+  SUBCASE("opt-in: GTOPT_ALLOW_EXTERNAL_PLUGINS=1 searches it first")
+  {
+    const test::config::ScopedEnv env {"GTOPT_PLUGIN_DIR", dir.string()};
+    const test::config::ScopedEnv allow {"GTOPT_ALLOW_EXTERNAL_PLUGINS", "1"};
+    const auto dirs = pd::plugin_search_dirs();
+    REQUIRE_FALSE(dirs.empty());
+    CHECK(dirs.front() == dir);
+  }
+
+  SUBCASE("probe_plugin: only klu / superlu, a missing one names its option")
+  {
+    const auto none = pd::probe_plugin(Backend::builtin);
+    CHECK(none.ops == nullptr);
+    CHECK_FALSE(none.info.note.empty());
+    const test::config::ScopedEnv env {"GTOPT_PLUGIN_DIR", dir.string()};
+    const test::config::ScopedEnv allow {"GTOPT_ALLOW_EXTERNAL_PLUGINS", "1"};
+    for (const auto b : {Backend::klu, Backend::superlu}) {
+      const auto got = pd::probe_plugin(b);
+      if (got.ops == nullptr) {
+        CHECK(got.info.note.contains("-DGTOPT_SPARSE_LU_"));
+      } else {
+        CHECK(got.ops->backend == b);
+        CHECK(got.ops->abi == k_backend_abi);
+        CHECK_FALSE(got.info.location.empty());
+      }
+    }
+  }
+  fs::remove_all(dir);
 }
 
 }  // namespace gtopt::sparse_lu

@@ -19,6 +19,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <stdexcept>
@@ -355,15 +356,30 @@ solver_field_setters()
           {"barrier_solver",
            [](SolverOptions& o, std::string_view n, const std::string& v)
            { o.barrier_solver = require_enum<BarrierSolver>(n, v); }},
+          {"hipo_engine",
+           [](SolverOptions& o, std::string_view n, const std::string& v)
+           { o.hipo_engine = require_enum<HipoEngine>(n, v); }},
           {"dual_pricing",
            [](SolverOptions& o, std::string_view n, const std::string& v)
            { o.dual_pricing = require_enum<DualPricing>(n, v); }},
           {"mip_lp_algorithm",
            [](SolverOptions& o, std::string_view n, const std::string& v)
            { o.mip_lp_algorithm = require_enum<LPAlgo>(n, v); }},
+          {"mip_polish_algorithm",
+           [](SolverOptions& o, std::string_view n, const std::string& v)
+           { o.mip_polish_algorithm = require_enum<LPAlgo>(n, v); }},
+          {"mip_polish_crossover",
+           [](SolverOptions& o, std::string_view n, const std::string& v)
+           { o.mip_polish_crossover = require_enum<CrossoverMode>(n, v); }},
           {"mip_heuristic_effort",
            [](SolverOptions& o, std::string_view n, const std::string& v)
            { o.mip_heuristic_effort = require_number<double>(n, v); }},
+          {"mip_root_diving",
+           [](SolverOptions& o, std::string_view n, const std::string& v)
+           { o.mip_root_diving = require_enum<MipRootDiving>(n, v); }},
+          {"basis_lu",
+           [](SolverOptions& o, std::string_view n, const std::string& v)
+           { o.basis_lu = require_enum<BasisLu>(n, v); }},
           {"kappa_mode",
            [](SolverOptions& o, std::string_view n, const std::string& v)
            { o.kappa_mode = require_enum<KappaMode>(n, v); }},
@@ -379,6 +395,12 @@ solver_field_setters()
           {"reset_native_params",
            [](SolverOptions& o, std::string_view n, const std::string& v)
            { o.reset_native_params = require_bool(n, v); }},
+          {"dse_carry_over",
+           [](SolverOptions& o, std::string_view n, const std::string& v)
+           { o.dse_carry_over = require_bool(n, v); }},
+          {"mip_speed_profile",
+           [](SolverOptions& o, std::string_view n, const std::string& v)
+           { o.mip_speed_profile = require_bool(n, v); }},
           {"optimal_eps",
            [](SolverOptions& o, std::string_view n, const std::string& v)
            { o.optimal_eps = require_number<double>(n, v); }},
@@ -397,6 +419,9 @@ solver_field_setters()
           {"mip_gap_abs",
            [](SolverOptions& o, std::string_view n, const std::string& v)
            { o.mip_gap_abs = require_number<double>(n, v); }},
+          {"integrality_tolerance",
+           [](SolverOptions& o, std::string_view n, const std::string& v)
+           { o.integrality_tolerance = require_number<double>(n, v); }},
           {"param_file",
            [](SolverOptions& o, std::string_view, const std::string& v)
            { o.param_file = v; }},
@@ -407,7 +432,7 @@ solver_field_setters()
            [](SolverOptions& o, std::string_view n, const std::string& v)
            { o.scaling = require_enum<SolverScaling>(n, v); }},
           // `algorithm` is the one irregular parse: a name (barrier) OR a
-          // numeric index (0..3), so its setter is a small inline lambda
+          // numeric index (0..4), so its setter is a small inline lambda
           // rather than a uniform `require_*` call.
           {"algorithm",
            [](SolverOptions& o, std::string_view n, const std::string& v)
@@ -536,6 +561,36 @@ solver_field_setters()
   return set_value_error(key, value, "wrongly typed value");
 }
 
+/// Give the cascade `level_array` of a one-key @p overlay the size of the
+/// configured one, so that `CascadeOptions::merge` merges it level by
+/// level.  `build_set_option_json` only creates the levels 0..N of a
+/// `cascade_options.level_array.N...` key, and two arrays of different
+/// sizes merge by replacement: every configured level would be lost.
+///
+/// An index past the last configured level is an error (the returned
+/// message, with the valid range).  A case without configured levels
+/// accepts any index: the key creates the levels 0..N.
+[[nodiscard]] std::optional<std::string> fit_level_array_overlay(
+    const Planning& planning, Planning& overlay, std::string_view key)
+{
+  auto& ov_levels = overlay.options.cascade_options.level_array;
+  const auto n_levels = planning.options.cascade_options.level_array.size();
+  if (ov_levels.empty() || n_levels == 0) {
+    return std::nullopt;
+  }
+  if (ov_levels.size() > n_levels) {
+    return std::format(
+        "Invalid --set option '{}': cascade level index {} is out of range "
+        "[0, {}] (the case configures {} cascade level(s))",
+        key,
+        ov_levels.size() - 1,
+        n_levels - 1,
+        n_levels);
+  }
+  ov_levels.resize(n_levels);
+  return std::nullopt;
+}
+
 // ── end --set support ─────────────────────────────────────────────────
 
 }  // namespace
@@ -592,22 +647,6 @@ std::expected<void, std::string> apply_set_options_checked(
       return std::unexpected(set_value_error(key, value, ex.what()));
     }
 
-    // Pad the overlay's cascade level_array to match the base size before
-    // merging.  `build_set_option_json` only constructs (N+1) elements when
-    // targeting `cascade_options.level_array.N...` — so when N+1 < base
-    // size, `CascadeOptions::merge` would otherwise fall into its
-    // "size-mismatch → wholesale replace" branch and silently drop every
-    // base level past N.  Padding the overlay with empty CascadeLevel
-    // placeholders forces element-wise merge across the full base array.
-    const auto pad_level_array_overlay = [&](Planning& overlay)
-    {
-      auto& ov_levels = overlay.options.cascade_options.level_array;
-      const auto& base_levels = planning.options.cascade_options.level_array;
-      if (!ov_levels.empty() && ov_levels.size() < base_levels.size()) {
-        ov_levels.resize(base_levels.size());
-      }
-    };
-
     // A value the strict JSON check rejects (e.g. an out-of-range
     // integer, a number where a string is expected) is handled like a
     // daw parse failure: retried as a string, else reported.
@@ -622,7 +661,9 @@ std::expected<void, std::string> apply_set_options_checked(
       }
       auto overlay = daw::json::from_json<Planning>(json_document(json),
                                                     StrictParsePolicy);
-      pad_level_array_overlay(overlay);
+      if (auto err = fit_level_array_overlay(planning, overlay, key)) {
+        return std::unexpected(std::move(*err));
+      }
       planning.merge(std::move(overlay));
       SPDLOG_INFO("--set {}={} applied", key, value);
     } catch (const daw::json::json_exception&) {
@@ -639,7 +680,9 @@ std::expected<void, std::string> apply_set_options_checked(
           }
           auto overlay = daw::json::from_json<Planning>(json_document(str_json),
                                                         StrictParsePolicy);
-          pad_level_array_overlay(overlay);
+          if (auto err = fit_level_array_overlay(planning, overlay, key)) {
+            return std::unexpected(std::move(*err));
+          }
           planning.merge(std::move(overlay));
           SPDLOG_INFO("--set {}={} applied (as string)", key, value);
           continue;

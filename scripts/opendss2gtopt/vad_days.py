@@ -40,6 +40,7 @@ from pathlib import Path
 import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, milp
 from scipy.sparse import lil_matrix
+from gtopt_shared.check_options import parse_args_checked
 
 from .vad_time import TypicalDay
 
@@ -236,7 +237,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("-o", "--output", type=Path, required=True)
     p.add_argument("--bins", type=int, default=40, help="duration-curve levels")
     p.add_argument("--no-force-peak", action="store_true")
-    args = p.parse_args(argv)
+    args = parse_args_checked(p, argv)
     try:
         series = read_series(args.series)
         sel = select_days(

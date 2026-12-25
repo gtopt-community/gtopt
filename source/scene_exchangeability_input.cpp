@@ -37,12 +37,15 @@
 #include <variant>
 #include <vector>
 
-#include <arrow/api.h>
+#if GTOPT_USE_ARROW
+#  include <arrow/api.h>
+#endif
 #include <gtopt/array_index_traits.hpp>
 #include <gtopt/arrow_types.hpp>
 #include <gtopt/constraint_parser.hpp>
 #include <gtopt/field_sched.hpp>
 #include <gtopt/logging.hpp>
+#include <gtopt/operating_map.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/scene_exchangeability_input.hpp>
 #include <gtopt/sddp_cut_io.hpp>
@@ -373,9 +376,25 @@ struct ExchTable
       cells {};
 };
 
+#if !GTOPT_USE_ARROW
+/// The cell (@p row) of a chunked column rendered for comparison (the
+/// native twin of Arrow's GetScalar(r)->ToString()).
+[[nodiscard]] auto cell_text(const ChunkedArray& col, std::int64_t row)
+    -> std::string
+{
+  for (const auto& chunk : col.chunks()) {
+    if (row < chunk->length()) {
+      return chunk->value_to_string(row);
+    }
+    row -= chunk->length();
+  }
+  return {};
+}
+#endif
+
 /// Numeric values of a column as doubles (nulls → NaN); nullopt otherwise.
 [[nodiscard]] std::optional<std::vector<double>> exch_column_values(
-    const std::shared_ptr<arrow::ChunkedArray>& col)
+    const ArrowChunkedArray& col)
 {
   if (!col) {
     return std::nullopt;
@@ -383,6 +402,7 @@ struct ExchTable
   std::vector<double> out;
   out.reserve(static_cast<std::size_t>(col->length()));
   for (const auto& chunk : col->chunks()) {
+#if GTOPT_USE_ARROW
     const auto append = [&]<typename ArrayT>
     {
       const auto& arr = static_cast<const ArrayT&>(*chunk);
@@ -413,6 +433,38 @@ struct ExchTable
       default:
         return std::nullopt;
     }
+#else
+    const auto append = [&]<typename ArrayT>
+    {
+      const auto& arr = static_cast<const ArrayT&>(*chunk);
+      for (int64_t i = 0; i < arr.length(); ++i) {
+        out.push_back(arr.is_null(i) ? std::nan("")
+                                     : static_cast<double>(arr.value(i)));
+      }
+    };
+    switch (chunk->type()) {
+      case ColumnType::int8:
+        append.operator()<Int8Array>();
+        break;
+      case ColumnType::int16:
+        append.operator()<Int16Array>();
+        break;
+      case ColumnType::int32:
+        append.operator()<Int32Array>();
+        break;
+      case ColumnType::int64:
+        append.operator()<Int64Array>();
+        break;
+      case ColumnType::float32:
+        append.operator()<FloatArray>();
+        break;
+      case ColumnType::float64:
+        append.operator()<DoubleArray>();
+        break;
+      default:
+        return std::nullopt;
+    }
+#endif
   }
   return out;
 }
@@ -443,11 +495,10 @@ public:
     const auto& opts = m_ctx_->opts();
     const auto path = build_table_path(
         opts.input_directory(), ref.class_name, ref.field_name);
-    auto table =
-        try_read_table(path,
-                       opts.input_format(),
-                       opts.resource_limits().effective_max_input_file_size(),
-                       opts.input_options());
+    auto table = try_read_table(path,
+                                opts.input_format(),
+                                opts.resource_limits().input_file_cap(),
+                                opts.input_options());
     if (!table) {
       notes.push_back(std::format(
           "input table {} not read ({}): not compared", key, table.error()));
@@ -455,6 +506,7 @@ public:
     }
     ++m_read_;
     const auto& tab = *table;
+#if GTOPT_USE_ARROW
     if (!tab || tab->GetColumnByName("scenario") == nullptr) {
       return nullptr;  // scenario-independent
     }
@@ -466,8 +518,22 @@ public:
     const auto scen = exch_column_values(tab->GetColumnByName("scenario"));
     const auto uids = exch_column_values(tab->GetColumnByName("uid"));
     const auto values = exch_column_values(tab->GetColumnByName("value"));
+#else
+    if (!tab || tab->get_column("scenario") == nullptr) {
+      return nullptr;  // scenario-independent
+    }
+    if (!is_long_layout(tab)) {
+      notes.push_back(std::format(
+          "input table {} is not in long layout: not compared", key));
+      return nullptr;
+    }
+    const auto scen = exch_column_values(tab->get_column("scenario"));
+    const auto uids = exch_column_values(tab->get_column("uid"));
+    const auto values = exch_column_values(tab->get_column("value"));
+#endif
     std::optional<std::vector<double>> stages;
     std::optional<std::vector<double>> blocks;
+#if GTOPT_USE_ARROW
     if (const auto col = tab->GetColumnByName("stage")) {
       stages = exch_column_values(col);
     }
@@ -477,6 +543,17 @@ public:
     if (!scen || !uids || !values || (tab->GetColumnByName("stage") && !stages)
         || (tab->GetColumnByName("block") && !blocks))
     {
+#else
+    if (const auto col = tab->get_column("stage")) {
+      stages = exch_column_values(col);
+    }
+    if (const auto col = tab->get_column("block")) {
+      blocks = exch_column_values(col);
+    }
+    if (!scen || !uids || !values || (tab->get_column("stage") && !stages)
+        || (tab->get_column("block") && !blocks))
+    {
+#endif
       notes.push_back(std::format(
           "input table {}: non-numeric index / value column: not compared",
           key));
@@ -894,18 +971,33 @@ using ExchCutRows = std::map<Uid, std::vector<std::vector<std::string>>>;
     return std::nullopt;
   }
   const auto& tab = *table;
+#if GTOPT_USE_ARROW
   const auto scene_col = exch_column_values(tab->GetColumnByName("scene"));
   if (!scene_col) {
     error = "no numeric `scene` column";
     return std::nullopt;
   }
-  std::vector<int> value_cols;
-  for (int c = 0; c < tab->num_columns(); ++c) {
+  std::vector<ColumnIndex> value_cols;
+  for (ColumnIndex c = 0; c < tab->num_columns(); ++c) {
     const auto& name = tab->schema()->field(c)->name();
     if (name != "name" && name != "iteration" && name != "scene") {
       value_cols.push_back(c);
     }
   }
+#else
+  const auto scene_col = exch_column_values(tab->get_column("scene"));
+  if (!scene_col) {
+    error = "no numeric `scene` column";
+    return std::nullopt;
+  }
+  std::vector<ColumnIndex> value_cols;
+  for (ColumnIndex c = 0; c < tab->num_columns(); ++c) {
+    const auto& name = tab->schema()->field(c).name;
+    if (name != "name" && name != "iteration" && name != "scene") {
+      value_cols.push_back(c);
+    }
+  }
+#endif
   ExchCutRows rows;
   const auto n = static_cast<int64_t>(scene_col->size());
   for (int64_t r = 0; r < n; ++r) {
@@ -915,9 +1007,13 @@ using ExchCutRows = std::map<Uid, std::vector<std::vector<std::string>>>;
     }
     std::vector<std::string> row;
     row.reserve(value_cols.size());
-    for (const int c : value_cols) {
+    for (const auto c : value_cols) {
+#if GTOPT_USE_ARROW
       const auto scalar = tab->column(c)->GetScalar(r);
       row.push_back(scalar.ok() ? (*scalar)->ToString() : std::string {});
+#else
+      row.push_back(cell_text(*tab->column(c), r));
+#endif
     }
     rows[static_cast<Uid>(s)].push_back(std::move(row));
   }
@@ -944,9 +1040,11 @@ struct ExchBoundary
       continue;
     }
     const auto mode = fc.mode.value_or(BoundaryCutsMode::separated);
-    const auto sharing = fc.sharing.value_or(
-        mode == BoundaryCutsMode::combined ? BoundaryCutSharingMode::shared
-                                           : BoundaryCutSharingMode::per_scene);
+    const auto sharing =
+        fc.sharing.value_or((mode == BoundaryCutsMode::combined
+                             || mode == BoundaryCutsMode::average)
+                                ? BoundaryCutSharingMode::shared
+                                : BoundaryCutSharingMode::per_scene);
     if (mode != BoundaryCutsMode::separated
         || sharing != BoundaryCutSharingMode::per_scene)
     {
@@ -1201,6 +1299,81 @@ private:
 
 }  // namespace
 
+/// Elements whose LP coefficients `update_lp` re-linearises at the
+/// reservoir volume of each scene's own trial state (#1006): a production
+/// factor curve that depends on the volume (`production_factor_mode` not
+/// `fixed`), and seepage / discharge-limit curves of two or more
+/// segments.  Identical input does not make such scenes exchangeable: their
+/// phase LPs drift apart during the run, so a cut of one scene can
+/// overestimate another's future cost (CL-BO S2_A2_150_g650: 1 428 of
+/// 20 283 shared cuts invalid under one_phi).  One "Class 'name'" label per
+/// active element, the format of `forward_draw_unrewritten_data`.
+[[nodiscard]] std::vector<std::string> exch_state_dependent_elements(
+    const Planning& planning)
+{
+  const PlanningOptionsLP opts(planning.options);
+  std::vector<std::string> out;
+  if (opts.production_factor_mode() != ProductionFactorMode::fixed) {
+    for (const auto& e : planning.system.reservoir_production_factor_array) {
+      const bool curve = e.segments.size() >= 2
+          || std::ranges::any_of(e.segments,
+                                 [](const ProductionFactorSegment& seg)
+                                 { return seg.slope != 0.0; });
+      if (curve && !exch_inactive(e.active)) {
+        out.push_back(std::format("ReservoirProductionFactor '{}'", e.name));
+      }
+    }
+  }
+  // Hydro OperatingMaps (turbine / pump hosts) re-linearised the same way
+  // unless `fixed` (default for their `attribute` axis: `iterative`).
+  for (const auto& m : planning.system.operating_map_array) {
+    const auto host = enum_from_name<MapHostClass>(
+        m.host_class.value_or(Name {"carrier_process"}));
+    if (!host || !is_hydro_host(*host) || exch_inactive(m.active)) {
+      continue;
+    }
+    const auto& name =
+        opts.operating_map_mode() ? opts.operating_map_mode() : m.formulation;
+    const auto f = name ? enum_from_name<MapFormulation>(*name)
+                        : std::optional {MapFormulation::iterative};
+    if (f && *f != MapFormulation::fixed) {
+      out.push_back(std::format("OperatingMap '{}'", m.name));
+    }
+  }
+  for (const auto& e : planning.system.reservoir_seepage_array) {
+    if (e.segments.size() >= 2 && !exch_inactive(e.active)) {
+      out.push_back(std::format("ReservoirSeepage '{}'", e.name));
+    }
+  }
+  for (const auto& e : planning.system.reservoir_discharge_limit_array) {
+    if (e.segments.size() >= 2 && !exch_inactive(e.active)) {
+      out.push_back(std::format("ReservoirDischargeLimit '{}'", e.name));
+    }
+  }
+  return out;
+}
+
+namespace
+{
+
+/// "a, b, c, d, e, … (N more)": the first five labels.
+[[nodiscard]] std::string exch_join_listed(
+    const std::vector<std::string>& labels)
+{
+  constexpr std::size_t kListed = 5;
+  std::string out;
+  for (std::size_t i = 0; i < labels.size(); ++i) {
+    if (i == kListed) {
+      out += std::format(", … ({} more)", labels.size() - kListed);
+      break;
+    }
+    out += (i == 0 ? "" : ", ") + labels[i];
+  }
+  return out;
+}
+
+}  // namespace
+
 int SceneExchangeInput::num_groups() const noexcept
 {
   return group.empty() ? 0 : 1 + *std::ranges::max_element(group);
@@ -1405,6 +1578,43 @@ int check_scene_exchangeability_input(ValidationResult& result,
     }
   }
 
+  // State-dependent coefficients (#1006): equal input is not enough, the
+  // scenes' LPs are re-linearised at their own trial states.  one_phi is
+  // the user's choice: a warning (the shared cuts are an approximation,
+  // PLP-like), then the group check below; exchangeable falls back to one
+  // group per scene (no cut is shared), with a warning.
+  if (const auto state_dep = exch_state_dependent_elements(planning);
+      !state_dep.empty())
+  {
+    const auto listed = exch_join_listed(state_dep);
+    if (sharing == CutSharingMode::one_phi) {
+      result.add_warning(std::format(
+          "cut_sharing_mode = one_phi: the LP coefficients of {} depend on "
+          "the reservoir volume and are re-linearised at each scene's own "
+          "trial state, so the scenes' phase LPs differ during the run "
+          "(#1006).  one_phi is kept as requested: the cuts are shared "
+          "across all scenes, an approximation (PLP-like) that is exact "
+          "only for the scene that built them.  cut_sharing_mode = "
+          "multicut, or production_factor_mode = fixed and single-segment "
+          "curves, keep them exact",
+          listed));
+    } else {
+      result.add_warning(std::format(
+          "cut_sharing_mode = exchangeable: the LP coefficients of {} depend "
+          "on the reservoir volume and are re-linearised at each scene's "
+          "own trial state, so no two scenes stay exchangeable during the "
+          "run (#1006); every scene gets its own exchange group (no cut is "
+          "shared){}",
+          listed,
+          any_declared ? ", overriding the declared Scene.exchange_group"
+                       : ""));
+      for (std::size_t i = 0; i < active.size(); ++i) {
+        active[i]->exchange_group = static_cast<int>(i);
+      }
+      return static_cast<int>(active.size());
+    }
+  }
+
   const auto num =
       final_group.empty() ? 0 : 1 + *std::ranges::max_element(final_group);
   if (sharing == CutSharingMode::one_phi && num > 1) {
@@ -1415,11 +1625,13 @@ int check_scene_exchangeability_input(ValidationResult& result,
     if (exch.reasons.empty()) {
       details = "\n  (declared exchange_group values differ)";
     }
-    result.add_error(std::format(
+    result.add_warning(std::format(
         "cut_sharing_mode = one_phi: the scenes are not all exchangeable "
-        "({} groups; a cut of one scene would not be valid for another).  "
-        "Use cut_sharing_mode = exchangeable (cuts shared inside each "
-        "group) or multicut.  Differences:{}",
+        "({} groups; a cut of one scene is not exact for another).  one_phi "
+        "is kept as requested: the cuts are shared across all scenes, an "
+        "approximation (PLP-like).  cut_sharing_mode = exchangeable (cuts "
+        "shared inside each group) or multicut keep them exact.  "
+        "Differences:{}",
         num,
         details));
   } else if (num > 1) {

@@ -128,7 +128,7 @@ if [ "$rc" != 0 ]; then pass=$((pass + 1)); else echo "FAIL: mixed rc 0"; fail=$
 
 check "mixed: hints at a stale cache" "delete the HIGHS_"
 
-# Symlinked-prefix false positive: ~/.local/lib/libhighs.so -> libhighs.so.1 ->
+# false positive seen on a shared host: ~/.local/lib/libhighs.so -> libhighs.so.1 ->
 # <prefix>/lib/libhighs.so.1 is the SAME install as <prefix>/include.
 real=$work/real-opt/highs-1.16.1
 mkpfx "$real" hipo shared

@@ -1691,6 +1691,43 @@ class TestBoundaryCuts:
         assert len(findings) == 1
         assert "RES_B" in findings[0].message
 
+    def test_reservoir_name_distinct_from_junction(self, tmp_path: Path) -> None:
+        """A cut column names the Reservoir, as the C++ loader resolves it.
+
+        The junction name is not a state variable: gtopt resolves it to
+        the Junction class, which has no end-of-horizon state, and drops
+        the coefficient — so it is the one to warn about.
+        """
+        cuts_csv = tmp_path / "boundary.csv"
+        cuts_csv.write_text("name,iteration,scene,rhs,r_up,Reservoir:r_down,j_up\n")
+
+        case = json.loads(json.dumps(_VALID_CASE))
+        case["system"]["future_cost_array"] = [
+            {"uid": 1, "name": "fcf", "cuts_file": "boundary.csv"},
+        ]
+        case["system"]["junction_array"] = [
+            {"uid": 1, "name": "j_up"},
+            {"uid": 2, "name": "j_down"},
+        ]
+        case["system"]["reservoir_array"] = [
+            {"uid": 1, "name": "r_up", "junction": "j_up"},
+            {"uid": 2, "name": "r_down", "junction": 2},
+        ]
+        findings = check_boundary_cuts(case, base_dir=str(tmp_path))
+        assert len(findings) == 1
+        assert "1 unknown state variable(s): j_up" in findings[0].message
+
+    def test_volume_right_state_var(self, tmp_path: Path) -> None:
+        """VolumeRight ledgers are boundary-cut states too."""
+        cuts_csv = tmp_path / "boundary.csv"
+        cuts_csv.write_text("iteration,scene,rhs,vr_irr\n")
+        case = json.loads(json.dumps(_VALID_CASE))
+        case["system"]["future_cost_array"] = [
+            {"uid": 1, "name": "fcf", "cuts_file": "boundary.csv"},
+        ]
+        case["system"]["volume_right_array"] = [{"uid": 1, "name": "vr_irr"}]
+        assert not check_boundary_cuts(case, base_dir=str(tmp_path))
+
     def test_battery_state_var(self, tmp_path: Path) -> None:
         """Batteries are always state variables."""
         cuts_csv = tmp_path / "boundary.csv"

@@ -52,7 +52,8 @@ TEST_CASE("CascadeLevelMethod JSON - Full deserialization")
     "apertures": [1, 2],
     "convergence_tol": 1e-3,
     "stationary_tol": 0.04,
-    "stationary_gap_ceiling": 0.30,
+    "stationary_lb_tol": 0.30,
+    "stationary_stop_with_fcuts": false,
     "stationary_window": 8,
     "elastic_mode": "multi_cut",
     "elastic_penalty": 750.0
@@ -72,8 +73,9 @@ TEST_CASE("CascadeLevelMethod JSON - Full deserialization")
         == doctest::Approx(1e-3));
   REQUIRE(m.stationary_tol.has_value());
   CHECK(test_support::require_value(m.stationary_tol) == doctest::Approx(0.04));
-  REQUIRE(m.stationary_gap_ceiling.has_value());
-  CHECK(test_support::require_value(m.stationary_gap_ceiling)
+  CHECK_FALSE(m.stationary_stop_with_fcuts.value_or(true));
+  REQUIRE(m.stationary_lb_tol.has_value());
+  CHECK(test_support::require_value(m.stationary_lb_tol)
         == doctest::Approx(0.30));
   REQUIRE(m.stationary_window.has_value());
   CHECK(test_support::require_value(m.stationary_window) == 8);

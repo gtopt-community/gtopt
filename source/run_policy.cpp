@@ -37,6 +37,7 @@
 #include <gtopt/json/json_strict.hpp>
 #include <gtopt/logging.hpp>
 #include <gtopt/platform/process.hpp>
+#include <gtopt/plugin_integrity.hpp>
 #include <gtopt/policy_pubkeys.hpp>
 #include <gtopt/process_util.hpp>
 #include <gtopt/run_policy.hpp>
@@ -1033,6 +1034,25 @@ std::expected<void, std::string> PolicyGuard::check_plugin(const fs::path& path)
   publish_unlocked();
   return std::unexpected(std::move(msg));
 }
+
+namespace
+{
+
+/// The run policy's plugin rule for every plugin kind, not only solvers:
+/// the NLP, sparse LU and oracle loaders (gtopt_core) call it through the
+/// admission hook before dlopen (#1214).
+std::expected<void, std::string> policy_plugin_admission(const fs::path& path)
+{
+  return PolicyGuard::instance().check_plugin(path);
+}
+
+// Registered when libgtopt is linked in (run_policy.o is pulled in by the
+// solver registry); gtopt_core alone runs without it.
+// NOLINTNEXTLINE(cert-err58-cpp,cppcoreguidelines-avoid-non-const-global-variables)
+[[maybe_unused]] const bool policy_plugin_hook_registered =
+    (set_plugin_admission_hook(&policy_plugin_admission), true);
+
+}  // namespace
 
 std::string PolicyGuard::manifest_json() const
 {

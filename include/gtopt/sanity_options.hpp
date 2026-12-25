@@ -115,6 +115,13 @@ struct SanityOptions
   /// threshold stay serial.  Independent of `enable`.
   OptInt validation_threads {};
 
+  /// End-of-run hydro check: relative difference [p.u.] between the
+  /// generation of the turbines with a volume-dependent production
+  /// factor and `eff·pf(V)·q` at the final volumes above which the run
+  /// log carries a warning (below it, an info line).  Default 0.01.  Off
+  /// with `enable = false`.  See `hydro_factor_gap.hpp`.
+  OptReal hydro_factor_tolerance {};
+
   /// Input limits and validation switches of the PAMPL and user
   /// constraint parsers (untrusted input).  Independent of `enable`:
   /// the limits default ON.  See `pampl_limits.hpp`.
@@ -137,6 +144,7 @@ struct SanityOptions
     merge_opt(bound_check_max_lines, other.bound_check_max_lines);
     merge_opt(state_bound_rule_check, other.state_bound_rule_check);
     merge_opt(validation_threads, other.validation_threads);
+    merge_opt(hydro_factor_tolerance, other.hydro_factor_tolerance);
     pampl_limits.merge(other.pampl_limits);
   }
 
@@ -148,6 +156,7 @@ struct SanityOptions
   static constexpr Real default_line_xr_max = 100.0;
   static constexpr Real default_transformer_xr_max = 300.0;
   static constexpr Int default_max_offenders = 5;
+  static constexpr Real default_hydro_factor_tolerance = 0.01;
 
   [[nodiscard]] constexpr bool effective_enable() const noexcept
   {
@@ -184,6 +193,10 @@ struct SanityOptions
   [[nodiscard]] constexpr Int effective_max_offenders() const noexcept
   {
     return max_offenders.value_or(default_max_offenders);
+  }
+  [[nodiscard]] constexpr Real effective_hydro_factor_tolerance() const noexcept
+  {
+    return hydro_factor_tolerance.value_or(default_hydro_factor_tolerance);
   }
   [[nodiscard]] constexpr bool effective_state_bound_rule_check() const noexcept
   {

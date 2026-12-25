@@ -1,0 +1,25 @@
+# datacenter_planning_vsk7: user constraints (written by make_case.py; do not edit)
+param redundancy = 1.25;  # capacity redundancy factor [-]
+param air_share = 0.3;  # air share of the server heat [-]
+set TGEN;  # ADS generator temperature grid [degC]
+set TCOND;  # ADS condenser temperature grid [degC]
+table ads_map IN "datacenter_planning_vsk7_ads_map.csv":
+  [TGEN, TCOND], heat_in ~ heat_in_kW, q_cap ~ q_cap_kW;
+read table ads_map;
+param t_gen = 51;  # ADS generator temperature [degC]
+constraint ads_heat_draw "liquid heat = heat_in(T) x running ADS":
+  carrier_process('ads_heat').activity
+  - 0.001 * interp(heat_in, t_gen, [23.55, 23.41, 23.31, 23.2, 23.08, 22.96, 22.87, 23, 23.41, 23.81, 24.02, 24.22, 24.42, 24.55, 24.6, 24.53, 24.4, 24.25, 24.05, 23.89, 23.79, 23.79, 23.72, 23.65]) * carrier_process('ads').activity = 0;
+constraint ads_chill_draw "air heat removed = q(T) x running ADS":
+  carrier_process('ads_chill').activity
+  - 0.001 * interp(q_cap, t_gen, [23.55, 23.41, 23.31, 23.2, 23.08, 22.96, 22.87, 23, 23.41, 23.81, 24.02, 24.22, 24.42, 24.55, 24.6, 24.53, 24.4, 24.25, 24.05, 23.89, 23.79, 23.79, 23.72, 23.65]) * carrier_process('ads').activity = 0;
+constraint cooling_redundancy "installed cooling >= redundancy x air heat load":
+  0.001 * interp(q_cap, t_gen, [23.55, 23.41, 23.31, 23.2, 23.08, 22.96, 22.87, 23, 23.41, 23.81, 24.02, 24.22, 24.42, 24.55, 24.6, 24.53, 24.4, 24.25, 24.05, 23.89, 23.79, 23.79, 23.72, 23.65]) * carrier_process('ads').capainst
+  + carrier_process('vcr').capainst
+  - redundancy * air_share * (
+      0.24374 * carrier_process('servers').activity
+    + 0.2694575 * carrier_process('servers').activity_2
+    + 0.30368 * carrier_process('servers').activity_3
+    + 0.3476225 * carrier_process('servers').activity_4
+    + 0.4025 * carrier_process('servers').activity_5
+    ) >= 0;

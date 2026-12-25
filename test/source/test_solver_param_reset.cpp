@@ -179,6 +179,17 @@ TEST_CASE(  // NOLINT
             CHECK(native_equals(gap, *want.front()));
           }
 
+          SUBCASE("an explicit zero gap is applied, not ignored")
+          {
+            // `mip_gap = 0` with `mip_gap_abs` set: only the absolute
+            // test may stop the MIP.
+            auto zero = mip_options();
+            zero.mip_gap = 0.0;
+            backend->apply_options(zero);
+            CHECK(
+                native_equals(backend->get_native_option(names->mip_gap), 0.0));
+          }
+
           SUBCASE("reset_native_params = false keeps the old behaviour")
           {
             backend->apply_options(lp_options(false));

@@ -35,7 +35,7 @@ which creates three CTest tests:
 
 The validator steps (`*_validate_solution`, `*_sddp_validate`, `numstab_*`,
 conditioning / expected-values checks) run Python that imports `pandas`,
-`pyarrow` and `numpy`.  At configure time
+`pyarrow`, `numpy` and `pynacl` (sealed files).  At configure time
 `cmake/SelectTestPython.cmake` sets `Python3_EXECUTABLE` to the first
 interpreter that imports them: `-DGTOPT_TEST_PYTHON=<python>` (or the
 `GTOPT_TEST_PYTHON` environment variable; a configure error if it lacks the

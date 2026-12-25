@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
+from typing import Any
 
 from gtopt_shared.status import STATUS_FILE, STOP_REQUEST_FILE
 from gtopt_shared.status import write_stop_request as shared_write_stop_request
@@ -91,6 +92,17 @@ def _set_value(extra_args: list[str], key: str) -> str | None:
         if assignment is not None and assignment.startswith(key + "="):
             value = assignment[len(key) + 1 :]
     return value
+
+
+def options_block(data: Any, *keys: str) -> dict[str, Any]:
+    """``data["options"][keys...]`` as a dict; ``{}`` when the planning,
+    the ``options`` block or a sub-block is missing, ``null`` or not a
+    JSON object (gtopt itself reports a malformed block; run_gtopt only
+    must not crash on it)."""
+    node: Any = data.get("options") if isinstance(data, dict) else None
+    for key in keys:
+        node = node.get(key) if isinstance(node, dict) else None
+    return node if isinstance(node, dict) else {}
 
 
 def _json_output_directory(json_path: Path | None) -> str | None:

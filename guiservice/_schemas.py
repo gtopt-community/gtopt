@@ -601,7 +601,8 @@ ELEMENT_SCHEMAS["future_cost"] = {
             "name": "mode",
             "type": "string",
             "required": False,
-        },  # noload | separated | combined | phi_expectation
+        },  # noload | separated | combined | phi_expectation | average
+        {"name": "cut_filter", "type": "string", "required": False},  # none | dominated
         {"name": "sharing", "type": "string", "required": False},  # per_scene | shared | multicut
         {"name": "iteration_limit", "type": "integer", "required": False},
         {"name": "mean_shift", "type": "boolean", "required": False},

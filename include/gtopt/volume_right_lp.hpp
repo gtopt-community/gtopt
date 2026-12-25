@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include <optional>
 #include <span>
 #include <tuple>
 #include <vector>
@@ -53,12 +54,14 @@ public:
   static constexpr std::string_view ExtractionName {"extraction"};
   static constexpr std::string_view SavingName {"saving"};
   static constexpr std::string_view ForfeitName {"forfeit"};
+  static constexpr std::string_view StartName {"start"};
   static constexpr std::string_view FailName {"fail"};
   // PAMPL attribute alias: extraction is also exposed as `flow`, matching
   // waterway/flow_right so constraint expressions can spell it either way.
   static constexpr std::string_view FlowName {"flow"};
   static constexpr std::string_view DemandName {"demand"};
   static constexpr std::string_view ResetDebitName {"reset_debit"};
+  static constexpr std::string_view RuleCapName {"rule_cap"};
 
   using StorageBase = StorageLP<ObjectLP<VolumeRight>>;
 
@@ -69,10 +72,32 @@ public:
     return self.object();
   }
 
-  /// Extraction RATE cap [m³/s] equivalent to a bound-rule VOLUME
-  /// [hm³] spent over the whole stage: `volume / (fcr × duration_h)`.
-  [[nodiscard]] Real rule_rate_cap(Real rule_volume,
-                                   const StageLP& stage) const noexcept;
+  /// Stage-level bound-rule cap row of (scenario, stage):
+  ///   `Σ_b fcr × Δ_b × extraction_b ≤ max(rule(V), 0)`  [hm³].
+  /// The rule yields a VOLUME for the whole stage; neither PLP nor the
+  /// agreements cap the extraction of a single block, so the per-block
+  /// columns keep only `fmax`.  `std::nullopt` when the right has no
+  /// `bound_rule`, the rule evaluated unbounded at build time, or the
+  /// cell was not built.
+  [[nodiscard]] std::optional<RowIndex> find_rule_cap_row(
+      const ScenarioLP& scenario, const StageLP& stage) const
+  {
+    const auto it = rule_cap_rows_.find({scenario.uid(), stage.uid()});
+    return it != rule_cap_rows_.end() ? std::optional {it->second}
+                                      : std::nullopt;
+  }
+
+  /// Reset-debit row of (scenario, stage) (`reset_debit`, present only
+  /// at a reset stage of a right with an active `reset_debit_right`):
+  ///   spent:     `eini + debit.eini = provision`
+  ///   remaining: `eini − debit.eini = provision − A_debit`
+  [[nodiscard]] std::optional<RowIndex> find_reset_debit_row(
+      const ScenarioLP& scenario, const StageLP& stage) const
+  {
+    const auto it = reset_debit_rows_.find({scenario.uid(), stage.uid()});
+    return it != reset_debit_rows_.end() ? std::optional {it->second}
+                                         : std::nullopt;
+  }
 
   [[nodiscard]] constexpr auto flow_conversion_rate() const noexcept
   {
@@ -94,15 +119,30 @@ public:
 
   [[nodiscard]] bool add_to_output(OutputContext& out) const;
 
-  /// True when `stage`'s calendar month matches this bucket's
-  /// `reset_month` (fails loudly when the stage carries no month —
-  /// see `require_stage_month`).  Shared by the add_to_lp and
-  /// update_lp reset paths; `what` labels the caller in the error.
-  [[nodiscard]] bool matches_reset_month(const StageLP& stage,
-                                         std::string_view what) const;
+  /// True when `stage` STARTS this bucket's `reset_month`: its calendar
+  /// month matches and its predecessor `prev` is not a stage of that same
+  /// month.  At the horizon start (`prev` null) `reset_at_start` decides;
+  /// unset, a given `eini` is kept.  With weekly stages only the first
+  /// one of the month re-provisions, as PLP stamps INICIOTEMP / INICIOANO
+  /// on one stage (TipoEtaGM, genpdlajam.f:624-661).  A predecessor longer
+  /// than a month belongs to another year.  Fails loudly when a stage
+  /// carries no month — see `require_stage_month`.  Shared by the
+  /// add_to_lp and update_lp reset paths; `what` labels the caller.
+  [[nodiscard]] bool starts_reset_month(const StageLP& stage,
+                                        const StageLP* prev,
+                                        std::string_view what) const;
 
-  /// Update volume-dependent column bounds when bound_rule is set.
-  /// @return Number of LP column bounds modified (0 if unchanged)
+  /// True when the balance is renewed at the start of `stage`, by
+  /// `reset_month` or `reset_monthly`: its initial volume is then the new
+  /// provision, not what the previous stage left.  Same argument contract
+  /// as `starts_reset_month`.
+  [[nodiscard]] bool renews_at(const StageLP& stage,
+                               const StageLP* prev,
+                               std::string_view what) const;
+
+  /// Update the volume-dependent bounds when bound_rule is set: the
+  /// stage-level rule cap row and, at reset, the provision.
+  /// @return Number of LP rows / column bounds rewritten
   [[nodiscard]] int update_lp(SystemLP& sys,
                               const ScenarioLP& scenario,
                               const StageLP& stage);
@@ -111,6 +151,15 @@ public:
   /// These are the decision variables for how much right volume is
   /// extracted per block.  External entities can reference these
   /// to couple into this VolumeRight's balance.
+  /// Column added to the stage's first balance by `start_set` /
+  /// `start_add`; nullopt without an operation table.
+  [[nodiscard]] std::optional<ColIndex> find_start_col(
+      const ScenarioLP& scenario, const StageLP& stage) const
+  {
+    const auto it = start_cols_.find({scenario.uid(), stage.uid()});
+    return it != start_cols_.end() ? std::optional {it->second} : std::nullopt;
+  }
+
   [[nodiscard]] const auto& extraction_cols_at(const ScenarioLP& scenario,
                                                const StageLP& stage) const
   {
@@ -163,6 +212,12 @@ private:
   /// (scenario, stage); present only where `demand > 0`.
   STIndexHolder<ColIndex> fail_cols_;
   STIndexHolder<RowIndex> demand_rows_;
+  /// Balance added at the start of the stage (`start_set` / `start_add`),
+  /// fixed by the OperationRunner; present only with an operation table.
+  STIndexHolder<ColIndex> start_cols_;
+  /// Stage-level bound-rule cap rows per (scenario, stage); see
+  /// `find_rule_cap_row`.  `update_lp` refreshes their upper bound.
+  STIndexHolder<RowIndex> rule_cap_rows_;
 
   /// Cached bound rule evaluation per (scenario, stage).
   ///
@@ -190,6 +245,11 @@ private:
   /// set and the stage is a reset stage.  ``update_lp`` refreshes the
   /// row RHS when the bound_rule re-evaluates the provision.
   IndexHolder2<ScenarioUid, StageUid, RowIndex> reset_debit_rows_;
+  /// RHS offset A (the debit right's `emax`) of each reset-debit row
+  /// built with `reset_debit_mode = remaining`; absent for `spent`
+  /// rows (offset 0).  ``update_lp`` subtracts it from the refreshed
+  /// provision.
+  IndexHolder2<ScenarioUid, StageUid, Real> reset_debit_offsets_;
 };
 
 // Pin the data-struct constant value so an accidental rename of the

@@ -94,6 +94,8 @@ struct AmmoniaStorage
   OptReal eini {};  ///< Initial stored energy [MWh_LHV].
   OptReal efin {};  ///< Minimum terminal stored energy [MWh_LHV].
   OptReal efin_cost {};  ///< Penalty per unit of efin shortfall [$/MWh_LHV].
+  OptName efin_mode {};  ///< "hard" | "soft" (#1104); unset: soft
+                         ///< when efin_cost > 0, else hard
 
   OptTBRealFieldSched soft_emin {};  ///< Soft minimum SoC [MWh_LHV].
   OptTBRealFieldSched soft_emin_cost {};  ///< Penalty on soft-emin shortfall.

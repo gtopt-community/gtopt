@@ -301,6 +301,8 @@ def _convert(tmp_path: Path, reserves: str | None) -> tuple[dict[str, Any], Path
     }
     if reserves is not None:
         options["reserves"] = reserves
+    # Keeps constraints that read a reserve zone (the cost link rows).
+    options["reserve_requirement_cost"] = "plexos"
     convert_plexos_bundle(options)
     return json.loads(out_file.read_text()), out_file
 

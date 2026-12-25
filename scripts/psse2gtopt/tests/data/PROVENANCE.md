@@ -77,3 +77,7 @@ cd scripts
 pip install -e ".[dev]"
 python -m pytest psse2gtopt/tests -q
 ```
+
+`pom_v33.raw`, `pom_v30.raw` and `pom.dyr` were written by hand from the
+published record layouts (sources in `test_pom_semantics.py`), not by a
+converter and not from a real system.  They are not solved cases.

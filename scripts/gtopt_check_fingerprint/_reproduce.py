@@ -7,7 +7,8 @@ both with ``--deterministic``):
 1. inputs -- every input file of A was read by B with the same SHA-256
    (matched on role and path as opened), same solver and gtopt revision;
 2. options -- the resolved options are equal, ignoring keys that only
-   name where a run writes (``output_directory``, ``log_directory``, ...);
+   name where a run reads or writes (``input_directory``,
+   ``output_directory``, ``log_directory``, ...);
 3. LP -- per (scene, phase), the structural hash and, when both runs
    computed it (fingerprint level >= 2 / 3), the value root and the exact
    flat-LP hash are identical;
@@ -28,9 +29,11 @@ from typing import Any
 
 from ._manifest import MANIFEST_FILE, diff_manifests, load_manifest
 
-#: Option keys that only say where a run writes; ignored when comparing.
+#: Option keys that only say where a run reads or writes; ignored when
+#: comparing (the input files themselves are compared by SHA-256).
 LOCATION_KEYS = frozenset(
     {
+        "input_directory",
         "output_directory",
         "log_directory",
         "cut_directory",

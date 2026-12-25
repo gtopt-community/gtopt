@@ -145,6 +145,24 @@ def test_misc_elements_and_warnings() -> None:
     assert cap.extra["switched"] and len(cap.extra["steps"]) == 2
 
 
+def test_default_normamps_warned() -> None:
+    head = "New Circuit.m basekv=13.8 bus1=s\n"
+    stated = "New LineCode.lc nphases=3 normamps=300\n"
+    net = _net(
+        head
+        + stated
+        + "New Line.bare bus1=s bus2=a\n"
+        + "New Line.tie bus1=a bus2=b switch=y\n"
+        + "New Line.own bus1=b bus2=c normamps=250\n"
+        + "New Line.code bus1=c bus2=d linecode=lc\n"
+    )
+    hits = [w for w in net.warnings if "without normamps" in w]
+    assert len(hits) == 1
+    assert hits[0].startswith("1 line(s)") and "(bare)" in hits[0]
+    net = _net(head + stated + "New Line.code bus1=s bus2=d linecode=lc\n")
+    assert not [w for w in net.warnings if "without normamps" in w]
+
+
 def test_snap_far_base_and_delta_kv() -> None:
     net = _net(
         "New Circuit.m basekv=13.8 bus1=s\n"

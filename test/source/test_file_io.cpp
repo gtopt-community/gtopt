@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -588,4 +589,191 @@ TEST_CASE("fio: replacing a private file keeps it private")  // NOLINT
   REQUIRE(fio::write_atomic(shared, "new"));
   CHECK(mode_of(shared) == (0666U & ~static_cast<unsigned>(mask)));
   fs::remove_all(dir);
+}
+
+namespace
+{
+
+[[nodiscard]] std::string fio_t_slurp(const fs::path& path)
+{
+  std::ifstream in(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+void fio_t_spit(const fs::path& path, std::string_view bytes)
+{
+  REQUIRE(fio::write_atomic(path, bytes));
+}
+
+}  // namespace
+
+TEST_CASE("fio read_file_decompressed: round trip of every codec")  // NOLINT
+{
+  const auto dir = test::unique_test_dir("fio_read_decompressed");
+  // Bigger than one 1 MiB chunk, so the decoders loop.
+  std::string text;
+  for (int i = 0; text.size() < (std::size_t {3} << 20U); ++i) {
+    text += std::format("row {} value {}\n", i, i * 7);
+  }
+  const auto plain = dir / "a.txt";
+  fio_t_spit(plain, text);
+
+  for (const auto codec :
+       {fio::FileCodec::none, fio::FileCodec::zstd, fio::FileCodec::gzip})
+  {
+    CAPTURE(fio::codec_extension(codec));
+    const auto packed =
+        dir / std::format("b.txt{}", fio::codec_extension(codec));
+    REQUIRE(fio::compress_file_atomic(plain, packed, codec));
+    const auto got = fio::read_file_decompressed(packed, codec);
+    REQUIRE(got.has_value());
+    CHECK(got.value_or("") == text);
+  }
+
+  SUBCASE("an empty plain file is an empty text")
+  {
+    fio_t_spit(dir / "empty", "");
+    const auto got =
+        fio::read_file_decompressed(dir / "empty", fio::FileCodec::none);
+    CHECK((got && got->empty()));
+  }
+
+  fs::remove_all(dir);
+}
+
+TEST_CASE(
+    "fio read_file_decompressed: the decompressed size is capped")  // NOLINT
+{
+  // A highly compressible text: a small packed file expanding past the
+  // cap must fail with a read error naming it, never return the text.
+  const auto dir = test::unique_test_dir("fio_read_decompressed_cap");
+  const std::string text(std::size_t {4} << 20U, 'a');  // 4 MiB
+  const auto plain = dir / "big.txt";
+  fio_t_spit(plain, text);
+  constexpr std::uint64_t cap = std::uint64_t {1} << 20U;  // 1 MiB
+
+  for (const auto codec :
+       {fio::FileCodec::none, fio::FileCodec::zstd, fio::FileCodec::gzip})
+  {
+    CAPTURE(fio::codec_extension(codec));
+    const auto packed =
+        dir / std::format("big.txt{}", fio::codec_extension(codec));
+    REQUIRE(fio::compress_file_atomic(plain, packed, codec));
+    if (codec != fio::FileCodec::none) {
+      // The packed file is far below the cap: only the expansion trips it.
+      CHECK(fs::file_size(packed) < cap);
+    }
+    const auto got = fio::read_file_decompressed(packed, codec, cap);
+    REQUIRE_FALSE(got.has_value());
+    CHECK(got.error().op == fio::FileOp::read);
+    CHECK(got.error().detail.contains("cap"));
+    // The same file under a cap above its size, and with no cap, reads.
+    CHECK(fio::read_file_decompressed(packed, codec, std::uint64_t {8} << 20U)
+              .value_or("")
+          == text);
+    CHECK(fio::read_file_decompressed(packed, codec, std::nullopt).value_or("")
+          == text);
+  }
+  // The default is the gtopt input cap (8 GiB), not "unlimited".
+  CHECK(fio::k_default_max_decompressed_bytes == (std::uint64_t {8} << 30U));
+
+  fs::remove_all(dir);
+}
+
+TEST_CASE("fio read_file_decompressed: members, truncation, errors")  // NOLINT
+{
+  const auto dir = test::unique_test_dir("fio_read_decompressed_err");
+  const auto one = dir / "one.txt";
+  const auto two = dir / "two.txt";
+  fio_t_spit(one, "first member\n");
+  fio_t_spit(two, "second member\n");
+
+  SUBCASE("concatenated gzip members and zstd frames are read in sequence")
+  {
+    for (const auto codec : {fio::FileCodec::gzip, fio::FileCodec::zstd}) {
+      CAPTURE(fio::codec_extension(codec));
+      const auto ext = fio::codec_extension(codec);
+      const auto a = dir / std::format("one{}", ext);
+      const auto b = dir / std::format("two{}", ext);
+      REQUIRE(fio::compress_file_atomic(one, a, codec));
+      REQUIRE(fio::compress_file_atomic(two, b, codec));
+      const auto both = dir / std::format("both{}", ext);
+      fio_t_spit(both, fio_t_slurp(a) + fio_t_slurp(b));
+      CHECK(fio::read_file_decompressed(both, codec).value_or("")
+            == "first member\nsecond member\n");
+    }
+  }
+
+  SUBCASE("a truncated stream is a read error, not a short text")
+  {
+    for (const auto codec : {fio::FileCodec::gzip, fio::FileCodec::zstd}) {
+      CAPTURE(fio::codec_extension(codec));
+      const auto ext = fio::codec_extension(codec);
+      const auto full = dir / std::format("full{}", ext);
+      REQUIRE(fio::compress_file_atomic(one, full, codec));
+      auto bytes = fio_t_slurp(full);
+      bytes.resize(bytes.size() / 2);
+      const auto cut = dir / std::format("cut{}", ext);
+      fio_t_spit(cut, bytes);
+      const auto got = fio::read_file_decompressed(cut, codec);
+      REQUIRE_FALSE(got.has_value());
+      CHECK(got.error().op == fio::FileOp::read);
+      CHECK(got.error().path == cut.string());
+      CHECK(got.error().message().contains("cannot read"));
+    }
+  }
+
+  SUBCASE("corrupt data is a read error")
+  {
+    const auto bad = dir / "bad.gz";
+    fio_t_spit(bad, "this is not gzip data at all");
+    const auto gz = fio::read_file_decompressed(bad, fio::FileCodec::gzip);
+    REQUIRE_FALSE(gz.has_value());
+    CHECK(gz.error().op == fio::FileOp::read);
+    CHECK(gz.error().detail.contains("gzip"));
+    const auto zs = fio::read_file_decompressed(bad, fio::FileCodec::zstd);
+    REQUIRE_FALSE(zs.has_value());
+    CHECK(zs.error().detail.contains("zstd"));
+  }
+
+  SUBCASE("a missing file is an open error with the errno")
+  {
+    for (const auto codec :
+         {fio::FileCodec::none, fio::FileCodec::zstd, fio::FileCodec::gzip})
+    {
+      const auto got = fio::read_file_decompressed(dir / "missing.bin", codec);
+      REQUIRE_FALSE(got.has_value());
+      CHECK(got.error().op == fio::FileOp::open);
+      CHECK(got.error().errnum == ENOENT);
+      CHECK(got.error().message().contains("cannot open"));
+    }
+  }
+
+  CHECK(fio::op_name(fio::FileOp::read) == "read");
+  fs::remove_all(dir);
+}
+
+TEST_CASE("fio: an explicit mode wins over the private-file rule")  // NOLINT
+{
+  // `fio_keep_private_mode` keeps an existing 0600 file private only when
+  // the caller asked for no mode: an explicit mode is applied as given.
+  const auto dir = test::unique_test_dir("fio_explicit_mode");
+  const auto priv = dir / "private.json";
+  std::ofstream(priv) << "old";
+  ::chmod(priv.c_str(), 0600);
+
+  REQUIRE(fio::write_atomic(priv,
+                            "new",
+                            fio::FileClass::critical,
+                            AtomicFileOptions {.mode = mode_t {0640}}));
+  struct stat st {};
+  REQUIRE(::stat(priv.c_str(), &st) == 0);
+  CHECK((st.st_mode & 07777U) == 0640U);
+  CHECK(test::fi_slurp(priv) == "new");
+  fs::remove_all(dir);
+}
+
+TEST_CASE("fio: ensure_dir of an empty path is a no-op")  // NOLINT
+{
+  CHECK(fio::ensure_dir(fs::path {}).has_value());
 }

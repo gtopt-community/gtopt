@@ -232,9 +232,10 @@ TEST_CASE("elastic energy pricing - legacy penalty model still runs")  // NOLINT
 
 TEST_CASE("elastic energy pricing - default model is penalty")  // NOLINT
 {
-  // Owner decision 2026-12-08: `energy` is opt-in; the default stays the
-  // flat `penalty` price (december_provision: energy pricing produced
-  // 3x the feasibility cuts, kappa 2.9e11 and an infeasible simulation).
+  // Owner decisions 2026-12-08 / 2026-12-19: `energy` is opt-in until
+  // tested on real cases; the default stays the uniform `penalty` price
+  // (december_provision: energy pricing produced 3x the feasibility
+  // cuts, kappa 2.9e11 and an infeasible simulation).
   const PlanningOptionsLP def_opts {PlanningOptions {}};
   CHECK_FALSE(def_opts.elastic_cost_model_is_energy());
 

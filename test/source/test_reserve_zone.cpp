@@ -1,12 +1,20 @@
+#include <algorithm>
+#include <format>
+#include <string>
+#include <string_view>
+
 #include <doctest/doctest.h>
 #include <gtopt/block.hpp>
 #include <gtopt/field_sched.hpp>
+#include <gtopt/gtopt_json_io.hpp>
 #include <gtopt/linear_interface.hpp>
+#include <gtopt/planning_lp.hpp>
 #include <gtopt/planning_options.hpp>
 #include <gtopt/reserve_zone.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/stage.hpp>
 #include <gtopt/system_lp.hpp>
+#include <gtopt/validate_planning.hpp>
 
 #include "require_value.hpp"
 #include "tmp_dir_helpers.hpp"
@@ -2197,4 +2205,93 @@ TEST_CASE(
   const auto col_sol = lp.get_col_sol();
   CHECK(col_sol[static_cast<std::size_t>(test_support::require_value(dn_col))]
         == doctest::Approx(30.0));
+}
+
+namespace
+{
+
+[[nodiscard]] std::string rz_negative_cost_case(std::string_view zone,
+                                                std::string_view opts)
+{
+  return std::format(R"({{
+  "options": {{"annual_discount_rate": 0.0,
+    "model_options": {{"use_single_bus": true, "demand_fail_cost": 1000.0,
+                       "scale_objective": 1.0{}}}}},
+  "simulation": {{"block_array": [{{"uid": 1, "duration": 1}}],
+    "stage_array": [{{"uid": 1, "first_block": 0, "count_block": 1}}],
+    "scenario_array": [{{"uid": 1}}]}},
+  "system": {{"name": "rz_negative_cost",
+    "bus_array": [{{"uid": 1, "name": "b1"}}],
+    "demand_array": [{{"uid": 1, "name": "d1", "bus": 1, "lmax": 50}}],
+    "generator_array": [
+      {{"uid": 1, "name": "g1", "bus": 1, "gcost": 10, "pmax": 100}}],
+    "reserve_zone_array": [{}],
+    "reserve_provision_array": [{{"uid": 1, "name": "rp_g1",
+      "generator": "g1", "reserve_zones": ["rz"], "urmax": 50, "drmax": 50,
+      "urcost": 1, "drcost": 1}}]
+  }}}})",
+                     opts,
+                     zone);
+}
+
+[[nodiscard]] bool rz_validation_rejects(std::string_view zone,
+                                         std::string_view field)
+{
+  auto p = parse_planning_json(rz_negative_cost_case(zone, ""));
+  const auto v = validate_planning(p);
+  return std::ranges::any_of(
+      v.errors,
+      [&](const std::string& e)
+      { return e.contains("ReserveZone") && e.contains(field); });
+}
+
+[[nodiscard]] bool rz_build_rejects(std::string_view zone,
+                                    std::string_view opts)
+{
+  try {
+    PlanningLP plp(parse_planning_json(rz_negative_cost_case(zone, opts)));
+    return !plp.resolve().has_value();
+  } catch (const std::exception&) {
+    return true;
+  }
+}
+
+}  // namespace
+
+TEST_CASE("ReserveZone: negative shortage cost is rejected")  // NOLINT
+{
+  SUBCASE("fixed requirement, urcost < 0")
+  {
+    CHECK(rz_validation_rejects(
+        R"({"uid": 1, "name": "rz", "urreq": 30, "urcost": -1})", "urcost"));
+  }
+  SUBCASE("fixed requirement, drcost < 0")
+  {
+    CHECK(rz_validation_rejects(
+        R"({"uid": 1, "name": "rz", "drreq": 30, "drcost": -1})", "drcost"));
+  }
+  SUBCASE("requirement planes, urcost < 0")
+  {
+    CHECK(rz_validation_rejects(
+        R"({"uid": 1, "name": "rz", "urcost": -1,
+            "urreq_planes": [{"alpha": 30}]})",
+        "urcost"));
+  }
+  SUBCASE("non-negative costs are accepted")
+  {
+    CHECK_FALSE(rz_validation_rejects(
+        R"({"uid": 1, "name": "rz", "urreq": 30, "urcost": 0,
+            "drreq": 30, "drcost": 5000})",
+        "cost"));
+  }
+  SUBCASE("negative model_options.reserve_shortage_cost fallback")
+  {
+    // No zone cost: the global fallback prices the shortage.  A negative
+    // one used to leave the requirement 100 % unmet (fixed form); the
+    // build now refuses it.
+    CHECK(rz_build_rejects(R"({"uid": 1, "name": "rz", "urreq": 30})",
+                           R"(, "reserve_shortage_cost": -5)"));
+    CHECK_FALSE(rz_build_rejects(R"({"uid": 1, "name": "rz", "urreq": 30})",
+                                 R"(, "reserve_shortage_cost": 5)"));
+  }
 }

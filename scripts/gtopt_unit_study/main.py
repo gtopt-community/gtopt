@@ -29,6 +29,7 @@ from gtopt_shared.derive_case import (
     derive_case,
     read_candidates_csv,
 )
+from gtopt_shared.check_options import parse_args_checked
 
 from .convergence import read_run
 from .economics import Economics
@@ -270,7 +271,7 @@ def _cmd_stats(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     """Entry point."""
-    args = build_parser().parse_args(argv)
+    args = parse_args_checked(build_parser(), argv)
     logging.basicConfig(
         level=logging.INFO if args.verbose else logging.WARNING,
         format="%(levelname)s %(name)s: %(message)s",

@@ -859,6 +859,31 @@ TEST_CASE("Extended reserve provision: symmetric up/down")  // NOLINT
   }
 }
 
+TEST_CASE("Extended reserve provision: symmetric, one side only")  // NOLINT
+{
+  // r_up = r_dn and no down reserve: r_up = 0, the 50 MW up requirement is
+  // short in full.
+  RdrCase c;
+  c.demands = R"({"uid": 1, "name": "d1", "bus": 1, "capacity": 200})";
+  c.generators =
+      R"({"uid": 1, "name": "g1", "bus": 1, "gcost": 10, "capacity": 500})";
+  c.reserve_zones = R"({"uid": 1, "name": "cpf", "urreq": 50, "urcost": 1000})";
+  for (const auto* down : {"", R"("drmax": 100, "dr_provision_factor": 0,)"}) {
+    CAPTURE(down);
+    c.reserve_provisions = std::format(
+        R"({{"uid": 1, "name": "rp", "generator": "g1",
+            "reserve_zones": [1], "urmax": 100, "ur_provision_factor": 1,
+            {} "symmetric": true}})",
+        down);
+    const RdrSolved s(c);
+    const auto& rp = s.provision("rp");
+    CHECK_FALSE(rp.lookup_dn_provision_col(s.scenario(), s.stage(), s.buid(0))
+                    .has_value());
+    CHECK(s.col(rp.lookup_up_provision_col(s.scenario(), s.stage(), s.buid(0)))
+          == doctest::Approx(0.0).epsilon(1e-9));
+  }
+}
+
 TEST_CASE("Extended reserve provision: offline (cold) up reserve")  // NOLINT
 {
   // `peaker` (relaxed Commitment, pmin 50) offers 100 MW of cold CTF
@@ -1139,6 +1164,125 @@ TEST_CASE("Dynamic reserve requirement: contingency_includes_reserve")
     CHECK(s.ureq("cpf") == doctest::Approx(300.0));
     CHECK(rup(s, "rp_big") == doctest::Approx(0.0).epsilon(1e-9));
     CHECK(rup(s, "rp_other") == doctest::Approx(300.0));
+  }
+}
+
+TEST_CASE("Dynamic reserve requirement: reported from its definition")
+// NOLINT
+{
+  // R and C are bounded only from below, so without a cost and with spare
+  // provision their columns may sit above the planes.  The test pushes
+  // them up on purpose (lower bound of the column) and checks that the
+  // output still gives max_k plane_k and the largest unit at the solution.
+  RdrCase c;
+  c.demands = R"({"uid": 1, "name": "d1", "bus": 1, "capacity": 300})";
+  c.generators = R"(
+      {"uid": 1, "name": "big", "bus": 1, "gcost": 0, "capacity": 1000},
+      {"uid": 2, "name": "other", "bus": 1, "gcost": 100, "capacity": 1000})";
+  c.reserve_provisions =
+      R"({"uid": 1, "name": "rp_other", "generator": "other",
+          "reserve_zones": [1], "urmax": 1000, "urcost": 5,
+          "ur_provision_factor": 1})";
+  const auto raise = [](RdrSolved& s, std::optional<ColIndex> col, double low)
+  {
+    REQUIRE(col.has_value());
+    s.li().set_col_low(col.value_or(ColIndex {0}), low);
+    REQUIRE(s.li().resolve().has_value());
+  };
+
+  SUBCASE("contingency and requirement columns above their definitions")
+  {
+    c.reserve_zones =
+        R"({"uid": 1, "name": "cpf", "urcost": 5000,
+            "urreq_planes": [{"alpha": 10, "contingency_coef": 1},
+                             {"alpha": 200}],
+            "contingency_generators": ["big"]})";
+    RdrSolved s(c);
+    const auto ccol = s.zone("cpf").lookup_urcontingency_col(
+        s.scenario(), s.stage(), s.buid(0));
+    raise(s, ccol, 400.0);
+    CHECK(s.gen("big") == doctest::Approx(300.0));
+    CHECK(s.col(ccol) == doctest::Approx(400.0));
+    CHECK(s.ureq("cpf") == doctest::Approx(410.0));
+
+    const auto req =
+        s.zone_output("cpf", ReserveZoneLP::UrequirementName, "sol");
+    REQUIRE(req.size() == 1);
+    CHECK(req[0] == doctest::Approx(310.0));
+    const auto cont =
+        s.zone_output("cpf", ReserveZoneLP::UrcontingencyName, "sol");
+    REQUIRE(cont.size() == 1);
+    CHECK(cont[0] == doctest::Approx(300.0));
+    const auto binding =
+        s.zone_output("cpf", ReserveZoneLP::UrplaneBindingName, "sol");
+    REQUIRE(binding.size() == 1);
+    CHECK(binding[0] == doctest::Approx(1.0));
+  }
+
+  SUBCASE("the floor sets the requirement")
+  {
+    c.reserve_zones =
+        R"({"uid": 1, "name": "cpf", "urcost": 5000, "urmin": 350,
+            "urreq_planes": [{"contingency_coef": 1}],
+            "contingency_generators": ["big"]})";
+    RdrSolved s(c);
+    raise(s,
+          s.zone("cpf").lookup_urequirement_col(
+              s.scenario(), s.stage(), s.buid(0)),
+          500.0);
+    CHECK(s.ureq("cpf") == doctest::Approx(500.0));
+    const auto req =
+        s.zone_output("cpf", ReserveZoneLP::UrequirementName, "sol");
+    REQUIRE(req.size() == 1);
+    CHECK(req[0] == doctest::Approx(350.0));
+  }
+
+  SUBCASE("the lost unit's own reserve counts in the contingency")
+  {
+    // Only big offers: r >= 0.5 * (300 + r) -> r = 300, C = 600, R = 300.
+    c.reserve_provisions =
+        R"({"uid": 1, "name": "rp_big", "generator": "big",
+            "reserve_zones": [1], "urmax": 1000, "urcost": 1,
+            "ur_provision_factor": 1})";
+    c.reserve_zones =
+        R"({"uid": 1, "name": "cpf", "urcost": 5000,
+            "urreq_planes": [{"contingency_coef": 0.5}],
+            "contingency_generators": ["big"],
+            "contingency_includes_reserve": true})";
+    const RdrSolved s(c);
+    const auto req =
+        s.zone_output("cpf", ReserveZoneLP::UrequirementName, "sol");
+    REQUIRE(req.size() == 1);
+    CHECK(req[0] == doctest::Approx(300.0));
+    const auto cont =
+        s.zone_output("cpf", ReserveZoneLP::UrcontingencyName, "sol");
+    REQUIRE(cont.size() == 1);
+    CHECK(cont[0] == doctest::Approx(600.0));
+  }
+
+  SUBCASE("down direction with a demand contingency")
+  {
+    c.reserve_provisions =
+        R"({"uid": 1, "name": "rp_big", "generator": "big",
+            "reserve_zones": [1], "drmax": 1000, "drcost": 1,
+            "dr_provision_factor": 1})";
+    c.reserve_zones =
+        R"({"uid": 1, "name": "cpf", "drcost": 5000,
+            "drreq_planes": [{"alpha": -80, "contingency_coef": 0.9}],
+            "contingency_demands": ["d1"]})";
+    RdrSolved s(c);
+    const auto ccol = s.zone("cpf").lookup_drcontingency_col(
+        s.scenario(), s.stage(), s.buid(0));
+    raise(s, ccol, 320.0);
+    CHECK(s.dreq("cpf") == doctest::Approx(208.0));
+    const auto req =
+        s.zone_output("cpf", ReserveZoneLP::DrequirementName, "sol");
+    REQUIRE(req.size() == 1);
+    CHECK(req[0] == doctest::Approx(190.0));
+    const auto cont =
+        s.zone_output("cpf", ReserveZoneLP::DrcontingencyName, "sol");
+    REQUIRE(cont.size() == 1);
+    CHECK(cont[0] == doctest::Approx(300.0));
   }
 }
 

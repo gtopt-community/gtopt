@@ -84,7 +84,11 @@ and the problem is the 3 × 3 × 3 hazard-decision tree.  `cut_sharing`
 is `none`, so each scene's lower bound is the tree value conditional on
 its first-stage inflow; the scene continuations were chosen so that the
 forward path visits the states where the cost-to-go bends, which makes
-those bounds exact after a few iterations.  `alpha_min = 0` (all costs
+those bounds exact after a few iterations.  `min_iterations = 30` runs
+every iteration: the forward vertices are tied, and the default
+stationary stop (window of flat bounds) can end on a plateau before a
+path visits the last kink (CPLEX: 7 iterations, LB 11.6111 instead of
+11.7222 for `none`; both are valid lower bounds).  `alpha_min = 0` (all costs
 are ≥ 0): without it the first steep cut (slope of `fmin_fcost`) drives
 the master far below zero and the scene stalls there (master build of
 2026-12-06: LB −1190 instead of 40.21; fixed by the alpha-floor branch).

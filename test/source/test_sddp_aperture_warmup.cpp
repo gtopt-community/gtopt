@@ -30,6 +30,8 @@
 #include <string>
 
 #include <doctest/doctest.h>
+#include <gtopt/cascade_method.hpp>
+#include <gtopt/cascade_options.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/validate_planning.hpp>
@@ -45,11 +47,16 @@ namespace
 /// the phase's explicit aperture list (uids = scenario uids, 1 = wettest
 /// 20, 4 = driest 5).  @p scene_scenario picks the forward hydrology.
 /// With `num_apertures = 1` + `head`, the backward pass solves the FIRST
-/// aperture of that list.
+/// aperture of that list.  @p declared is `sddp_options.aperture_order`:
+/// `given` (default here: the list as written is the wetness order, the
+/// pre-1.5.0 behaviour these invariants freeze) or `auto` (gtopt ranks
+/// the list by inflow energy into an index).
 [[nodiscard]] auto warmup_planning(std::string_view aperture_order,
                                    int scene_scenario,
                                    int num_apertures,
-                                   std::string_view mode) -> Planning
+                                   std::string_view mode,
+                                   std::string_view declared = "given")
+    -> Planning
 {
   return gtopt::test_json::planning_from_json(std::format(
       R"({{
@@ -63,6 +70,7 @@ namespace
     "sddp_options": {{
       "num_apertures": {3},
       "aperture_selection_mode": "{4}",
+      "aperture_order": "{5}",
       "convergence_tol": 1e-7
     }}
   }},
@@ -143,7 +151,8 @@ namespace
       scene_scenario - 1,  // position of the forward scenario (uids 1..4)
       0,
       num_apertures,
-      mode));
+      mode,
+      declared));
 }
 
 /// Monolithic twin: one hydrology (constant inflow @p inflow), no
@@ -284,4 +293,65 @@ TEST_CASE(
   // the production bug this battery guards against.)
   CHECK(std::abs(sddp.lb - mono_wet) > mono_wet * 1e-3);
   CHECK(std::abs(sddp.lb - mono_dry) > mono_dry * 1e-3);
+}
+
+TEST_CASE(
+    "A3: aperture_order=auto — an inverted list still trains on the "
+    "wettest, and the guard stays silent")  // NOLINT
+{
+  // gtopt 1.5.0: the case does not declare its order, so gtopt ranks
+  // Phase.apertures by inflow energy into a per-phase index and `head`
+  // selects the wettest (uid 1) through it — the list itself is untouched.
+  const double mono_wet = monolithic_objective(monolithic_twin(20.0));
+
+  auto dry_first = warmup_planning("4, 3, 2, 1", 1, 1, "head", "auto");
+  CHECK_FALSE(wetness_warning_fired(dry_first));
+  const auto sddp =
+      run_sddp(std::move(dry_first), 1, ApertureSelectionMode::head);
+  CAPTURE(mono_wet);
+  CAPTURE(sddp.lb);
+  CAPTURE(sddp.ub);
+  CHECK(sddp.lb == doctest::Approx(mono_wet).epsilon(1e-4));
+}
+
+TEST_CASE(
+    "A3: a cascade level's num_apertures selects through the wetness "
+    "index")  // NOLINT
+{
+  // The same inverted list under a 1-level cascade whose level asks for
+  // `num_apertures = 1` + `head`: the level's LP carries gtopt's index
+  // (`aperture_order` unset = auto), so the level trains on the wettest
+  // aperture and its LB is the wettest monolithic objective.
+  const double mono_wet = monolithic_objective(monolithic_twin(20.0));
+
+  auto planning = warmup_planning("4, 3, 2, 1", 1, 1, "head", "auto");
+  planning.options.method = MethodType::cascade;
+  PlanningLP plp(std::move(planning));
+  for (const auto& phase : plp.simulation().phases()) {
+    CHECK(phase.apertures() == Array<Uid> {Uid {4}, Uid {3}, Uid {2}, Uid {1}});
+    CHECK(phase.aperture_wet_order().size() == 4);
+  }
+
+  CascadeOptions cascade;
+  cascade.level_array = {
+      CascadeLevel {
+          .name = OptName {"l0_wettest"},
+          .sddp_options =
+              CascadeLevelMethod {
+                  .max_iterations = OptInt {60},
+                  .num_apertures = OptInt {1},
+                  .aperture_selection_mode = OptName {"head"},
+              },
+      },
+  };
+  CascadePlanningMethod solver(warmup_sddp_opts(1, ApertureSelectionMode::head),
+                               std::move(cascade));
+  const SolverOptions lp_opts;
+  auto result = solver.solve(plp, lp_opts);
+  REQUIRE(result.has_value());
+  REQUIRE(solver.level_stats().size() == 1);
+  const auto lb = solver.level_stats().front().lower_bound;
+  CAPTURE(mono_wet);
+  CAPTURE(lb);
+  CHECK(lb == doctest::Approx(mono_wet).epsilon(1e-4));
 }

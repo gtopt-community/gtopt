@@ -53,6 +53,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from gtopt_shared.battery_loss import LITHIUM_ANNUAL_STANDING_LOSS
+
 if TYPE_CHECKING:
     from gtopt_pricing_uplift._data import Period
 
@@ -62,9 +64,12 @@ if TYPE_CHECKING:
 VALUATIONS = ("cash", "shadow")
 #: storage types (``storage_valuation`` mapping keys)
 STORAGE_TYPES = ("lng_terminal", "reservoir", "battery")
-# gtopt LngTerminal.default_flare_cost [$/m³ LNG]: the flare cost of a
-# tank without ``spillway_cost`` (0.05 $/MMBtu × 21.4 MMBtu/m³).
-LNG_DEFAULT_FLARE_COST = 1.1
+# gtopt LngTerminal.default_regas_factor [km³ gas per m³ LNG].
+LNG_DEFAULT_REGAS_FACTOR = 0.6
+# gtopt LngTerminal.default_flare_cost [$/km³ gas]: the gas-side flare
+# cost of a terminal without ``flare_cost`` (0.05 $/MMBtu × 21.4
+# MMBtu/m³ LNG = 1.1 $/m³ LNG, ÷ 0.6 km³/m³).
+LNG_DEFAULT_FLARE_COST = 1.1 / LNG_DEFAULT_REGAS_FACTOR
 #: output stream of each storage type's balance dual
 DUAL_STREAM = {
     "lng_terminal": "LngTerminal/energy_dual",
@@ -386,14 +391,20 @@ class StorageModel:
             acc.refill_cost += cost * wst
             for k, val in det.items():
                 acc.details[k] = acc.details.get(k, 0.0) + val * wst
-            vent = self._sol(f"{cls}/drain_sol", p, uid) * fcr * p.duration
-            if kind == "reservoir":
-                vent += self._spill(elem, p)
+            if kind == "lng_terminal":
+                # The terminal flares vapour at its gas node: flare_sol is
+                # gas [km³/h]; the tank lost gas / regas_factor m³ of LNG.
+                # Unset flare_cost = LngTerminal.default_flare_cost.
+                gas = self._sol(f"{cls}/flare_sol", p, uid) * p.duration
+                vent = gas / _num(elem.get("regas_factor"), LNG_DEFAULT_REGAS_FACTOR)
+                vent_cost = _num(elem.get("flare_cost"), LNG_DEFAULT_FLARE_COST) * gas
+            else:
+                vent = self._sol(f"{cls}/drain_sol", p, uid) * fcr * p.duration
+                if kind == "reservoir":
+                    vent += self._spill(elem, p)
+                vent_cost = _num(elem.get("spillway_cost"), 0.0) * vent
             acc.vent += vent * wst
-            # An LNG tank flares at its default O&M cost when
-            # ``spillway_cost`` is unset (LngTerminal.default_flare_cost).
-            unset_cost = LNG_DEFAULT_FLARE_COST if kind == "lng_terminal" else 0.0
-            acc.vent_cost += _num(elem.get("spillway_cost"), unset_cost) * vent * wst
+            acc.vent_cost += vent_cost * wst
             acc.inflow += inflow * wst
             acc.inflow_value += v * (inflow - vent) * wst
             e = self._sol(f"{cls}/energy_sol", p, uid)
@@ -416,7 +427,9 @@ class StorageModel:
             opts = (self.sysd.case.planning.get("options", {}) or {}).get(
                 "model_options", {}
             ) or {}
-            return _num(opts.get("battery_annual_standing_loss"), 0.48)
+            return _num(
+                opts.get("battery_annual_standing_loss"), LITHIUM_ANNUAL_STANDING_LOSS
+            )
         return 0.0
 
     def _inflow(

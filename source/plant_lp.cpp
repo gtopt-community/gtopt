@@ -8,7 +8,8 @@
  *
  * Emits Σ-capacity (per-block), Σ-commit and Σ-status ≤ 1 (per
  * commitment period: per block, deduplicated across blocks sharing one
- * status column) rows for each `Plant` element.  Reuses already-built
+ * status column) and Σ-ramp (per block, chronological stages) rows for
+ * each `Plant` element.  Reuses already-built
  * `GeneratorLP.generation_cols` and `CommitmentLP.lookup_status_col` —
  * no new LP columns are introduced.
  *
@@ -20,6 +21,9 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <span>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include <gtopt/commitment_lp.hpp>
@@ -29,6 +33,7 @@
 #include <gtopt/linear_problem.hpp>
 #include <gtopt/logging.hpp>
 #include <gtopt/output_context.hpp>
+#include <gtopt/planning_enums.hpp>
 #include <gtopt/plant_lp.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
@@ -39,6 +44,8 @@ namespace gtopt
 
 PlantLP::PlantLP(const Plant& plant, const InputContext& ic)
     : ObjectLP<Plant>(plant, ic, Element::class_name)
+    , ramp_up_(ic, Element::class_name, id(), std::move(object().ramp_up))
+    , ramp_down_(ic, Element::class_name, id(), std::move(object().ramp_down))
 {
   generator_indices_.reserve(this->plant().generator_names.size());
   for (const auto& gname : this->plant().generator_names) {
@@ -80,8 +87,10 @@ bool PlantLP::add_to_lp(const SystemContext& sc,
   const auto opt_n_units = plant().n_units;
   const auto want_uniq = plant().uniq_mutex.value_or(false);
 
+  const bool want_ramp = ramp_up_.has_value() || ramp_down_.has_value();
+
   // Early out when nothing to enforce.
-  if (!opt_pmax && !opt_n_units && !want_uniq) {
+  if (!opt_pmax && !opt_n_units && !want_uniq && !want_ramp) {
     return true;
   }
 
@@ -100,6 +109,10 @@ bool PlantLP::add_to_lp(const SystemContext& sc,
     }
     gen_cols_per_variant.push_back(
         &glp.lookup_generation_cols(scenario, stage));
+  }
+
+  if (want_ramp) {
+    add_ramp_rows(sc, scenario, stage, lp, gen_cols_per_variant);
   }
 
   // ── Σ-capacity rows: one per (stage, block) ───────────────────────────
@@ -247,6 +260,162 @@ bool PlantLP::add_to_lp(const SystemContext& sc,
   }
 
   return true;
+}
+
+void PlantLP::add_ramp_rows(
+    const SystemContext& sc,
+    const ScenarioLP& scenario,
+    const StageLP& stage,
+    LinearProblem& lp,
+    std::span<const BIndexHolder<ColIndex>* const> gen_cols)
+{
+  // A ramp is a rate between consecutive blocks: without a chronological
+  // order there is no previous block (same rule as Commitment ramps).
+  if (!stage.is_chronological()) {
+    return;
+  }
+  static constexpr std::string_view cname = Element::class_name.full_name();
+  const auto& blocks = stage.blocks();
+
+  // Backward step Δ_b [h] of each block, as CommitmentLP computes it:
+  // the block's real duration; on a point-sampled stage the distance to
+  // the previous node (t_1 − t_0 at the first node).
+  std::vector<double> back_step(blocks.size(), 0.0);
+  {
+    std::vector<double> node_t(blocks.size(), 0.0);
+    double clock = 0.0;
+    for (std::size_t i = 0; i < blocks.size(); ++i) {
+      const double real_dt = stage.real_duration(blocks[i]);
+      node_t[i] = blocks[i].time().value_or(clock + (0.5 * real_dt));
+      clock += real_dt;
+      back_step[i] = real_dt;
+    }
+    if (stage.point_sampling() && blocks.size() >= 2) {
+      for (std::size_t i = 0; i < blocks.size(); ++i) {
+        back_step[i] =
+            i > 0 ? node_t[i] - node_t[i - 1] : node_t[1] - node_t[0];
+      }
+    }
+  }
+
+  // Previous value of the FIRST block of the stage:
+  //  * horizon start: Σ initial_generation of the members that set it
+  //    (a constant); no row when no member sets it — the pre-horizon
+  //    dispatch is unknown and a cold-start 0 would cap the first block
+  //    at the ramp (the Commitment hot-start pitfall);
+  //  * a later stage of the same phase (same LP): the members' columns
+  //    at the previous stage's last block, unless prev_stage_link = none;
+  //  * the first stage of a later phase: no row (generation is no state
+  //    variable; the previous dispatch lives in another LP).
+  bool first_has_prev = false;
+  double first_prev_const = 0.0;
+  std::vector<ColIndex> first_prev_cols;
+  const auto [prev_stage, prev_phase] = sc.simulation().prev_stage(stage);
+  if (prev_stage == nullptr) {
+    for (const auto& gidx : generator_indices_) {
+      if (gidx == ElementIndex<GeneratorLP> {}) {
+        continue;
+      }
+      if (const auto v = sc.element(gidx).generator().initial_generation) {
+        first_prev_const += *v;
+        first_has_prev = true;
+      }
+    }
+  } else if (prev_phase == nullptr
+             && sc.options().prev_stage_link() != PrevStageLink::none
+             && prev_stage->is_chronological() && !prev_stage->blocks().empty())
+  {
+    first_has_prev = true;
+    const auto last_buid = prev_stage->blocks().back().uid();
+    for (const auto& gidx : generator_indices_) {
+      if (gidx == ElementIndex<GeneratorLP> {}) {
+        continue;
+      }
+      auto&& glp = sc.element(gidx);
+      if (!glp.is_active(*prev_stage)) {
+        continue;
+      }
+      const auto& cols = glp.lookup_generation_cols(scenario, *prev_stage);
+      if (const auto it = cols.find(last_buid); it != cols.end()) {
+        first_prev_cols.push_back(it->second);
+      }
+    }
+  }
+
+  const auto cols_at = [&](BlockUid buid)
+  {
+    std::vector<ColIndex> out;
+    out.reserve(gen_cols.size());
+    for (const auto* gcols : gen_cols) {
+      if (gcols == nullptr) {
+        continue;
+      }
+      if (const auto it = gcols->find(buid); it != gcols->end()) {
+        out.push_back(it->second);
+      }
+    }
+    return out;
+  };
+
+  BIndexHolder<RowIndex> up_rows;
+  BIndexHolder<RowIndex> dn_rows;
+  for (std::size_t k = 0; k < blocks.size(); ++k) {
+    if (k == 0 && !first_has_prev) {
+      continue;
+    }
+    const auto buid = blocks[k].uid();
+    const auto cur = cols_at(buid);
+    const auto prev = k > 0 ? cols_at(blocks[k - 1].uid()) : first_prev_cols;
+    const double prev_const = k > 0 ? 0.0 : first_prev_const;
+    if (cur.empty() && prev.empty()) {
+      continue;  // both sums are constants: nothing to limit
+    }
+    const auto ctx = make_block_context(scenario.uid(), stage.uid(), buid);
+
+    // Σ p[b] − Σ p[b−1] ≤ RU_b · Δ_b   (prev constant moved to the RHS)
+    if (const auto ru = ramp_up_.optval(stage.uid(), buid)) {
+      SparseRow row {
+          .class_name = cname,
+          .constraint_name = RampUpName,
+          .variable_uid = uid(),
+          .context = ctx,
+      };
+      row.less_equal((*ru * back_step[k]) + prev_const);
+      for (const auto& col : cur) {
+        row[col] += 1.0;
+      }
+      for (const auto& col : prev) {
+        row[col] -= 1.0;
+      }
+      up_rows[buid] = lp.add_row(std::move(row));
+    }
+
+    // Σ p[b−1] − Σ p[b] ≤ RD_b · Δ_b
+    if (const auto rd = ramp_down_.optval(stage.uid(), buid)) {
+      SparseRow row {
+          .class_name = cname,
+          .constraint_name = RampDownName,
+          .variable_uid = uid(),
+          .context = ctx,
+      };
+      row.less_equal((*rd * back_step[k]) - prev_const);
+      for (const auto& col : cur) {
+        row[col] -= 1.0;
+      }
+      for (const auto& col : prev) {
+        row[col] += 1.0;
+      }
+      dn_rows[buid] = lp.add_row(std::move(row));
+    }
+  }
+
+  const auto st_key = std::tuple {scenario.uid(), stage.uid()};
+  if (!up_rows.empty()) {
+    ramp_up_rows_[st_key] = std::move(up_rows);
+  }
+  if (!dn_rows.empty()) {
+    ramp_down_rows_[st_key] = std::move(dn_rows);
+  }
 }
 
 bool PlantLP::add_to_output(OutputContext& /*out*/)

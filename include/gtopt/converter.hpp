@@ -48,8 +48,10 @@ namespace gtopt
  * - A @ref Generator for the discharge (generation) path
  * - A @ref Demand for the charge (load) path
  *
- * The `conversion_rate` scales the electrical output (MW) relative to the
- * rate at which stored energy (MWh/h) is withdrawn from the battery.
+ * The `conversion_rate` is the grid-side power (MW) per unit of
+ * battery-side power (MWh/h), the same factor on discharge and charge: it
+ * rescales the battery and models no loss.  Losses are the battery's
+ * `input_efficiency` / `output_efficiency`.
  *
  * @see Battery for energy storage parameters
  * @see ConverterLP for the LP formulation
@@ -71,11 +73,10 @@ struct Converter
   SingleId generator {unknown_uid};  ///< ID of the discharge generator
   SingleId demand {unknown_uid};  ///< ID of the charge demand
 
-  OptTRealFieldSched conversion_rate {};  ///< Electrical output per unit stored
-                                          ///< energy withdrawn [dimensionless]
-  ///< (ratio of generator_output [MW] to battery_discharge_rate
-  ///< [MW-equivalent]); simplifies to dimensionless since MW/(MWh/h) = 1;
-  ///< default = 1.0
+  /// Grid-side per battery-side power [MW/(MWh/h), dimensionless], on
+  /// discharge (`gen = rate · fout`) and charge (`load = rate · finp`)
+  /// alike, so no loss is modelled; default = 1.0
+  OptTRealFieldSched conversion_rate {};
 
   OptTRealFieldSched capacity {};  ///< Installed power capacity [MW]
   OptTRealFieldSched expcap {};  ///< Power capacity per expansion module [MW]
@@ -130,6 +131,15 @@ struct Converter
   /// ``System::expand_batteries()`` from
   /// ``Battery.exclusive_charge_discharge``.
   OptBool exclusive_charge_discharge {};
+
+  /// Single per-block mode binary ``z`` (``mode`` column) with the rows
+  /// ``gen ≤ Pd·z`` (``mode_discharge``) and ``load ≤ Pc·(1 − z)``
+  /// (``mode_charge``): charge and discharge are exclusive with one
+  /// integer per block.  Incompatible with ``commitment`` and with
+  /// positive charge / discharge floors.  Unset: follows
+  /// ``model_options.battery_mode_binary``.  Set by
+  /// ``System::expand_batteries()`` from ``Battery.mode_binary``.
+  OptBool mode_binary {};
 
   /// Fixed storage duration [h] of the linked battery: per stage
   /// ``battery capainst = energy_power_ratio × converter capainst``

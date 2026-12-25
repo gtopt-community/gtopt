@@ -16,7 +16,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -25,13 +27,16 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 #include <gtopt/ampl_variable.hpp>
 #include <gtopt/ascii_name_cache.hpp>
 #include <gtopt/block_lp.hpp>
+#include <gtopt/fmap.hpp>
 #include <gtopt/hash_map.hpp>
+#include <gtopt/hydro_factor_gap.hpp>
 #include <gtopt/integer_variable.hpp>
 #include <gtopt/logging.hpp>
 #include <gtopt/map_reserve.hpp>
@@ -163,6 +168,43 @@ public:
   [[nodiscard]] constexpr const auto& phases() const noexcept
   {
     return m_phase_array_;
+  }
+
+  /**
+   * @brief Installs the per-phase wetness indices
+   *        (`sddp_options.aperture_order = auto`).
+   *
+   * Each entry is (phase uid, index over that phase's `Phase.apertures`);
+   * a phase not named (or an inactive one, absent from `phases()`) keeps
+   * the identity.  Only the index is stored: `Phase.apertures` and the
+   * aperture data are untouched.
+   */
+  void set_aperture_wet_orders(
+      std::vector<std::pair<Uid, std::vector<std::size_t>>> orders) noexcept
+  {
+    for (auto& [uid, order] : orders) {
+      for (auto& phase : m_phase_array_) {
+        if (phase.uid() == make_uid<Phase>(uid)) {
+          phase.set_aperture_wet_order(std::move(order));
+          break;
+        }
+      }
+    }
+  }
+
+  /// Install the per-phase inflow energies (`ApertureWetOrders::energies`):
+  /// each entry is (phase uid, energies parallel to its `Phase.apertures`).
+  void set_aperture_wet_energies(
+      std::vector<std::pair<Uid, std::vector<double>>> energies) noexcept
+  {
+    for (auto& [uid, energy] : energies) {
+      for (auto& phase : m_phase_array_) {
+        if (phase.uid() == make_uid<Phase>(uid)) {
+          phase.set_aperture_wet_energy(std::move(energy));
+          break;
+        }
+      }
+    }
   }
 
   /**
@@ -339,6 +381,19 @@ public:
   using global_integer_variable_map_t =
       StrongIndexVector<SceneIndex,
                         StrongIndexVector<PhaseIndex, integer_variable_map_t>>;
+  /// Unsorted build-time buffer of one `(scene, phase)` integer registry.
+  /// `add_integer_variable` appends here in O(1); the buffer is moved
+  /// into the sorted `integer_variable_map_t` once, by
+  /// `finalize_integer_variables` (see there).  A `flat_map::try_emplace`
+  /// per column shifted the sorted vector on every out-of-order key —
+  /// O(n^2) in the integer columns of one cell (hourly phase with 35
+  /// battery commitments: > 45 min in `create_systems`).
+  using integer_variable_pending_t = hash_map<integer_variable_key_t,
+                                              IntegerVariable,
+                                              IntegerVariable::KeyHash>;
+  using global_integer_variable_pending_t = StrongIndexVector<
+      SceneIndex,
+      StrongIndexVector<PhaseIndex, integer_variable_pending_t>>;
 
   /// Select the forward or aperture state-variable registry.  The two maps
   /// have identical `[scene][phase]` shape but hold the columns of two
@@ -361,7 +416,9 @@ public:
                                     ColIndex col,
                                     double var_scale,
                                     LpContext context,
-                                    double energy_equivalent_factor = 0.0)
+                                    double energy_equivalent_factor = 0.0,
+                                    bool elastic_relax = true,
+                                    double elastic_unit_cost = 0.0)
       -> const StateVariable&
   {
     auto&& map = variable_map(
@@ -372,7 +429,9 @@ public:
                                                 col,
                                                 var_scale,
                                                 std::move(context),
-                                                energy_equivalent_factor);
+                                                energy_equivalent_factor,
+                                                elastic_relax,
+                                                elastic_unit_cost);
 
     if (!inserted) {
       // Idempotent re-registration is allowed: throw-away flatten passes
@@ -414,21 +473,79 @@ public:
   // ── Integer-variable registry access ────────────────────────────────────
 
   /// Select the forward / aperture integer-variable registry, mirroring
-  /// `variable_map(SystemKind)` for state variables.
+  /// `variable_map(SystemKind)` for state variables.  The registries are
+  /// `mutable` (lazy finalize from const readers), so constness is
+  /// restored here explicitly: a const `SimulationLP` yields a const map.
+  ///
+  /// Raw access: does NOT finalize.  Readers go through
+  /// `integer_variables(scene, phase, kind)` / `integer_variable(key)`.
   template<typename Self>
   [[nodiscard]]
   constexpr auto&& integer_variable_map(this Self&& self,
                                         SystemKind kind) noexcept
   {
-    return (kind == SystemKind::aperture)
-        ? std::forward<Self>(self).m_aperture_integer_map_
-        : std::forward<Self>(self).m_global_integer_map_;
+    auto& map = (kind == SystemKind::aperture) ? self.m_aperture_integer_map_
+                                               : self.m_global_integer_map_;
+    if constexpr (std::is_const_v<std::remove_reference_t<Self>>) {
+      return std::as_const(map);
+    } else {
+      return map;
+    }
+  }
+
+  /// Select the forward / aperture unsorted build-time buffer.
+  [[nodiscard]] constexpr auto& integer_pending_map(
+      SystemKind kind) const noexcept
+  {
+    return (kind == SystemKind::aperture) ? m_aperture_integer_pending_
+                                          : m_global_integer_pending_;
+  }
+
+  /// Per-cell guard of the integer registry: `mutex` serialises every
+  /// registration and every finalize of one `(scene, phase, kind)` cell;
+  /// `pending` is true while the unsorted buffer holds entries.  It is
+  /// set (after the insert) and cleared (after the sort + load) under
+  /// `mutex` with release order, so a reader whose acquire load sees
+  /// `false` also sees the finished sorted map and skips the lock.
+  struct IntegerCellSync
+  {
+    std::mutex mutex;
+    std::atomic<bool> pending {false};
+  };
+
+  /// The guard of one cell (array sized at construction; `SimulationLP`
+  /// is neither copyable nor movable).
+  [[nodiscard]] auto integer_cell_sync(SceneIndex scene_index,
+                                       PhaseIndex phase_index,
+                                       SystemKind kind) const
+      -> IntegerCellSync&
+  {
+    const auto num_scenes = m_scene_array_.size();
+    const auto num_phases = m_phase_array_.size();
+    const auto kind_pos = (kind == SystemKind::aperture) ? 1UZ : 0UZ;
+    const auto pos =
+        (((kind_pos * num_scenes) + static_cast<std::size_t>(scene_index))
+         * num_phases)
+        + static_cast<std::size_t>(phase_index);
+    return m_integer_cell_sync_.at(pos);
   }
 
   /// Register one integer LP column.  Idempotent — re-registering the
   /// same key with the same column index is a no-op; re-registering
   /// with a different column index is a hard error (same contract as
-  /// `add_state_variable`).
+  /// `add_state_variable`), reported here, at registration time.
+  ///
+  /// The entry goes to the unsorted per-`(scene, phase)` buffer (O(1));
+  /// the sorted map is loaded from it by `finalize_integer_variables`,
+  /// which every reader runs first, so no reader sees the buffer.  The
+  /// returned reference stays valid until the next registration or
+  /// finalize of the same `(scene, phase)` (the `flat_map` reference it
+  /// replaces had the same lifetime).
+  ///
+  /// Threading: runs under the cell's `IntegerCellSync::mutex`, the same
+  /// lock `finalize_integer_variables` takes, so a registration never
+  /// races a (lazy) finalize of the same cell.  In production a cell is
+  /// written only by the one thread building that cell's `SystemLP`.
   template<typename Key = integer_variable_key_t>
   [[nodiscard]]
   constexpr auto add_integer_variable(Key&& key,
@@ -439,21 +556,17 @@ public:
                                       std::span<const BlockUid> blocks)
       -> const IntegerVariable&
   {
-    auto&& map = integer_variable_map(
-        key.lp_key.kind)[key.lp_key.scene_index][key.lp_key.phase_index];
+    const auto scene_index = key.lp_key.scene_index;
+    const auto phase_index = key.lp_key.phase_index;
+    const auto kind = key.lp_key.kind;
+    auto& sync = integer_cell_sync(scene_index, phase_index, kind);
+    const std::scoped_lock lock(sync.mutex);
+    auto& map = integer_variable_map(kind)[scene_index][phase_index];
+    auto& pending = integer_pending_map(kind)[scene_index][phase_index];
 
-    auto block_vec = std::vector<BlockUid>(blocks.begin(), blocks.end());
-
-    const auto [it, inserted] = map.try_emplace(std::forward<Key>(key),
-                                                key.lp_key,
-                                                col,
-                                                domain,
-                                                scope,
-                                                group_uid,
-                                                std::move(block_vec));
-
-    if (!inserted) {
-      if (it->second.col() != col) {
+    const auto check_col = [&](const IntegerVariable& found)
+    {
+      if (found.col() != col) {
         const auto msg =
             std::format("duplicated integer variable {}:{} in simulation map",
                         key.class_name.full_name(),
@@ -461,32 +574,119 @@ public:
         SPDLOG_CRITICAL(msg);
         throw std::runtime_error(msg);
       }
+    };
+
+    // Sorted part: non-empty only when a reader finalized this cell
+    // before the registration (mid-build lookup, tests).
+    if (!map.empty()) {
+      if (const auto it = map.find(key); it != map.end()) {
+        check_col(it->second);
+        return it->second;
+      }
+    }
+
+    auto block_vec = std::vector<BlockUid>(blocks.begin(), blocks.end());
+
+    const auto [it, inserted] = pending.try_emplace(std::forward<Key>(key),
+                                                    key.lp_key,
+                                                    col,
+                                                    domain,
+                                                    scope,
+                                                    group_uid,
+                                                    std::move(block_vec));
+
+    if (!inserted) {
+      check_col(it->second);
+    } else {
+      sync.pending.store(true, std::memory_order_release);
     }
 
     return it->second;
   }
 
-  [[nodiscard]]
-  constexpr const auto& integer_variables() noexcept
+  /// Move the unsorted registrations of one `(scene, phase, kind)` cell
+  /// into its sorted `flat_map`: one O(n log n) sort plus a bulk
+  /// sorted-unique insert, instead of one O(n) `try_emplace` shift per
+  /// column.  The keys are unique (duplicates were resolved at
+  /// registration) and the sort uses `Key::operator<`, the `flat_map`'s
+  /// own `std::less<Key>`, so the resulting map — and its iteration
+  /// order — is exactly the one per-column `try_emplace` built.
+  ///
+  /// Called eagerly by `SystemLP::create_lp` at the end of the cell's
+  /// build (in the building thread), and lazily by every reader.
+  ///
+  /// Thread safety: the fast path is one acquire load of the cell's
+  /// `pending` flag (false after the eager call, so readers of a built
+  /// cell never lock or write).  Otherwise the sort + load runs under the
+  /// cell mutex, which `add_integer_variable` also holds: concurrent
+  /// readers of an unfinalized cell finalize it exactly once and all see
+  /// the same sorted map, and a finalize never overlaps a registration.
+  /// No-op when nothing is pending.
+  void finalize_integer_variables(SceneIndex scene_index,
+                                  PhaseIndex phase_index,
+                                  SystemKind kind = SystemKind::forward) const
   {
+    auto& sync = integer_cell_sync(scene_index, phase_index, kind);
+    if (!sync.pending.load(std::memory_order_acquire)) {
+      return;
+    }
+    const std::scoped_lock lock(sync.mutex);
+    auto& pending = integer_pending_map(kind)[scene_index][phase_index];
+    if (pending.empty()) {
+      return;  // another reader finalized while this one waited
+    }
+    auto& map = (kind == SystemKind::aperture)
+        ? m_aperture_integer_map_[scene_index][phase_index]
+        : m_global_integer_map_[scene_index][phase_index];
+
+    using entry_t = std::pair<integer_variable_key_t, IntegerVariable>;
+    std::vector<entry_t> sorted;
+    sorted.reserve(pending.size());
+    for (auto& [key, var] : pending) {
+      sorted.emplace_back(key, std::move(var));
+    }
+    pending = integer_variable_pending_t {};  // release the buffer
+
+    std::ranges::sort(sorted,
+                      [](const entry_t& a, const entry_t& b)
+                      { return a.first < b.first; });
+    map_reserve(map, map.size() + sorted.size());
+    map_insert_sorted_unique(map,
+                             std::make_move_iterator(sorted.begin()),
+                             std::make_move_iterator(sorted.end()));
+    sync.pending.store(false, std::memory_order_release);
+  }
+
+  [[nodiscard]]
+  constexpr const auto& integer_variables()
+  {
+    for (Index si = 0; std::cmp_less(si, m_global_integer_map_.size()); ++si) {
+      const auto& row = m_global_integer_map_[SceneIndex {si}];
+      for (Index pi = 0; std::cmp_less(pi, row.size()); ++pi) {
+        finalize_integer_variables(
+            SceneIndex {si}, PhaseIndex {pi}, SystemKind::forward);
+      }
+    }
     return m_global_integer_map_;
   }
 
+  /// Sorted integer registry of one `(scene, phase, kind)` cell; finalizes
+  /// pending registrations first (see `finalize_integer_variables`).
   template<typename Self>
   [[nodiscard]]
-  constexpr auto&& integer_variables(
-      this Self&& self,
-      SceneIndex scene_index,
-      PhaseIndex phase_index,
-      SystemKind kind = SystemKind::forward) noexcept
+  constexpr auto&& integer_variables(this Self&& self,
+                                     SceneIndex scene_index,
+                                     PhaseIndex phase_index,
+                                     SystemKind kind = SystemKind::forward)
   {
+    self.finalize_integer_variables(scene_index, phase_index, kind);
     auto&& vec = std::forward<Self>(self).integer_variable_map(kind);
     return vec[scene_index][phase_index];
   }
 
   template<typename Self, typename Key = integer_variable_key_t>
   [[nodiscard]]
-  constexpr auto integer_variable(this Self&& self, Key&& key) noexcept
+  constexpr auto integer_variable(this Self&& self, Key&& key)
   {
     using value_type =
         std::conditional_t<std::is_const_v<std::remove_reference_t<Self>>,
@@ -1605,11 +1805,51 @@ public:
     ++m_prev_phase_start_[std::string {constraint_name}][std::string {term}];
   }
 
+  /// Count a (scenario, stage) or (scene, phase) cell where a whole user
+  /// constraint is not emitted because it references a class that this
+  /// level does not build (``model_options.skip_commitment`` and a
+  /// ``commitment(...)`` term).  Truncating the row instead would keep its
+  /// other terms and could fix them (an equality pins the rest) — reported
+  /// as one WARN per constraint by `log_dropped_term_summary`.
+  void record_skipped_constraint(std::string_view constraint_name,
+                                 std::string_view reason) const
+  {
+    const std::scoped_lock lock(m_dropped_terms_mtx_);
+    ++m_skipped_constraints_[std::string {constraint_name}]
+                            [std::string {reason}];
+  }
+
+  /// Snapshot of the skipped-constraint counts (tests).
+  [[nodiscard]] auto skipped_constraint_counts() const
+  {
+    const std::scoped_lock lock(m_dropped_terms_mtx_);
+    return m_skipped_constraints_;
+  }
+
   /// Snapshot of the later-phase-start ``_prev`` counts (tests).
   [[nodiscard]] auto prev_at_phase_start_counts() const
   {
     const std::scoped_lock lock(m_dropped_terms_mtx_);
     return m_prev_phase_start_;
+  }
+
+  // ── Hydro production factor check (hydro_factor_gap.hpp) ─────────────
+  //
+  // Recorded by the owners of a head curve while a cell is written, from
+  // the parallel output tasks; `PlanningLP::write_out` logs the sum.
+
+  void record_hydro_factor_gap(HydroFactorGapKey key,
+                               const HydroFactorGap& gap) const
+  {
+    const std::scoped_lock lock(m_hydro_factor_gaps_mtx_);
+    m_hydro_factor_gaps_.insert_or_assign(std::move(key), gap);
+  }
+
+  /// Snapshot of the recorded gaps.
+  [[nodiscard]] HydroFactorGapMap hydro_factor_gaps() const
+  {
+    const std::scoped_lock lock(m_hydro_factor_gaps_mtx_);
+    return m_hydro_factor_gaps_;
   }
 
   // ── Cross-phase `_prev` link requests (prev_stage_link = "phase") ───────
@@ -1662,7 +1902,8 @@ public:
   }
 
   /// Log (INFO) the per-constraint drop summary, one line per constraint,
-  /// and (WARN) the later-phase-start ``_prev`` terms.
+  /// and (WARN) the later-phase-start ``_prev`` terms and the constraints
+  /// skipped whole (`record_skipped_constraint`).
   void log_dropped_term_summary() const;
 
   /// Snapshot of the drop counts (tests).
@@ -1778,8 +2019,23 @@ private:
   /// `[scene][phase]` partitioning as the state-variable registries.
   /// Populated by `add_integer_variable`; queried by the (future)
   /// layout binding resolver and by integer-feasibility audits.
-  global_integer_variable_map_t m_global_integer_map_;
-  global_integer_variable_map_t m_aperture_integer_map_;
+  ///
+  /// `mutable` together with the pending buffers below: the const readers
+  /// finalize lazily (`finalize_integer_variables`).  Readers of a built
+  /// cell find the buffer already empty (eager finalize at the end of
+  /// `SystemLP::create_lp`), so they never write.
+  mutable global_integer_variable_map_t m_global_integer_map_;
+  mutable global_integer_variable_map_t m_aperture_integer_map_;
+
+  /// Unsorted build-time buffers of the two integer registries, same
+  /// `[scene][phase]` shape; empty outside a cell build.
+  mutable global_integer_variable_pending_t m_global_integer_pending_;
+  mutable global_integer_variable_pending_t m_aperture_integer_pending_;
+
+  /// One `IntegerCellSync` per `(kind, scene, phase)` cell, flattened
+  /// `[kind][scene][phase]` (`integer_cell_sync`).  Sized once in the
+  /// constructor, never resized (the element is not movable).
+  mutable std::vector<IntegerCellSync> m_integer_cell_sync_;
 
   // (scenario, stage) → (scene, phase) factored lookup tables.
   // Populated once in the constructor; read-only afterwards, so no
@@ -1920,10 +2176,15 @@ private:
       m_dropped_terms_;
   mutable std::map<std::string, std::map<std::string, std::size_t>>
       m_prev_phase_start_;
+  mutable std::map<std::string, std::map<std::string, std::size_t>>
+      m_skipped_constraints_;
 
   // (class, element, attribute) triples referenced as `<attr>_prev` by some
   // user constraint, collected ONCE before any cell build and read-only
   // afterwards.  See the public `PrevLinkRequest` API below.
+  mutable std::mutex m_hydro_factor_gaps_mtx_;
+  mutable HydroFactorGapMap m_hydro_factor_gaps_;
+
   mutable std::mutex m_prev_link_requests_mtx_;
   mutable flat_map<std::string, std::vector<PrevLinkRequest>>
       m_prev_link_requests_;

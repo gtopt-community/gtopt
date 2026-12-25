@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Sequence
+from gtopt_shared.check_options import parse_args_checked
 
 from ._classes import DIALECTS, GTOPT, PLP
 from ._output import render, write_csv, write_json, write_markdown
@@ -73,7 +74,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the tool; return the process exit code."""
-    args = build_parser().parse_args(argv)
+    args = parse_args_checked(build_parser(), argv)
     try:
         report = compare(
             args.plp_lp,

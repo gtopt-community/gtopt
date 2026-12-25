@@ -29,8 +29,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from gtopt_shared.case_files import load_case_planning
 from gtopt_shared.committed_csv import open_csv_text, resolve_csv_path
-from gtopt_shared.json_input import load_json
+from gtopt_shared.check_options import parse_args_checked
 
 SEALED_SUFFIX = ".gtseal"
 CEN_BLOCKS = [
@@ -229,7 +230,7 @@ def check_market(market: dict[str, Any], system: dict[str, Any]) -> Report:
 def check_case(case: Path, input_dir: Path | None = None) -> Report:
     """Check every market of a planning file (plaintext only)."""
     _refuse_sealed(case)
-    planning = load_json(case)
+    planning = load_case_planning(case)
     system = planning.get("system", {})
     opts = planning.get("options", {})
     root = input_dir or (case.parent / opts.get("input_directory", "."))
@@ -247,7 +248,7 @@ def check_case(case: Path, input_dir: Path | None = None) -> Report:
 def template(case: Path, market_name: str) -> list[dict[str, Any]]:
     """Configuration skeleton: one row per provision's generator."""
     _refuse_sealed(case)
-    system = load_json(case).get("system", {})
+    system = load_case_planning(case).get("system", {})
     seen: set[str] = set()
     rows = []
     for p in system.get("reserve_provision_array", []):
@@ -279,7 +280,7 @@ def main(argv: list[str] | None = None) -> int:
     t = sub.add_parser("template", help="print a configuration_array skeleton")
     t.add_argument("case", type=Path)
     t.add_argument("--market", default="mk")
-    args = ap.parse_args(argv)
+    args = parse_args_checked(ap, argv)
     try:
         if args.cmd == "template":
             print(

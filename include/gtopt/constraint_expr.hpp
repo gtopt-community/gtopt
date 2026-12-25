@@ -492,6 +492,37 @@ namespace detail
  * `std::vector<ConstraintTerm>`.  Sharing is fine because the AST is
  * immutable after parsing.
  */
+/**
+ * @brief One argument of `interp(T, x1, ..., xn)` (OperatingMap §15.4).
+ *
+ * Stage 1 accepts data only: a number, a named user param (scalar,
+ * monthly or stage-indexed, resolved per stage) or a per-block profile
+ * `[v0, v1, ...]`.  A decision-variable argument (the λ lowering) is
+ * stage 2.
+ */
+struct InterpArg
+{
+  std::optional<double> value {};  ///< Literal
+  std::optional<std::string> param {};  ///< Named user param
+  std::optional<std::vector<double>> profile {};  ///< Per-block values
+};
+
+/**
+ * @brief `interp(T, x1, ..., xn)` / `pwl(x, T)`: the n-D param T (a
+ *        `user_table_array` entry, PAMPL `param T{S1, ..., Sn}` or
+ *        `table`) interpolated at data arguments; a per-block
+ *        coefficient factor of the term.
+ *
+ * The weights come from the shared λ helper (`MapGeometry` /
+ * `LambdaGrid`), so the value equals the native OperatingMap `ratio_i`
+ * bit for bit.
+ */
+struct InterpCall
+{
+  std::string table {};  ///< Name of the multi-dimensional param
+  std::vector<InterpArg> args {};  ///< One argument per dimension
+};
+
 struct ConstraintTerm
 {
   double coefficient {1.0};  ///< Scalar multiplier
@@ -554,6 +585,26 @@ struct ConstraintTerm
   /// that the source wrote as `p[month]`.  The resolver checks that each
   /// one is a monthly param; its value is the same as the bare name's.
   std::vector<std::string> month_indexed_params {};
+
+  /// `interp(T, ...)` / `pwl(x, T)` coefficient factors (OperatingMap
+  /// §15.4): each multiplies the coefficient by the table's interpolated
+  /// value at the block's arguments.  Empty = none.
+  std::vector<InterpCall> interp_factors {};
+
+  /// Element references multiplied into this term: a product of element
+  /// attributes such as `operating_map('m').ratio_2 *
+  /// carrier_process('p').capainst`.  The parser cannot tell an element
+  /// PARAMETER (a data attribute) from an LP variable, so it records the
+  /// product and the LP assembly decides per block: among `element` and
+  /// these references at most ONE may be variable-bearing (an LP
+  /// variable, a `prev` / `state` lag or anything not registered as a
+  /// parameter; it becomes the term's column); every other one must be a
+  /// registered element parameter,
+  /// whose value (per scenario / stage / block, like a bare parameter
+  /// read) multiplies the coefficient.  Two variables are a non-linear
+  /// product and an error.  A term without `element` (a sum or wrapper)
+  /// takes parameters only.  Empty = none.
+  std::vector<ElementRef> element_param_factors {};
 
   /// Resolve the effective coefficient for the given 0-based block
   /// ordinal within the stage.  Returns the profile entry (clamped to
@@ -866,6 +917,64 @@ inline void collect_prev_links_in_terms(
 }
 
 }  // namespace detail
+
+namespace detail
+{
+
+inline bool terms_reference_class(const std::vector<ConstraintTerm>& terms,
+                                  std::string_view element_type)
+{
+  return std::ranges::any_of(
+      terms,
+      [element_type](const ConstraintTerm& t)
+      {
+        if (t.element && t.element->element_type == element_type) {
+          return true;
+        }
+        if (t.sum_ref && t.sum_ref->element_type == element_type) {
+          return true;
+        }
+        // Products (`generator('g').pmax * commitment('u').status`): the
+        // column may sit in either factor.
+        if (std::ranges::any_of(t.element_param_factors,
+                                [element_type](const ElementRef& r)
+                                { return r.element_type == element_type; }))
+        {
+          return true;
+        }
+        if (t.time_agg
+            && terms_reference_class(t.time_agg->inner, element_type)) {
+          return true;
+        }
+        if (t.abs_expr
+            && terms_reference_class(t.abs_expr->inner, element_type)) {
+          return true;
+        }
+        if (t.minmax_expr
+            && std::ranges::any_of(
+                t.minmax_expr->args,
+                [element_type](const auto& arg)
+                { return terms_reference_class(arg, element_type); }))
+        {
+          return true;
+        }
+        return t.if_expr
+            && (terms_reference_class(t.if_expr->then_branch, element_type)
+                || terms_reference_class(t.if_expr->else_branch, element_type));
+      });
+}
+
+}  // namespace detail
+
+/// Whether @p expr references any element of class @p element_type
+/// (`commitment`, `line`, ...) in a term, a product factor, a `sum(...)`
+/// or any nested wrapper.  Used by the LP layer to drop a whole user constraint
+/// whose class is not built in the current level (`skip_commitment`).
+[[nodiscard]] inline bool expr_references_class(const ConstraintExpr& expr,
+                                                std::string_view element_type)
+{
+  return detail::terms_reference_class(expr.terms, element_type);
+}
 
 /// Every `<attr>_prev` element reference in @p expr (across all wrappers /
 /// nested aggregations), with the `_prev` suffix stripped.  Used by the LP

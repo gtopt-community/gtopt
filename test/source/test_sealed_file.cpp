@@ -77,7 +77,11 @@ TEST_CASE("sealed file: round trip of every size")  // NOLINT
   const std::vector<seal::PublicKey> to {key.public_key()};
   for (const std::size_t n : {0UZ, 1UZ, 1024UZ, 3072UZ, 3079UZ}) {
     std::vector<unsigned char> plain(n);
-    ::randombytes_buf(plain.data(), plain.size());
+    // randombytes_buf is declared nonnull and an empty vector's data() is
+    // nullptr: UBSan aborts on the n = 0 case without the guard.
+    if (!plain.empty()) {
+      ::randombytes_buf(plain.data(), plain.size());
+    }
     const auto sealed = seal::seal(plain, "role-a", to, 1024);
     REQUIRE(sealed.has_value());
     CHECK(seal::is_sealed(*sealed));

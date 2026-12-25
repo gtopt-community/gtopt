@@ -618,7 +618,7 @@ void SDDPCutManager::save_cuts_for_iteration(
     auto result = save_all(versioned_file);
     if (!result.has_value()) {
       SPDLOG_WARN("SDDP: could not save versioned cuts at iter {}: {}",
-                  iteration_index,
+                  gtopt::uid_of(iteration_index),
                   result.error().message);
     }
     dt_combined = elapsed_s(t0);
@@ -663,7 +663,7 @@ void SDDPCutManager::save_cuts_for_iteration(
         auto result = f.get();
         if (!result.has_value()) {
           SPDLOG_WARN("SDDP: could not save per-scene cuts at iter {}: {}",
-                      iteration_index,
+                      gtopt::uid_of(iteration_index),
                       result.error().message);
           // Continue draining other futures rather than break — we
           // want every worker's result observed before we move on so
@@ -680,7 +680,7 @@ void SDDPCutManager::save_cuts_for_iteration(
                                               cut_dir.string());
         if (!result.has_value()) {
           SPDLOG_WARN("SDDP: could not save per-scene cuts at iter {}: {}",
-                      iteration_index,
+                      gtopt::uid_of(iteration_index),
                       result.error().message);
           break;
         }

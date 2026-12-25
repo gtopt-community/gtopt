@@ -8,6 +8,10 @@
 #                                        requirements-lock.txt (the sealed
 #                                        install, docs/security/sealed-install.md)
 #   guiservice/requirements-lock.txt  <- guiservice/requirements.txt
+#   tools/release/requirements-build-lock.txt
+#                                     <- tools/release/requirements-build.in
+#                                        (build, setuptools, wheel, twine of
+#                                        the release workflow)
 #
 # The pyproject.toml / requirements.txt files stay the authoritative,
 # loosely-specified dependency lists (minimum versions).  The lock files
@@ -90,4 +94,6 @@ compile "$ROOT/scripts/requirements-sealed-lock.txt" scripts/pyproject.toml \
 rm -f "$pins"
 compile "$ROOT/guiservice/requirements-lock.txt" guiservice/requirements.txt \
   || rc=1
+compile "$ROOT/tools/release/requirements-build-lock.txt" \
+  tools/release/requirements-build.in || rc=1
 exit $rc

@@ -11,19 +11,23 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <expected>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include <doctest/doctest.h>
 #include <gtopt/closed_runtime.hpp>
+#include <gtopt/plugin_integrity.hpp>
 #include <gtopt/plugin_loader.hpp>
 #include <gtopt/process_util.hpp>
 #include <gtopt/solver_registry.hpp>
 
+#include "config_test_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
 #ifdef __linux__
@@ -193,7 +197,7 @@ TEST_CASE("PluginLoader refuses")  // NOLINT
 TEST_CASE("PluginLoader refuses an external plugin directory")  // NOLINT
 {
   // $GTOPT_PLUGIN_DIR outside gtopt's own tree is not searched unless
-  // external plugins are allowed (closed by default).
+  // external plugins are allowed (closed by default, #798).
   const auto outside = gtopt::test::unique_test_dir("plugin_loader_ext");
   const fs::path root = executable_directory();
   const std::vector<fs::path> defaults {root / "plugins"};
@@ -374,5 +378,146 @@ TEST_CASE("plugin_load::open closes the verify→dlopen race on Linux")  // NOLI
     CHECK_FALSE(plugin_load::snapshot_plugin_file(dir / "adir.so").valid);
     fs::remove_all(dir);
   }
+#endif
+}
+
+TEST_CASE(  // NOLINT
+    "PluginLoader applies plugin trust, allow-list and run policy to every "
+    "kind [regression]")
+{
+  // #1214: the NLP, sparse LU and oracle loaders (PluginLoader)
+  // skipped --plugin-trust strict, $GTOPT_PLUGIN_ALLOWLIST and the signed
+  // run policy that every solver plugin goes through.  A non-ELF file
+  // reaches dlopen (stage `open`) only when every admission check passes.
+  using gtopt::test::config::ScopedEnv;
+  const auto dir = gtopt::test::unique_test_dir("plugin_loader_trust");
+  fs::permissions(dir, fs::perms::owner_all);
+  const auto plugin = dir / "libgtopt_faketable_trust.so";
+  std::ofstream(plugin) << "not an ELF";
+  fs::permissions(plugin, fs::perms::owner_read | fs::perms::owner_write);
+  const ScopedEnv no_allow {std::string {k_plugin_allowlist_env}.c_str(),
+                            std::nullopt};
+  const ScopedEnv trust {"GTOPT_PLUGIN_TRUST", std::nullopt};
+
+  SUBCASE("standard mode: admitted, dlopen refuses the file")
+  {
+    const auto t = PluginLoader<FakeKind>::open(plugin, warning_policy);
+    REQUIRE_FALSE(t.has_value());
+    CHECK(t.error().stage == PluginLoadStage::open);
+  }
+
+#if GTOPT_PLATFORM_POSIX
+  SUBCASE("strict: a group-writable plugin is refused before dlopen")
+  {
+    trust.set("strict");
+    fs::permissions(plugin, fs::perms::group_write, fs::perm_options::add);
+    const auto t = PluginLoader<FakeKind>::open(plugin, warning_policy);
+    REQUIRE_FALSE(t.has_value());
+    CHECK(t.error().stage == PluginLoadStage::trust);
+    CHECK(t.error().message.contains("strict"));
+    CHECK(t.error().message.contains(k_plugin_refused_marker));
+    fs::permissions(plugin, fs::perms::group_write, fs::perm_options::remove);
+    // The same file, owner-only: strict admits it.
+    const auto ok = PluginLoader<FakeKind>::open(plugin, warning_policy);
+    REQUIRE_FALSE(ok.has_value());
+    CHECK(ok.error().stage == PluginLoadStage::open);
+  }
+#endif
+
+  SUBCASE("an allow-list that does not list the plugin refuses it")
+  {
+    const auto list = dir / "allow.sha256";
+    std::ofstream(list) << std::string(64, '0') << "  "
+                        << plugin.filename().string() << "\n";
+    const ScopedEnv allow {std::string {k_plugin_allowlist_env}.c_str(),
+                           list.string()};
+    const auto t = PluginLoader<FakeKind>::open(plugin, warning_policy);
+    REQUIRE_FALSE(t.has_value());
+    CHECK(t.error().stage == PluginLoadStage::trust);
+    CHECK(t.error().message.contains("allow-list"));
+
+    // Listed by its real hash: admitted (dlopen then refuses the text).
+    const auto listed = dir / "allow_ok.sha256";
+    std::ofstream(listed) << sha256_file(plugin) << "  "
+                          << plugin.filename().string() << "\n";
+    allow.set(listed.string());
+    const auto ok = PluginLoader<FakeKind>::open(plugin, warning_policy);
+    REQUIRE_FALSE(ok.has_value());
+    CHECK(ok.error().stage == PluginLoadStage::open);
+  }
+
+  SUBCASE("the admission hook (signed run policy) is consulted")
+  {
+    // libgtopt registers PolicyGuard's plugin rule at static init.
+    const auto previous = plugin_admission_hook();
+    CHECK(previous != nullptr);
+    set_plugin_admission_hook(
+        [](const fs::path& p) -> std::expected<void, std::string>
+        { return std::unexpected("policy refuses " + p.filename().string()); });
+    const auto t = PluginLoader<FakeKind>::open(plugin, warning_policy);
+    set_plugin_admission_hook(previous);
+    REQUIRE_FALSE(t.has_value());
+    CHECK(t.error().stage == PluginLoadStage::trust);
+    CHECK(t.error().message.contains("policy refuses"));
+  }
+
+  fs::remove_all(dir);
+}
+
+TEST_CASE(  // NOLINT
+    "plugin_load::origin_dependency_problem admits $ORIGIN preloads on the "
+    "plugin's terms [regression]")
+{
+  // #1214: plugin_load::open dlopened the libraries a plugin finds via
+  // $ORIGIN (libhighs.so.1 beside the HiGHS plugin) with no check at all:
+  // their constructors ran before anything was verified.  Each one now
+  // passes the plugin's own location rule and, under --plugin-trust
+  // strict, its ownership rule; `open` refuses the plugin otherwise.
+#if !GTOPT_PLATFORM_POSIX
+  MESSAGE("POSIX permission bits: skipped");
+#else
+  using gtopt::test::config::ScopedEnv;
+  const ScopedEnv trust {"GTOPT_PLUGIN_TRUST", std::nullopt};
+  const auto dir = gtopt::test::unique_test_dir("plugin_loader_origin_dep");
+  fs::permissions(dir, fs::perms::owner_all);
+  const auto dep = dir / "libdep.so.1";
+  std::ofstream(dep) << "a dependency";
+  fs::permissions(dep, fs::perms::owner_read | fs::perms::owner_write);
+
+  SUBCASE("an owner-only dependency is admitted, standard and strict")
+  {
+    CHECK(plugin_load::origin_dependency_problem(dep).empty());
+    trust.set("strict");
+    CHECK(plugin_load::origin_dependency_problem(dep).empty());
+  }
+
+  SUBCASE("a world-writable dependency file is refused")
+  {
+    fs::permissions(dep, fs::perms::others_write, fs::perm_options::add);
+    const auto why = plugin_load::origin_dependency_problem(dep);
+    CHECK(why.contains("world-writable"));
+    fs::permissions(dep, fs::perms::others_write, fs::perm_options::remove);
+  }
+
+  SUBCASE("a dependency in a world-writable directory is refused")
+  {
+    fs::permissions(dir, fs::perms::all);
+    const auto why = plugin_load::origin_dependency_problem(dep);
+    fs::permissions(dir, fs::perms::owner_all);
+    CHECK(why.contains("world-writable"));
+  }
+
+  SUBCASE("strict: a group-writable dependency is refused")
+  {
+    fs::permissions(dep, fs::perms::group_write, fs::perm_options::add);
+    CHECK(plugin_load::origin_dependency_problem(dep).empty());
+    trust.set("strict");
+    const auto why = plugin_load::origin_dependency_problem(dep);
+    CHECK(why.contains("strict"));
+    CHECK(why.contains("group"));
+    fs::permissions(dep, fs::perms::group_write, fs::perm_options::remove);
+  }
+
+  fs::remove_all(dir);
 #endif
 }

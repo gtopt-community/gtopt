@@ -50,6 +50,12 @@
     "capacitor",
     "carrier_converter",
     "carrier_process",
+    "coal_demand",
+    "coal_generator_link",
+    "coal_node",
+    "coal_route",
+    "coal_stockpile",
+    "coal_supply",
     "commitment",
     "commodity_demand",
     "commodity_node",
@@ -57,11 +63,27 @@
     "converter",
     "decision_variable",
     "demand",
+    "diesel_demand",
+    "diesel_generator_link",
+    "diesel_node",
+    "diesel_route",
+    "diesel_supply",
+    "diesel_tank",
     "emission_source",
     "emission_zone",
+    "firewood_demand",
+    "firewood_generator_link",
+    "firewood_node",
+    "firewood_supply",
     "flow",
     "flow_right",
     "fuel",
+    "fuel_oil_demand",
+    "fuel_oil_generator_link",
+    "fuel_oil_node",
+    "fuel_oil_route",
+    "fuel_oil_supply",
+    "fuel_oil_tank",
     "gas_compressor",
     "gas_demand",
     "gas_node",
@@ -75,15 +97,25 @@
     "inertia_provision",
     "inertia_zone",
     "junction",
+    "kerosene_demand",
+    "kerosene_node",
+    "kerosene_supply",
     "line",
     "line_commitment",
     "lng_terminal",
+    "lpg_demand",
+    "lpg_node",
+    "lpg_supply",
+    "operating_map",
+    "operation_table",
+    "reliability_zone",
     "reserve_provision",
     "reserve_zone",
     "reservoir",
     "reservoir_discharge_limit",
     "seepage",
     "simple_commitment",
+    "thermal_demand",
     "thermal_node",
     "thermal_storage",
     "turbine",
@@ -108,6 +140,7 @@
     "charge",
     "delivery",
     "discharge",
+    "diversion",
     "dn",
     "dn_provision",
     "dn_requirement",
@@ -115,6 +148,7 @@
     "dprovision",
     "drain",
     "drequirement",
+    "eens",
     "efin",
     "eini",
     "emissions",
@@ -123,6 +157,7 @@
     "extraction",
     "fail",
     "filtration",
+    "flare",
     "flow",
     "flow_in",
     "flow_out",
@@ -143,6 +178,8 @@
     "qgen",
     "regas",
     "req",
+    "saidi",
+    "saifi",
     "saving",
     "seepage",
     "served",
@@ -201,6 +238,35 @@
       "capmin",
       "vcost"
     ],
+    "coal_demand": [
+      "fail_cost",
+      "load"
+    ],
+    "coal_generator_link": [
+      "fuel_active",
+      "heat_rate",
+      "max_sulfur",
+      "min_heating_value"
+    ],
+    "coal_route": [
+      "cost",
+      "efficiency",
+      "fmax",
+      "fmin"
+    ],
+    "coal_stockpile": [
+      "ecost",
+      "emax",
+      "emin",
+      "input_efficiency",
+      "output_efficiency"
+    ],
+    "coal_supply": [
+      "cost",
+      "fmax",
+      "fmin",
+      "volume"
+    ],
     "commodity_demand": [
       "lmax",
       "lmin",
@@ -222,6 +288,33 @@
       "lossfactor",
       "qload"
     ],
+    "diesel_demand": [
+      "fail_cost",
+      "load"
+    ],
+    "diesel_generator_link": [
+      "fuel_active",
+      "heat_rate"
+    ],
+    "diesel_route": [
+      "cost",
+      "efficiency",
+      "fmax",
+      "fmin"
+    ],
+    "diesel_supply": [
+      "cost",
+      "fmax",
+      "fmin",
+      "volume"
+    ],
+    "diesel_tank": [
+      "ecost",
+      "emax",
+      "emin",
+      "input_efficiency",
+      "output_efficiency"
+    ],
     "emission_source": [
       "fuel_rate",
       "rate",
@@ -232,6 +325,20 @@
       "cap",
       "cap_cost",
       "price"
+    ],
+    "firewood_demand": [
+      "fail_cost",
+      "load"
+    ],
+    "firewood_generator_link": [
+      "fuel_active",
+      "heat_rate"
+    ],
+    "firewood_supply": [
+      "cost",
+      "fmax",
+      "fmin",
+      "volume"
     ],
     "flow_right": [
       "fcost",
@@ -249,6 +356,33 @@
       "min_offtake_cost",
       "price",
       "upstream_emission_factor"
+    ],
+    "fuel_oil_demand": [
+      "fail_cost",
+      "load"
+    ],
+    "fuel_oil_generator_link": [
+      "fuel_active",
+      "heat_rate"
+    ],
+    "fuel_oil_route": [
+      "cost",
+      "efficiency",
+      "fmax",
+      "fmin"
+    ],
+    "fuel_oil_supply": [
+      "cost",
+      "fmax",
+      "fmin",
+      "volume"
+    ],
+    "fuel_oil_tank": [
+      "ecost",
+      "emax",
+      "emin",
+      "input_efficiency",
+      "output_efficiency"
     ],
     "gas_compressor": [
       "fmax",
@@ -300,6 +434,16 @@
       "input_efficiency",
       "output_efficiency"
     ],
+    "kerosene_demand": [
+      "fail_cost",
+      "load"
+    ],
+    "kerosene_supply": [
+      "cost",
+      "fmax",
+      "fmin",
+      "volume"
+    ],
     "line": [
       "conductor_rating_ab",
       "conductor_rating_ba",
@@ -342,11 +486,40 @@
       "spot_cargo_max",
       "spot_cost"
     ],
+    "lpg_demand": [
+      "fail_cost",
+      "load"
+    ],
+    "lpg_supply": [
+      "cost",
+      "fmax",
+      "fmin",
+      "volume"
+    ],
+    "operating_map": [
+      "capacity_value",
+      "ratio_1",
+      "ratio_2",
+      "ratio_3",
+      "ratio_4",
+      "ratio_5",
+      "ratio_6",
+      "ratio_7",
+      "ratio_8",
+      "state_1",
+      "state_2",
+      "state_3",
+      "state_4"
+    ],
     "reservoir": [
       "capacity",
       "ecost",
       "emax",
       "emin"
+    ],
+    "thermal_demand": [
+      "fail_cost",
+      "load"
     ],
     "thermal_storage": [
       "ecost",
@@ -464,6 +637,35 @@
       "expmod",
       "vcost"
     ],
+    "coal_demand": [
+      "fail_cost",
+      "load"
+    ],
+    "coal_generator_link": [
+      "fuel_active",
+      "heat_rate",
+      "max_sulfur",
+      "min_heating_value"
+    ],
+    "coal_route": [
+      "cost",
+      "efficiency",
+      "fmax",
+      "fmin"
+    ],
+    "coal_stockpile": [
+      "ecost",
+      "emax",
+      "emin",
+      "input_efficiency",
+      "output_efficiency"
+    ],
+    "coal_supply": [
+      "cost",
+      "fmax",
+      "fmin",
+      "volume"
+    ],
     "commitment": [
       "power",
       "shutdown",
@@ -518,6 +720,33 @@
       "lossfactor",
       "qload"
     ],
+    "diesel_demand": [
+      "fail_cost",
+      "load"
+    ],
+    "diesel_generator_link": [
+      "fuel_active",
+      "heat_rate"
+    ],
+    "diesel_route": [
+      "cost",
+      "efficiency",
+      "fmax",
+      "fmin"
+    ],
+    "diesel_supply": [
+      "cost",
+      "fmax",
+      "fmin",
+      "volume"
+    ],
+    "diesel_tank": [
+      "ecost",
+      "emax",
+      "emin",
+      "input_efficiency",
+      "output_efficiency"
+    ],
     "emission_source": [
       "emissions",
       "fuel_rate",
@@ -529,6 +758,20 @@
       "cap",
       "cap_cost",
       "price"
+    ],
+    "firewood_demand": [
+      "fail_cost",
+      "load"
+    ],
+    "firewood_generator_link": [
+      "fuel_active",
+      "heat_rate"
+    ],
+    "firewood_supply": [
+      "cost",
+      "fmax",
+      "fmin",
+      "volume"
     ],
     "flow": [
       "discharge",
@@ -553,6 +796,33 @@
       "offtake",
       "price",
       "upstream_emission_factor"
+    ],
+    "fuel_oil_demand": [
+      "fail_cost",
+      "load"
+    ],
+    "fuel_oil_generator_link": [
+      "fuel_active",
+      "heat_rate"
+    ],
+    "fuel_oil_route": [
+      "cost",
+      "efficiency",
+      "fmax",
+      "fmin"
+    ],
+    "fuel_oil_supply": [
+      "cost",
+      "fmax",
+      "fmin",
+      "volume"
+    ],
+    "fuel_oil_tank": [
+      "ecost",
+      "emax",
+      "emin",
+      "input_efficiency",
+      "output_efficiency"
     ],
     "gas_compressor": [
       "flow",
@@ -641,6 +911,16 @@
     "junction": [
       "drain"
     ],
+    "kerosene_demand": [
+      "fail_cost",
+      "load"
+    ],
+    "kerosene_supply": [
+      "cost",
+      "fmax",
+      "fmin",
+      "volume"
+    ],
     "line": [
       "capacost",
       "capainst",
@@ -684,23 +964,53 @@
     "lng_terminal": [
       "delivery",
       "delivery_cost",
+      "diversion",
       "diversion_cost",
       "diversion_value",
-      "drain",
       "ecost",
       "efin",
       "eini",
       "emax",
       "emin",
       "energy",
+      "flare",
       "fuel",
       "regas",
       "soft_emin",
-      "spill",
       "spot",
       "spot_cargo_max",
       "spot_cost",
       "volume"
+    ],
+    "lpg_demand": [
+      "fail_cost",
+      "load"
+    ],
+    "lpg_supply": [
+      "cost",
+      "fmax",
+      "fmin",
+      "volume"
+    ],
+    "operating_map": [
+      "capacity_value",
+      "ratio_1",
+      "ratio_2",
+      "ratio_3",
+      "ratio_4",
+      "ratio_5",
+      "ratio_6",
+      "ratio_7",
+      "ratio_8",
+      "state_1",
+      "state_2",
+      "state_3",
+      "state_4"
+    ],
+    "reliability_zone": [
+      "eens",
+      "saidi",
+      "saifi"
     ],
     "reserve_provision": [
       "dn",
@@ -738,6 +1048,10 @@
       "filtration",
       "flow",
       "seepage"
+    ],
+    "thermal_demand": [
+      "fail_cost",
+      "load"
     ],
     "thermal_storage": [
       "capacost",

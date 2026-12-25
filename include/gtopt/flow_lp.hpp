@@ -83,11 +83,18 @@ public:
     return flow().independent_hydrology.value_or(false);
   }
 
+  /// @return Whether the flow is priced (`Flow.fcost` set): its column
+  /// is then the decision band `[0, discharge]` (#1161), not
+  /// exogenous data, so consumers that need the realized inflow (an
+  /// inflow-driven `fmin_rule`, the reservoir `emin` ramp) must not
+  /// read it as one.
+  [[nodiscard]] bool is_priced() const noexcept { return fcost.has_value(); }
+
   /// Active in @p stage AND every part the element needs to build is
   /// active (its bus / junction / node ends).  `add_to_lp` builds
   /// nothing when this is false, and the UserConstraint resolver's
   /// activity probe reads it, so a term on such an element is an
-  /// implicit 0 (active audit; ).
+  /// implicit 0 (active audit; extends #937).
   [[nodiscard]] bool is_built(const SystemContext& sc,
                               const StageLP& stage) const;
 
@@ -116,6 +123,18 @@ public:
     return lookup_inner(flow_cols, scenario, stage, buid);
   }
 
+  /// Discharge [m³/s] that `lp_reduction` folded into the junction
+  /// balance RHS instead of a fixed column; nullopt when the block has a
+  /// column (or nothing).  A row that sums the junction's inflows must add
+  /// it as a constant.
+  [[nodiscard]] std::optional<double> lookup_folded_discharge(
+      const ScenarioLP& scenario,
+      const StageLP& stage,
+      BlockUid buid) const noexcept
+  {
+    return lookup_inner(folded_discharges, scenario, stage, buid);
+  }
+
   /**
    * @brief Return the discharge value for a given scenario/stage/block.
    * @param scenario_uid Scenario UID to look up
@@ -136,7 +155,9 @@ public:
    * During the SDDP backward pass with apertures, the flow columns that were
    * originally fixed to the base scenario's discharge values are updated to
    * reflect the aperture scenario's discharge values.  The value_fn callable
-   * provides the new discharge value for each (stage, block) pair.
+   * provides the new discharge value for each (stage, block) pair.  A
+   * priced flow (`fcost`, band `[0, discharge]`) gets only its upper
+   * bound moved; its lower bound stays 0.
    *
    * @param li            The cloned LinearInterface to modify (in-place).
    * @param base_scenario The scenario used when the LP was originally built.
@@ -257,6 +278,8 @@ private:
   /// pays for the slack only when the junction balance demands it.
   OptTBRealSched fcost;
   STBIndexHolder<ColIndex> flow_cols;
+  /// See `lookup_folded_discharge` (monolithic `lp_reduction` only).
+  STBIndexHolder<double> folded_discharges;
   /// AR(1) inflow-model state (empty unless ``Flow.inflow_model``).
   STIndexHolder<ArStageInfo> ar_info;
 };

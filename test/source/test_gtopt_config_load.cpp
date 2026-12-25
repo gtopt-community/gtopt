@@ -224,6 +224,7 @@ TEST_CASE("load_gtopt_config_from - [solver.<name>] sections")  // NOLINT
                                "threads = x\n"  // invalid int ignored
                                "presolve = perhaps\n"  // invalid bool
                                "optimal-eps = y\n"  // invalid double
+                               "scaling = bogus\n"  // used to throw
                                "[solver.]\n"  // empty name skipped
                                "threads = 9\n"
                                "[unrelated]\n"
@@ -255,6 +256,7 @@ TEST_CASE("load_gtopt_config_from - [solver.<name>] sections")  // NOLINT
   CHECK(highs.threads == defaults.threads);
   CHECK(highs.presolve == defaults.presolve);
   CHECK_FALSE(highs.optimal_eps.has_value());
+  CHECK_FALSE(highs.scaling.has_value());
   CHECK(highs.max_fallbacks == defaults.max_fallbacks);
 
   std::filesystem::remove(path);

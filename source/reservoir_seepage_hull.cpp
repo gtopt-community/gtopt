@@ -26,6 +26,13 @@ constexpr Real seep_hull_big = 1e20;
 constexpr Real seep_hull_len_eps = 1e-12;
 constexpr Real seep_hull_slope_eps = 1e-12;
 
+/// Flows [m³/s] at or below this are roundoff of a curve whose terms
+/// reach @p flow_scale.
+constexpr Real seep_hull_floor(Real flow_scale) noexcept
+{
+  return seepage_roundoff_c * std::numeric_limits<Real>::epsilon() * flow_scale;
+}
+
 struct SeepHullPoint
 {
   Real v {0.0};
@@ -118,6 +125,45 @@ std::vector<SeepageLine> seep_hull_edges(const std::vector<SeepHullPoint>& h)
 }
 
 }  // namespace
+
+Real seepage_flow_scale(std::span<const SeepagePiece> pieces) noexcept
+{
+  Real scale = 1.0;
+  for (const auto& p : pieces) {
+    const Real v = std::max(std::abs(p.v0), std::abs(p.v1));
+    scale = std::max(scale, std::abs(p.constant) + (std::abs(p.slope) * v));
+  }
+  return scale;
+}
+
+SeepageLine seepage_drop_residual(SeepageLine line,
+                                  Real vmax,
+                                  Real flow_scale) noexcept
+{
+  const Real floor = seep_hull_floor(flow_scale);
+  if (std::abs(line.slope) * vmax <= floor) {
+    line.slope = 0.0;
+  }
+  if (std::abs(line.constant) <= floor) {
+    line.constant = 0.0;
+  }
+  return line;
+}
+
+SeepageLine seepage_drop_residual(
+    SeepageLine line,
+    std::span<const ReservoirSeepageSegment> segments) noexcept
+{
+  const Real vmax =
+      segments.empty() ? 1.0 : std::max(1.0, segments.back().volume);
+  Real scale =
+      std::max(1.0, std::abs(line.constant) + (std::abs(line.slope) * vmax));
+  for (const auto& seg : segments) {
+    scale =
+        std::max(scale, std::abs(seg.constant) + (std::abs(seg.slope) * vmax));
+  }
+  return seepage_drop_residual(line, vmax, scale);
+}
 
 std::vector<SeepagePiece> seepage_curve_pieces(
     std::span<const ReservoirSeepageSegment> segments,
@@ -223,6 +269,20 @@ SeepageHull seepage_convex_hull(std::span<const SeepagePiece> pieces)
     }
   }
 
+  // Lines through values that cancel to ~1e-15 instead of 0: remove the
+  // residual slope / constant, and the lines that become equal.
+  const Real vmax = std::max(std::abs(pts.front().v), std::abs(pts.back().v));
+  const Real scale = seepage_flow_scale(pieces);
+  for (auto* lines : {&hull.lower, &hull.upper}) {
+    for (auto& line : *lines) {
+      line = seepage_drop_residual(line, vmax, scale);
+    }
+    const auto same = [](const SeepageLine& x, const SeepageLine& y)
+    { return x.slope == y.slope && x.constant == y.constant; };
+    const auto dup = std::ranges::unique(*lines, same);
+    lines->erase(dup.begin(), dup.end());
+  }
+
   // Hull − curve gaps: both sides are piecewise linear with kinks at the
   // piece end-points only, so the maxima are at those points.
   const auto lower_at = [&](Real v)
@@ -272,7 +332,8 @@ std::pair<Real, Real> seepage_piece_big_m(std::span<const SeepagePiece> pieces,
       below = std::max(below, -d);
     }
   }
-  return {above, below};
+  const Real floor = seep_hull_floor(seepage_flow_scale(pieces));
+  return {above <= floor ? 0.0 : above, below <= floor ? 0.0 : below};
 }
 
 }  // namespace gtopt

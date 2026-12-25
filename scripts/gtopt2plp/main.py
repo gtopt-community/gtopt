@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 from gtopt_shared.case_reader import GtoptCase
+from gtopt_shared.check_options import parse_args_checked
 from gtopt2plp.results import write_results
 from gtopt2plp.writer import PlpWriter
 
@@ -64,7 +65,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     """Entry point."""
-    args = build_parser().parse_args(argv)
+    args = parse_args_checked(build_parser(), argv)
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(levelname)s: %(message)s",

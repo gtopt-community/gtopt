@@ -295,7 +295,7 @@ TEST_SUITE("cast_to_int32_array")
 
   TEST_CASE("cast null chunk returns nullptr")
   {
-    auto result = cast_to_int32_array(nullptr);
+    auto result = cast_to_int32_array(std::shared_ptr<arrow::Array> {});
     CHECK(result == nullptr);
   }
 }
@@ -567,7 +567,7 @@ TEST_SUITE("cast_to_double_array")
 
   TEST_CASE("cast double null chunk returns nullptr")
   {
-    auto result = cast_to_double_array(nullptr);
+    auto result = cast_to_double_array(std::shared_ptr<arrow::Array> {});
     CHECK(result == nullptr);
   }
 }

@@ -28,6 +28,7 @@ from typing import Any
 from dlr2gtopt import _typical as dty
 from gtopt_shared import explorador_solar as es
 from gtopt_shared import weather_source as ws
+from gtopt_shared.check_options import parse_args_checked
 from gtopt_weather import _build as bld
 from gtopt_weather import _cache
 from gtopt_weather import _emit
@@ -448,7 +449,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point."""
-    a = build_parser().parse_args(argv)
+    a = parse_args_checked(build_parser(), argv)
     logging.basicConfig(
         level=logging.INFO if a.verbose else logging.WARNING,
         format="%(levelname)s %(message)s",

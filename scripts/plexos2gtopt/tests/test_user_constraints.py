@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -3026,3 +3027,97 @@ def test_provision_kind_split_row_family_and_missing_kind() -> None:
         '"provision_G1__CPF").dn - 0.3 * reserve_provision("provision_G1__CSF")'
         '.dn - 0.05 * reserve_provision("provision_G1__CTF").dn <= 5'
     )
+
+
+# ---------------------------------------------------------------------------
+# #1104: a literal Penalty Price of 0 is a FREE slack, not a hard row
+# ---------------------------------------------------------------------------
+
+_ZERO_PENALTY_ROW = """  <t_data>
+    <data_id>10099</data_id><membership_id>700001</membership_id>
+    <property_id>4393</property_id><value>0</value>
+  </t_data>
+
+  <!-- Coefficient t_data -->"""
+
+
+def test_extract_user_constraints_literal_zero_penalty_is_free_slack(
+    tmp_path: Path,
+) -> None:
+    """``Penalty Price = 0`` written in the DB -> soft at 0 (free slack)."""
+    xml_path = tmp_path / "DBSEN_PRGDIARIO.xml"
+    xml = _UC_XML.replace("  <!-- Coefficient t_data -->", _ZERO_PENALTY_ROW, 1)
+    assert xml != _UC_XML
+    xml_path.write_text(xml)
+    bundle = PlexosBundle(root=tmp_path, source=tmp_path)
+    out = extract_user_constraints(load_xml(xml_path), bundle)
+    by_name = {c.name: c for c in out}
+    assert by_name["CORRIDOR_LE"].penalty_mode == "soft"
+    assert by_name["CORRIDOR_LE"].penalty == 0.0
+    # The row with Penalty Price 100 keeps its plain positive penalty.
+    soft = [c for c in out if c.penalty > 0.0]
+    assert soft
+    assert all(c.penalty_mode == "" for c in soft)
+
+
+def test_extract_user_constraints_absent_penalty_stays_hard(
+    tmp_path: Path,
+) -> None:
+    """No Penalty Price row at all -> hard (no mode, no penalty)."""
+    bundle, xml_path = _build_bundle(tmp_path)
+    out = extract_user_constraints(load_xml(xml_path), bundle)
+    by_name = {c.name: c for c in out}
+    assert by_name["CORRIDOR_LE"].penalty_mode == ""
+    assert by_name["CORRIDOR_LE"].penalty == 0.0
+
+
+def test_build_user_constraint_array_free_slack_writes_mode() -> None:
+    """A free slack is written as ``penalty_mode: soft, penalty: 0``."""
+    out = build_user_constraint_array(
+        (
+            UserConstraintSpec(
+                name="X", expression="a <= b", penalty=0.0, penalty_mode="soft"
+            ),
+        )
+    )
+    assert out[0]["penalty_mode"] == "soft"
+    assert out[0]["penalty"] == 0.0
+
+
+def test_build_user_constraint_array_free_slack_ignores_default_penalty() -> None:
+    """``--default-uc-penalty`` fills hard rows only, never a free slack."""
+    out = build_user_constraint_array(
+        (
+            UserConstraintSpec(
+                name="X", expression="a <= b", penalty=0.0, penalty_mode="soft"
+            ),
+            UserConstraintSpec(name="Y", expression="a <= c", penalty=0.0),
+        ),
+        default_penalty=500.0,
+    )
+    assert out[0]["penalty"] == 0.0
+    assert out[1]["penalty"] == 500.0
+    assert "penalty_mode" not in out[1]
+
+
+def test_pampl_writer_free_slack_clause(tmp_path: Path) -> None:
+    """A free slack becomes ``penalty soft 0`` with its named slack var,
+    and ``--pampl-uc-mode soft`` does not stamp a penalty onto it."""
+    ucs: list[dict[str, Any]] = [
+        {
+            "uid": 1,
+            "name": "FREE_ROW",
+            "expression": 'generator("G1").generation <= 5',
+            "penalty_mode": "soft",
+            "penalty": 0.0,
+        },
+    ]
+    files, remaining = write_user_constraint_pampl(
+        ucs, tmp_path, mode="soft", force_penalty=9999.0
+    )
+    assert not remaining
+    assert ucs[0]["penalty"] == 0.0
+    text = "".join((tmp_path / f).read_text() for f in files)
+    assert "constraint FREE_ROW penalty soft 0:" in text
+    assert "var slack_FREE_ROW;" in text
+    assert "soft:     1" in text

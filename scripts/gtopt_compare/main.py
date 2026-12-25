@@ -70,7 +70,8 @@ from gtopt_config import (
 )
 from gtopt_shared.committed_csv import open_csv_text, resolve_csv_path
 from gtopt_shared import output_reader
-from gtopt_shared.solution_csv import parse_solution_rows
+from gtopt_shared.solution_csv import parse_solution_rows, planning_method
+from gtopt_shared.check_options import parse_args_checked
 
 __version__ = get_version()
 
@@ -308,10 +309,13 @@ def _read_solution_csv(sol_file: Path) -> dict[str, float | int | str]:
 
     Supports both the legacy key,value format and the current columnar
     format (header: scene,phase,status,obj_value,kappa).  For the
-    columnar format the values from the first data row are returned.
+    columnar format the first data row is returned with the total
+    objective of the run.
     """
     with open_csv_text(sol_file) as fh:
-        flat = parse_solution_rows(list(csv.reader(fh)))
+        flat = parse_solution_rows(
+            list(csv.reader(fh)), planning_method(sol_file.parent)
+        )
     result: dict[str, float | int | str] = {}
     for key, raw in flat.items():
         try:
@@ -1485,7 +1489,7 @@ examples:
     add_version_argument(parser)
     add_log_level_argument(parser)
     add_color_argument(parser)
-    args = parser.parse_args(argv)
+    args = parse_args_checked(parser, argv)
 
     logging.basicConfig(
         level=getattr(logging, args.log_level),

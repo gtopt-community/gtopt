@@ -54,7 +54,7 @@ from gtopt_shared.testing.external_cases import (
     external_case_path,
     missing_case_reason,
 )
-from gtopt_shared.testing.planning_json import find_planning_json
+from gtopt_shared.testing.planning_json import find_planning_json, load_case_system
 
 pd = pytest.importorskip("pandas")
 pytest.importorskip("pyarrow")
@@ -121,7 +121,10 @@ def _convert(output_dir, extra_args=()):
     )
     assert result.returncode == 0, result.stderr[-2000:]
     planning_file = _planning_file(output_dir)
-    return output_dir, json.loads(planning_file.read_text(encoding="utf-8"))
+    planning = json.loads(planning_file.read_text(encoding="utf-8"))
+    # gtopt's view: the agreements live in their own system_files fragments
+    planning["system"] = load_case_system(planning_file)
+    return output_dir, planning
 
 
 @pytest.fixture(scope="module", name="converted")

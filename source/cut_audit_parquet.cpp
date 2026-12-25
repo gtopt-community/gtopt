@@ -27,19 +27,21 @@
 #include <system_error>
 #include <tuple>
 
-#include <arrow/api.h>
-#include <arrow/io/api.h>
+#if GTOPT_USE_ARROW
+#  include <arrow/api.h>
+#  include <arrow/io/api.h>
+#  include <gtopt/path_sandbox_arrow.hpp>
+#  include <parquet/arrow/reader.h>
+#  include <parquet/arrow/writer.h>
+#  include <parquet/file_reader.h>
+#  include <parquet/properties.h>
+#endif
 #include <gtopt/arrow_input_guards.hpp>
 #include <gtopt/arrow_types.hpp>
 #include <gtopt/atomic_file.hpp>
 #include <gtopt/cut_audit.hpp>
 #include <gtopt/path_sandbox.hpp>
-#include <gtopt/path_sandbox_arrow.hpp>
 #include <gtopt/scope_exit.hpp>
-#include <parquet/arrow/reader.h>
-#include <parquet/arrow/writer.h>
-#include <parquet/file_reader.h>
-#include <parquet/metadata.h>
 #include <unistd.h>
 
 namespace gtopt::cuts
@@ -70,6 +72,10 @@ constexpr std::string_view alpha_var = "alpha";
   return ss.str();
 }
 
+#if GTOPT_USE_ARROW
+namespace arrow_only
+{
+
 struct ArrowFile
 {
   std::shared_ptr<arrow::Table> table;
@@ -89,21 +95,21 @@ struct ArrowFile
   // ReadTable(), and Windows cannot delete a file that is still open.
   const ScopeExit close_input {[file = *in] { std::ignore = file->Close(); }};
   std::unique_ptr<parquet::arrow::FileReader> reader;
-#if ARROW_VERSION_MAJOR >= 19
+#  if ARROW_VERSION_MAJOR >= 19
   auto of = parquet::arrow::OpenFile(*in, arrow::default_memory_pool());
   if (!of.ok()) {
     return std::unexpected(
         std::format("{}: {}", path.string(), of.status().message()));
   }
   reader = std::move(of).ValueUnsafe();
-#else
+#  else
   if (auto st =
           parquet::arrow::OpenFile(*in, arrow::default_memory_pool(), &reader);
       !st.ok())
   {
     return std::unexpected(std::format("{}: {}", path.string(), st.message()));
   }
-#endif
+#  endif
   auto otable = reader->ReadTable();
   if (!otable.ok()) {
     return std::unexpected(
@@ -383,6 +389,9 @@ internal_rows(const arrow::Table& tbl)
   return out;
 }
 
+}  // namespace arrow_only
+#endif  // GTOPT_USE_ARROW
+
 }  // namespace
 
 std::string_view cut_file_format_name(CutFileFormat f)
@@ -417,33 +426,44 @@ std::expected<CutFilePeek, std::string> peek_cut_file(
   }
   CutFilePeek p;
   const bool sidecar =
-      std::filesystem::is_regular_file(manifest_path_for(path), ec);
+      std::filesystem::is_regular_file(find_manifest_path_for(path), ec);
   if (!is_parquet_file(path)) {
     p.format = CutFileFormat::text;
+#if !GTOPT_USE_ARROW
+    // The internal SDDP file of this build is a flat CSV: its header, not
+    // the wide `[phase,][iteration,][scene,]rhs,<states>` of a text file.
+    std::ifstream in(path);
+    if (std::string header; std::getline(in, header)
+        && header == "type,phase,scene,iteration,extra,rhs,cls,var,uid,val")
+    {
+      p.format = CutFileFormat::internal_parquet;
+    }
+#endif
     p.has_manifest = sidecar;
     return p;
   }
+#if GTOPT_USE_ARROW
   auto in = sandbox_open_readable(path.string());
   if (!in.ok()) {
     return std::unexpected(std::format(
         "cannot open {}: {}", path.string(), in.status().message()));
   }
   std::unique_ptr<parquet::arrow::FileReader> reader;
-#if ARROW_VERSION_MAJOR >= 19
+#  if ARROW_VERSION_MAJOR >= 19
   auto of = parquet::arrow::OpenFile(*in, arrow::default_memory_pool());
   if (!of.ok()) {
     return std::unexpected(
         std::format("{}: {}", path.string(), of.status().message()));
   }
   reader = std::move(of).ValueUnsafe();
-#else
+#  else
   if (auto st =
           parquet::arrow::OpenFile(*in, arrow::default_memory_pool(), &reader);
       !st.ok())
   {
     return std::unexpected(std::format("{}: {}", path.string(), st.message()));
   }
-#endif
+#  endif
   std::shared_ptr<arrow::Schema> schema;
   if (const auto st = reader->GetSchema(&schema); !st.ok()) {
     return std::unexpected(std::format("{}: {}", path.string(), st.message()));
@@ -451,8 +471,18 @@ std::expected<CutFilePeek, std::string> peek_cut_file(
   p.format = schema->GetFieldByName("coeffs") != nullptr
       ? CutFileFormat::internal_parquet
       : CutFileFormat::parquet;
-  p.has_manifest = sidecar || kv_get(schema->metadata(), kv_cut_manifest);
+  p.has_manifest =
+      sidecar || arrow_only::kv_get(schema->metadata(), kv_cut_manifest);
   return p;
+#else
+  // A file with the parquet magic in a no-Arrow build can only be a cut
+  // file this build cannot read (issue #1053): name it clearly instead
+  // of mis-parsing binary as CSV.
+  return std::unexpected(std::format(
+      "{}: parquet cut file, but this gtopt was built without Arrow "
+      "(GTOPT_USE_ARROW=OFF reads the flat CSV cut format only)",
+      path.string()));
+#endif
 }
 
 CutTable internal_rows_to_table(std::span<const InternalCutRow> rows,
@@ -547,6 +577,9 @@ CutTable internal_rows_to_table(std::span<const InternalCutRow> rows,
 std::expected<CutFileContents, std::string> read_cut_file(
     const std::filesystem::path& path, bool keep_feasibility)
 {
+#if !GTOPT_USE_ARROW
+  (void)keep_feasibility;  // the CSV path below parses the same rows
+#endif
   CutFileContents c;
   if (!is_parquet_file(path)) {
     auto t = read_cut_csv(path);
@@ -555,27 +588,28 @@ std::expected<CutFileContents, std::string> read_cut_file(
     }
     c.format = CutFileFormat::text;
     c.table = std::move(*t);
-    c.manifest_text = slurp_if_exists(manifest_path_for(path));
-    c.signature_text = slurp_if_exists(signature_path_for(path));
+    c.manifest_text = slurp_if_exists(find_manifest_path_for(path));
+    c.signature_text = slurp_if_exists(find_signature_path_for(path));
     return c;
   }
-  auto f = read_arrow(path);
+#if GTOPT_USE_ARROW
+  auto f = arrow_only::read_arrow(path);
   if (!f) {
     return std::unexpected(f.error());
   }
-  c.manifest_text = kv_get(f->kv, kv_cut_manifest);
+  c.manifest_text = arrow_only::kv_get(f->kv, kv_cut_manifest);
   c.manifest_embedded = c.manifest_text.has_value();
   if (!c.manifest_text) {
-    c.manifest_text = slurp_if_exists(manifest_path_for(path));
+    c.manifest_text = slurp_if_exists(find_manifest_path_for(path));
   }
-  c.signature_text = kv_get(f->kv, kv_cut_signature);
+  c.signature_text = arrow_only::kv_get(f->kv, kv_cut_signature);
   c.signature_embedded = c.signature_text.has_value();
   if (!c.signature_text) {
-    c.signature_text = slurp_if_exists(signature_path_for(path));
+    c.signature_text = slurp_if_exists(find_signature_path_for(path));
   }
   const bool internal = f->table->schema()->GetFieldByName("coeffs") != nullptr;
   if (!internal) {
-    if (const auto tag = kv_get(f->kv, kv_cut_format);
+    if (const auto tag = arrow_only::kv_get(f->kv, kv_cut_format);
         tag && *tag != parquet_format_tag)
     {
       return std::unexpected(
@@ -584,7 +618,7 @@ std::expected<CutFileContents, std::string> read_cut_file(
                       *tag,
                       parquet_format_tag));
     }
-    auto t = certified_to_table(*f->table);
+    auto t = arrow_only::certified_to_table(*f->table);
     if (!t) {
       return std::unexpected(std::format("{}: {}", path.string(), t.error()));
     }
@@ -605,15 +639,22 @@ std::expected<CutFileContents, std::string> read_cut_file(
     return std::unexpected(
         std::format("{}: manifest: {}", path.string(), m.error()));
   }
-  auto rows = internal_rows(*f->table);
+  auto rows = arrow_only::internal_rows(*f->table);
   if (!rows) {
     return std::unexpected(std::format("{}: {}", path.string(), rows.error()));
   }
   std::size_t skipped = 0;
   c.table = internal_rows_to_table(*rows, m->states, skipped, keep_feasibility);
   return c;
+#else
+  return std::unexpected(
+      std::format("{}: Parquet cut files require Arrow; this build has "
+                  "GTOPT_USE_ARROW=OFF (issue #1053) — use the CSV cut format",
+                  path.string()));
+#endif
 }
 
+#if GTOPT_USE_ARROW
 std::expected<std::shared_ptr<arrow::Table>, std::string> cut_table_to_arrow(
     const CutTable& t)
 {
@@ -700,7 +741,59 @@ std::expected<std::shared_ptr<arrow::Table>, std::string> cut_table_to_arrow(
                             arrays,
                             static_cast<std::int64_t>(t.rows.size()));
 }
+#else
+std::expected<ArrowTable, std::string> cut_table_to_arrow(const CutTable& t)
+{
+  std::vector<Field> fields;
+  std::vector<std::shared_ptr<ColumnArray>> arrays;
+  const auto add_int = [&](std::string_view name, auto get)
+  {
+    Int32Builder b;
+    b.reserve(t.rows.size());
+    for (const auto& r : t.rows) {
+      const std::optional<int> v = get(r);
+      if (v) {
+        b.append(*v);
+      } else {
+        b.append_null();
+      }
+    }
+    fields.push_back({.name = std::string {name}, .type = ColumnType::int32});
+    arrays.push_back(b.finish());
+  };
+  const auto add_double = [&](const std::string& name, auto get)
+  {
+    DoubleBuilder b;
+    b.reserve(t.rows.size());
+    for (const auto& r : t.rows) {
+      b.append(get(r));
+    }
+    fields.push_back({.name = name, .type = ColumnType::float64});
+    arrays.push_back(b.finish());
+  };
+  if (t.has_phase) {
+    add_int("phase", [](const CutRow& r) { return r.phase; });
+  }
+  if (t.has_iteration) {
+    add_int("iteration", [](const CutRow& r) { return r.iteration; });
+  }
+  if (t.has_scene) {
+    add_int("scene", [](const CutRow& r) { return r.scene; });
+  }
+  if (t.has_type) {
+    add_int("type", [](const CutRow& r) { return r.type; });
+  }
+  add_double("rhs", [](const CutRow& r) { return r.rhs; });
+  for (std::size_t k = 0; k < t.states.size(); ++k) {
+    add_double(t.states[k],
+               [k](const CutRow& r)
+               { return k < r.coeffs.size() ? r.coeffs[k] : 0.0; });
+  }
+  return make_table(std::move(fields), std::move(arrays));
+}
+#endif
 
+#if GTOPT_USE_ARROW
 std::expected<void, std::string> write_cut_parquet(
     const std::filesystem::path& path,
     const CutTable& t,
@@ -768,6 +861,19 @@ std::expected<void, std::string> write_cut_parquet(
         return {};
       });
 }
+#else
+std::expected<void, std::string> write_cut_parquet(
+    const std::filesystem::path& path,
+    const CutTable& /*t*/,
+    std::string_view /*manifest_text*/,
+    std::string_view /*signature_text*/)
+{
+  return std::unexpected(std::format(
+      "{}: certified Parquet cut files require Arrow; this build has "
+      "GTOPT_USE_ARROW=OFF (issue #1053) — use the CSV cut format",
+      path.string()));
+}
+#endif
 
 std::expected<void, std::string> write_cut_file(
     const std::filesystem::path& path,

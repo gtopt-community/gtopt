@@ -16,7 +16,7 @@ Synthetic data with realistic magnitudes (LNG 10 USD/MMBtu = 214 USD/m³, CCGT
   m³/MWh
 - line `l1` lng–b1: 220.0 kV, R 5.0 Ω, X 40.0 Ω, 400 MW
 - line `l2` lng–b1: 220.0 kV, R 5.0 Ω, X 40.0 Ω, 400 MW
-- loss options: `{"line_losses_mode": "adaptive", "loss_cost_eps": 1.0}`
+- loss options: `{"line_losses_mode": "adaptive", "loss_thermal_cost": 1.0}`
 
 ## Hand solution
 

@@ -44,6 +44,7 @@ from gtopt_check_system._deviation import (
 )
 from gtopt_check_system._report import write_csv, write_report
 from gtopt_check_system._verdict import CASE_WRONG, INFOTEC_SUSPECT, UNRESOLVED
+from gtopt_shared.check_options import parse_args_checked
 
 logger = logging.getLogger("gtopt_check_system")
 
@@ -101,21 +102,66 @@ def _parser() -> argparse.ArgumentParser:
             metavar="DIR[=LABEL]",
             help="existing run output dir (congestion, energy shares); repeatable",
         )
-        p.add_argument("--x-tol", type=float, default=0.35)
-        p.add_argument("--r-tol", type=float, default=0.40)
-        p.add_argument("--cap-tol", type=float, default=0.10)
-        p.add_argument("--pmax-tol", type=float, default=0.10)
+        p.add_argument(
+            "--x-tol",
+            type=float,
+            default=0.35,
+            help="line reactance tolerance (relative, log-symmetric) (default: %(default)s)",
+        )
+        p.add_argument(
+            "--r-tol",
+            type=float,
+            default=0.40,
+            help="line resistance tolerance (relative, log-symmetric) (default: %(default)s)",
+        )
+        p.add_argument(
+            "--cap-tol",
+            type=float,
+            default=0.10,
+            help="line capacity (tmax) tolerance (relative) (default: %(default)s)",
+        )
+        p.add_argument(
+            "--pmax-tol",
+            type=float,
+            default=0.10,
+            help="unit pmax tolerance below the reference (relative) (default: %(default)s)",
+        )
         p.add_argument(
             "--pmax-over-tol",
             type=float,
             default=0.03,
             help="tolerance of a pmax above the gross maximum (default 0.03)",
         )
-        p.add_argument("--pmin-tol", type=float, default=0.20)
-        p.add_argument("--pf-tol", type=float, default=0.15)
-        p.add_argument("--bat-tol", type=float, default=0.10)
-        p.add_argument("--gate-km", type=float, default=150.0)
-        p.add_argument("--neighbour-km", type=float, default=60.0)
+        p.add_argument(
+            "--pmin-tol",
+            type=float,
+            default=0.20,
+            help="unit pmin tolerance (relative) (default: %(default)s)",
+        )
+        p.add_argument(
+            "--pf-tol",
+            type=float,
+            default=0.15,
+            help="unit production-factor tolerance (relative) (default: %(default)s)",
+        )
+        p.add_argument(
+            "--bat-tol",
+            type=float,
+            default=0.10,
+            help="battery pmax_discharge / emax tolerance (relative) (default: %(default)s)",
+        )
+        p.add_argument(
+            "--gate-km",
+            type=float,
+            default=150.0,
+            help="location: geographic gate [km] of the expected bar (default: %(default)s)",
+        )
+        p.add_argument(
+            "--neighbour-km",
+            type=float,
+            default=60.0,
+            help="location: bars closer than this [km] are neighbours (default: %(default)s)",
+        )
         p.add_argument(
             "--fail-on",
             choices=("none", CASE_WRONG, "any"),
@@ -131,7 +177,12 @@ def _parser() -> argparse.ArgumentParser:
                     default=default,
                     help=f"warning threshold, {f.help} [{'p.u.' if 'rel' in dest else f.unit}]",
                 )
-        p.add_argument("-v", "--verbose", action="store_true")
+        p.add_argument(
+            "-v",
+            "--verbose",
+            action="store_true",
+            help="log INFO messages (default: warnings only)",
+        )
     cal = sub.add_parser(
         "calibrate",
         help="quantile tables of the deviations of earlier reports and the "
@@ -270,7 +321,7 @@ def run_audits(
 
 
 def main(argv: list[str] | None = None) -> int:
-    a = _parser().parse_args(argv)
+    a = parse_args_checked(_parser(), argv)
     logging.basicConfig(
         level=logging.INFO if getattr(a, "verbose", False) else logging.WARNING,
         format="%(levelname)s %(message)s",

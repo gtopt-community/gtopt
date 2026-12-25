@@ -108,7 +108,12 @@ def test_record_uses_absolute_paths(
 
 def test_default_registry_location() -> None:
     """The module-level constant points where plp2gtopt expects it."""
-    assert (
-        PLEXOS_RUN_REGISTRY
-        == Path.home() / ".cache" / "gtopt" / "plexos2gtopt" / "runs.jsonl"
+    # Below the home directory of the import: another test of the same worker
+    # may have imported the module under its own $HOME.
+    assert PLEXOS_RUN_REGISTRY.is_absolute()
+    assert PLEXOS_RUN_REGISTRY.parts[-4:] == (
+        ".cache",
+        "gtopt",
+        "plexos2gtopt",
+        "runs.jsonl",
     )

@@ -40,12 +40,12 @@ from typing import Any, Literal
 
 import pandapower as pp
 
+from gtopt_shared.case_files import load_case_planning
 from gtopt_shared.field_sched import (
     TABLE_EXTENSIONS_CSV,
     TABLE_EXTENSIONS_PARQUET,
     read_table_file,
 )
-from gtopt_shared.json_input import load_json
 
 _BASE_MVA = 100.0
 # kV of a bus with no Bus.voltage and no physical-unit line (per-unit case)
@@ -88,7 +88,7 @@ def load_gtopt_case(path: str | Path) -> dict[str, Any]:
     p = Path(path)
     if not p.exists():
         raise FileNotFoundError(f"gtopt case not found: {p}")
-    case = load_json(p)
+    case = load_case_planning(p)
     case["_case_dir"] = str(p.parent.resolve())
     return case
 

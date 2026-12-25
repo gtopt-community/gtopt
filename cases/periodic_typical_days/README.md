@@ -22,7 +22,7 @@ Reading the solution:
   `efin = 10000 + 30 * 224.667 = 16740`. Stage 2 starts at 16740 and with
   the dry inflow drains to `16740 + 31 * (16200 - 16740) = 0`.
 - `l1_2_ots` stays on in every block; no startup is paid at the day wrap.
-- Objective: 7113701.156 (HiGHS 1.16).
+- Objective: 7113678.826 (HiGHS 1.16).
 
 Remove the two options and the `cycle` field to get the legacy chained
 model (one 30-day block per row, no wrap); the tier-3 unit test

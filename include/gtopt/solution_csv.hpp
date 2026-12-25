@@ -77,12 +77,21 @@ inline constexpr int solution_status_unbounded = 2;
 /// polished (integers fixed, LP re-solved — `SolverOptions::mip_polish`).
 /// The published objective / primal / duals are the polished LP's, but the
 /// cell is not optimal for the MIP: it gets its own code rather than 0.
+/// Also a MIP whose gas SLP did not settle (`SystemLP::mip_unsettled`).
 inline constexpr int solution_status_limit_polished = 5;
+
+/// solution.csv status of a MIP that stopped at a limit holding a feasible
+/// incumbent that was NOT polished (`mip_polish = false`, or the fixed LP
+/// failed): the published primal is the incumbent itself and the cell has
+/// no duals (#1131).  `obj_value` is the incumbent objective when the
+/// polish recorded it, NaN otherwise.
+inline constexpr int solution_status_limit_incumbent = 6;
 
 /// CLP status-code → human name.  Values follow the CLP convention
 /// (0=optimal, 1=primal infeasible, 2=dual infeasible/unbounded,
 /// 3=iteration limit, 4=error), plus gtopt's 5=limit_polished (see
-/// `solution_status_limit_polished`); anything else (incl. the -1
+/// `solution_status_limit_polished`) and 6=limit_incumbent (see
+/// `solution_status_limit_incumbent`); anything else (incl. the -1
 /// never-solved sentinel) reports "unknown".
 [[nodiscard]] constexpr std::string_view solution_status_name(
     int status) noexcept
@@ -100,6 +109,8 @@ inline constexpr int solution_status_limit_polished = 5;
       return "error";
     case solution_status_limit_polished:
       return "limit_polished";
+    case solution_status_limit_incumbent:
+      return "limit_incumbent";
     default:
       return "unknown";
   }

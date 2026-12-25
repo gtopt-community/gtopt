@@ -4,7 +4,7 @@
 //
 // gtopt builds no per-segment LOSS columns: the PWL segment columns are
 // FLOW segments (`flowp_seg` / `flown_seg` of the secant modes, the
-// `flow_abs` |f| segments of `tangent_signed_flow`, the segments of
+// segments of
 // `piecewise_direct` that stamp their loss factor on the bus balances),
 // and segment k books the loss `loss_k · seg_k`.  Its loss is therefore
 // bounded through its flow bound:
@@ -240,16 +240,14 @@ TEST_CASE("loss bounds — loss columns at the analytic rated loss")  // NOLINT
       // Σ per-segment loss bound = Σ k·(b_k² − b_{k−1}²) = k·tmax².
     }
   }
-  SUBCASE("tangent_signed_flow: one signed loss column, |f| segment")
+  SUBCASE("tangent_signed_flow: one signed loss column, no |f| proxy")
   {
     const auto r = solve({.mode = "tangent_signed_flow"});
     const auto loss = r.with("line_lossp_");
     REQUIRE(loss.size() == 1);
     CHECK(loss.front().upp == doctest::Approx(kLoss * kTmaxAb * kTmaxAb));
     check_scaled(loss.front());
-    for (const auto& v : r.with("line_flow_abs_")) {
-      CHECK(v.upp == doctest::Approx(kTmaxAb));
-    }
+    CHECK(r.with("line_flow_abs_").empty());
   }
   SUBCASE("piecewise_direct: segments carry the loss, bounded by width")
   {
@@ -302,18 +300,14 @@ TEST_CASE("loss bounds — envelope wider than tmax: ordered-fill cap")  // NOLI
     // Bound does not bind at an ordinary dispatch: same optimum.
     CHECK(r.obj == doctest::Approx(legacy.obj));
   }
-  SUBCASE("tangent_signed_flow |f| segment capped at tmax")
+  SUBCASE("tangent_signed_flow: no |f| segment, same optimum")
   {
     const auto r = solve({.mode = "tangent_signed_flow", .envelope = env});
     const auto legacy = solve({.mode = "tangent_signed_flow",
                                .envelope = env,
                                .segment_bound = false});
-    for (const auto& v : r.with("line_flow_abs_")) {
-      CHECK(v.upp == doctest::Approx(kTmaxAb));
-    }
-    for (const auto& v : legacy.with("line_flow_abs_")) {
-      CHECK(v.upp == doctest::Approx(env));
-    }
+    CHECK(r.with("line_flow_abs_").empty());
+    CHECK(legacy.with("line_flow_abs_").empty());
     CHECK(r.obj == doctest::Approx(legacy.obj));
   }
 }

@@ -78,8 +78,8 @@ struct InheritedCutStats
   bool purged {false};
 };
 
-/// The level-end note of a failed inherited-bound check:
-/// whether the reported gap certifies convergence.
+/// The level-end note of a failed inherited-bound check
+/// (internal #1100): what the level did with the inherited cuts.
 [[nodiscard]] inline auto inherited_lb_check_note(bool purged) -> std::string
 {
   return purged
@@ -88,10 +88,10 @@ struct InheritedCutStats
             "(inherit_cuts_lb_failed = purge): the level's bounds and gap "
             "come from its own cuts only"}
       : std::string {
-            "the inherited cuts failed the bound check and were kept "
-            "(inherit_cuts_lb_failed = warn): the reported gap is NOT a "
-            "valid convergence certificate (it may be negative); set "
-            "inherit_cuts_lb_failed = purge or error to act on it"};
+            "the inherited cuts put LB above UB and were kept "
+            "(inherit_cuts_lb_failed = warn): the level iterated on and "
+            "its gap may be negative; inherit_cuts_lb_failed = purge "
+            "re-solves it with its own cuts only"};
 }
 
 /// Suffix of a level's summary line after a failed inherited-bound
@@ -103,8 +103,7 @@ struct InheritedCutStats
     return {};
   }
   return stats.purged ? " [inherited cuts purged]"
-                      : " [gap NOT certified: inherited cuts failed the "
-                        "bound check]";
+                      : " [LB above UB from the inherited cuts]";
 }
 
 /// Relative excess of a lower bound over an upper bound beyond @p tol
@@ -192,6 +191,24 @@ struct CascadeLevelStats
 /// phase).
 [[nodiscard]] std::optional<std::string> cascade_deferred_base_reason(
     const PlanningOptions& options, std::size_t num_phases);
+
+/// Representative forward scene of a cascade level with
+/// `forward_scenes = 1`: the position in `simulation.scene_array` of the
+/// active scene holding the source scenario of the first selected
+/// aperture of the first phase with an aperture list (the selection of
+/// the level: @p num_apertures, @p mode, @p aperture_quantile, weighted
+/// by `Phase::aperture_probabilities`).  Falls back to the first active
+/// scene.  nullopt when the simulation has at most one active scene
+/// (nothing to restrict).  @p simulation_lp (when given) supplies each
+/// phase's wetness index (`PhaseLP::aperture_wet_order`, `aperture_order
+/// = auto`), so the selection reads the list in wetness order as the
+/// backward pass does.
+[[nodiscard]] std::optional<std::size_t> cascade_forward_scene_position(
+    const Simulation& simulation,
+    const std::optional<int>& num_apertures,
+    ApertureSelectionMode mode,
+    const std::optional<double>& aperture_quantile,
+    const SimulationLP* simulation_lp = nullptr);
 
 /**
  * @class CascadePlanningMethod

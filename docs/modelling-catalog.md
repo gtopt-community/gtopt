@@ -139,12 +139,15 @@ and volt-var droop.  Studies: distribution expansion (feeder
 reinforcement, reconductoring, transformer upgrades, battery
 non-wires alternatives), hosting capacity of distributed generation,
 and reconfiguration with switchable lines under a radiality
-constraint (MIP).  The OpenDSS converters import feeders and run an AC
+constraint (MIP); with `reliability_mode = "radial_flow"` the plan also
+values the reliability indices EENS, SAIDI and SAIFI of the chosen
+topology (reward–penalty schemes).  The OpenDSS converters import feeders and run an AC
 check of the result.
 
 - Elements: [Bus](elements/network.md#bus-bus_array),
   [Line](elements/network.md#line-line_array),
-  [Capacitor](elements/network.md#capacitor-bank-capacitor_array).
+  [Capacitor](elements/network.md#capacitor-bank-capacitor_array),
+  [Reliability zone](elements/network.md#reliability-zone-reliability_zone_array).
 - Guides: [distribution expansion](methods/distribution-expansion.md).
 - Cases: [`ldf_tiny`](../cases/ldf_tiny/),
   [`ldf_vad3`](../cases/ldf_vad3/),
@@ -205,7 +208,9 @@ generic commodity chains in the OSeMOSYS style for any other carrier
   `thermal_storage_array`, `hydrogen_storage_array`,
   `ammonia_storage_array`,
   and the generic `commodity_node_array`, `commodity_storage_array`,
-  `commodity_demand_array`, `carrier_process_array`.
+  `commodity_demand_array`, `carrier_process_array`, and the
+  `operating_map_array` that tabulates a process's ratios over state
+  axes.
 - Energies are in MWh (lower heating value for hydrogen and ammonia,
   heat for thermal).  Carriers never mix except through a converter or
   a process; each node has one balance row per block whose dual is the
@@ -249,6 +254,13 @@ modelled with the same elements: each area is a set of buses, and the
 interconnections are lines (DC links when needed) with their own
 limits and costs.  See the [converters chapter](scripts/plp2gtopt.md).
 
+A growing set of **IEEE DataPort benchmark datasets** (all CC BY 4.0)
+is being converted into cases for validation against published results
+— expansion planning (Jooshaki, Muñoz-Delgado, Tejada-Arango, PSR
+Brazil), hydrothermal scheduling, energy and reserve markets, UC
+formulations — under the cite-the-DOI, state-the-changes, never-mirror
+rules.  The per-dataset status is tracked in [Studies and cases](studies-and-cases.md#ieee-dataport-benchmark-datasets).
+
 ## Part 2. Element catalogue
 
 Every array of the `system` object, by domain.  "Input" links to the
@@ -268,6 +280,7 @@ investment-cost fields is expandable
 | `line_commitment_array` | [Line commitment](elements/network.md#line-commitment-line_commitment_array) | Binary in-service status of a line (optimal transmission switching) | [§3.31](input-data.md#331-line-commitment) |
 | `capacitor_array` | [Capacitor bank](elements/network.md#capacitor-bank-capacitor_array) | Shunt capacitor or reactor bank (LinDistFlow) | [§3.1](input-data.md#capacitor-banks-capacitor_array-lindistflow) |
 | `contingency_array` | [Contingency](elements/network.md#contingency-contingency_array) | Branches tripped together for N-1 / N-k security screening | [§3.37](input-data.md#337-contingency) |
+| `reliability_zone_array` | [Reliability zone](elements/network.md#reliability-zone-reliability_zone_array) | EENS / SAIDI / SAIFI of a radial distribution network, their value and incentive schemes | [§3.43](input-data.md#343-reliability-zone) |
 
 ### Generation
 
@@ -311,6 +324,7 @@ investment-cost fields is expandable
 | `reservoir_discharge_limit_array` | [Reservoir discharge limit](elements/hydro.md#reservoir-discharge-limit-reservoir_discharge_limit_array) | Volume-dependent cap on the discharge of a reservoir | [§3.14](input-data.md#314-reservoir-discharge-limit) |
 | `flow_right_array` | [Flow right](elements/hydro.md#flow-right-flow_right_array) | Flow-based water right (irrigation, environmental flow) | [§3.20](input-data.md#320-flow-right) |
 | `volume_right_array` | [Volume right](elements/hydro.md#volume-right-volume_right_array) | Volume-based water right with its own balance | [§3.21](input-data.md#321-volume-right) |
+| `operation_table_array` | [Operation table](elements/hydro.md#operation-table-operation_table_array) | Numbers set at each stage start from the state and the inflows (bounds and ledger starts of rights, right-hand sides of user constraints) | [§3.46](input-data.md#346-operation-table) |
 
 ### Reserves and inertia
 
@@ -354,17 +368,56 @@ investment-cost fields is expandable
 | `hydrogen_demand_array` | [Hydrogen demand](elements/carriers.md#hydrogen-demand-hydrogen_demand_array) | Hydrogen offtake | [§3.28](input-data.md#328-multi-carrier-nodes-and-storage-hydrogen-ammonia-thermal) |
 | `ammonia_node_array` | [Ammonia node](elements/carriers.md#ammonia-node-ammonia_node_array) | Ammonia balance node | [§3.28](input-data.md#328-multi-carrier-nodes-and-storage-hydrogen-ammonia-thermal) |
 | `ammonia_storage_array` | [Ammonia storage](elements/carriers.md#ammonia-storage-ammonia_storage_array) | Ammonia tank | [§3.28](input-data.md#328-multi-carrier-nodes-and-storage-hydrogen-ammonia-thermal) |
+| `diesel_node_array` | [Diesel node](elements/carriers.md#diesel-node-diesel_node_array) | Diesel balance node (terminal, plant, rack) [m³] | [§3.38](input-data.md#338-diesel-carrier) |
+| `diesel_tank_array` | [Diesel tank](elements/carriers.md#diesel-tank-diesel_tank_array) | Diesel tank (terminal, plant tank, cargo at berth) | [§3.38](input-data.md#338-diesel-carrier) |
+| `diesel_route_array` | [Diesel route](elements/carriers.md#diesel-route-diesel_route_array) | Diesel transport between two diesel nodes (truck, pipeline, ship) | [§3.38](input-data.md#338-diesel-carrier) |
+| `diesel_supply_array` | [Diesel supply](elements/carriers.md#diesel-supply-diesel_supply_array) | Diesel injection (ship arrivals, imports, refinery) | [§3.38](input-data.md#338-diesel-carrier) |
+| `diesel_demand_array` | [Diesel demand](elements/carriers.md#diesel-demand-diesel_demand_array) | Non-power diesel offtake with optional shedding | [§3.38](input-data.md#338-diesel-carrier) |
+| `diesel_generator_link_array` | [Diesel generator link](elements/carriers.md#diesel-generator-link-diesel_generator_link_array) | Generator fuel draw from a diesel node | [§3.38](input-data.md#338-diesel-carrier) |
+| `fuel_oil_node_array` | [Fuel oil node](elements/carriers.md#fuel-oil-node-fuel_oil_node_array) | Fuel oil (búnker / IFO) balance node [m³] — experimental | [§3.42](input-data.md#342-fuel-oil-carrier) |
+| `fuel_oil_tank_array` | [Fuel oil tank](elements/carriers.md#fuel-oil-tank-fuel_oil_tank_array) | Fuel oil tank (terminal, plant tank) | [§3.42](input-data.md#342-fuel-oil-carrier) |
+| `fuel_oil_route_array` | [Fuel oil route](elements/carriers.md#fuel-oil-route-fuel_oil_route_array) | Fuel oil transport between two fuel oil nodes | [§3.42](input-data.md#342-fuel-oil-carrier) |
+| `fuel_oil_supply_array` | [Fuel oil supply](elements/carriers.md#fuel-oil-supply-fuel_oil_supply_array) | Fuel oil injection (ship arrivals, imports) | [§3.42](input-data.md#342-fuel-oil-carrier) |
+| `fuel_oil_demand_array` | [Fuel oil demand](elements/carriers.md#fuel-oil-demand-fuel_oil_demand_array) | Non-power fuel oil offtake with optional shedding | [§3.42](input-data.md#342-fuel-oil-carrier) |
+| `fuel_oil_generator_link_array` | [Fuel oil generator link](elements/carriers.md#fuel-oil-generator-link-fuel_oil_generator_link_array) | Generator fuel draw from a fuel oil node | [§3.42](input-data.md#342-fuel-oil-carrier) |
+| `coal_grade_array` | [Coal grade](elements/carriers.md#coal-grade-coal_grade_array) | Coal quality: heating value, sulfur, emission factors per t | [§3.39](input-data.md#339-coal-carrier) |
+| `coal_node_array` | [Coal node](elements/carriers.md#coal-node-coal_node_array) | Coal balance node of one grade (port, yard, plant) [t] | [§3.39](input-data.md#339-coal-carrier) |
+| `coal_stockpile_array` | [Coal stockpile](elements/carriers.md#coal-stockpile-coal_stockpile_array) | Coal yard (cancha de acopio) [t] | [§3.39](input-data.md#339-coal-carrier) |
+| `coal_route_array` | [Coal route](elements/carriers.md#coal-route-coal_route_array) | Coal transport between two nodes of one grade (conveyor, rail, truck, ship) | [§3.39](input-data.md#339-coal-carrier) |
+| `coal_supply_array` | [Coal supply](elements/carriers.md#coal-supply-coal_supply_array) | Coal injection (ship arrivals, rail, mine) | [§3.39](input-data.md#339-coal-carrier) |
+| `coal_demand_array` | [Coal demand](elements/carriers.md#coal-demand-coal_demand_array) | Non-power coal offtake with optional shedding | [§3.39](input-data.md#339-coal-carrier) |
+| `coal_generator_link_array` | [Coal generator link](elements/carriers.md#coal-generator-link-coal_generator_link_array) | Generator coal draw, grade blend at the burner | [§3.39](input-data.md#339-coal-carrier) |
+| `firewood_node_array` | [Firewood node](elements/carriers.md#firewood-node-firewood_node_array) | Firewood (leña) balance node [t/h] | [§3.40](input-data.md#340-thermal-use-fuels-and-useful-heat) |
+| `firewood_supply_array` | [Firewood supply](elements/carriers.md#firewood-supply-firewood_supply_array) | Priced firewood supply with optional cap | [§3.40](input-data.md#340-thermal-use-fuels-and-useful-heat) |
+| `firewood_demand_array` | [Firewood demand](elements/carriers.md#firewood-demand-firewood_demand_array) | Firewood offtake, fail-priced or elastic | [§3.40](input-data.md#340-thermal-use-fuels-and-useful-heat) |
+| `firewood_generator_link_array` | [Firewood generator link](elements/carriers.md#firewood-generator-link-firewood_generator_link_array) | Biomass plant firewood draw | [§3.40](input-data.md#340-thermal-use-fuels-and-useful-heat) |
+| `lpg_node_array` | [LPG node](elements/carriers.md#lpg-node-lpg_node_array) | LPG balance node [t/h] | [§3.40](input-data.md#340-thermal-use-fuels-and-useful-heat) |
+| `lpg_supply_array` | [LPG supply](elements/carriers.md#lpg-supply-lpg_supply_array) | Priced LPG supply with optional cap | [§3.40](input-data.md#340-thermal-use-fuels-and-useful-heat) |
+| `lpg_demand_array` | [LPG demand](elements/carriers.md#lpg-demand-lpg_demand_array) | LPG offtake, fail-priced or elastic | [§3.40](input-data.md#340-thermal-use-fuels-and-useful-heat) |
+| `kerosene_node_array` | [Kerosene node](elements/carriers.md#kerosene-node-kerosene_node_array) | Kerosene balance node [m³/h] | [§3.40](input-data.md#340-thermal-use-fuels-and-useful-heat) |
+| `kerosene_supply_array` | [Kerosene supply](elements/carriers.md#kerosene-supply-kerosene_supply_array) | Priced kerosene supply with optional cap | [§3.40](input-data.md#340-thermal-use-fuels-and-useful-heat) |
+| `kerosene_demand_array` | [Kerosene demand](elements/carriers.md#kerosene-demand-kerosene_demand_array) | Kerosene offtake, fail-priced or elastic | [§3.40](input-data.md#340-thermal-use-fuels-and-useful-heat) |
+| `thermal_demand_array` | [Thermal demand](elements/carriers.md#thermal-demand-thermal_demand_array) | Useful-heat demand of a heat node, fail-priced or elastic | [§3.40](input-data.md#340-thermal-use-fuels-and-useful-heat) |
 | `carrier_converter_array` | [Carrier converter](elements/carriers.md#carrier-converter-carrier_converter_array) | One-stage conversion between carriers and electricity | [§3.28](input-data.md#328-multi-carrier-nodes-and-storage-hydrogen-ammonia-thermal) |
-| `commodity_node_array` | [Commodity node](elements/carriers.md#commodity-node-commodity_node_array) | Balance node of a fuel or energy service | [§3.38](input-data.md#338-commodities-and-carrier-processes-osemosys-style) |
-| `commodity_storage_array` | [Commodity storage](elements/carriers.md#commodity-storage-commodity_storage_array) | Stock of a commodity (tank, reservoir, stockpile) | [§3.38](input-data.md#338-commodities-and-carrier-processes-osemosys-style) |
-| `commodity_demand_array` | [Commodity demand](elements/carriers.md#commodity-demand-commodity_demand_array) | Demand for a fuel or service (rate or annual energy) | [§3.38](input-data.md#338-commodities-and-carrier-processes-osemosys-style) |
-| `carrier_process_array` | [Carrier process](elements/carriers.md#carrier-process-carrier_process_array) | Technology with any inputs and outputs, modes, capacity and vintages | [§3.38](input-data.md#338-commodities-and-carrier-processes-osemosys-style) |
+| `commodity_node_array` | [Commodity node](elements/carriers.md#commodity-node-commodity_node_array) | Balance node of a fuel or energy service | [§3.41](input-data.md#341-commodities-and-carrier-processes-osemosys-style) |
+| `commodity_storage_array` | [Commodity storage](elements/carriers.md#commodity-storage-commodity_storage_array) | Stock of a commodity (tank, reservoir, stockpile) | [§3.41](input-data.md#341-commodities-and-carrier-processes-osemosys-style) |
+| `commodity_demand_array` | [Commodity demand](elements/carriers.md#commodity-demand-commodity_demand_array) | Demand for a fuel or service (rate or annual energy) | [§3.41](input-data.md#341-commodities-and-carrier-processes-osemosys-style) |
+| `carrier_process_array` | [Carrier process](elements/carriers.md#carrier-process-carrier_process_array) | Technology with any inputs and outputs, modes, capacity and vintages | [§3.41](input-data.md#341-commodities-and-carrier-processes-osemosys-style) |
+| `fuel_oil_node_array` | [Fuel oil node](elements/carriers.md#fuel-oil-node-fuel_oil_node_array) | Fuel oil N°6 balance node (refinery, port, plant day-tank) [m³] | [§3.42](input-data.md#342-fuel-oil-carrier) |
+| `fuel_oil_tank_array` | [Fuel oil tank](elements/carriers.md#fuel-oil-tank-fuel_oil_tank_array) | Heated fuel-oil tank (refinery, port, power-plant tank) [m³] | [§3.42](input-data.md#342-fuel-oil-carrier) |
+| `fuel_oil_route_array` | [Fuel oil route](elements/carriers.md#fuel-oil-route-fuel_oil_route_array) | Heated fuel-oil transport between two fuel-oil nodes [m³/h] | [§3.42](input-data.md#342-fuel-oil-carrier) |
+| `fuel_oil_supply_array` | [Fuel oil supply](elements/carriers.md#fuel-oil-supply-fuel_oil_supply_array) | Fuel-oil injection (refinery, imports, scheduled ship cargoes) [m³/h] | [§3.42](input-data.md#342-fuel-oil-carrier) |
+| `fuel_oil_demand_array` | [Fuel oil demand](elements/carriers.md#fuel-oil-demand-fuel_oil_demand_array) | Non-power fuel-oil offtake with optional shedding [m³/h] | [§3.42](input-data.md#342-fuel-oil-carrier) |
+| `fuel_oil_generator_link_array` | [Fuel oil generator link](elements/carriers.md#fuel-oil-generator-link-fuel_oil_generator_link_array) | Generator fuel-oil draw (heat rate or fuel curve) and emissions | [§3.42](input-data.md#342-fuel-oil-carrier) |
+| `operating_map_array` | [Operating map](elements/carriers.md#operating-map-operating_map_array) | Table of conversion values over state axes bound to a process's flow ratios | [§3.44](input-data.md#344-operating-map) |
 
 ### User constraints and coupling
 
 | Array | Element | What it represents | Input |
 |-------|---------|--------------------|-------|
 | `user_param_array` | [User parameter](elements/constraints.md#user-parameter-user_param_array) | Named constant for user constraints | [§3.22](input-data.md#322-user-parameter) |
+| `user_set_array` | [User set](elements/constraints.md#user-set-user_set_array) | Numeric AMPL set (operating-map axis grid) | [§3.45](input-data.md#345-ampl-numeric-sets-and-tables) |
+| `user_table_array` | [User table](elements/constraints.md#user-table-user_table_array) | Multi-dimensional AMPL param (operating-map data, `interp()`) | [§3.45](input-data.md#345-ampl-numeric-sets-and-tables) |
 | `decision_variable_array` | [Decision variable](elements/constraints.md#decision-variable-decision_variable_array) | Free LP column with bounds, cost and scope | [§3.34](input-data.md#334-decision-variables-and-user-models) |
 | `user_constraint_array` | [User constraint](elements/constraints.md#user-constraint-user_constraint_array) | Linear constraint written in PAMPL | [§3.19](input-data.md#319-user-constraint) |
 | `user_model_array` | [User model](elements/constraints.md#user-model-user_model_array) | Bundle of decision variables and user constraints | [§3.34](input-data.md#334-decision-variables-and-user-models) |

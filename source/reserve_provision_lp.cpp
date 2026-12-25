@@ -13,12 +13,15 @@
 #include <utility>
 #include <vector>
 
+#include <gtopt/capacity_profile_lp.hpp>
 #include <gtopt/converter_lp.hpp>
 #include <gtopt/error.hpp>
+#include <gtopt/generator_profile_lp.hpp>
 #include <gtopt/linear_problem.hpp>
 #include <gtopt/logging.hpp>
 #include <gtopt/lp_build_error.hpp>
 #include <gtopt/output_context.hpp>
+#include <gtopt/reserve_negative_cost.hpp>
 #include <gtopt/reserve_provision_lp.hpp>
 #include <gtopt/reserve_zone_lp.hpp>
 #include <gtopt/sparse_col.hpp>
@@ -113,7 +116,8 @@ std::expected<void, Error> add_provision(
     auto get_requirement_rows,
     auto provision_row,
     auto energy_cost_at,
-    auto outage_rmax_scale_at)
+    auto outage_rmax_scale_at,
+    const std::function<double(BlockUid)>& default_rmax_at = {})
 {
   // `provision_factor` / `cost` / `capacity_factor` are now
   // per-(stage, block).  An *empty* provision_factor at every block of
@@ -152,7 +156,11 @@ std::expected<void, Error> add_provision(
       req_row_maps.emplace_back(&rows_it->second, zone_factor);
     }
   }
-  if (req_row_maps.empty()) {
+  // A provision with no `reserve_zones` is a standalone offer (used by
+  // `contingency_mode = "corrective"` or UserConstraints): still create its
+  // columns.  A zoned provision whose zones have no requirement rows in
+  // this (scenario, stage) keeps the historical early-out.
+  if (req_row_maps.empty() && !reserve_zone_indexes.empty()) {
     return {};
   }
 
@@ -183,12 +191,18 @@ std::expected<void, Error> add_provision(
     // sake (unbounded up to `rmax`) and credit the energy price through
     // the shared headroom.  `validate_planning` rejects inline values;
     // this catches file-backed schedules resolved at load time.
-    if (block_cost < 0.0 || !std::isfinite(block_cost)) {
+    // `allow_negative_cost` (opt-in) accepts a signed cost, e.g. the
+    // CEN PCP expected-activation credit; the column must then have a
+    // finite explicit `max` (checked below, once it is resolved).
+    if (!std::isfinite(block_cost)
+        || (block_cost < 0.0 && !rp.allow_negative_cost))
+    {
       return std::unexpected(Error {
           .code = ErrorCode::InvalidInput,
           .message = std::format(
               "{} cost = {} at stage {} block {} must be finite and >= 0 "
-              "(urcost / drcost are direct provision costs)",
+              "(urcost / drcost are direct provision costs; set "
+              "allow_negative_cost: true to accept a signed cost)",
               pname,
               block_cost,
               stage.uid(),
@@ -223,6 +237,38 @@ std::expected<void, Error> add_provision(
     const auto gcol = gcol_it->second;
     auto block_rmax = rp.max.optval(stage.uid(), buid);
     const bool explicit_rmax = block_rmax.has_value();
+    // A negative cost pays the LP per MW held: the column must be
+    // bounded by an explicit, finite capability (urmax / drmax).
+    if (block_cost < 0.0
+        && (!explicit_rmax || !std::isfinite(block_rmax.value_or(0.0))))
+    {
+      return std::unexpected(Error {
+          .code = ErrorCode::InvalidInput,
+          .message = std::format(
+              "{} cost = {} at stage {} block {} is negative but the "
+              "provision has no finite explicit max (urmax / drmax): "
+              "a negative reserve cost needs a capability bound",
+              pname,
+              block_cost,
+              stage.uid(),
+              buid),
+      });
+    }
+    if (block_cost < 0.0) {
+      // Every negative cost in the objective is tallied and reported
+      // loudly (validation block + end-of-run line): it pays the LP to
+      // hold reserve.
+      record_negative_reserve_cost(
+          uid,
+          block_cost,
+          std::format("{} uid {} {} scenario {} stage {} block {}",
+                      cname,
+                      uid,
+                      pname,
+                      scenario.uid(),
+                      stage.uid(),
+                      buid));
+    }
     if (!block_rmax) {
       // No explicit provision max for this (stage, block).  A wired
       // provision (it reached here past the positive-provision_factor
@@ -239,7 +285,11 @@ std::expected<void, Error> add_provision(
       // removing it rewrote those constraints and made the LP infeasible
       // (PLEXOS 20260517: `csf_rs_min_bat_del_desierto` lost its
       // `uprovision` term → forced a committed unit OFF → infeasible).
-      block_rmax = lp.get_col_uppb(gcol);
+      // A demand provision passes its own ceiling (`lmax`): its
+      // load column is `load − lmax` under Option C (uppb 0) and only
+      // tranche 1 of a stepwise failure curve.
+      block_rmax =
+          default_rmax_at ? default_rmax_at(buid) : lp.get_col_uppb(gcol);
     }
     // PLEXOS Min Provision floor — when set, clamp the provision col's
     // lower bound to the per-block value.  This seeds the floor as an
@@ -354,6 +404,26 @@ std::expected<void, Error> add_provision(
   return {};
 }
 
+/// A capped direction without its provision factor provides at full
+/// effectiveness (#1155): `urmax` / `drmax` set and
+/// `ur_provision_factor` / `dr_provision_factor` unset ⇒ factor 1.  An
+/// unset factor used to mean "direction not wired", so a cap alone
+/// silently contributed nothing to its zones.  A direction with neither
+/// a cap nor a factor stays unwired; an explicit factor (0 included)
+/// is kept as given: 0 leaves the direction unbuilt (`validate_planning`
+/// warns on factor 0 with a positive cap).
+[[nodiscard]] ReserveProvision with_default_provision_factors(
+    ReserveProvision rp)
+{
+  if (rp.urmax.has_value() && !rp.ur_provision_factor.has_value()) {
+    rp.ur_provision_factor = 1.0;
+  }
+  if (rp.drmax.has_value() && !rp.dr_provision_factor.has_value()) {
+    rp.dr_provision_factor = 1.0;
+  }
+  return rp;
+}
+
 auto make_rzone_indexes(const InputContext& ic,
                         std::span<const SingleId> rzones)
 {
@@ -393,7 +463,9 @@ ReserveProvisionLP::Provision::Provision(const InputContext& ic,
 
 ReserveProvisionLP::ReserveProvisionLP(
     const ReserveProvision& preserve_provision, const InputContext& ic)
-    : Base(preserve_provision, ic, Element::class_name)
+    : Base(with_default_provision_factors(preserve_provision),
+           ic,
+           Element::class_name)
     , up(ic,
          Element::class_name,
          id(),
@@ -461,6 +533,9 @@ ReserveProvisionLP::ReserveProvisionLP(
   up.degradation_cost = sched(rpo.ur_degradation_cost);
   dp.degradation_cost = sched(rpo.dr_degradation_cost);
   up.activation_cost_is_srmc = true;
+  const bool signed_cost = rpo.allow_negative_cost.value_or(false);
+  up.allow_negative_cost = signed_cost;
+  dp.allow_negative_cost = signed_cost;
   init_ac(ic);
 }
 
@@ -476,279 +551,395 @@ bool ReserveProvisionLP::add_to_lp(const SystemContext& sc,
     return true;
   }
 
-  if (!has_generator_) {
+  if (!has_generator_ && !has_demand_) {
     return add_ac_to_lp(sc, scenario, stage, lp);
   }
 
-  auto&& generator_lp = sc.element(generator_index);
-  if (!generator_lp.is_active(stage)) {
-    return true;
-  }
-
-  // No try/catch: any failure propagates to the add_to_lp driver, which
-  // reports it with the element context (lp_build_error.hpp).
-  {
-    // Use the tolerant lookup variant: when every block of the
-    // (scenario, stage) was elided by the P1 zero-pmax optimization
-    // (gen column never created — pmax=0 hours), the outer key in
-    // ``generation_cols`` is absent.  ``generation_cols_at`` would
-    // throw ``flat_map::at`` in that case (verified 2026-05-22 on the
-    // CEN PCP daily bundle when ``--use-plexos-gen-cap`` forced
-    // hydro generators with zero PLEXOS dispatch to pmax_profile=0
-    // every block).  ``lookup_generation_cols`` returns an empty
-    // BIndexHolder via ``find_or_empty_inner``, so the per-block
-    // ``generation_cols.find(buid)`` checks below safely iterate
-    // zero times and the reserve constraints simply aren't emitted
-    // for this generator at this (scenario, stage).  This is the
-    // correct behaviour: with no dispatchable capacity available,
-    // there is no reserve capability to provide either.
-    auto&& generation_cols =
-        generator_lp.lookup_generation_cols(scenario, stage);
-
-    const auto [opt_capacity, capacity_col] =
-        generator_lp.capacity_and_col(stage, lp);
-
-    // Battery discharge generator in native BESS-reserve mode
-    // (``Battery.reserve_sustain_hours`` set): the linking ConverterLP
-    // emits the aggregated power-headroom / SoC rows over all of this
-    // battery's provisions, so the generic per-provision generator rows
-    // (``g + r_up <= Pd`` and ``g - r_dn >= 0``) are skipped.  The latter
-    // would force the battery to DISCHARGE to offer down reserve.
-    const bool native_bess = is_native_bess_reserve_generator(sc, generator_lp);
-
-    // Shared headroom (minuta (A.23)–(A.24)): the first provision of
-    // this generator flagged `shared_headroom` owns the headroom row;
-    // later ones stamp their column into it instead of adding a row.
-    // Provisions are built in element order, so an earlier owner's row
-    // already exists here.  CommitmentLP later gates the owner's row
-    // with `u` exactly once.
-    const auto shared_owner_row = [&](BlockUid buid,
-                                      bool upward) -> std::optional<RowIndex>
-    {
-      if (!shared_headroom_) {
-        return std::nullopt;
-      }
-      for (const auto& other : sc.elements<ReserveProvisionLP>()) {
-        if (&other == this) {
-          break;
-        }
-        if (!other.shared_headroom()
-            || other.generator_index != generator_index)
-        {
-          continue;
-        }
-        if (auto row = upward
-                ? other.lookup_up_provision_row(scenario, stage, buid)
-                : other.lookup_dn_provision_row(scenario, stage, buid))
-        {
-          return row;
-        }
-      }
-      return std::nullopt;
-    };
-
-    const auto uprov_row = [&](auto gcol,
-                               auto rcol,
-                               BlockUid buid,
-                               auto context) -> std::optional<SparseRow>
-    {
-      // Offline (cold) reserve uses no online headroom; CommitmentLP
-      // gates it with `r ≤ urmax·(1 − u)`.
-      if (native_bess || offline_) {
-        return std::nullopt;
-      }
-      if (const auto owner = shared_owner_row(buid, true)) {
-        lp.set_coeff(*owner, rcol, 1.0);
-        return std::nullopt;
-      }
-      auto rrow =
-          SparseRow {
-              .class_name = cname,
-              .constraint_name = ReserveProvisionLP::UprovisionName,
-              .variable_uid = uid(),
-              // cppcheck-suppress accessMoved ; by-value param, moved once
-              .context = std::move(context),
-          }
-              .less_equal(lp.get_col_uppb(gcol));
-      rrow[gcol] = 1;
-      rrow[rcol] = 1;
-
-      if (capacity_col) {
-        // `gen + r ≤ (1 − f)·capacity` under a maintenance outage.
-        rrow[*capacity_col] =
-            -generator_lp.available_fraction_at(scenario, stage, buid);
-        return rrow.less_equal(0.0);
-      }
-      return rrow;
-    };
-
-    const auto dprov_row = [&](auto gcol,
-                               auto rcol,
-                               BlockUid buid,
-                               auto context) -> std::optional<SparseRow>
-    {
-      if (native_bess) {
-        return std::nullopt;
-      }
-      if (const auto owner = shared_owner_row(buid, false)) {
-        lp.set_coeff(*owner, rcol, -1.0);
-        return std::nullopt;
-      }
-      auto rrow =
-          SparseRow {
-              .class_name = cname,
-              .constraint_name = ReserveProvisionLP::DprovisionName,
-              .variable_uid = uid(),
-              // cppcheck-suppress accessMoved ; by-value param, moved once
-              .context = std::move(context),
-          }
-              .greater_equal(lp.get_col_lowb(gcol));
-      rrow[gcol] = 1;
-      rrow[rcol] = -1;
-      return rrow;
-    };
-
-    const auto& blocks = stage.blocks();
-
-    // Generator SRMC (fuel + VOM, $/MWh) of the block: the default
-    // activation energy cost of up reserve (`ur_activation_cost` unset).
-    const auto energy_cost_at = [&](BlockUid buid) -> double
-    { return generator_lp.srmc_at(scenario, stage, buid).value_or(0.0); };
-
-    // Provision-ceiling multiplier under a maintenance outage
-    // (`model_options.outage_reserve_mode`, default `none` = 1).
-    const auto outage_mode = sc.options().outage_reserve_mode();
-    const auto outage_rmax_scale_at = [&](BlockUid buid) -> double
-    {
-      const double avail =
-          generator_lp.available_fraction_at(scenario, stage, buid);
-      if (avail >= 1.0) {
-        return 1.0;
-      }
-      switch (outage_mode) {
-        case OutageReserveMode::proportional:
-          return avail;
-        case OutageReserveMode::exclude:
-          return 0.0;
-        case OutageReserveMode::none:
-          break;
-      }
-      return 1.0;
-    };
-
-    // `add_provision` now consumes the full zone list and creates one
-    // column per (provision, block) — the per-zone work is folded
-    // inside its block loop.  See the docstring above for why the
-    // outer zone loop disappeared.
-    if (auto res = add_provision(
-            cname,
-            scenario,
-            stage,
-            lp,
-            blocks,
-            capacity_col,
-            generation_cols,
-            uid(),
-            up,
-            UprovisionName,
-            UcapacityName,
-            std::span<const ElementIndex<ReserveZoneLP>>(reserve_zone_indexes),
-            sc,
-            [](const auto& rz) -> const auto&
-            { return rz.urequirement_rows(); },
-            uprov_row,
-            energy_cost_at,
-            outage_rmax_scale_at);
-        !res)
-    {
-      fail_lp(*this,
-              scenario,
-              stage,
-              {
-                  .field = "up_provision",
-                  .detail = std::format("add_provision (uprov) failed: {}",
-                                        res.error().message),
-              });
+  if (has_demand_ && demand_index_.has_value()) {
+    auto&& demand_lp = sc.element(*demand_index_);
+    if (!demand_lp.is_active(stage) || !demand_lp.is_built(sc, stage)) {
+      return true;
     }
-    if (auto res = add_provision(
-            cname,
-            scenario,
-            stage,
-            lp,
-            blocks,
-            capacity_col,
-            generation_cols,
-            uid(),
-            dp,
-            DprovisionName,
-            DcapacityName,
-            std::span<const ElementIndex<ReserveZoneLP>>(reserve_zone_indexes),
-            sc,
-            [](const auto& rz) -> const auto&
-            { return rz.drequirement_rows(); },
-            dprov_row,
-            energy_cost_at,
-            outage_rmax_scale_at);
-        !res)
-    {
-      fail_lp(*this,
-              scenario,
-              stage,
-              {
-                  .field = "dn_provision",
-                  .detail = std::format("add_provision (dprov) failed: {}",
-                                        res.error().message),
-              });
+    if (!add_demand_active_to_lp(sc, scenario, stage, lp)) {
+      return false;
+    }
+  } else {
+    auto&& generator_lp = sc.element(generator_index);
+    if (!generator_lp.is_active(stage)) {
+      return true;
     }
 
-    // Lost-unit reserve (`contingency_includes_reserve`): in every zone
-    // of this provision, the contingency rows that contain this
-    // generator with coefficient a also get −a·r, i.e. C ≥ a·(p + r).
-    for (const auto& zi : reserve_zone_indexes) {
-      const auto& rz = sc.element(zi);
-      if (!rz.is_active(stage) || !rz.contingency_includes_reserve()) {
-        continue;
-      }
-      for (const auto& block : blocks) {
-        const auto buid = block.uid();
-        for (const bool upward : {true, false}) {
-          const auto rcol = upward
-              ? lookup_up_provision_col(scenario, stage, buid)
-              : lookup_dn_provision_col(scenario, stage, buid);
-          if (!rcol) {
+    // No try/catch: any failure propagates to the add_to_lp driver, which
+    // reports it with the element context (lp_build_error.hpp).
+    {
+      // Use the tolerant lookup variant: when every block of the
+      // (scenario, stage) was elided by the P1 zero-pmax optimization
+      // (gen column never created — pmax=0 hours), the outer key in
+      // ``generation_cols`` is absent.  ``generation_cols_at`` would
+      // throw ``flat_map::at`` in that case (verified 2026-05-22 on the
+      // CEN PCP daily bundle when ``--use-plexos-gen-cap`` forced
+      // hydro generators with zero PLEXOS dispatch to pmax_profile=0
+      // every block).  ``lookup_generation_cols`` returns an empty
+      // BIndexHolder via ``find_or_empty_inner``, so the per-block
+      // ``generation_cols.find(buid)`` checks below safely iterate
+      // zero times and the reserve constraints simply aren't emitted
+      // for this generator at this (scenario, stage).  This is the
+      // correct behaviour: with no dispatchable capacity available,
+      // there is no reserve capability to provide either.
+      auto&& generation_cols =
+          generator_lp.lookup_generation_cols(scenario, stage);
+
+      const auto [opt_capacity, capacity_col] =
+          generator_lp.capacity_and_col(stage, lp);
+
+      // Battery discharge generator in native BESS-reserve mode
+      // (``Battery.reserve_sustain_hours`` set): the linking ConverterLP
+      // emits the aggregated power-headroom / SoC rows over all of this
+      // battery's provisions, so the generic per-provision generator rows
+      // (``g + r_up <= Pd`` and ``g - r_dn >= 0``) are skipped.  The latter
+      // would force the battery to DISCHARGE to offer down reserve.
+      const bool native_bess =
+          is_native_bess_reserve_generator(sc, generator_lp);
+
+      // Shared headroom (minuta (A.23)–(A.24)): the first provision of
+      // this generator flagged `shared_headroom` owns the headroom row;
+      // later ones stamp their column into it instead of adding a row.
+      // Provisions are built in element order, so an earlier owner's row
+      // already exists here.  CommitmentLP later gates the owner's row
+      // with `u` exactly once.
+      const auto shared_owner_row = [&](BlockUid buid,
+                                        bool upward) -> std::optional<RowIndex>
+      {
+        if (!shared_headroom_) {
+          return std::nullopt;
+        }
+        for (const auto& other : sc.elements<ReserveProvisionLP>()) {
+          if (&other == this) {
+            break;
+          }
+          if (!other.shared_headroom()
+              || other.generator_index != generator_index)
+          {
             continue;
           }
-          for (const auto& ref :
-               rz.contingency_gen_refs(upward, scenario, stage, buid))
+          if (auto row = upward
+                  ? other.lookup_up_provision_row(scenario, stage, buid)
+                  : other.lookup_dn_provision_row(scenario, stage, buid))
           {
-            if (ref.generator == generator_index) {
-              lp.set_coeff(ref.row, *rcol, -ref.coef);
+            return row;
+          }
+        }
+        return std::nullopt;
+      };
+
+      // Up reserve of a profiled generator is held from the resource
+      // it does not use: `r_up − s ≤ 0`, `s = p·C − g` the spillover of
+      // its GeneratorProfile (kept as a column for this generator, see
+      // GeneratorProfileLP::add_to_lp).  The headroom row below bounds
+      // `g + r_up` by pmax / capainst only, which a profile p < 1 (PV at
+      // night, wind in a calm) does not reach.  Shared-headroom
+      // provisions share the owner's row, like the headroom row.
+      const auto add_up_profile_row = [&](ColIndex rcol, BlockUid buid)
+      {
+        if (shared_headroom_) {
+          for (const auto& other : sc.elements<ReserveProvisionLP>()) {
+            if (&other == this) {
+              break;
+            }
+            if (!other.shared_headroom()
+                || other.generator_index != generator_index)
+            {
+              continue;
+            }
+            if (const auto row =
+                    other.lookup_up_profile_row(scenario, stage, buid))
+            {
+              lp.set_coeff(*row, rcol, 1.0);
+              return;
+            }
+          }
+        }
+        // Spillover column of the generator's profile at this block: a
+        // GeneratorProfile, or a CapacityProfile owned by the generator.
+        const auto slack_of = [&](const auto& prof) -> std::optional<ColIndex>
+        {
+          if (!prof.is_active(stage)) {
+            return std::nullopt;
+          }
+          const auto& slack_cols = prof.profile_slack_cols();
+          const auto st_it =
+              slack_cols.find(std::tuple {scenario.uid(), stage.uid()});
+          if (st_it == slack_cols.end()) {
+            return std::nullopt;
+          }
+          const auto s_it = st_it->second.find(buid);
+          if (s_it == st_it->second.end()) {
+            return std::nullopt;
+          }
+          return s_it->second;
+        };
+        std::optional<ColIndex> scol;
+        for (const auto& prof : sc.elements<GeneratorProfileLP>()) {
+          if (sc.element_index(prof.generator_sid()) == generator_index) {
+            scol = slack_of(prof);
+            if (scol) {
+              break;
+            }
+          }
+        }
+        if (!scol) {
+          for (const auto& prof : sc.elements<CapacityProfileLP>()) {
+            const auto& cp = prof.profile_element();
+            if (cp.owner_kind == ProfileOwnerKind::Generator
+                && sc.element_index(GeneratorLPSId {cp.owner})
+                    == generator_index)
+            {
+              scol = slack_of(prof);
+              if (scol) {
+                break;
+              }
+            }
+          }
+        }
+        if (scol) {
+          auto prow =
+              SparseRow {
+                  .class_name = cname,
+                  .constraint_name = ReserveProvisionLP::UprofileName,
+                  .variable_uid = uid(),
+                  .context =
+                      make_block_context(scenario.uid(), stage.uid(), buid),
+              }
+                  .less_equal(0.0);
+          prow[rcol] = 1.0;
+          prow[*scol] = -1.0;
+          // One profile per generator: the first one bounds the reserve
+          // (a second profile would repeat this row's label).
+          up_profile_rows_[{scenario.uid(), stage.uid()}][buid] =
+              lp.add_row(std::move(prow));
+        }
+      };
+
+      const auto uprov_row = [&](auto gcol,
+                                 auto rcol,
+                                 BlockUid buid,
+                                 auto context) -> std::optional<SparseRow>
+      {
+        if (native_bess) {
+          return std::nullopt;
+        }
+        add_up_profile_row(rcol, buid);
+        // Offline (cold) reserve uses no online headroom; CommitmentLP
+        // gates it with `r ≤ urmax·(1 − u)`.
+        if (offline_) {
+          return std::nullopt;
+        }
+        if (const auto owner = shared_owner_row(buid, true)) {
+          lp.set_coeff(*owner, rcol, 1.0);
+          return std::nullopt;
+        }
+        auto rrow =
+            SparseRow {
+                .class_name = cname,
+                .constraint_name = ReserveProvisionLP::UprovisionName,
+                .variable_uid = uid(),
+                // cppcheck-suppress accessMoved ; by-value param, moved once
+                .context = std::move(context),
+            }
+                .less_equal(lp.get_col_uppb(gcol));
+        rrow[gcol] = 1;
+        rrow[rcol] = 1;
+
+        if (capacity_col) {
+          // `gen + r ≤ (1 − f)·capacity` under a maintenance outage.
+          rrow[*capacity_col] =
+              -generator_lp.available_fraction_at(scenario, stage, buid);
+          return rrow.less_equal(0.0);
+        }
+        return rrow;
+      };
+
+      const auto dprov_row = [&](auto gcol,
+                                 auto rcol,
+                                 BlockUid buid,
+                                 auto context) -> std::optional<SparseRow>
+      {
+        if (native_bess) {
+          return std::nullopt;
+        }
+        if (const auto owner = shared_owner_row(buid, false)) {
+          lp.set_coeff(*owner, rcol, -1.0);
+          return std::nullopt;
+        }
+        auto rrow =
+            SparseRow {
+                .class_name = cname,
+                .constraint_name = ReserveProvisionLP::DprovisionName,
+                .variable_uid = uid(),
+                // cppcheck-suppress accessMoved ; by-value param, moved once
+                .context = std::move(context),
+            }
+                .greater_equal(lp.get_col_lowb(gcol));
+        rrow[gcol] = 1;
+        rrow[rcol] = -1;
+        return rrow;
+      };
+
+      const auto& blocks = stage.blocks();
+
+      // Generator SRMC (fuel + VOM, $/MWh) of the block: the default
+      // activation energy cost of up reserve (`ur_activation_cost` unset).
+      // A carrier-fuelled unit's SRMC is its VOM only: the fuel of the
+      // deployed energy is burnt from its fuel node by the link
+      // (`reserve_activation_burn_legs`), priced there like its energy.
+      const auto energy_cost_at = [&](BlockUid buid) -> double
+      { return generator_lp.srmc_at(scenario, stage, buid).value_or(0.0); };
+
+      // Provision-ceiling multiplier under a maintenance outage
+      // (`model_options.outage_reserve_mode`, default `none` = 1).
+      const auto outage_mode = sc.options().outage_reserve_mode();
+      const auto outage_rmax_scale_at = [&](BlockUid buid) -> double
+      {
+        const double avail =
+            generator_lp.available_fraction_at(scenario, stage, buid);
+        if (avail >= 1.0) {
+          return 1.0;
+        }
+        switch (outage_mode) {
+          case OutageReserveMode::proportional:
+            return avail;
+          case OutageReserveMode::exclude:
+            return 0.0;
+          case OutageReserveMode::none:
+            break;
+        }
+        return 1.0;
+      };
+
+      // `add_provision` now consumes the full zone list and creates one
+      // column per (provision, block) — the per-zone work is folded
+      // inside its block loop.  See the docstring above for why the
+      // outer zone loop disappeared.
+      if (auto res = add_provision(
+              cname,
+              scenario,
+              stage,
+              lp,
+              blocks,
+              capacity_col,
+              generation_cols,
+              uid(),
+              up,
+              UprovisionName,
+              UcapacityName,
+              std::span<const ElementIndex<ReserveZoneLP>>(
+                  reserve_zone_indexes),
+              sc,
+              [](const auto& rz) -> const auto&
+              { return rz.urequirement_rows(); },
+              uprov_row,
+              energy_cost_at,
+              outage_rmax_scale_at);
+          !res)
+      {
+        fail_lp(*this,
+                scenario,
+                stage,
+                {
+                    .field = "up_provision",
+                    .detail = std::format("add_provision (uprov) failed: {}",
+                                          res.error().message),
+                });
+      }
+      if (auto res = add_provision(
+              cname,
+              scenario,
+              stage,
+              lp,
+              blocks,
+              capacity_col,
+              generation_cols,
+              uid(),
+              dp,
+              DprovisionName,
+              DcapacityName,
+              std::span<const ElementIndex<ReserveZoneLP>>(
+                  reserve_zone_indexes),
+              sc,
+              [](const auto& rz) -> const auto&
+              { return rz.drequirement_rows(); },
+              dprov_row,
+              energy_cost_at,
+              outage_rmax_scale_at);
+          !res)
+      {
+        fail_lp(*this,
+                scenario,
+                stage,
+                {
+                    .field = "dn_provision",
+                    .detail = std::format("add_provision (dprov) failed: {}",
+                                          res.error().message),
+                });
+      }
+
+      // Lost-unit reserve (`contingency_includes_reserve`): in every zone
+      // of this provision, the contingency rows that contain this
+      // generator with coefficient a also get −a·r, i.e. C ≥ a·(p + r).
+      for (const auto& zi : reserve_zone_indexes) {
+        const auto& rz = sc.element(zi);
+        if (!rz.is_active(stage) || !rz.contingency_includes_reserve()) {
+          continue;
+        }
+        for (const auto& block : blocks) {
+          const auto buid = block.uid();
+          for (const bool upward : {true, false}) {
+            const auto rcol = upward
+                ? lookup_up_provision_col(scenario, stage, buid)
+                : lookup_dn_provision_col(scenario, stage, buid);
+            if (!rcol) {
+              continue;
+            }
+            for (const auto& ref :
+                 rz.contingency_gen_refs(upward, scenario, stage, buid))
+            {
+              if (ref.generator == generator_index) {
+                lp.set_coeff(ref.row, *rcol, -ref.coef);
+                rz.note_contingency_reserve(
+                    upward, scenario, stage, buid, ref.row, *rcol, ref.coef);
+              }
             }
           }
         }
       }
     }
+  }
 
-    // Symmetric provision (minuta (A.13)): r_up − r_dn = 0.
-    if (symmetric_) {
-      const auto st = std::tuple {scenario.uid(), stage.uid()};
-      for (const auto& block : blocks) {
-        const auto buid = block.uid();
-        const auto ucol = lookup_up_provision_col(scenario, stage, buid);
-        const auto dcol = lookup_dn_provision_col(scenario, stage, buid);
-        if (!ucol || !dcol) {
-          continue;
-        }
-        auto srow = SparseRow {
-            .class_name = cname,
-            .constraint_name = SymmetryName,
-            .variable_uid = uid(),
-            .context = make_block_context(scenario.uid(), stage.uid(), buid),
-        };
-        srow[*ucol] = 1.0;
-        srow[*dcol] = -1.0;
-        symmetry_rows_[st][buid] = lp.add_row(std::move(srow.equal(0.0)));
+  // Symmetric provision (minuta (A.13)): r_up − r_dn = 0.  A side with no
+  // column (zero cap, zero or unset factor) provides 0, and so must the
+  // other one.
+  if (symmetric_) {
+    const auto st = std::tuple {scenario.uid(), stage.uid()};
+    for (const auto& block : stage.blocks()) {
+      const auto buid = block.uid();
+      const auto ucol = lookup_up_provision_col(scenario, stage, buid);
+      const auto dcol = lookup_dn_provision_col(scenario, stage, buid);
+      if (!ucol && !dcol) {
+        continue;
       }
+      auto srow = SparseRow {
+          .class_name = cname,
+          .constraint_name = SymmetryName,
+          .variable_uid = uid(),
+          .context = make_block_context(scenario.uid(), stage.uid(), buid),
+      };
+      if (ucol) {
+        srow[*ucol] = 1.0;
+      }
+      if (dcol) {
+        srow[*dcol] = -1.0;
+      }
+      symmetry_rows_[st][buid] = lp.add_row(std::move(srow.equal(0.0)));
     }
   }
 
@@ -771,6 +962,156 @@ bool ReserveProvisionLP::add_to_lp(const SystemContext& sc,
   }
 
   return true;
+}
+
+bool ReserveProvisionLP::add_demand_active_to_lp(const SystemContext& sc,
+                                                 const ScenarioLP& scenario,
+                                                 const StageLP& stage,
+                                                 LinearProblem& lp)
+{
+  static constexpr std::string_view cname = Element::class_name.full_name();
+  if (!demand_index_.has_value()) {
+    return false;
+  }
+  auto&& demand_lp = sc.element(*demand_index_);
+  const auto& load_cols = demand_lp.lookup_load_cols(scenario, stage);
+  const auto zero_cost = [](BlockUid) -> double { return 0.0; };
+  const auto unit_scale = [](BlockUid) -> double { return 1.0; };
+
+  // The physical served load of the block is
+  //   served = Σ_k col_k + off
+  // (every tranche of a stepwise failure curve; `off = lmax` under
+  // Option C, where each column carries `served_k − u_k`), bounded by
+  //   floor ≤ served ≤ lmax,  floor = max(lmin, firm·lmax, forced·lmax).
+  // A demand offers up reserve by curtailing and down reserve by
+  // drawing more, so
+  //   r_up ≤ served − floor   →  r_up − Σ col_k ≤ off − floor
+  //   r_dn ≤ lmax − served    →  r_dn + Σ col_k ≤ lmax − off
+  // with `lmax` the load asked for (`requested_load_at`: the
+  // post-capacity-clamp `lmax`, or the profiled load).  A forced demand (floor
+  // = lmax) offers no up reserve.
+  const auto block_lmax_of = [&](BlockUid buid) -> std::optional<double>
+  {
+    const auto lmax = demand_lp.requested_load_at(scenario, stage, buid);
+    if (!lmax || *lmax >= 1e19 || !std::isfinite(*lmax)) {
+      return std::nullopt;
+    }
+    return lmax;
+  };
+  const auto default_rmax_at = [&](BlockUid buid) -> double
+  { return block_lmax_of(buid).value_or(LinearProblem::DblMax); };
+
+  const auto up_row = [&](auto /*lcol*/, auto rcol, BlockUid buid, auto context)
+      -> std::optional<SparseRow>
+  {
+    const auto served = demand_lp.served_load_terms(scenario, stage, buid);
+    if (served.cols.empty()) {
+      return std::nullopt;
+    }
+    SparseRow rrow {
+        .class_name = cname,
+        .constraint_name = UprovisionName,
+        .variable_uid = uid(),
+        .context = std::move(context),
+    };
+    rrow[rcol] = 1.0;
+    for (const auto& c : served.cols) {
+      rrow[c] = -1.0;
+    }
+    const double floor = demand_lp.served_floor_at(scenario, stage, buid);
+    return rrow.less_equal(served.offset - floor);
+  };
+  const auto dn_row = [&](auto /*lcol*/, auto rcol, BlockUid buid, auto context)
+      -> std::optional<SparseRow>
+  {
+    const auto lmax = block_lmax_of(buid);
+    const auto served = demand_lp.served_load_terms(scenario, stage, buid);
+    if (!lmax || served.cols.empty()) {
+      return std::nullopt;
+    }
+    SparseRow rrow {
+        .class_name = cname,
+        .constraint_name = DprovisionName,
+        .variable_uid = uid(),
+        .context = std::move(context),
+    };
+    rrow[rcol] = 1.0;
+    for (const auto& c : served.cols) {
+      rrow[c] = 1.0;
+    }
+    return rrow.less_equal(*lmax - served.offset);
+  };
+
+  if (auto res = add_provision(
+          cname,
+          scenario,
+          stage,
+          lp,
+          stage.blocks(),
+          std::optional<ColIndex> {},
+          load_cols,
+          uid(),
+          up,
+          UprovisionName,
+          UcapacityName,
+          std::span<const ElementIndex<ReserveZoneLP>>(reserve_zone_indexes),
+          sc,
+          [](const auto& rz) -> const auto& { return rz.urequirement_rows(); },
+          up_row,
+          zero_cost,
+          unit_scale,
+          default_rmax_at);
+      !res)
+  {
+    fail_lp(*this,
+            scenario,
+            stage,
+            {.field = "up_provision",
+             .detail = std::format("add_provision (demand uprow) failed: {}",
+                                   res.error().message)});
+  }
+  if (auto res = add_provision(
+          cname,
+          scenario,
+          stage,
+          lp,
+          stage.blocks(),
+          std::optional<ColIndex> {},
+          load_cols,
+          uid(),
+          dp,
+          DprovisionName,
+          DcapacityName,
+          std::span<const ElementIndex<ReserveZoneLP>>(reserve_zone_indexes),
+          sc,
+          [](const auto& rz) -> const auto& { return rz.drequirement_rows(); },
+          dn_row,
+          zero_cost,
+          unit_scale,
+          default_rmax_at);
+      !res)
+  {
+    fail_lp(*this,
+            scenario,
+            stage,
+            {.field = "dn_provision",
+             .detail = std::format("add_provision (demand dprow) failed: {}",
+                                   res.error().message)});
+  }
+  return true;
+}
+
+double ReserveProvisionLP::up_srmc_activation_factor(StageUid suid,
+                                                     BlockUid buid) const
+{
+  if (!has_generator_ || has_demand_ || !up.activation_cost_is_srmc
+      || up.activation_cost.optval(suid, buid).has_value())
+  {
+    return 0.0;
+  }
+  const double g = up.activation_factor.optval(suid, buid).value_or(0.0);
+  // Out-of-range γ is rejected by sscc_cost_adders (fail_lp).
+  return std::isfinite(g) && g > 0.0 ? std::min(g, 1.0) : 0.0;
 }
 
 bool ReserveProvisionLP::add_to_output(OutputContext& out) const
@@ -862,7 +1203,8 @@ void gate_reserve_provisions_by_status(
     const BIndexHolder<ColIndex>& status_cols,
     const BIndexHolder<ColIndex>& generation_cols,
     std::optional<ColIndex> gen_capacity_col,
-    const std::function<double(BlockUid, double)>& committed_floor)
+    const std::function<double(BlockUid, double)>& committed_floor,
+    const BIndexHolder<ColIndex>* unit_status_cols)
 {
   const auto& blocks = stage.blocks();
   for (const auto& rprov : sc.elements<ReserveProvisionLP>()) {
@@ -884,7 +1226,9 @@ void gate_reserve_provisions_by_status(
 
       // Offline (cold) up reserve, minuta (A.19): offered only while
       // the unit is OFF — `r_up ≤ urmax · (1 − u)`, i.e.
-      // `r_up + urmax · u ≤ urmax`.  It has no headroom row.
+      // `r_up + urmax · u ≤ urmax`.  It has no headroom row.  For a
+      // member of a configuration commitment u is the unit's status y:
+      // a unit running on another fuel is not cold.
       if (rprov.offline()) {
         if (const auto up_col =
                 rprov.lookup_up_provision_col(scenario, stage, buid))
@@ -912,8 +1256,16 @@ void gate_reserve_provisions_by_status(
                       scenario.uid(), stage.uid(), block.uid()),
               }
                   .less_equal(urmax);
+          auto unit_ucol = ucol;
+          if (unit_status_cols != nullptr) {
+            if (const auto it = unit_status_cols->find(buid);
+                it != unit_status_cols->end())
+            {
+              unit_ucol = it->second;
+            }
+          }
           orow[*up_col] = 1.0;
-          orow[ucol] = urmax;
+          orow[unit_ucol] = urmax;
           std::ignore = lp.add_row(std::move(orow));
         }
       }

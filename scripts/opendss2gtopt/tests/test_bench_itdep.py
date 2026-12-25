@@ -240,3 +240,46 @@ def test_main_writes_and_summarizes(
 def test_case_variant(data: bi.Data) -> None:
     assert bi.case_variant(bi.build(data)) == "no_dg"
     assert bi.case_variant(bi.build(data, dg=True)) == "dg"
+
+
+def test_parse_dataport_layout_matches_zenodo(data: bi.Data, tmp_path: Path) -> None:
+    dp = bi.parse(_write(tmp_path / "dp.xlsx", layout="dataport"))
+    assert dp.wind_t == data.wind_t
+    assert dp.wind_d == data.wind_d
+    assert dp.fixed_d == data.fixed_d
+    assert dp.repl_d == data.repl_d
+    assert dp.new_d == data.new_d
+    # the parallel second circuit is the doubled replacement alternative
+    ((a, b, cap, r, x, ic),) = dp.alt_d
+    assert (a, b, ic) == (3, 31, 7000.0)
+    assert cap == pytest.approx(10.0)
+    assert r == pytest.approx(0.06)
+    assert x == pytest.approx(0.045)
+    assert dp.line_t == data.line_t
+    assert dp.cand_t == data.cand_t
+
+
+def test_build_unique_unit_names(data: bi.Data) -> None:
+    data.wind_t.append((1, 50.0, 100000.0))
+    data.gen_t.append((1, 10.0, 70.0))
+    data.line_t.append(data.line_t[0])
+    case = bi.build(data, budget=None)
+    lnames = [ln["name"] for ln in case["system"]["line_array"]]
+    assert len(lnames) == len(set(lnames))
+    names = [g["name"] for g in case["system"]["generator_array"]]
+    assert len(names) == len(set(names))
+    assert {"g1", "g1_2", "w1", "w1_2"} <= set(names)
+
+
+def test_summary_without_paper_reference(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    summ = {
+        "table": {"total": (1.0, 2.0)},
+        "total": 3.0,
+        "built": ["x"],
+    }
+    bi._print_summary(summ, None)  # pylint: disable=protected-access
+    out = capsys.readouterr().out
+    assert "total 3.000" in out
+    assert "paper" not in out

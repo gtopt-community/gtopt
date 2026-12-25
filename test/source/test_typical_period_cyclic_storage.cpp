@@ -252,3 +252,49 @@ TEST_CASE(  // NOLINT
   CHECK(st.obj == doctest::Approx(10'300.0));
   CHECK(st.efin_is_state);
 }
+
+TEST_CASE(  // NOLINT
+    "Typical period - cycle_window boundaries are real hours "
+    "(#1214)")
+{
+  // One typical 4 h period (period_hours = 4) of four blocks weighted
+  // 10 each: every block is 1 REAL hour.  cycle_window = 2 h closes the
+  // level once inside the stage (after block 2).  The windows used to be
+  // laid on the weights (10, 20, 30: all multiples of 2) — a close after
+  // EVERY block.
+  const auto rows = [](double window)
+  {
+    const auto json = std::format(
+        R"({{
+  "options": {{"annual_discount_rate": 0.0,
+               "model_options": {{"use_single_bus": true,
+                                  "scale_objective": 1,
+                                  "demand_fail_cost": 1000}}}},
+  "simulation": {{
+    "block_array": [{{"uid": 1, "duration": 10}}, {{"uid": 2, "duration": 10}},
+                    {{"uid": 3, "duration": 10}}, {{"uid": 4, "duration": 10}}],
+    "stage_array": [{{"uid": 1, "first_block": 0, "count_block": 4,
+                      "chronological": true, "period_hours": 4}}],
+    "scenario_array": [{{"uid": 1, "probability_factor": 1}}]}},
+  "system": {{
+    "name": "tp_cycle_window",
+    "bus_array": [{{"uid": 1, "name": "b1"}}],
+    "demand_array": [{{"uid": 1, "name": "d1", "bus": "b1",
+                       "lmax": [[10, 30, 10, 30]]}}],
+    "generator_array": [{{"uid": 1, "name": "g1", "bus": "b1",
+                          "gcost": 10, "capacity": 100}}],
+    "battery_array": [{{"uid": 1, "name": "bat", "bus": "b1", "emin": 0,
+                        "emax": 100, "eini": 0, "capacity": 100,
+                        "use_state_variable": false, "daily_cycle": false,
+                        "cycle_window": {}}}]}}
+}})",
+        window);
+    Planning p;
+    p.merge(parse_planning_json(json));
+    PlanningLP plp(std::move(p));
+    return plp.system(SceneIndex {0}, PhaseIndex {0})
+        .linear_interface()
+        .get_numrows();
+  };
+  CHECK(rows(2.0) == rows(0.0) + 1);
+}

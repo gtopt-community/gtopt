@@ -105,6 +105,12 @@ def sanitize_inf(
     the LP flatten clamp (e.g. ``Waterway.fmax`` defaults to an empty
     optional, which the flatten code reads as ``DblMax`` → ``+inf``).
 
+    ``NaN`` has no JSON spelling and no meaning to gtopt (``json.dump``
+    would write the non-conformant ``NaN`` token, which daw-json-link
+    rejects at load time, far from the converter that produced it):
+    it raises :class:`ValueError` naming the path of the value, e.g.
+    ``generator_array[3].pmax``.
+
     Walks dicts and lists in place; returns the (possibly mutated)
     object so callers can chain with ``json.dump``.
 
@@ -113,12 +119,15 @@ def sanitize_inf(
         omit_keys: Optional set of dict keys whose inf values should be
             DROPPED rather than serialised.  Defaults to
             :data:`DEFAULT_INF_OMIT_KEYS` (``"fmax"``, ``"fmin"``).
+
+    Raises:
+        ValueError: a ``NaN`` float anywhere in ``obj``.
     """
     keys = omit_keys if omit_keys is not None else DEFAULT_INF_OMIT_KEYS
-    return _sanitize_inf_impl(obj, keys)
+    return _sanitize_inf_impl(obj, keys, "")
 
 
-def _sanitize_inf_impl(obj: Any, omit_keys: frozenset[str]) -> Any:
+def _sanitize_inf_impl(obj: Any, omit_keys: frozenset[str], path: str) -> Any:
     """Internal recursive worker for :func:`sanitize_inf`."""
     if isinstance(obj, dict):
         # Two-pass.  Pass 1 identifies keys whose value is ``±math.inf``
@@ -137,13 +146,19 @@ def _sanitize_inf_impl(obj: Any, omit_keys: frozenset[str]) -> Any:
         for k in drops:
             del obj[k]
         for k, v in obj.items():
-            obj[k] = _sanitize_inf_impl(v, omit_keys)
+            obj[k] = _sanitize_inf_impl(v, omit_keys, f"{path}.{k}" if path else str(k))
         return obj
     if isinstance(obj, list):
         for i, v in enumerate(obj):
-            obj[i] = _sanitize_inf_impl(v, omit_keys)
+            obj[i] = _sanitize_inf_impl(v, omit_keys, f"{path}[{i}]")
         return obj
     if isinstance(obj, float):
+        if math.isnan(obj):
+            raise ValueError(
+                f"NaN at {path or '<root>'}: not a JSON number and not a "
+                "value gtopt can read; fix the source data or leave the "
+                "field out"
+            )
         if obj == math.inf:
             return _INF_JSON_SENTINEL
         if obj == -math.inf:

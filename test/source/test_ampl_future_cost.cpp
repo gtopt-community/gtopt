@@ -38,6 +38,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <string>
 
 #include <daw/json/daw_json_link.h>
 #include <doctest/doctest.h>
@@ -47,6 +48,7 @@
 #include <gtopt/json/json_future_cost.hpp>
 #include <gtopt/monolithic_method.hpp>
 #include <gtopt/planning_lp.hpp>
+#include <gtopt/sddp_enums.hpp>
 #include <gtopt/sddp_method.hpp>
 
 #include "sddp_helpers.hpp"
@@ -960,6 +962,35 @@ TEST_CASE(  // NOLINT
     // The message must name the offending option so the diagnostic is
     // actionable.
     CHECK(results.error().message.find("multicut") != std::string::npos);
+  }
+}
+
+// `one_phi` / `exchangeable` copy a cut onto the destination's built-in α,
+// which `use_user_alpha` makes inert: the copy found no α column and the run
+// silently shared nothing.  Refused at start-up like multicut.
+TEST_CASE(  // NOLINT
+    "AmplFutureCost — use_user_alpha + cut_sharing=one_phi / exchangeable "
+    "is std::unexpected")
+{
+  using namespace amplfcf_test;
+
+  for (const auto mode :
+       {CutSharingMode::one_phi, CutSharingMode::exchangeable})
+  {
+    CAPTURE(enum_name(mode));
+    PlanningLP planning_lp(make_user_alpha_sddp_planning(1000.0, 1.0));
+    SDDPOptions opts;
+    opts.max_iterations = 1;
+    opts.enable_api = false;
+    opts.cut_sharing = mode;
+
+    SDDPMethod sddp(planning_lp, opts);
+    const auto results = sddp.solve();
+    CHECK_FALSE(results.has_value());
+    if (!results.has_value()) {
+      CHECK(results.error().code == ErrorCode::InvalidInput);
+      CHECK(results.error().message.find(enum_name(mode)) != std::string::npos);
+    }
   }
 }
 

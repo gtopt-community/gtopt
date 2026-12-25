@@ -103,6 +103,7 @@
         "uid": 1,
         "name": "d1",
         "bus": "b1",
+        "forced": true,
         "lmax": [
           [
             50.0,

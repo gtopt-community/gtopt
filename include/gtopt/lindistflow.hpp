@@ -10,6 +10,9 @@
  * balance row per bus (BusLP), reactive injections of generators and
  * demands, and per line a reactive flow column, the voltage-drop row
  * `w_a/t² − w_b − 2(r·P + x·Q)/V² = 0` and the MVA polygon (LineLP).
+ * `model_options.ldf_phase_model = "coupled"` adds the mutual impedance
+ * of the phase lines of a section to their drop rows (three-phase
+ * LinDistFlow, `ldf_mutual_coef`).
  */
 
 #pragma once
@@ -17,6 +20,8 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <optional>
+#include <string_view>
 
 namespace gtopt
 {
@@ -51,6 +56,69 @@ namespace gtopt
     best = std::max(best, std::sin(2.0 * std::numbers::pi * (k + 0.5) / n));
   }
   return best / std::cos(std::numbers::pi / n);
+}
+
+/// Index 0/1/2 of a phase label `"a"`/`"b"`/`"c"` (either case) of
+/// `Line.ldf_phase`; nullopt for anything else.
+[[nodiscard]] constexpr std::optional<int> ldf_phase_index(
+    std::string_view label) noexcept
+{
+  if (label.size() != 1) {
+    return std::nullopt;
+  }
+  switch (label.front()) {
+    case 'a':
+    case 'A':
+      return 0;
+    case 'b':
+    case 'B':
+      return 1;
+    case 'c':
+    case 'C':
+      return 2;
+    default:
+      return std::nullopt;
+  }
+}
+
+/// Balanced phase angle θ [rad] of phase index 0/1/2: 0, −2π/3, +2π/3.
+[[nodiscard]] constexpr double ldf_phase_angle(int phase) noexcept
+{
+  constexpr double third = 2.0 * std::numbers::pi / 3.0;
+  return phase == 1 ? -third : (phase == 2 ? third : 0.0);
+}
+
+/// Coefficients of a partner phase's flows in the three-phase
+/// LinDistFlow rows of phase φ (`ldf_phase_model = coupled`), for the
+/// mutual impedance `Z_φψ = r + jx` and δ = θ_ψ − θ_φ, before the
+/// `1/V²` (drop) or `1/(V²·v0²)` (angle) factor:
+///
+///   drop  2·Re[Z·conj(S)·e^{jδ}]:  P → 2(r cos δ − x sin δ),
+///                                   Q → 2(x cos δ + r sin δ)
+///   angle   Im[Z·conj(S)·e^{jδ}]:  P → x cos δ + r sin δ,
+///                                   Q → x sin δ − r cos δ
+///
+/// δ = 0 gives the self terms 2r, 2x and x, −r of the balanced rows.
+struct LdfMutualCoef
+{
+  double drop_p {0.0};
+  double drop_q {0.0};
+  double angle_p {0.0};
+  double angle_q {0.0};
+};
+
+[[nodiscard]] inline LdfMutualCoef ldf_mutual_coef(double r,
+                                                   double x,
+                                                   double delta) noexcept
+{
+  const double c = std::cos(delta);
+  const double s = std::sin(delta);
+  return {
+      .drop_p = 2.0 * ((r * c) - (x * s)),
+      .drop_q = 2.0 * ((x * c) + (r * s)),
+      .angle_p = (x * c) + (r * s),
+      .angle_q = (x * s) - (r * c),
+  };
 }
 
 }  // namespace gtopt

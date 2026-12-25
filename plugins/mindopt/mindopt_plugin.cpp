@@ -7,10 +7,12 @@
  *            see LICENSING.md
  */
 
+#include <atomic>
 #include <cstring>
 
 #include <Mindopt.h>
 #include <MindoptVersion.h>
+#include <gtopt/plugin_interrupt.hpp>
 #include <gtopt/solver_backend.hpp>
 
 #include "mindopt_solver_backend.hpp"
@@ -50,6 +52,20 @@ gtopt::SolverBackend* gtopt_create_backend(  // NOLINT
     return new gtopt::MindOptSolverBackend();  // NOLINT
   }
   return nullptr;
+}
+
+// Solve interrupt (signal manager): remember the host's interrupt words.
+void gtopt_solver_set_interrupt_flag(int* word)  // NOLINT
+{
+  gtopt::plugin_interrupt_slot().store(word, std::memory_order_release);
+}
+
+// The host raised the interrupt word (internal #1115): MindOpt has no
+// callback inside an LP solve, so terminate every solve in flight from
+// here (`MDOterminate`, see MindOptSolverBackend::optimize_).
+void gtopt_solver_interrupt_notify()  // NOLINT
+{
+  gtopt::PluginInterruptTargets::instance().notify_all();
 }
 
 // Plugin-level infinity query (no instance allocated).  Shares the

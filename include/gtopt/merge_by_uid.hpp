@@ -114,8 +114,9 @@ public:
   std::expected<void, std::string> add_text(std::string_view text,
                                             std::string_view file);
 
-  /// Merge an already parsed document (must be an object).
-  void add(const jcs::JsonNode& doc, std::string_view file);
+  /// Merge an already parsed document (must be an object); its elements
+  /// are moved into the merged case.
+  void add(jcs::JsonNode doc, std::string_view file);
 
   [[nodiscard]] bool ok() const noexcept { return m_issues_.empty(); }
   [[nodiscard]] const std::vector<MergeIssue>& issues() const noexcept
@@ -158,12 +159,13 @@ private:
         names;
   };
 
+  /// Both move the values they take out of @p src.
   void merge_object(jcs::JsonNode& dst,
-                    const jcs::JsonNode& src,
+                    jcs::JsonNode& src,
                     const std::string& path,
                     std::string_view file);
   void merge_array(jcs::JsonNode& dst,
-                   const jcs::JsonNode& src,
+                   jcs::JsonNode& src,
                    const std::string& path,
                    std::string_view key,
                    std::string_view file);

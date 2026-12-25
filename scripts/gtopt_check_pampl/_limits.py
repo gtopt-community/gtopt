@@ -60,8 +60,12 @@ PAMPL_KEYWORDS = frozenset(
         "within",
         "default",
         "penalty",
+        "hard",
+        "soft",
         "rhs",
         "scope",
+        "table",
+        "read",
     }
 )
 

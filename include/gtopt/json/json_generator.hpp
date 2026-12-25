@@ -7,6 +7,7 @@
 #include <gtopt/json/json_emission_capture.hpp>
 #include <gtopt/json/json_emission_source.hpp>
 #include <gtopt/json/json_field_sched.hpp>
+#include <gtopt/json/json_fuel_period.hpp>
 #include <gtopt/json/json_single_id.hpp>
 #include <gtopt/json/json_write.hpp>
 
@@ -108,6 +109,7 @@ struct json_data_contract<Generator>
       json_string_null<"type", OptName>,
       json_string_null<"description", OptName>,
       json_variant<"bus", SingleId>,
+      json_variant_null<"pricing_node", OptSingleId, jvtl_SingleId>,
       json_variant_null<"pmin", OptTBRealFieldSched, jvtl_TBRealFieldSched>,
       json_variant_null<"pmax", OptTBRealFieldSched, jvtl_TBRealFieldSched>,
       json_variant_null<"lossfactor",
@@ -159,6 +161,7 @@ struct json_data_contract<Generator>
       json_array_null<"emission_captures",
                       Array<EmissionCapture>,
                       EmissionCapture>,
+      json_array_null<"fuel_schedule", Array<FuelPeriod>, FuelPeriod>,
       json_variant_null<"outage_fraction",
                         OptTBRealFieldSched,
                         jvtl_TBRealFieldSched>,
@@ -187,6 +190,7 @@ struct json_data_contract<Generator>
                                                 generator.type,
                                                 generator.description,
                                                 generator.bus,
+                                                generator.pricing_node,
                                                 generator.pmin,
                                                 generator.pmax,
                                                 generator.lossfactor),
@@ -214,6 +218,7 @@ struct json_data_contract<Generator>
                                                 generator.emission_rate,
                                                 generator.emissions,
                                                 generator.emission_captures,
+                                                generator.fuel_schedule,
                                                 generator.outage_fraction,
                                                 generator.qmin,
                                                 generator.qmax,

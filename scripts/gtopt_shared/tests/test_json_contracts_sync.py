@@ -49,6 +49,11 @@ TEMPLATE_EXCLUDED_ARRAYS = frozenset(
         "reserve_market_array",
         # DataCenter: nested cohort_array / token_tranches — JSON only.
         "datacenter_array",
+        # OperatingMap: nested axes / values / points / flows — JSON only.
+        "operating_map_array",
+        # AMPL numeric sets and n-D params: nested lists — JSON / PAMPL.
+        "user_set_array",
+        "user_table_array",
     }
 )
 
@@ -264,6 +269,7 @@ _KIND_TYPES = {
     },
     "array": {"JSON array"},
     "class": {"JSON object", "JSON array"},
+    "key_value": {"JSON object"},
 }
 
 

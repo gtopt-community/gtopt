@@ -98,9 +98,10 @@ TEST_CASE("SolverOptions JSON empty object uses defaults")
   CHECK_FALSE(opts.barrier_eps.has_value());
   CHECK_FALSE(opts.log_mode.has_value());
   CHECK_FALSE(opts.time_limit.has_value());
-  // scaling defaults to automatic when not specified in JSON
+  // scaling defaults to auto_equilibrated when not specified in JSON
   REQUIRE(opts.scaling.has_value());
-  CHECK(test_support::require_value(opts.scaling) == SolverScaling::automatic);
+  CHECK(test_support::require_value(opts.scaling)
+        == SolverScaling::auto_equilibrated);
 }
 
 TEST_CASE("SolverOptions JSON scaling field round-trip")
@@ -125,7 +126,8 @@ TEST_CASE("SolverOptions JSON scaling field round-trip")
   const SolverOptions rt2 = daw::json::from_json<SolverOptions>(json2);
   // JSON round-trip: nullopt serializes as null → constructor applies default
   REQUIRE(rt2.scaling.has_value());
-  CHECK(test_support::require_value(rt2.scaling) == SolverScaling::automatic);
+  CHECK(test_support::require_value(rt2.scaling)
+        == SolverScaling::auto_equilibrated);
 }
 
 TEST_CASE("SolverOptions JSON scaling explicit values")

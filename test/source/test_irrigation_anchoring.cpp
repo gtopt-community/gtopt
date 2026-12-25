@@ -24,6 +24,9 @@
 //      remainder onto the costed category — the agreements actually
 //      constrain the dispatch.
 
+#include <utility>
+#include <vector>
+
 #include <doctest/doctest.h>
 #include <gtopt/flow_right_lp.hpp>
 #include <gtopt/linear_interface.hpp>
@@ -277,6 +280,7 @@ TEST_CASE("Tier 9.4 - december debit: anticipado counter reduces provision")
        .eini = 50.0,
        .use_state_variable = true,
        .reset_month = MonthType::december,
+       .reset_at_start = true,
        .reset_debit_right = Uid {11},
        .bound_rule =
            RightBoundRule {
@@ -326,6 +330,7 @@ TEST_CASE("Tier 9.5 - reset_value pins the up-counter to zero at reset")
        .eini = 5.0,
        .use_state_variable = true,
        .reset_month = MonthType::september,
+       .reset_at_start = true,
        .reset_value = 0.0},
   };
   const auto system = make_anchored_system(vrs, {}, {}, "Tier9_5_reset_value");
@@ -429,6 +434,86 @@ TEST_CASE("Tier 9.6 - reset_monthly re-provisions at each month start")
   REQUIRE(li.is_optimal());
   const auto col_sol = li.get_col_sol();
   CHECK(col_sol[vr_lp.efin_col_at(s, stages[0])] <= 5.0 + 1e-6);
+}
+
+TEST_CASE(
+    "Tier 9.6b - reset_month re-provisions once, at the first stage of the "
+    "month")
+{
+  // CEN weekly stages: PLP stamps INICIOTEMP on the first December week
+  // only and the bucket depletes over the others.  gtopt used to grant the
+  // annual provision again in every week of December.
+  PlanningOptions popts;
+  popts.model_options.scale_objective = 1.0;
+  popts.model_options.demand_fail_cost = 1000.0;
+  const PlanningOptionsLP options(popts);
+  const auto run = [&](const std::vector<std::pair<MonthType, double>>& months,
+                       OptBool reset_at_start = {},
+                       OptReal eini = 225.0)
+  {
+    const Array<VolumeRight> vrs = {
+        {.uid = Uid {11},
+         .name = "season",
+         .emax = 670.0,
+         .eini = eini,
+         .use_state_variable = true,
+         .reset_month = MonthType::december,
+         .reset_at_start = reset_at_start},
+    };
+    const auto system =
+        make_anchored_system(vrs, {}, {}, "Tier9_6b_reset_once");
+    Simulation sim {.scenario_array = {{.uid = Uid {0}}}};
+    std::size_t n = 0;
+    for (const auto& [month, hours] : months) {
+      const auto uid = Uid {static_cast<gtopt::uid_t>(n + 1)};
+      sim.block_array.push_back({.uid = uid, .duration = hours});
+      sim.stage_array.push_back(
+          {.uid = uid, .first_block = n, .count_block = 1, .month = month});
+      ++n;
+    }
+    SimulationLP simulation_lp(sim, options);
+    SystemLP system_lp(system, simulation_lp);
+    const auto& s = system_lp.scene().scenarios()[0];
+    const auto& vr = system_lp.elements<VolumeRightLP>().front();
+    auto& li = system_lp.linear_interface();
+    std::vector<bool> fresh;
+    const StageLP* prev = nullptr;
+    for (const auto& st : system_lp.phase().stages()) {
+      const auto e = vr.eini_col_at(s, st);
+      const bool pinned = li.get_col_low()[e] == doctest::Approx(670.0)
+          && li.get_col_upp()[e] == doctest::Approx(670.0);
+      // Not a reset: the stage starts where the previous one ended.
+      if (prev != nullptr && !pinned) {
+        CHECK(e == vr.efin_col_at(s, *prev));
+      }
+      fresh.push_back(pinned);
+      prev = &st;
+    }
+    return fresh;
+  };
+  using enum MonthType;
+  const std::vector<bool> one_reset {false, true, false, false, false};
+  CHECK(run({{november, 168},
+             {december, 168},
+             {december, 192},
+             {december, 192},
+             {january, 744}})
+        == one_reset);
+  // A horizon that starts in the reset month keeps its eini (PLP resets
+  // only for IEta > 1), unless `reset_at_start` asks for the provision.
+  const std::vector<bool> kept {false, false, false};
+  CHECK(run({{december, 168}, {december, 192}, {january, 744}}) == kept);
+  const std::vector<bool> at_start {true, false, false};
+  CHECK(run({{december, 168}, {december, 192}, {january, 744}}, true)
+        == at_start);
+  // Without an eini there is no state to keep: provisioned.
+  CHECK(run({{december, 168}, {december, 192}, {january, 744}}, {}, {})
+        == at_start);
+  CHECK(run({{december, 168}, {december, 192}, {january, 744}}, false, {})
+        == kept);
+  // Yearly stages tagged with the month: a new year each.
+  const std::vector<bool> yearly {false, true};
+  CHECK(run({{december, 8760}, {december, 8760}}) == yearly);
 }
 
 TEST_CASE("Tier 9.7 - reset_credit_right: unused annual rights become credit")

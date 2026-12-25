@@ -4,16 +4,17 @@
 Levels (gtopt ``cascade_options.level_array``, docs/methods/cascade.md;
 the shape follows ``plp2gtopt``'s reduced cascade):
 
-* **L0 ``uninodal``**: the full system on one bus, one ``head`` aperture;
-  bootstraps the lower bound.
+* **L0 ``uninodal``**: the full system on one bus (``lossless``), one
+  ``head`` aperture; bootstraps the lower bound.
 * **L1 ``reduced_transport``**: the PLP-size reduction with corridor
   equivalents (members' limits summed, every element at its group's kept
-  bus), pure transport (no Kirchhoff, no losses), no flowgates.  An exact
+  bus), pure transport (no Kirchhoff, no losses, ``lossless``), no
+  flowgates.  An exact
   relaxation of the full network, so its cuts are inherited for good
   (``inherit_optimality_cuts = -1``).
 * **L2 ``reduced_flowgates``**: the reduction the ``--reduce-network``
   options describe (Kron, ``--flowgates FILE``, ``--flowgate-injections``,
-  losses).  Not a relaxation: the next level inherits its cuts with
+  losses; ``lossless`` as the case).  Not a relaxation: the next level inherits its cuts with
   forgetting (``inherit_optimality_cuts = N > 0``).
 * **L3 ``full_network``**: the full system, from the inherited cuts, then
   the final simulation.
@@ -130,23 +131,33 @@ def _level_sddp(spec: CascadeSpec, level: str) -> dict[str, Any]:
         out["aperture_selection_mode"] = "head"
     elif level in ("L1", "L2"):
         out["num_apertures"] = max(n // (4 if level == "L1" else 2), 1)
-        out["aperture_selection_mode"] = "stride"
+        out["aperture_selection_mode"] = "strata"
     return out
 
 
 def _level_model(level: str, base: Mapping[str, Any]) -> dict[str, Any]:
+    """``model_options`` of one level.
+
+    Every level states ``lossless``: levels inherit ``model_options``
+    cumulatively, so the ``lossless = true`` of the relaxations L0 / L1
+    (no fictitious electrical / network losses; water losses such as
+    seepage stay) would otherwise carry into L2 / L3, which follow the
+    case (``false`` unless the case itself is lossless).
+    """
     if level == "L0":
-        return {"use_single_bus": True}
+        return {"use_single_bus": True, "lossless": True}
     if level == "L1":
         return {
             "use_single_bus": False,
             "use_kirchhoff": False,
             "use_line_losses": False,
+            "lossless": True,
         }
     return {
         "use_single_bus": False,
         "use_kirchhoff": bool(base.get("use_kirchhoff", True)),
         "use_line_losses": bool(base.get("use_line_losses", True)),
+        "lossless": bool(base.get("lossless", False)),
     }
 
 

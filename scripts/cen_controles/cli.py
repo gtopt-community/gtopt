@@ -16,6 +16,7 @@ works offline from the cache (``--offline`` is implied).
 
 from __future__ import annotations
 
+
 import argparse
 import json
 import logging
@@ -31,6 +32,7 @@ from gtopt_shared.infotecnica import (
     PoliteCache,
     urllib_get,
 )
+from gtopt_shared.check_options import parse_args_checked
 
 from cen_controles._census import (
     COLUMNS,
@@ -104,7 +106,7 @@ def selected_units(
 
 def cmd_fetch(a: argparse.Namespace) -> int:
     """Fetch sheets, annex lists and control annexes."""
-    data = Path(a.data_dir)
+    data = Path(a.data_dir or DEFAULT_DATA)
     client, docs = make_clients(data, a.api, a.pause, offline=False)
     sel = selected_units(client, a.group, a.top, a.skip)
     n_err = 0
@@ -130,7 +132,7 @@ def _fetched(client: InfotecnicaClient, unit: dict[str, Any]) -> bool:
 
 def cmd_census(a: argparse.Namespace) -> int:
     """Build the census from the cache (offline) and the hand review."""
-    data = Path(a.data_dir)
+    data = Path(a.data_dir or DEFAULT_DATA)
     out_dir = Path(a.out_dir) if a.out_dir else data / "census"
     client, docs = make_clients(data, a.api, a.pause, offline=True)
     review = read_review(Path(a.review) if a.review else out_dir / "review.csv")
@@ -218,7 +220,9 @@ def cmd_census(a: argparse.Namespace) -> int:
 
 def cmd_rank(a: argparse.Namespace) -> int:
     """Print the unit ranking (MW) of a group from the cache."""
-    client, _ = make_clients(Path(a.data_dir), a.api, a.pause, offline=a.offline)
+    client, _ = make_clients(
+        Path(a.data_dir or DEFAULT_DATA), a.api, a.pause, offline=a.offline
+    )
     out = [
         {"id": u["id"], "name": u.get("nombre"), "mw": mw}
         for u, mw in selected_units(client, a.group, a.top, a.skip)
@@ -237,7 +241,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def common(sp: argparse.ArgumentParser) -> None:
-        sp.add_argument("--data-dir", default=str(DEFAULT_DATA))
+        sp.add_argument(
+            "--data-dir",
+            default=None,
+            help="data directory (default: ~/data/fuentes/cen_infotecnica/controles)",
+        )
         sp.add_argument("--api", default=INFOTECNICA_API)
         sp.add_argument("--pause", type=float, default=2.0, help="s between requests")
         sp.add_argument("--group", choices=("sync", "ibr", "all"), default="sync")
@@ -265,7 +273,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point."""
-    a = build_parser().parse_args(argv)
+    a = parse_args_checked(build_parser(), argv)
     logging.basicConfig(
         level=logging.DEBUG if a.verbose else logging.INFO,
         format="%(asctime)s %(levelname)s %(message)s",

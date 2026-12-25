@@ -18,17 +18,23 @@ import pytest
 from gtopt_shared.cli_flags import (
     LINE_LOSSES_PWL_CHOICES,
     add_line_losses_pwl_argument,
+    apply_legacy_profile,
 )
 from plexos2gtopt import _source_profile as sp
 from plexos2gtopt._loss_method import (
     effective_line_losses_pwl,
+    effective_secant_nodes,
     log_loss_model,
     loss_model_record,
     plexos_loss_model,
 )
 from plexos2gtopt.entities import BundleSpec
 from plexos2gtopt.gtopt_writer import build_options
-from plexos2gtopt.main import _note_unused_line_losses_pwl, make_parser
+from plexos2gtopt.main import (
+    PLEXOS_LEGACY_PROFILES,
+    _note_unused_line_losses_pwl,
+    make_parser,
+)
 
 _TSF = "tangent_signed_flow"
 
@@ -54,11 +60,33 @@ def _resolve(tmp_path: Path, extra: list[str]) -> argparse.Namespace:
 
 
 def test_choices_mirror_the_cpp_enum() -> None:
-    assert LINE_LOSSES_PWL_CHOICES == ("tangent", "secant", "centered")
+    assert LINE_LOSSES_PWL_CHOICES == ("tangent", "secant", "centered", "mean_value")
 
 
-def test_plexos_default_is_unset() -> None:
-    assert make_parser().parse_args(["x"]).line_losses_pwl is None
+def test_plexos_default_is_p2l() -> None:
+    args = make_parser().parse_args(["x"])
+    assert args.line_losses_pwl == "mean_value"
+    assert args.line_losses_secant_nodes is None  # follows the shape
+    assert effective_secant_nodes(_TSF, args.line_losses_pwl) == "quadratic"
+
+
+@pytest.mark.parametrize(
+    ("mode", "pwl", "nodes", "want"),
+    [
+        (_TSF, "mean_value", None, "quadratic"),
+        (None, "mean_value", None, "quadratic"),
+        (_TSF, "mean_value", "uniform", "uniform"),
+        (_TSF, "centered", None, None),
+        (_TSF, "centered", "quadratic", "quadratic"),
+        (_TSF, "tangent", "quadratic", None),
+        (_TSF, None, "quadratic", None),
+        ("piecewise", "mean_value", "quadratic", None),
+    ],
+)
+def test_effective_secant_nodes(
+    mode: str | None, pwl: str | None, nodes: str | None, want: str | None
+) -> None:
+    assert effective_secant_nodes(mode, pwl, nodes) == want
 
 
 @pytest.mark.parametrize("value", LINE_LOSSES_PWL_CHOICES)
@@ -80,7 +108,7 @@ def test_shared_helper_default_and_help() -> None:
     bare = argparse.ArgumentParser()
     add_line_losses_pwl_argument(bare)
     assert bare.parse_args([]).line_losses_pwl is None
-    assert "gtopt picks 'tangent'" in bare.format_help()
+    assert "gtopt picks 'tangent'" in " ".join(bare.format_help().split())
 
 
 # ---------------------------------------------------------------------------
@@ -88,18 +116,18 @@ def test_shared_helper_default_and_help() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_cen_profile_sets_tsf_and_centered(tmp_path: Path) -> None:
+def test_cen_profile_sets_tsf_and_p2l(tmp_path: Path) -> None:
     args = _resolve(tmp_path, [])
     assert args.line_losses_mode == _TSF
-    assert args.line_losses_pwl == "centered"
+    assert args.line_losses_pwl == "mean_value"
     applied = args.source_profile_resolution.applied
     assert f"line_losses_mode={_TSF}" in applied
-    assert "line_losses_pwl=centered" in applied
+    assert "line_losses_pwl=mean_value" in applied
 
 
 def test_profile_toggles_are_documented_in_help() -> None:
     text = " ".join(make_parser().format_help().split())
-    assert "--line-losses-pwl centered" in text
+    assert "--line-losses-pwl mean_value" in text
     assert f"--line-losses-mode {_TSF}" in text
 
 
@@ -120,22 +148,25 @@ def test_typed_piecewise_restores_the_old_mode(tmp_path: Path) -> None:
     args = _resolve(tmp_path, ["--line-losses-mode", "piecewise"])
     assert args.line_losses_mode == "piecewise"
     # the toggle still applies, but nothing reads it under piecewise
-    assert args.line_losses_pwl == "centered"
-    assert effective_line_losses_pwl(args.line_losses_mode, "centered") is None
+    assert args.line_losses_pwl == "mean_value"
+    assert effective_line_losses_pwl(args.line_losses_mode, "mean_value") is None
 
 
-def test_profile_none_leaves_pwl_unset(tmp_path: Path) -> None:
+def test_profile_none_keeps_p2l(tmp_path: Path) -> None:
     args = _resolve(tmp_path, ["--source-profile", "none"])
-    assert args.line_losses_pwl is None
+    assert args.line_losses_pwl == "mean_value"
     assert args.line_losses_mode == _TSF  # the generic converter default
 
 
-def test_legacy_profile_leaves_pwl_unset(tmp_path: Path) -> None:
+def test_legacy_profile_restores_tangent(tmp_path: Path) -> None:
     bundle = _cen_dir(tmp_path)
     argv = [str(bundle), "--legacy-profile", "cen"]
     args = make_parser().parse_args(argv)
+    apply_legacy_profile(
+        args, PLEXOS_LEGACY_PROFILES, alias_dest=None, alias_flag=None, argv=argv
+    )
     sp.resolve_source_profile(args, bundle, argv=argv)
-    assert args.line_losses_pwl is None
+    assert args.line_losses_pwl == "tangent"
 
 
 # ---------------------------------------------------------------------------

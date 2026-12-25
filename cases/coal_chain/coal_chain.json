@@ -1,0 +1,110 @@
+{
+ "options": {
+  "annual_discount_rate": 0.0,
+  "output_format": "csv",
+  "output_compression": "uncompressed",
+  "model_options": {
+   "use_single_bus": true,
+   "scale_objective": 1000,
+   "demand_fail_cost": 10000
+  }
+ },
+ "simulation": {
+  "block_array": [
+   {"uid": 1, "duration": 12},
+   {"uid": 2, "duration": 12},
+   {"uid": 3, "duration": 12},
+   {"uid": 4, "duration": 12}
+  ],
+  "stage_array": [
+   {"uid": 1, "first_block": 0, "count_block": 2, "chronological": true},
+   {"uid": 2, "first_block": 2, "count_block": 2, "chronological": true}
+  ],
+  "scenario_array": [
+   {"uid": 1, "name": "on_time", "probability_factor": 0.5},
+   {"uid": 2, "name": "late_ship", "probability_factor": 0.5}
+  ]
+ },
+ "system": {
+  "name": "coal_chain",
+  "bus_array": [
+   {"uid": 1, "name": "b1"}
+  ],
+  "demand_array": [
+   {"uid": 1, "name": "load", "bus": "b1", "lmax": [[70, 35], [70, 35]]}
+  ],
+  "generator_array": [
+   {"uid": 1, "name": "u1_blend", "bus": "b1", "pmax": 40, "capacity": 40,
+    "gcost": 2},
+   {"uid": 2, "name": "u2_dual", "bus": "b1", "pmax": 40, "capacity": 40,
+    "gcost": 2,
+    "fuel_schedule": [
+     {"stage": 1, "fuel_carrier": "coal"},
+     {"stage": 2, "fuel_carrier": "diesel"}
+    ]},
+   {"uid": 3, "name": "backup", "bus": "b1", "pmax": 100, "capacity": 100,
+    "gcost": 300}
+  ],
+  "emission_array": [{"uid": 1, "name": "co2"}],
+  "emission_zone_array": [
+   {"uid": 1, "name": "sen", "emission": "co2"}
+  ],
+  "fuel_array": [
+   {"uid": 1, "name": "diesel_fuel",
+    "emission_factors": [{"emission": "co2", "combustion": 2.68}]}
+  ],
+  "coal_grade_array": [
+   {"uid": 1, "name": "sub", "type": "sub_bituminous", "heating_value": 20,
+    "sulfur": 0.010,
+    "emission_factors": [{"emission": "co2", "combustion": 1.9}]},
+   {"uid": 2, "name": "bit", "type": "bituminous", "heating_value": 25,
+    "sulfur": 0.004,
+    "emission_factors": [{"emission": "co2", "combustion": 2.4}]}
+  ],
+  "coal_node_array": [
+   {"uid": 1, "name": "port_sub", "grade": "sub"},
+   {"uid": 2, "name": "plant_sub", "grade": "sub"},
+   {"uid": 3, "name": "plant_bit", "grade": "bit"}
+  ],
+  "coal_supply_array": [
+   {"uid": 1, "name": "ships_sub", "type": "ship", "coal_node": "port_sub",
+    "cost": 40,
+    "arrivals": [
+     {"name": "ship1", "cargo": 2000, "arrival": 0, "unloading_rate": 200,
+      "berth": "quay", "delay": [{"scenario": 2, "hours": 24}]},
+     {"name": "ship2", "cargo": 1000, "arrival": 6, "unloading_rate": 200,
+      "berth": "quay", "cancelled": [2]}
+    ]},
+   {"uid": 2, "name": "rail_bit", "type": "rail", "coal_node": "plant_bit",
+    "fmax": 50, "cost": 75}
+  ],
+  "coal_stockpile_array": [
+   {"uid": 1, "name": "port_yard", "coal_node": "port_sub", "emin": 0,
+    "emax": 10000, "eini": 120, "capacity": 10000}
+  ],
+  "coal_route_array": [
+   {"uid": 1, "name": "conveyor", "type": "conveyor",
+    "coal_node_a": "port_sub", "coal_node_b": "plant_sub", "fmax": 100,
+    "cost": 2}
+  ],
+  "coal_generator_link_array": [
+   {"uid": 1, "name": "u1_burn", "generator": "u1_blend", "heat_rate": 10,
+    "blend": [{"coal_node": "plant_sub"}, {"coal_node": "plant_bit"}],
+    "max_sulfur": 0.007},
+   {"uid": 2, "name": "u2_coal", "generator": "u2_dual", "heat_rate": 10,
+    "coal_node": "plant_sub"}
+  ],
+  "diesel_node_array": [
+   {"uid": 1, "name": "u2_tank_node"}
+  ],
+  "diesel_supply_array": [
+   {"uid": 1, "name": "diesel_truck", "diesel_node": "u2_tank_node",
+    "fmax": 2, "cost": 800}
+  ],
+  "diesel_generator_link_array": [
+   {"uid": 1, "name": "u2_diesel", "generator": "u2_dual",
+    "diesel_node": "u2_tank_node", "heat_rate": 0.25,
+    "fuel": "diesel_fuel"}
+  ]
+ }
+}

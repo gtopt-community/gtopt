@@ -4,7 +4,7 @@ Importador de modelos dinámicos Modelica (OpenIPSL / Dynawo) a un
 **borrador** `models.json` del schema `gtopt-stab-models/1`, más la lista
 de decisiones que la revisión asistida (humana obligatoria) debe
 resolver. El consumidor del `models.json` es el cargador de modelos de
-[gtopt-stability](https://github.com/marcelomatus/gtopt-stability).
+gtopt-stability (repositorio aparte).
 
 ```bash
 # flatten con OMC desde el repo de OpenIPSL
@@ -56,6 +56,30 @@ Notas de comportamiento verificadas contra el código:
 - Este importador no valida el schema ni resuelve el borrador: la carga
   y la validación del `models.json` corresponden al consumidor
   (gtopt-stability).
+
+## Validaciones de entrada
+
+El importador lee librerías y flattens que no controla; antes de usar
+un nombre o un grafo los valida:
+
+- **`class_name`** (`_omc.py::_require_class_name`): debe calzar con
+  `^[A-Za-z_][A-Za-z0-9_.]*$` (una clase Modelica completamente
+  calificada) **antes** de interpolarse en un comando de OMC; si no,
+  `OMCError: nombre de clase inválido` (código de salida `1`).
+- **`--model-name`** (`__main__.py::_MODEL_NAME_RE`): debe calzar con
+  `^[A-Za-z_][A-Za-z0-9_]*$` (sin puntos, barras ni `..`): es el campo
+  `model` del borrador y el nombre de los archivos de salida. Un valor
+  que no calza es un error de uso (código `2`). Como segunda barrera,
+  si `<model>.models.json` o `<model>.decisions.json` resolviera fuera
+  del directorio `--out`, la salida se rechaza (`la salida escapa del
+  directorio pedido`, código `2`).
+- **Aristas colgantes** (`_emit.py::_drop_dangling_edges`): una arista
+  cuyo extremo no es un bloque emitido ni una entrada del modelo (p. ej.
+  un fixture manipulado) se descarta —no se inventa el nodo— y queda
+  como decisión `dangling_edge` en el `.decisions.json`.
+- **Formato del fixture** (`_model.py`): `--from-fixture` exige
+  `format: gtopt-stab-flat/1`; otro formato es un error de uso
+  (código `2`).
 
 ## Pruebas
 

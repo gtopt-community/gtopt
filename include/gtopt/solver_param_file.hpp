@@ -26,8 +26,10 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <gtopt/planning_options.hpp>
 #include <gtopt/solver_cfg.hpp>
@@ -67,7 +69,24 @@ struct ResolvedParamFile
 [[nodiscard]] std::optional<std::filesystem::path> resolve_solver_param_file(
     std::string_view file, std::string_view input_directory);
 
+/// Absolute paths of the parameter files the OPERATOR names: the value of
+/// every `<...>.param_file=` entry of @p set_options (`--set`) and the
+/// `param_file` of @p config (the `.gtopt.conf [solver.<name>]` section in
+/// use), resolved like any other `param_file`.  Files that do not exist
+/// are left out.
+[[nodiscard]] std::vector<std::filesystem::path> operator_solver_param_files(
+    std::span<const std::string> set_options,
+    const SolverOptions* config,
+    std::string_view input_directory);
+
 /// Resolve `param_file` in place on one `SolverOptions` bundle.
+///
+/// Also classifies the file for the solver plugins
+/// (`$GTOPT_CASE_SOLVER_PARAM_DIRS`), which drop the entries that name
+/// files or servers from case data.  Without a path sandbox a file of the
+/// case `input_directory` is case data.  With one, every file is, except a
+/// file of @p operator_files outside both the sandbox's read-write root
+/// and `input_directory` (the case, or an earlier job, can write there).
 ///
 /// A resolved path replaces the stored string (absolute) and is logged at
 /// INFO with @p where as context, naming whether the input_directory copy or
@@ -75,16 +94,22 @@ struct ResolvedParamFile
 /// as given and reported at WARN (the plugin will then fail to open it and the
 /// solver runs with its defaults).  Returns `false` only in that not-found
 /// case; an unset / empty `param_file` is a successful no-op.
-bool resolve_solver_param_file(SolverOptions& opts,
-                               std::string_view input_directory,
-                               std::string_view where);
+bool resolve_solver_param_file(
+    SolverOptions& opts,
+    std::string_view input_directory,
+    std::string_view where,
+    std::span<const std::filesystem::path> operator_files = {});
 
 /// Resolve `param_file` on every `SolverOptions` bundle carried by
 /// @p options: the global `solver_options`, the monolithic and MIP-start
-/// relaxation overrides, and the SDDP forward / backward overrides (both the
-/// top-level `sddp_options` and the cascade's global `sddp_options`).
+/// relaxation overrides, and the SDDP forward / backward overrides (the
+/// top-level `sddp_options`, the cascade's global `sddp_options` and every
+/// cascade level's `sddp_options`; see `for_each_solver_options`).
+/// @p operator_files: see `resolve_solver_param_file`.
 /// Returns the number of param files that could not be found.
-int resolve_solver_param_files(PlanningOptions& options);
+int resolve_solver_param_files(
+    PlanningOptions& options,
+    std::span<const std::filesystem::path> operator_files = {});
 
 // ─── Warm-start file vs typed algorithm ─────────────────────────
 

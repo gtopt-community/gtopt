@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple, TypedDict, cast
 
 import pandas as pd
 from .base_writer import BaseWriter
+from .block_parser import BlockParser
 from .manem_parser import ManemParser
 from .central_parser import CentralParser
 from .stage_parser import StageParser
@@ -30,6 +31,7 @@ class ManemWriter(BaseWriter):
         central_parser: Optional[CentralParser] = None,
         stage_parser: Optional[StageParser] = None,
         options: Optional[Dict[str, Any]] = None,
+        block_parser: Optional[BlockParser] = None,
     ):
         """Initialize with a ManemParser instance.
 
@@ -37,11 +39,61 @@ class ManemWriter(BaseWriter):
             manem_parser: Parser for reservoir maintenance data
             central_parser: Parser for central data
             stage_parser: Parser for stage data
-            options: Dictionary of writer options
+            options: Dictionary of writer options (``emin_step``:
+                ``stage_end`` (default) or ``every_block``)
+            block_parser: Parser for block data (``emin_step =
+                stage_end`` needs the blocks of each stage)
         """
         super().__init__(manem_parser, options)
         self.central_parser = central_parser
         self.stage_parser = stage_parser
+        self.block_parser = block_parser
+
+    def _emin_at_stage_end(self, df: pd.DataFrame) -> pd.DataFrame:
+        """PLP reading of a raised minimum volume: binding at stage end.
+
+        PLP checks the ``plpmanem.dat`` minimum volume on the volume at
+        the END of each stage.  gtopt applies ``emin`` to every block's
+        volume, so a minimum that steps UP from one stage to the next
+        would already bind at the first block of the new stage, which PLP
+        never asks (the reservoir has the whole stage to fill).  With
+        ``emin_step = stage_end`` the blocks of such a stage, except its
+        last one, keep the previous stage's minimum; a minimum that stays
+        or falls is unchanged in every block.  The first stage, and a
+        stage after a gap in the index, keep their own value.
+
+        Returns a ``block, stage, <cols>`` frame when some minimum steps
+        up, else @p df unchanged (stage-indexed).
+        """
+        blocks = list(getattr(self.block_parser, "blocks", None) or [])
+        if df.empty or not blocks or "stage" not in df.columns:
+            return df
+        by_stage: Dict[int, List[int]] = {}
+        for blk in blocks:
+            by_stage.setdefault(int(blk["stage"]), []).append(int(blk["number"]))
+        data_cols = [c for c in df.columns if c != "stage"]
+        rows: List[Dict[str, Any]] = []
+        stepped = False
+        prev: Dict[str, float] = {}
+        prev_stage: Optional[int] = None
+        for _, row in df.sort_values("stage").iterrows():
+            stage = int(row["stage"])
+            stage_blocks = sorted(by_stage.get(stage, []))
+            contiguous = bool(prev) and prev_stage == stage - 1
+            for k, block in enumerate(stage_blocks):
+                out: Dict[str, Any] = {"block": block, "stage": stage}
+                for col in data_cols:
+                    value = float(row[col])
+                    if contiguous and k < len(stage_blocks) - 1 and value > prev[col]:
+                        value = prev[col]
+                        stepped = True
+                    out[col] = value
+                rows.append(out)
+            prev = {col: float(row[col]) for col in data_cols}
+            prev_stage = stage
+        if not stepped:
+            return df
+        return pd.DataFrame(rows, columns=["block", "stage", *data_cols])
 
     def to_json_array(
         self, items: Optional[List[Dict[str, Any]]] = None
@@ -146,6 +198,8 @@ class ManemWriter(BaseWriter):
 
         try:
             df_emin = self._create_dataframe_for_field("emin", items).copy()
+            if self.options.get("emin_step", "stage_end") == "stage_end":
+                df_emin = self._emin_at_stage_end(df_emin)
             df_emax = self._create_dataframe_for_field("emax", items).copy()
 
             return df_emin, df_emax

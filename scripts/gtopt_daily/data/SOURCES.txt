@@ -1,0 +1,17 @@
+Written by gtopt_daily/pet_cuts.py (2026-12-21).
+
+pet_hours.csv.zst: PET block of every clock hour (most frequent one) per
+  month and day type, 2026-04 to 2031-12.  Derived from indhor.csv (hour-
+  to-block map) of the PLP base PET27_E01_CS_I_v4_d: Coordinador Electrico
+  Nacional (CEN), Propuesta de Expansion de Transmision del SEN 2027,
+  Diagnostico, Anexo IV.1 "Base PLP" (Anexo-4.1-Base-PLP.zip, published
+  2026-11-13), https://www.coordinador.cl.  No licence stated by the
+  publisher; the hourly map is not redistributed here.
+sen_month_profiles.csv.zst: hourly solar, wind and demand [MW] of the SEN
+  per calendar month (demand also of working days and holidays),
+  gtopt_daily.month_shapes on the CEN monthly PLP of
+  May 2026 (Programacion Mensual, https://www.coordinador.cl).  Only used
+  to join or split cells.
+pet_cuts.csv: start hours of the 4 + 4 + 4 blocks (solar hours, evening
+  peak, night) per month,
+  from the two tables above.

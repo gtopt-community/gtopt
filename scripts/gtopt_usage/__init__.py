@@ -5,7 +5,8 @@ Turns one gtopt output directory into per-unit usage metrics (operating
 hours, energy, hours at the committed minimum, starts / shutdowns, ramp
 mileage, reserve MW·h held per service, BESS throughput and equivalent full
 cycles), aggregated per stage and per year (:func:`usage_table`,
-:func:`reserve_table`).
+:func:`reserve_table`), and the running operating-hour / start counters per
+stage (:func:`counter_table`).
 
 With per-technology maintenance parameters (:class:`MaintenanceParams`:
 OEM intervals in EOH / starts / cycles, cost per maintenance event, the
@@ -33,7 +34,12 @@ indicator / mileage streams (``Generator/usage_on``, ``Generator/usage_ramp``,
 ``generation_sol > ε`` and the mileage / pmin hours read 0.
 """
 
-from gtopt_usage.accounting import reserve_table, usage_table
+from gtopt_usage.accounting import (
+    counter_table,
+    read_counter_csv,
+    reserve_table,
+    usage_table,
+)
 from gtopt_usage.counters import CalendarEvent, CounterSim, MaintType, Period
 from gtopt_usage.incremental import (
     MaintenanceReport,
@@ -63,9 +69,11 @@ __all__ = [
     "MaintenanceParams",
     "ParamSet",
     "ThetaReport",
+    "counter_table",
     "derive_theta",
     "load_params",
     "maintenance_table",
+    "read_counter_csv",
     "reserve_table",
     "usage_table",
 ]

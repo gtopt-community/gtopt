@@ -12,12 +12,15 @@
 #include <cstdlib>
 #include <mutex>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include <gtopt/enum_option.hpp>
 #include <gtopt/logging.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/sddp_enums.hpp>
+#include <gtopt/solver_options_visit.hpp>
 
 namespace gtopt
 {
@@ -26,23 +29,14 @@ auto PlanningOptionsLP::drop_user_advanced_basis(PlanningOptions opts)
     -> PlanningOptions
 {
   std::vector<std::string> where;
-  const auto clear = [&where](SolverOptions& so, const char* name)
-  {
-    if (so.advanced_basis) {
-      so.advanced_basis = false;
-      where.emplace_back(name);
-    }
-  };
-  clear(opts.solver_options, "solver_options");
-  if (auto& fwd = opts.sddp_options.forward_solver_options) {
-    clear(*fwd, "sddp_options.forward_solver_options");
-  }
-  if (auto& bwd = opts.sddp_options.backward_solver_options) {
-    clear(*bwd, "sddp_options.backward_solver_options");
-  }
-  if (auto& mono = opts.monolithic_options.solver_options) {
-    clear(*mono, "monolithic_options.solver_options");
-  }
+  for_each_solver_options(opts,
+                          [&where](SolverOptions& so, std::string_view path)
+                          {
+                            if (so.advanced_basis) {
+                              so.advanced_basis = false;
+                              where.emplace_back(path);
+                            }
+                          });
   if (!where.empty()) {
     static std::once_flag once;
     std::call_once(once,

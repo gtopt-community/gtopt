@@ -249,20 +249,26 @@ TEST_CASE("validate_planning gates risk_measure = cvar")  // NOLINT
     CHECK(has(r, "cvar_alpha"));
     CHECK(has(r, "cvar_weight"));
   }
-  SUBCASE("sddp and cascade are rejected")
+  SUBCASE("sddp and cascade: cvar is the nested mean-CVaR, trim is not")
   {
+    // Since 1.5.0 (experimental) `cvar` under SDDP / cascade is the
+    // nested mean-CVaR of the backward pass (test_sddp_nested_cvar.cpp);
+    // `trim` stays monolithic only.
     Planning planning;
     planning.options.model_options.risk_measure = "cvar";
     planning.options.method = MethodType::sddp;
-    CHECK(has(validate_planning(planning), "only supported by the monolithic"));
+    CHECK_FALSE(has(validate_planning(planning), "risk_measure"));
     planning.options.method = MethodType::cascade;
-    CHECK(has(validate_planning(planning), "only supported by the monolithic"));
+    CHECK_FALSE(has(validate_planning(planning), "risk_measure"));
+    planning.options.model_options.risk_measure = "trim";
+    planning.options.model_options.cvar_alpha = 0.5;
+    CHECK(has(validate_planning(planning), "nested mean-CVaR"));
   }
   SUBCASE("cvar in a cascade level is rejected")
   {
     Planning planning;
     planning.options.cascade_options.model_options.risk_measure = "cvar";
-    CHECK(has(validate_planning(planning), "only supported by the monolithic"));
+    CHECK(has(validate_planning(planning), "risk_measure"));
   }
   SUBCASE("more than one phase is rejected")
   {

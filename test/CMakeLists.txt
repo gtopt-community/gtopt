@@ -61,8 +61,8 @@ endif()
 CPMAddPackage(
   NAME doctest
   GITHUB_REPOSITORY doctest/doctest
-  VERSION 2.5.0
-  GIT_TAG d44d4f6e66232d716af82f00a063759e9d0e50d6 # v2.5.0
+  VERSION 2.5.3
+  GIT_TAG 2d0a9359a60c51affe2a9bebb1be1dca47868151 # v2.5.3
   DOWNLOAD_ONLY YES
 )
 add_library(doctest::doctest INTERFACE IMPORTED)
@@ -122,7 +122,8 @@ if(WIN32)
   # test_atomic_file: posix_spawn, rlimits, O_TMPFILE, umask (the portable
   # part is in test_platform_windows_port.cpp); the credential, cut
   # audit/seal, install manifest and run-policy tests set POSIX modes
-  # (chmod 0644 / 0755) that their checks then read.
+  # (chmod 0644 / 0755) that their checks then read; lp_debug_writer_path
+  # runs fake "#!/bin/sh" compressors from a PATH it controls.
   set(GTOPT_TEST_POSIX_ONLY
       test_atomic_file
       test_case_credential
@@ -136,6 +137,7 @@ if(WIN32)
       test_install_manifest
       test_logging_exit_flush
       test_logging_robust
+      test_lp_debug_writer_path
       test_run_policy_case_keys
       test_check_lp_spawn
       test_confidential_mode
@@ -159,6 +161,14 @@ if(WIN32)
   message(STATUS "Windows: ${_n_posix_only} POSIX-only test files not built")
 endif()
 
+if(NOT GTOPT_USE_ARROW AND NOT DEFINED GTOPT_BUILD_HEAVY_UNIT_TESTS)
+  # The cascade/SDDP test families build their fixtures through the
+  # aperture/cascade helpers, which are Arrow-typed.
+  # In a no-Arrow build default them off unless the user asked
+  # explicitly; the OFF binary is validated on those paths by the
+  # end-to-end cascade/SDDP case runs instead.
+  set(GTOPT_BUILD_HEAVY_UNIT_TESTS OFF)
+endif()
 if(NOT GTOPT_BUILD_HEAVY_UNIT_TESTS)
   # Exclude the cascade/SDDP families entirely.  They are uniformly heavy
   # (every TEST_CASE runs a full planning solve), so file-level gating is
@@ -167,8 +177,292 @@ if(NOT GTOPT_BUILD_HEAVY_UNIT_TESTS)
   # header-only and not in the glob, so dropping the .cpp files is safe.
   list(FILTER sources EXCLUDE REGEX "test_cascade_")
   list(FILTER sources EXCLUDE REGEX "test_sddp_")
+  # The forward-sampling cut oracle runs 24 SDDP solves of 8 iterations
+  # (3 forward samplings x 4 cut sharings x 2 backward_resolve_target).
+  list(FILTER sources EXCLUDE REGEX "test_cut_oracle_forward_sampling")
   message(STATUS
           "GTOPT_BUILD_HEAVY_UNIT_TESTS=OFF: dropping cascade/SDDP tests")
+endif()
+
+# Issue #1053: without Arrow the parquet/Arrow-fixture tests cannot
+# compile at all (no arrow headers, no parquet writer for inputs).  Every
+# test source that includes an Arrow/Parquet header WITHOUT a
+# GTOPT_USE_ARROW guard must be listed here; the check below enforces it
+# in every configuration, so a new Arrow fixture fails the (default)
+# Arrow build at configure time instead of the OFF build at link time.
+set(GTOPT_TEST_ARROW_ONLY
+    test_ac_check_tie_merge
+    test_ac_operating_point
+    test_active_bool_json
+    test_active_schedule_file
+    test_agreement_rewards
+    test_ampl_future_cost
+    test_ampl_options
+    test_ampl_reservoir_sddp
+    test_ampl_state
+    test_anonymous_staging
+    test_aperture_cache_advanced
+    test_aperture_order_wetness
+    test_aperture_renorm_validity
+    test_aperture_system
+    test_array_index_lock
+    test_array_index_traits
+    test_arrow_input_guards
+    test_arrow_input_hardening
+    test_basis_reload_warmstart
+    test_battery_commitment_opt_in
+    test_battery_file_sched
+    test_battery_simultaneity
+    test_benders_cut_pi_convention
+    test_bound_rule_volume_sum
+    test_boundary_cuts_compressed_path
+    test_boundary_cuts_parquet
+    test_cascade_3level
+    test_cascade_cut_inheritance
+    test_cascade_forget
+    test_cascade_identical_levels
+    test_cascade_inherit_keys
+    test_cascade_integration
+    test_cascade_level_file_filter
+    test_cascade_method
+    test_cascade_output_parquet
+    test_cascade_recover
+    test_cascade_recover_hotstart
+    test_cascade_reduced_levels
+    test_cascade_stop_resume
+    test_cascade_system_file_pampl
+    test_cascade_transitions
+    test_case_credential_units
+    test_commitment_fixed_status_long
+    test_commitment_startup_tier_boundary
+    test_compressed_csv_readers
+    test_compressed_json_input
+    test_confidential_mode
+    test_config_precedence_e2e
+    test_coverage_gaps_sddp_cut_prune
+    test_cplex_solve_iterations
+    test_csv_table_writer
+    test_cut_audit_e2e
+    test_cut_audit_lp_paths
+    test_cut_audit_parquet
+    test_cut_audit_part2_e2e
+    test_cut_oracle_aperture_drop
+    test_cut_oracle_basic
+    test_cut_oracle_cascade
+    test_cut_oracle_hydro_thermal
+    test_cut_oracle_matrix
+    test_cut_oracle_matrix2
+    test_cut_oracle_one_phi
+    test_cut_oracle_option
+    test_cut_oracle_persistence
+    test_cut_oracle_turbine
+    test_cut_seal
+    test_cut_seal_file
+    test_cut_splice_discount_last
+    test_cut_splice_target_discount
+    test_cut_transfer
+    test_cut_unit_probability
+    test_decision_variable_nonanticipative
+    test_demand_fail_segments
+    test_elastic_energy_pricing
+    test_elastic_value_absolute_price
+    test_emissions_objective_supply
+    test_energy_equivalent_factor
+    test_fcut_log
+    test_feasibility_cut_transfer
+    test_file_io
+    test_fix_integers_sos2_duals
+    test_fmin_rule_month_combine
+    test_future_cost
+    test_future_cost_alpha_output
+    test_future_cost_single_source
+    test_generator_gcost_scenario
+    test_generator_profile_formulation
+    test_hot_uncovered
+    test_ieee9b_equilibration
+    test_inflow_bound_rule
+    test_input_traits
+    test_irrigation_reset_cross_phase
+    test_json_write_utf8
+    test_kappa_mode
+    test_line_overload_single_col
+    test_line_phase_shifter
+    test_line_thermal_limit
+    test_long_index_build
+    test_long_index_e2e
+    test_long_index_shared
+    test_long_input_index
+    test_long_input_index_st
+    test_long_input_pivot
+    test_long_input_schedule
+    test_low_memory_compress_cut_replay
+    test_lowmem_cell_memory
+    test_lowmem_pass_scale_sharing
+    test_lowmem_sddp_cell_invariance
+    test_lp_build_invariants
+    test_lp_file_boundary_cuts
+    test_lp_file_solve_e2e
+    test_lp_label_sharing
+    test_lp_label_style
+    test_lp_mps_output
+    test_lp_names_and_fingerprint
+    test_lp_scales
+    test_lp_size_elimination_shortcuts
+    test_lp_size_zero_bound_skip
+    test_memory_checksum_options
+    test_memory_options
+    test_missing_cuts_file
+    test_monolithic_boundary_cuts
+    test_off_mode_collection_drop
+    test_output_cert
+    test_output_context
+    test_output_dense_integer
+    test_output_encoding
+    test_output_extract_identity
+    test_output_long_form
+    test_output_plan
+    test_output_plan_max_cells
+    test_output_scene_sink
+    test_parquet
+    test_path_sandbox
+    test_period_hours_blocks
+    test_planning_lp_paths
+    test_point_sampling_extra
+    test_quiet_default_warnings
+    test_reserve_ac_support
+    test_reserve_market
+    test_reservoir_overflow_spill
+    test_reservoir_seepage_hull
+    test_reservoir_seepage_max_of_lines
+    test_resident_storage
+    test_resource_limits
+    test_run_control
+    test_run_manifest
+    test_sddp_algorithm_switch
+    test_sddp_alpha_floor
+    test_sddp_alpha_floor_batch
+    test_sddp_alpha_relax
+    test_sddp_alpha_release
+    test_sddp_aperture_cut_resolve
+    test_sddp_aperture_dedup
+    test_sddp_aperture_drops
+    test_sddp_aperture_fcuts
+    test_sddp_aperture_functions
+    test_sddp_aperture_null_fcut
+    test_sddp_aperture_partial_cut
+    test_sddp_aperture_reforward
+    test_sddp_aperture_relax
+    test_sddp_aperture_solve_order
+    test_sddp_aperture_wettest
+    test_sddp_ar_inflow
+    test_sddp_async
+    test_sddp_backtrack_no_progress
+    test_sddp_backward_coeff_consistency
+    test_sddp_backward_resolve_target
+    test_sddp_basis_cross
+    test_sddp_benders_cut
+    test_sddp_bound_stall
+    test_sddp_boundary_cuts_clone_replay
+    test_sddp_boundary_cuts_dual_readback
+    test_sddp_boundary_cuts_low_memory_replay
+    test_sddp_boundary_cuts_mean_shift
+    test_sddp_boundary_cuts_phi_expectation
+    test_sddp_boundary_cuts_reservoir_name_map
+    test_sddp_boundary_cuts_round_trip
+    test_sddp_boundary_cuts_solve_effect
+    test_sddp_boundary_cuts_volume_right
+    test_sddp_bounds_sanity
+    test_sddp_capacity_cuts
+    test_sddp_coverage
+    test_sddp_cut_dedup
+    test_sddp_cut_io
+    test_sddp_cut_oracle
+    test_sddp_cut_parquet
+    test_sddp_cut_parquet_errors
+    test_sddp_cut_parquet_orphans
+    test_sddp_cut_sharing
+    test_sddp_dependent_hydrology
+    test_sddp_dual_shared_literature
+    test_sddp_error_lp
+    test_sddp_expansion_sharing
+    test_sddp_failure_dump
+    test_sddp_fcut_audit
+    test_sddp_fcut_edge_duals
+    test_sddp_fcut_tolerance_churn
+    test_sddp_feasibility_cut_links
+    test_sddp_forward_aperture_paths
+    test_sddp_forward_crossover
+    test_sddp_forward_fail_stop
+    test_sddp_forward_infeas_rollback
+    test_sddp_forward_infeas_rollback_scope
+    test_sddp_forward_sampling
+    test_sddp_forward_seed_usable
+    test_sddp_forward_stop
+    test_sddp_gap_convergence
+    test_sddp_hot_start_load
+    test_sddp_iteration_modes
+    test_sddp_lb_overshoot_probe
+    test_sddp_literature_benchmarks
+    test_sddp_markov
+    test_sddp_memory_saving_volume_rules
+    test_sddp_method
+    test_sddp_off_compress_parity
+    test_sddp_per_cell_release
+    test_sddp_planning_options
+    test_sddp_run_determinism
+    test_sddp_save_cuts_sideeffects
+    test_sddp_setup_stop
+    test_sddp_simple_commitment
+    test_sddp_stateless
+    test_sddp_strengthened_cuts
+    test_sddp_update_lp
+    test_signal_manager_solve
+    test_solution_cache_storage
+    test_state_reader_nonoptimal
+    test_state_variable_loading
+    test_storage_auto_scale
+    test_storage_cycle_close
+    test_storage_dual_sign
+    test_storage_retirement
+    test_table_file_writer
+    test_uididx_traits
+    test_update_context
+    test_user_model
+    test_user_storage_equivalence
+    test_validate_planning_bounds
+    test_warm_solver_params
+    test_write_failure_cuts
+    )
+foreach(_src IN LISTS sources)
+  get_filename_component(_stem "${_src}" NAME_WE)
+  if(_stem IN_LIST GTOPT_TEST_ARROW_ONLY)
+    continue()
+  endif()
+  file(STRINGS "${_src}" _arrow_inc REGEX "^#include <(arrow|parquet)/")
+  if(_arrow_inc)
+    file(STRINGS "${_src}" _arrow_guard REGEX "GTOPT_USE_ARROW")
+    if(NOT _arrow_guard)
+      message(FATAL_ERROR
+              "${_stem}.cpp includes Arrow/Parquet headers without a "
+              "GTOPT_USE_ARROW guard: add it to GTOPT_TEST_ARROW_ONLY "
+              "(test/CMakeLists.txt) or guard the Arrow code")
+    endif()
+  endif()
+endforeach()
+
+if(NOT GTOPT_USE_ARROW)
+  # The OFF build is validated by the dual-backend native CSV tests
+  # (test_csv_native, test_csv_dialect_sniff), the gtopt_core link checks,
+  # the fuzz_csv_native target and an end-to-end CSV case.  Porting these
+  # fixtures to dual-backend CSV (so the OFF suite is complete) is
+  # still pending.
+  foreach(_arrow_only IN LISTS GTOPT_TEST_ARROW_ONLY)
+    list(FILTER sources EXCLUDE REGEX "/${_arrow_only}\\.cpp$")
+  endforeach()
+  list(LENGTH GTOPT_TEST_ARROW_ONLY _n_arrow_only)
+  message(STATUS
+          "GTOPT_USE_ARROW=OFF: ${_n_arrow_only} Arrow-fixture test files "
+          "not built")
 endif()
 
 # Move main.cpp to the front of the source list so that Ninja schedules
@@ -241,6 +535,20 @@ if(NOT APPLE AND NOT WIN32)
                              PRIVATE "FAKE_ORACLE_STRUCT_SIZE=(sizeof(gtopt_oracle_ops)-sizeof(void*))")
 endif()
 
+# ---- Fake commercial solver plugin (test_gtopt_cli.cpp, #1120) ----
+# Records being opened / asked for a backend: `gtopt --version` must
+# never open it.  Its own directory, which no plugin search covers.
+if(NOT APPLE AND NOT WIN32)
+  add_library(gtopt_fake_commercial_solver MODULE
+              "${CMAKE_CURRENT_SOURCE_DIR}/fake_plugin/fake_commercial_solver_plugin.cpp")
+  set_target_properties(gtopt_fake_commercial_solver PROPERTIES
+    PREFIX "lib" OUTPUT_NAME "gtopt_solver_cplex"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fake_commercial_plugins")
+  add_dependencies(${PROJECT_NAME} gtopt_fake_commercial_solver)
+  target_compile_definitions(${PROJECT_NAME}
+                             PRIVATE GTOPT_TEST_FAKE_COMMERCIAL_PLUGIN=1)
+endif()
+
 # ---- gtopt_core links alone ----
 # A program that links ONLY gtopt::gtopt_core and touches every core
 # piece: proves the core closure never reaches into libgtopt (the
@@ -253,13 +561,22 @@ if(TARGET gtopt::gtopt_core)
   add_test(NAME gtopt_core.link_check COMMAND gtoptCoreLinkCheck)
   set_tests_properties(gtopt_core.link_check PROPERTIES TIMEOUT 60)
   # acpf::Workspace: zero heap allocations after warm-up (counting
-  # operator new of its own; core only)
-  add_executable(gtoptAcpfAllocCheck
-                 "${CMAKE_CURRENT_SOURCE_DIR}/core_link/acpf_alloc_check.cpp")
-  target_link_libraries(gtoptAcpfAllocCheck PRIVATE gtopt::gtopt_core)
-  add_dependencies(${PROJECT_NAME} gtoptAcpfAllocCheck)
-  add_test(NAME gtopt_core.acpf_zero_alloc COMMAND gtoptAcpfAllocCheck)
-  set_tests_properties(gtopt_core.acpf_zero_alloc PROPERTIES TIMEOUT 60)
+  # operator new of its own; core only).  Not under the sanitizers that
+  # interpose the allocator (Address, Memory, Thread, Leak): their
+  # runtime defines the global operator new / delete itself, so the
+  # program's replacement is a duplicate symbol at link time, and the
+  # count would include the runtime's own allocations anyway.
+  if(USE_SANITIZER MATCHES "Address|Memory|Thread|Leak")
+    message(STATUS "gtopt_core.acpf_zero_alloc skipped: USE_SANITIZER="
+                   "'${USE_SANITIZER}' replaces the global operator new")
+  else()
+    add_executable(gtoptAcpfAllocCheck
+                   "${CMAKE_CURRENT_SOURCE_DIR}/core_link/acpf_alloc_check.cpp")
+    target_link_libraries(gtoptAcpfAllocCheck PRIVATE gtopt::gtopt_core)
+    add_dependencies(${PROJECT_NAME} gtoptAcpfAllocCheck)
+    add_test(NAME gtopt_core.acpf_zero_alloc COMMAND gtoptAcpfAllocCheck)
+    set_tests_properties(gtopt_core.acpf_zero_alloc PROPERTIES TIMEOUT 60)
+  endif()
 endif()
 
 # ---- An installed gtopt is usable ----
@@ -306,6 +623,15 @@ if(NOT GTOPT_TEST_UNITY_BATCH MATCHES "^[1-9][0-9]*$")
           "got '${GTOPT_TEST_UNITY_BATCH}'")
 endif()
 target_enable_unity_build(${PROJECT_NAME} BATCH_SIZE ${GTOPT_TEST_UNITY_BATCH})
+
+# ---- Optimisation of the test executable under AddressSanitizer ----
+# The nightly ASan + UBSan build uses -O1.  Clang's optimiser then needs
+# more than an hour for some unity batches of test code (InstCombine on
+# the instrumented CHECK expressions).  Compile the test code itself at
+# -O0 there; the library keeps the build type's level.
+if(USE_SANITIZER MATCHES "[Aa]ddress")
+  target_compile_options(${PROJECT_NAME} PRIVATE "$<$<COMPILE_LANGUAGE:CXX,C>:-O0>")
+endif()
 
 # ---- Debug info of the test executable ----
 # GTOPT_TEST_DEBUG_INFO applies to gtoptTests only (the library keeps the
@@ -451,6 +777,7 @@ include(TestParallelism)
 # directory under it (see main.cpp).
 include(TestPrivateTmpdir)
 include(TestHermeticPython)
+include(TestSanitizerEnv)
 # The walker of TestHermeticPython reaches every test: this one only prints
 # its environment, which must carry the checkout's scripts/ on PYTHONPATH.
 if(GTOPT_TEST_HERMETIC_PYTHON)
@@ -479,6 +806,14 @@ endif()
 include(TestThreadCap)
 if(GTOPT_TEST_THREAD_CAP GREATER 0)
   list(APPEND _gtopt_doctest_env "GTOPT_TEST_THREADS=${GTOPT_TEST_THREAD_CAP}")
+endif()
+# Sanitizer builds: dlopen of the Ipopt NLP plugin runs MPI_Init from
+# libipopt's ELF initialiser, and Open MPI's memory patcher crashes under
+# the ASan/TSan interceptors (SIGSEGV in opal_common_ucx_mca_register,
+# nightly 2026-12-18: the AC-OPF cases, NlpRegistry, gtopt --solvers).
+# The patcher only feeds Open MPI's registration-cache hooks.
+if(USE_SANITIZER)
+  list(APPEND _gtopt_doctest_env "OMPI_MCA_memory=^patcher")
 endif()
 include("${doctest_SOURCE_DIR}/scripts/cmake/doctest.cmake")
 # TIMEOUT backstop: a wedged solver call (e.g. a NaN row making CPLEX
@@ -537,7 +872,8 @@ endif()
 # registered when this build itself opts out of the pin
 # (GTOPT_ALLOW_UNPINNED_ARROW, e.g. the MSYS2 preset with the distro's
 # Arrow): the dep audit then sees the unpinned host Arrow and fails.
-if(NOT GTOPT_ALLOW_UNPINNED_ARROW)
+# Nor without Arrow (GTOPT_USE_ARROW=OFF): there is no pin to check.
+if(GTOPT_USE_ARROW AND NOT GTOPT_ALLOW_UNPINNED_ARROW)
   add_test(
     NAME cmake.arrow_pin
     COMMAND ${CMAKE_COMMAND} "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/.."
@@ -641,8 +977,8 @@ endif()
 
 # check_install_rpath_scan.cmake: configure_install_rpath() follows the
 # transitive link graph (gtopt -> gtopt_core -> Parquet -> Arrow) to the
-# non-system library directories, and keeps the plugin order.
-# Configures a mini project with fake libraries: hermetic,
+# non-system library directories, and keeps the plugin
+# order.  Configures a mini project with fake libraries: hermetic,
 # whatever Arrow the host has.  The installed-ELF counterpart is
 # gtopt.install_runpath (standalone/CMakeLists.txt).
 if(NOT APPLE AND NOT WIN32)
@@ -750,7 +1086,8 @@ if(TARGET gtopt_solver_highs AND TARGET gtoptStandalone AND NOT APPLE
   # gdb can debug a gtopt that loaded its plugins, live and from a core
   # (plugins are mapped from /proc/<pid>/fd/<n>, never /proc/self/fd:
   # gdb resolves link-map names in its own process and hung).  Skipped
-  # (77) without gdb.
+  # (77) without gdb and on a sanitizer build (a core of its shadow
+  # address space cannot be written within the check's 60 s).
   add_test(
     NAME gtopt.gdb_debuggable
     COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/../tools/check_gdb_debuggable.sh"
@@ -872,5 +1209,11 @@ if(ENABLE_TEST_COVERAGE)
   # included in the coverage report (not just the headers).
   if(NOT TEST_INSTALLED_VERSION AND TARGET gtopt)
     target_enable_coverage(gtopt PRIVATE)
+  endif()
+  # gtopt_core (JSON canonical form, PluginLoader, ResourcePool, AC power
+  # flow, sparse LU, sealed steps) is a library of its own: without this
+  # its source/*.cpp never reach the report.
+  if(NOT TEST_INSTALLED_VERSION AND TARGET gtopt_core)
+    target_enable_coverage(gtopt_core PRIVATE)
   endif()
 endif()

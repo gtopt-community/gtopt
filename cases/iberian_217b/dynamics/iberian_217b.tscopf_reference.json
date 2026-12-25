@@ -1,0 +1,29 @@
+{
+  "case": "iberian_217b",
+  "simulation_time_s": 2.0,
+  "fault_time_s": 0.1,
+  "clearing_time_s": 0.2,
+  "fault_bus": 136,
+  "tripped_lines": [
+    "open_l136_159_1"
+  ],
+  "time_step_s": 0.025,
+  "angle_limit_deg": 110.0,
+  "speed_limit_rad_s": 0.03,
+  "angle_reference": "COI (H-weighted) of the GENCLS machines",
+  "coi_excluded": [
+    "g531_1",
+    "g1251_1"
+  ],
+  "unmodeled_generators": [
+    "g114_1",
+    "g127_1",
+    "g90_1",
+    "g208_1",
+    "g80_1",
+    "g184_1",
+    "g78_1",
+    "g76_1"
+  ],
+  "dispatch": "gtopt OPF output"
+}

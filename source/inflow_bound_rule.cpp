@@ -93,6 +93,18 @@ InflowRuleSource::InflowRuleSource(const SystemContext& sc,
           m_owner_,
           flow->uid()));
     }
+    if (flow->is_priced()) {
+      // A priced Flow (`fcost`) is the decision band [0, discharge]
+      // (#1161), not an exogenous inflow: its column's lower
+      // bound (what `values_from_lp` reads) is 0, not the inflow.
+      throw std::invalid_argument(std::format(
+          "{}: fmin_rule references Flow {} which has an fcost (a priced "
+          "inflow slack, a decision variable).  An inflow-driven bound is "
+          "only valid on exogenous (bound-pinned) inflows; remove the fcost "
+          "or the Flow from the rule",
+          m_owner_,
+          flow->uid()));
+    }
     m_flow_pos_.push_back(static_cast<std::size_t>(flow - all_flows.data()));
   }
 }

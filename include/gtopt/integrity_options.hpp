@@ -68,7 +68,8 @@ struct IntegrityOptions
 
   /// Directory of trusted minisign public keys (`*.pub`) for cut
   /// signatures.  Default `$GTOPT_CUT_TRUST_DIR`, else
-  /// `/etc/gtopt/cut_keys.d`.
+  /// `/etc/gtopt/cut_keys.d`.  Operator only (`--set`): gtopt ignores the
+  /// value of a planning JSON.
   OptName cut_trust_dir {};
 
   /// Also write the SDDP cuts as an auditable TEXT file
@@ -145,7 +146,7 @@ struct IntegrityOptions
   /// credentials.  Default `$GTOPT_CASE_TRUST_DIR`, else
   /// `/etc/gtopt/case_keys.d`.  Separate from `cut_trust_dir`: the key
   /// that may vouch for a case is not automatically one that may vouch for
-  /// cut files.
+  /// cut files.  Operator only (`--set`), like `cut_trust_dir`.
   OptName case_trust_dir {};
 
   /// Explicit credential file for every planning file; unset = the

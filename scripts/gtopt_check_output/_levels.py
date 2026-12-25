@@ -305,7 +305,7 @@ def compact_entry(level: Level, summary: dict) -> dict:
         "negative_duals",
         "hydro_negative_lmp",
         "battery_simultaneity",
-        "loss_eps_exposure",
+        "loss_thermal_cost_exposure",
         "negative_lmp_impacts",
         "level_bounds",
         APERTURE_REPEATS_CHECK_ID,

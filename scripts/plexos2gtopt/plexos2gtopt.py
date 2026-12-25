@@ -18,11 +18,17 @@ from pathlib import Path
 from collections.abc import Mapping
 from typing import Any
 
+from gtopt_shared.battery_loss import SELF_DISCHARGE_RECORD
 from gtopt_shared.future_cost import set_future_cost_fields
 from gtopt_shared.gtopt_binary import find_gtopt_binary
+from gtopt_shared.pricing_nodes import annotate_pricing_nodes, load_pricing_node_map
 from gtopt_shared.pst_table import apply_pst_to_lines, build_pst_table
 from gtopt_shared.sanity_report import run_sanity_report
 
+from ._battery_self_discharge import (
+    BATTERY_SELF_DISCHARGE_MODES,
+    apply_battery_self_discharge,
+)
 from ._comparison import compare_plexos_bundle
 from .element_names import check_element_options
 from ._defaults import resolve_default_emissions_file
@@ -34,6 +40,15 @@ from ._provision_cost import (
     load_theta_file,
     read_cen_awards,
     awards_from_solution,
+)
+from ._reserve_pricing import (
+    RESERVE_PRICING_MODES,
+    CenPricingInputs,
+    ReservePricingReport,
+    apply_reserve_pricing,
+    read_activation_factors,
+    read_bess_activation,
+    read_production_factors,
 )
 from ._contingency import (
     SECURITY_FAMILY,
@@ -47,7 +62,24 @@ from ._contingency import (
 )
 from ._drop_reserves import ReserveDropReport, drop_reserves
 from ._empty_uc import EmptyUcDrop, drop_empty_user_constraints
+from ._uc_native import apply_native_user_constraints
+from ._uc_simplify import AUXILIARY_UC_MODES, simplify_user_constraints
+from ._trivial_commitments import (
+    apply_trivial_commitment_policy,
+    drop_battery_commitments,
+)
+from ._fuel_variants import merge_fuel_variants
+from ._commitment_pmin import (
+    DEFAULT_DOCUMENTED,
+    DEFAULT_SMALL_PMIN_MW,
+    apply_commitment_pmin_table,
+    read_commitment_pmin_table,
+    parse_technologies,
+    read_documented_pmin,
+    with_documented,
+)
 from ._loss_method import log_loss_model, loss_model_record, plexos_loss_model
+from ._cyclic_reservoirs import apply_cyclic_reservoirs
 from ._horizon import HorizonOptions, apply_horizon
 from ._plexos_versions import detect_version, is_solution_db, resolve_version
 from ._native_reserve import NativeReserveOptions, apply_native_reserve
@@ -557,7 +589,10 @@ def _reserve_awards(options: Mapping[str, Any], input_path: Path) -> Awards | No
 
 
 def _apply_reserve_provision_cost(
-    planning: dict[str, Any], options: Mapping[str, Any], input_path: Path
+    planning: dict[str, Any],
+    options: Mapping[str, Any],
+    input_path: Path,
+    nameplates: Mapping[str, float] | None = None,
 ) -> ProvisionCostReport:
     """``--reserve-provision-cost`` / ``--reserve-offers`` on ``planning``."""
     theta_file = options.get("reserve_theta_file")
@@ -568,7 +603,41 @@ def _apply_reserve_provision_cost(
         ceiling_margin=float(options.get("reserve_ceiling_margin") or 0.0),
         awards=_reserve_awards(options, input_path),
         granularity=str(options.get("reserve_offer_granularity") or "product"),
+        nameplates=nameplates,
     )
+
+
+def _apply_reserve_pricing(
+    planning: dict[str, Any], options: Mapping[str, Any], bundle: Any, case: Any
+) -> ReservePricingReport:
+    """``--reserve-pricing`` on ``planning`` (after the offer modes)."""
+    mode = str(options.get("reserve_pricing") or RESERVE_PRICING_MODES[0])
+    if mode != "cen":
+        return apply_reserve_pricing(planning, mode=mode)
+    gamma = (
+        read_activation_factors(bundle.csv("Activation_Factors.csv"))
+        if bundle.has("Activation_Factors.csv")
+        else {}
+    )
+    bess_gamma = (
+        read_bess_activation(bundle.csv("SSCC_Activation_BESS.csv"))
+        if bundle.has("SSCC_Activation_BESS.csv")
+        else {}
+    )
+    cut = case.boundary_cut
+    pfs = (
+        read_production_factors(bundle.csv("Hydro_EfficiencyIncr.csv"))
+        if bundle.has("Hydro_EfficiencyIncr.csv")
+        else {}
+    )
+    inputs = CenPricingInputs(
+        production_factors=pfs,
+        gamma=gamma,
+        bess_gamma=bess_gamma,
+        water_values=dict(cut.slopes) if cut is not None else {},
+        charge_cost=float(options.get("reserve_cen_charge_cost") or 0.0),
+    )
+    return apply_reserve_pricing(planning, mode=mode, inputs=inputs)
 
 
 def convert_plexos_bundle(options: dict[str, Any]) -> int:
@@ -857,6 +926,8 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
             ),
             zero_uc_shutoff=str(options.get("plexos_zero_uc_shutoff") or "cause"),
             zero_values=str(options.get("plexos_zero_values") or "explicit"),
+            battery_schedules=str(options.get("battery_schedules") or "free"),
+            prohibited_zones=str(options.get("prohibited_zones") or "all"),
         )
         # Cross-reference PLP's ``embalses.csv`` to patch any reservoir
         # the PLEXOS XML omits but a water-value slope still references
@@ -876,12 +947,17 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
         )
         pre_native = case
         if options.get("bess_reserve", "native") == "native":
-            from ._bess_reserve import apply_native_bess_reserve
+            from ._bess_reserve import (
+                BESS_ENERGY_USAGE_MODES,
+                apply_native_bess_reserve,
+            )
 
             case = apply_native_bess_reserve(
                 case,
                 bundle,
-                energy_usage=str(options.get("bess_energy_usage") or "file"),
+                energy_usage=str(
+                    options.get("bess_energy_usage") or BESS_ENERGY_USAGE_MODES[0]
+                ),
             )
         # --reserve-model native (no-op for 'uc'): CPF regressions ->
         # ReserveZone requirement planes.
@@ -948,6 +1024,10 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
             case, enabled=bool(options.get("plexos_drop_empty_uc", True))
         )
         case = _with_empty_uc_count(case, len(empty_uc_drops))
+        # Pure ramp rows -> Commitment / Plant ramps, CRCA charge rows ->
+        # Battery.charge_source, caps the pmax already satisfies -> dropped
+        # (``case`` keeps the PLEXOS rows for the comparison).
+        planning_case, native_uc_report = apply_native_user_constraints(planning_case)
         planning_case, _ = check_infeasible_schedules(
             planning_case,
             str(options.get("infeasible_schedule") or "drop"),
@@ -963,11 +1043,15 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
             soft_storage_bounds=soft_storage_bounds,
             soft_penalty_override=options.get("soft_penalty_cost"),
             default_storage_loss=bool(options.get("default_storage_loss", False)),
-            loss_cost_eps=options.get("loss_cost_eps"),
+            battery_self_discharge=str(
+                options.get("battery_self_discharge") or BATTERY_SELF_DISCHARGE_MODES[0]
+            ),
+            loss_thermal_cost=options.get("loss_thermal_cost"),
             loss_secant_segments=options.get("loss_secant_segments"),
             spill_om_cost=options.get("spill_om_cost"),
             line_losses_mode=options.get("line_losses_mode"),
             line_losses_pwl=options.get("line_losses_pwl"),
+            line_losses_secant_nodes=options.get("line_losses_secant_nodes"),
             write_out=options.get("write_out"),
             cogen_must_run=_cogen_names,
             cogen_must_run_all=_cogen_all,
@@ -981,6 +1065,13 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
             startup_ramp_mode=str(options.get("plexos_startup_ramp") or "duration"),
             max_starts_mode=str(options.get("plexos_max_starts") or "all"),
         )
+        # CEN pricing nodes (pure metadata; a non-CEN bundle matches too
+        # few buses and is left as is).
+        if options.get("pricing_nodes", True):
+            annotate_pricing_nodes(
+                planning["system"],
+                load_pricing_node_map(options.get("pricing_node_map")),
+            )
         # PLEXOS Transmission loss settings next to the gtopt loss mode
         # (reported only; the LP is not changed).
         _loss_db = _load_reserve_db(bundle)
@@ -1047,6 +1138,10 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
 
         output_dir.mkdir(parents=True, exist_ok=True)
         horizon_report = apply_horizon(planning, horizon_opts, solution)
+        # After the horizon pass, which sets ``efin`` on every storage.
+        cyclic_reservoirs = apply_cyclic_reservoirs(
+            planning["system"], options.get("daily_cycle_reservoirs")
+        )
         # End-of-horizon future-cost (boundary) cut from
         # ``Hydro_StoWaterValues.csv`` (FCF intercept + per-reservoir
         # water-value slopes).  Emitted as ``boundary_cuts.csv`` and
@@ -1108,11 +1203,68 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
 
             apply_eco_flow_mode(planning, options)
 
+        # Machine minimums of the inertia / SSCC units PLEXOS gives no Min
+        # Stable Level (--commitment-pmin-table), then --uc-trivial drop
+        # (default): commitments with no minimum, cost or dynamics go (the
+        # unit is declared available) and their status references become
+        # per-block availability — before the UC move, so the .pampl files
+        # carry the rewritten rows.
+        small_opt = options.get("uc_small_pmin_mw")
+        small_pmin_mw = DEFAULT_SMALL_PMIN_MW if small_opt is None else float(small_opt)
+        small_units: tuple[str, ...] = ()
+        uc_trivial = str(options.get("uc_trivial") or "drop")
+        documented_opt = options.get(
+            "commitment_pmin_documented", str(DEFAULT_DOCUMENTED)
+        )
+        documented = (
+            {}
+            if documented_opt in (None, "none")
+            else read_documented_pmin(Path(str(documented_opt)))
+        )
+        table = (
+            read_commitment_pmin_table(Path(options["commitment_pmin_table"]))
+            if options.get("commitment_pmin_table")
+            else {}
+        )
+        # Documented minimums (priority 1) also apply without a table, but
+        # not under --uc-trivial keep (the output before this option).
+        if table or (documented and uc_trivial != "keep"):
+            small_units = tuple(
+                apply_commitment_pmin_table(
+                    planning,
+                    with_documented(table, documented),
+                    small_pmin_mw=small_pmin_mw,
+                    technologies=parse_technologies(
+                        options.get("commitment_pmin_technologies")
+                    ),
+                ).small
+            )
+        apply_trivial_commitment_policy(
+            planning,
+            mode=uc_trivial,
+            output_dir=output_dir,
+            promote_integer=not bool(options.get("lp_relax", False)),
+            small_units=small_units,
+        )
+        drop_battery_commitments(planning, mode=uc_trivial)
+        # --uc-fuel-variants merge (default): the fuel / contract variants
+        # of one unit share ONE configuration commitment (one status, a
+        # continuous share per variant); after --uc-trivial, so dropped
+        # variants are gone, and before the UC move, so the implied
+        # Σ status <= 1 rows are still inline.
+        merge_fuel_variants(
+            planning,
+            mode=str(options.get("uc_fuel_variants") or "merge"),
+            output_dir=output_dir,
+            startup=str(options.get("uc_config_startup") or "member"),
+        )
+
         # Move user constraints into modular per-family ``.pampl`` files
         # (loaded via ``system.user_constraint_files``).  Constraints with
         # a per-block ``rhs`` profile stay inline in the JSON.
         sys_d = planning.get("system", {})
         uc_arr = sys_d.get("user_constraint_array", [])
+        kept_ucs: list[dict[str, Any]] = []
         if uc_arr:
             uc_mode = str(options.get("pampl_uc_mode") or "hard")
             soft_pen = float(options.get("default_uc_penalty") or 10000.0)
@@ -1187,6 +1339,10 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
                     sys_d.get("line_array", []) or [],
                     is_security=_is_security_uc,
                 )
+            # --auxiliary-ucs eliminate (default): no auxiliary variables nor
+            # rows the final ratings and bounds already satisfy.
+            if str(options.get("auxiliary_ucs") or AUXILIARY_UC_MODES[0]) != "keep":
+                uc_arr = simplify_user_constraints(sys_d, uc_arr, native_uc_report)
             uc_kept = (
                 []
                 if uc_mode == "off"
@@ -1196,6 +1352,9 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
                     if uc_selected(uc, only=only, off=off_fams, families=uc_fams)
                 ]
             )
+
+            if uc_mode == "hard":
+                kept_ucs = uc_kept
 
             emit = str(options.get("uc_emit") or "pampl")
             if emit == "inline":
@@ -1238,6 +1397,17 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
             # (--no-plexos-prune-orphan-dv keeps them).
             if options.get("plexos_prune_orphan_dv", True):
                 prune_orphan_decision_variables(sys_d, uc_before, uc_kept)
+
+        # Self-discharge of the batteries, 0 where a hard SoC row cannot
+        # hold with it (after the selection of the user constraints).
+        self_discharge_report = apply_battery_self_discharge(
+            planning,
+            case.batteries,
+            kept_ucs,
+            mode=str(
+                options.get("battery_self_discharge") or BATTERY_SELF_DISCHARGE_MODES[0]
+            ),
+        )
 
         # Optional emissions fill-in (master switch ``--emissions``).
         # PLEXOS-XML-shipped CO2 factors always win; this step only
@@ -1361,6 +1531,22 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
             nameplates=case.generator_nameplates or None,
         )
 
+        # --flow-ramp NAME:key=val,...: hydropeaking ramp / daily band on a
+        # named turbine or waterway (the bundle carries no flow ramp).
+        if options.get("flow_ramp"):
+            from gtopt_shared.flow_ramp_spec import (  # noqa: PLC0415
+                apply_flow_ramps,
+            )
+
+            apply_flow_ramps(planning["system"], options["flow_ramp"])
+
+        # --ralco-budget-spill: the lake's spill counts in the PCP daily
+        # budget rows (after the hydro-network pass: final spill routes).
+        if options.get("ralco_budget_spill"):
+            from ._ralco_budget import apply_ralco_budget_spill  # noqa: PLC0415
+
+            apply_ralco_budget_spill(planning["system"])
+
         # --irrigation-source: Laja / Maule agreements from the PLP case of
         # the same date (off by default).  After the hydro-network pass so
         # the offtakes hang on the final junctions; before the extraction
@@ -1415,8 +1601,9 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
 
         drop_uncommitted_offline(planning)
         provision_cost_report = _apply_reserve_provision_cost(
-            planning, options, input_path
+            planning, options, input_path, case.generator_nameplates
         )
+        reserve_pricing_report = _apply_reserve_pricing(planning, options, bundle, case)
         # Per-element options naming nothing: WARNING / --strict-names error.
         check_element_options(planning, options)
         write_planning(planning, output_file)
@@ -1449,6 +1636,8 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
             "soft_unpenalised_constraints"
         )
         provenance["horizon"] = horizon_report.as_dict()
+        provenance["cyclic_reservoirs"] = cyclic_reservoirs
+        provenance["native_user_constraints"] = native_uc_report.as_dict()
         provenance["dropped_empty_user_constraints"] = [
             {"name": d.name, "reason": d.reason, "infeasible": d.infeasible}
             for d in empty_uc_drops
@@ -1462,6 +1651,8 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
         ):
             provenance["contingency"] = contingency_report
         provenance["reserve_provision_cost"] = provision_cost_report.as_dict()
+        provenance[SELF_DISCHARGE_RECORD] = self_discharge_report
+        provenance["reserve_pricing"] = reserve_pricing_report.as_dict()
         provenance["plexos_loss_model"] = loss_model_record(
             loss_model,
             options.get("line_losses_mode"),

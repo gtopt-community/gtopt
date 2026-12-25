@@ -67,6 +67,11 @@
 namespace gtopt
 {
 
+namespace sealed
+{
+struct TrustedFiles;
+}  // namespace sealed
+
 // ── Integrity policy (process-wide) ─────────────────────────────────────
 
 /// Override the plugin check mode for this process (CLI `--plugin-check`);
@@ -99,6 +104,9 @@ enum class PluginLoadStage : std::uint8_t
   missing_symbol,  ///< a required entry point is absent
   abi_mismatch,  ///< the versioned table / ABI function disagrees
   build_tag,  ///< another gtopt build
+  /// `--plugin-trust strict` ownership / mode, the plugin allow-list or
+  /// the signed run policy refused it (before dlopen)
+  trust,
 };
 
 [[nodiscard]] std::string_view to_string(PluginLoadStage s) noexcept;
@@ -127,6 +135,64 @@ namespace plugin_load
 /// signed install manifest); empty when loadable or not sealed.
 [[nodiscard]] std::string sealed_listing_problem(
     const std::filesystem::path& path);
+
+/// The admission checks every solver plugin already went through, for
+/// every other kind (NLP, sparse LU, oracles; #1214): under
+/// `--plugin-trust strict` the file and its directory must be owned by
+/// root or this user and not group- or world-writable; with
+/// `$GTOPT_PLUGIN_ALLOWLIST` its SHA-256 must be listed; the installed
+/// admission hook (the signed run policy) must accept it.  "" = admitted.
+[[nodiscard]] std::string trust_problem(const std::filesystem::path& path);
+
+/// Why a library a plugin pulls in through `$ORIGIN` in its RUNPATH
+/// (`origin_dependencies`, preloaded by `open` before the plugin) may not
+/// be loaded; "" when it may.  The location checks of the plugin itself
+/// apply (`insecure_plugin_location`: no world-writable file or
+/// directory) and, under `--plugin-trust strict`, its ownership rule
+/// (root or this user, not group- or world-writable; #1214): the
+/// preload runs the library's constructors, so it is admitted on the
+/// same terms as the plugin.
+[[nodiscard]] std::string origin_dependency_problem(
+    const std::filesystem::path& dep);
+
+/// The trust a plugin's vendor library is checked under (see
+/// `vendor_library_dir`).
+struct VendorLibraryTrust
+{
+  bool strict {false};  ///< `--plugin-trust strict`
+  bool sealed {false};  ///< a sealed gtopt (`sealed::active()`)
+  /// Sealed: the running install's trusted files; nullptr = none usable
+  /// (everything is refused).
+  const sealed::TrustedFiles* trusted {nullptr};
+  unsigned euid {0};  ///< the user gtopt runs as
+};
+
+/// This process's: `plugin_trust_mode_from_env()`, `sealed::active()`,
+/// `sealed::running_trusted_files()` and the effective uid.
+[[nodiscard]] VendorLibraryTrust running_vendor_library_trust();
+
+/// The directory from which a plugin's vendor SDK may dlopen
+/// @p file_name, when the SDK finds it through the environment variable
+/// @p env_name (= @p env_value, "" when unset) and the plugin loaded the
+/// SDK library itself from @p sdk_dir (MindOpt: `$LIBMILP_PATH` ->
+/// `libmindoptmilp.so`, next to `libmindopt.so`; #1214 H11).
+///
+/// Standard trust: the variable as set, else @p sdk_dir (unchanged
+/// behaviour).  Strict or sealed: the only trusted location is
+/// @p sdk_dir — a variable naming another directory is refused — and
+/// `<dir>/<file_name>`, when it exists, must pass the checks every other
+/// plugin dependency passes: strict, `plugin_ownership_problem` (owner
+/// root or this user, not group- / world-writable, nor its directory);
+/// sealed, `sealed::listing_problem` (secure path, listed in the signed
+/// install manifest; the caller then loads it with
+/// `sealed::dlopen_running`, which also checks its hash).  The error
+/// names the variable and the check that refused it.
+[[nodiscard]] std::expected<std::filesystem::path, std::string>
+vendor_library_dir(std::string_view env_name,
+                   std::string_view env_value,
+                   const std::filesystem::path& sdk_dir,
+                   std::string_view file_name,
+                   const VendorLibraryTrust& trust);
 
 /// Result of the pre-load identity check (ELF build-id, or the LC_UUID
 /// of a Mach-O plugin on macOS).
@@ -306,6 +372,9 @@ public:
     }
     if (auto why = insecure_plugin_location(path); !why.empty()) {
       return refuse(PluginLoadStage::insecure_location, path, why);
+    }
+    if (auto why = plugin_load::trust_problem(path); !why.empty()) {
+      return refuse(PluginLoadStage::trust, path, why);
     }
     const auto id = plugin_load::check_build_id(path, policy);
     if (id.decision.verdict == IntegrityVerdict::refuse) {

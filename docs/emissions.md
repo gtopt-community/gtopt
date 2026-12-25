@@ -324,7 +324,9 @@ an existing emissions-objective run.
 
 The cost objective only reports the emissions nobody pays for, such as
 the LNG flare (CO₂ + 29.8 × CH₄ slip: 1.47134 tCO₂-eq/m³_LNG by
-default).  The emissions objective counts them.  A plant fed from an
+default) and the regasification (vaporizer fuel and terminal fugitive
+methane, 0.0022207 tCO₂-eq/m³_LNG by default).  The emissions objective
+counts them.  A plant fed from an
 `LngTerminal` pays no fuel price, but it emits
 `link heat_rate × combustion_co2_factor`.  The default factor is
 1.268 tCO₂/m³_LNG, so a 0.3 m³/MWh CCGT emits 0.3804 tCO₂/MWh

@@ -83,8 +83,7 @@ enum class AlgorithmSwitchStage : uint8_t
       break;
     case AlgorithmSwitchStage::seed:
       if (base.crossover == CrossoverMode::none
-          && (base.algorithm == LPAlgo::barrier
-              || base.algorithm == LPAlgo::default_algo))
+          && may_run_barrier(base.algorithm))
       {
         base.crossover = CrossoverMode::automatic;
       }

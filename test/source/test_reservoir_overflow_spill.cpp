@@ -288,6 +288,37 @@ TEST_CASE("Overflow spill - at the crest the excess spills")
   }
 }
 
+TEST_CASE("Overflow spill - lp_reduction keeps the inflow in the cap")
+{
+  // lp_reduction folds the fixed 300 (then 5) m³/s inflow into the
+  // junction balance RHS.  The inflow cap used to read only the columns of
+  // that row, i.e. drain ≤ 0: infeasible at the crest, no spill below it.
+  // Same reservoir and results as the unreduced cases above.
+  for (const auto* mode : {"free", "overflow", "overflow_mip"}) {
+    CAPTURE(mode);
+    const auto r = solve_spill_case({
+        .eini = 100.0,
+        .inflow = 300.0,
+        .demand = 20.0,
+        .spillway = 1000.0,
+        .routed = false,
+        .spill_mode = mode,
+        .extra_reservoir = R"(, "efin": 100)",
+        .model_extra = R"(, "lp_reduction": true)",
+    });
+    CHECK(r.energy == doctest::Approx(100.0));
+    CHECK(r.drain == doctest::Approx(290.0));
+  }
+  const auto r = solve_spill_case({
+      .inflow = 5.0,
+      .spill_mode = "overflow",
+      .model_extra = R"(, "lp_reduction": true)",
+  });
+  CHECK(r.drain == doctest::Approx(5.0));
+  CHECK(r.obj
+        == doctest::Approx(((100.0 - 25.0) * 100.0) + spill_om_term(5.0)));
+}
+
 TEST_CASE("Overflow spill - spill_crest below emax caps the storage")
 {
   // Crest 80 (efin 80): storage ends at 80 and 310 m³/s spill

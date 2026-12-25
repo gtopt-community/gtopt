@@ -218,10 +218,23 @@ def _check_gas(case: Case, res: Result, out: list[str]) -> None:
                         f"{t.gas_node}[{b}] gas price {prices[b]:.3f} ≠ tank "
                         f"value / regas factor {expect:.3f} USD/km³"
                     )
+    # Surplus gas is worth minus its cheapest outlet (flare O&M, forced
+    # burn): only a price below that floor is an artefact.
+    floor = -max(
+        (
+            outlet_bound(case, t) / t.regas_factor
+            for t in case.terminals
+            if not t.as_reservoir
+        ),
+        default=0.0,
+    )
     for node, prices in res.gas_price.items():
         for b, pr in enumerate(prices):
-            if pr < -1e-2:
-                out.append(f"negative gas price {node}[{b}] = {pr:.3f} USD/km³")
+            if pr < floor - 1e-2:
+                out.append(
+                    f"negative gas price {node}[{b}] = {pr:.3f} USD/km³ "
+                    f"below the outlet floor {floor:.3f}"
+                )
 
 
 def no_surplus_violations(case: Case, res: Result) -> list[str]:

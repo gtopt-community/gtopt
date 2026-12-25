@@ -19,8 +19,12 @@ buses.
 | `ac_check_calibrate = voltage` | 2 (converged) | 2¹ | 14.5 MVAr (stage 1), 38.8 MVAr (stage 2), 2 banks | 1 032 988 358² |
 
 ¹ b53 at most 0.0009 p.u. below 0.95, inside the calibration
-tolerance (1e-3 p.u.).  HiGHS 1.16 gives the same plan and objective
-(to 1e-13).  With the default `ac_check_blocks = selected` the check and
+tolerance (1e-3 p.u.).  HiGHS (`dse.8`) builds one 5 MVAr step less at
+b53 in stage 2 (17.95 instead of 22.95 MVAr, objective 1 032 973 358):
+the reactive split between units and banks has tied optima, and pass 2
+asks for one step more or less depending on the one returned.  Both
+plans are inside the tolerance, so HiGHS has its own golden
+(`output_highs/`).  With the default `ac_check_blocks = selected` the check and
 the calibration solve the 4 representative blocks (2 passes, the same
 plan); the e2e golden is that run.
 

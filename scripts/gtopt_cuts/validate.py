@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from gtopt_shared.json_input import load_json
+from gtopt_shared.case_files import load_case_planning
 
 from .canonical import CutTable, parse_state_header
 
@@ -84,7 +84,7 @@ def validate_cuts(
     extra_args: list[str] | None = None,
 ) -> ValidationResult:
     """Solve the tail case at sampled states and check every cut."""
-    case = load_json(tail_case)
+    case = load_case_planning(tail_case)
     rsv = _reservoirs(case)
     cols: list[tuple[int, str]] = []
     for i, h in enumerate(table.states):

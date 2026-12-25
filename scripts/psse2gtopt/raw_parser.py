@@ -1,8 +1,9 @@
 """PSS/E RAW power-flow file reader.
 
-Parses the comma-separated PSS/E ``.raw`` format (revisions 32 to 36;
-34+ with their system-wide data block, ``@!`` header comments and
-re-shaped generator / branch records) into the typed dataclasses of :mod:`psse2gtopt.entities`.
+Parses the comma-separated PSS/E ``.raw`` format (revisions 30 to 36;
+30 / 31 through :mod:`psse2gtopt.ac_raw`; 34+ with their system-wide
+data block, ``@!`` header comments and re-shaped generator / branch
+records) into the typed dataclasses of :mod:`psse2gtopt.entities`.
 
 The RAW layout is a fixed sequence of sections, each terminated by a
 line whose first comma-field is the single character ``0`` (usually
@@ -58,16 +59,18 @@ logger = logging.getLogger(__name__)
 #: and 12 ratings in the branch record, system switching devices; rev 36
 #: adds the voltage-droop and switching-device rating-table sections) are
 #: read section by section from the ``BEGIN <name> DATA`` terminators;
-#: rev >= 37 is rejected, rev <= 31 parsed with a warning.  ``tests/data``
-#: exercises rev 32 (``ieee14.raw``), 33 (``ieee39.raw`` /
+#: rev >= 37 and rev < 30 are rejected.  Rev 30 / 31 (no fixed shunt
+#: section, other bus and switched shunt records) are read by
+#: :mod:`psse2gtopt.ac_raw`.  ``tests/data`` exercises rev 30
+#: (``pom_v30.raw``), 32 (``ieee14.raw``), 33 (``ieee39.raw`` /
 #: ``synthetic.raw``), 34 / 35 (``synth7_v34.raw`` / ``synth7_v35.raw``,
 #: the rev-33 ``synth7_v33.raw`` re-exported) and 36 (``rev36_case.raw``,
 #: the same network as ``synthetic.raw``).  The gtopt-stability side-car
 #: reads the same files with the header-driven :mod:`psse2gtopt.ac_raw`.
 SOURCE_FORMAT = SourceFormat(
     name="PSS/E RAW",
-    supported=("32", "33", "34", "35", "36"),
-    tested=("32", "33", "34", "35", "36"),
+    supported=("30", "31", "32", "33", "34", "35", "36"),
+    tested=("30", "31", "32", "33", "34", "35", "36"),
     default="33",
 )
 
@@ -137,7 +140,8 @@ _MIN_REACTANCE = 1.0e-5
 
 # A PSS/E rating of 0 means "no rating / unlimited".  It maps to NO gtopt
 # ``tmax`` (absent = unlimited), never to a finite placeholder: gtopt's
-# loss model took such a number as a physical flow range.
+# loss model took such a number as a physical flow range (internal #970).
+
 
 def _to_float(token: str) -> float:
     """Parse a PSS/E numeric token, tolerating blanks and stray quotes."""
@@ -299,7 +303,7 @@ def _parse_branches(records: list[str], rev: int = 33) -> list[BranchSpec]:
         out.append(
             BranchSpec(
                 from_bus=_to_int(f[0]),
-                to_bus=_to_int(f[1]),
+                to_bus=abs(_to_int(f[1])),  # < 0: J is the metered end
                 ckt=_unquote(f[2]),
                 r=_to_float(f[3]),
                 x=_to_float(f[4]),
@@ -397,7 +401,7 @@ def _read_named_sections(
 
 
 def _winding_x_to_system_base(
-    x: float, cz: int, sbase_wind: float, sbase_sys: float
+    r: float, x: float, cz: int, sbase_wind: float, sbase_sys: float
 ) -> float:
     """Convert a transformer winding reactance to system-base per-unit.
 
@@ -406,18 +410,12 @@ def _winding_x_to_system_base(
     * ``1`` — already in p.u. on the system base → returned unchanged.
     * ``2`` — in p.u. on the winding MVA base → scaled by
       ``sbase_sys / sbase_wind``.
-    * ``3`` — load-loss (W) + |Z| (p.u.) form; not seen in the
-      Guatemalan cases.  We treat the value as system-base p.u. and log
-      a warning so it surfaces if a future case uses it.
+    * ``3`` — ``r`` is the load loss [W] and ``x`` is |Z| in p.u. on the
+      winding MVA base.
     """
-    if cz == 2:
-        base = sbase_wind if sbase_wind > 0 else sbase_sys
-        return x * (sbase_sys / base)
-    if cz == 3:
-        logger.warning(
-            "transformer CZ=3 (load-loss form) not fully supported; using raw X"
-        )
-    return x
+    from .stab_case import z_sys  # pylint: disable=import-outside-toplevel
+
+    return z_sys(r, x, cz, sbase_wind, sbase_sys).imag
 
 
 def _winding_ratings(winding_fields: list[str]) -> tuple[float, float, float]:
@@ -461,6 +459,7 @@ def _read_transformer_section(
 
         if two_winding:
             x12 = _winding_x_to_system_base(
+                _to_float(f2[0]) if f2 else 0.0,
                 _to_float(f2[1]) if len(f2) > 1 else 0.0,
                 cz,
                 _to_float(f2[2]) if len(f2) > 2 else 0.0,
@@ -489,13 +488,25 @@ def _read_transformer_section(
             sb23 = _to_float(f2[5]) if len(f2) > 5 else 0.0
             sb31 = _to_float(f2[8]) if len(f2) > 8 else 0.0
             x12 = _winding_x_to_system_base(
-                _to_float(f2[1]) if len(f2) > 1 else 0.0, cz, sb12, sbase_sys
+                _to_float(f2[0]) if len(f2) > 0 else 0.0,
+                _to_float(f2[1]) if len(f2) > 1 else 0.0,
+                cz,
+                sb12,
+                sbase_sys,
             )
             x23 = _winding_x_to_system_base(
-                _to_float(f2[4]) if len(f2) > 4 else 0.0, cz, sb23, sbase_sys
+                _to_float(f2[3]) if len(f2) > 3 else 0.0,
+                _to_float(f2[4]) if len(f2) > 4 else 0.0,
+                cz,
+                sb23,
+                sbase_sys,
             )
             x31 = _winding_x_to_system_base(
-                _to_float(f2[7]) if len(f2) > 7 else 0.0, cz, sb31, sbase_sys
+                _to_float(f2[6]) if len(f2) > 6 else 0.0,
+                _to_float(f2[7]) if len(f2) > 7 else 0.0,
+                cz,
+                sb31,
+                sbase_sys,
             )
             w1 = _split(lines[pos + 2]) if pos + 2 < n else []
             w2 = _split(lines[pos + 3]) if pos + 3 < n else []
@@ -540,12 +551,12 @@ def floor_reactance(x: float) -> float:
 def rating_to_tmax(rate_a: float) -> float | None:
     """Map a PSS/E MVA rating to a gtopt ``tmax``; ``None`` (no tmax) when
     unrated: 0, or a 9900 / 9999 / 99999 placeholder
-    (:mod:`gtopt_shared.ratings`)."""
+    (:mod:`gtopt_shared.ratings`, internal #970)."""
     return rating_mw(rate_a)
 
 
 def _parse_raw_ac(path: Path, raw_lines: list[str]) -> PsseCase:
-    """Rev 34 / 35 through :mod:`psse2gtopt.ac_raw` (``@!`` headers kept)."""
+    """Rev 30 / 31 / 34 / 35 through :mod:`psse2gtopt.ac_raw` (``@!`` headers kept)."""
     from .ac_planning import (  # pylint: disable=import-outside-toplevel
         to_psse_case,
     )
@@ -578,7 +589,7 @@ def parse_raw(path: str | Path) -> PsseCase:
     Raises:
         FileNotFoundError: If ``path`` does not exist.
         ValueError: If the file is too short to hold a case-id line, or
-            if its revision is newer than 36.
+            if its revision is newer than 36 or older than 30.
     """
     from gtopt_shared.compressed_open import (  # pylint: disable=import-outside-toplevel
         find_compressed_path,
@@ -602,22 +613,17 @@ def parse_raw(path: str | Path) -> PsseCase:
     if case.rev > _MAX_REV:
         raise ValueError(
             f"{path}: PSS/E RAW revision {case.rev} is newer than the "
-            f"supported range (32-{_MAX_REV}). Export the case as PSS/E "
+            f"supported range (30-{_MAX_REV}). Export the case as PSS/E "
             f"v{_MAX_REV} (or older) RAW."
         )
-    if case.rev in (34, 35):
+    if case.rev < 32 or case.rev in (34, 35):
+        # rev 30 / 31: other bus, shunt and section layouts (older: refused);
         # rev 34 / 35: the header-driven AC reader (system-wide block,
         # switching devices, @! column headers, rev-35 NREG), the same
         # reader as the gtopt-stability side-car, so both see one network.
         return _parse_raw_ac(path, raw_lines)
     case.title1 = lines[1].strip()
     case.title2 = lines[2].strip()
-    if case.rev < 32:
-        logger.warning(
-            "RAW revision %d is older than the tested range (32-36); "
-            "parsing with the classic-format reader anyway",
-            case.rev,
-        )
 
     pos = 3
     switches: list[BranchSpec] = []

@@ -9,7 +9,9 @@ case directories.
 Each case directory (under ``CASES_DIR``) must contain:
 
 * A system JSON input file.
-* An ``output/`` subdirectory with the expected CSV results.
+* An ``output/`` subdirectory with the expected CSV results.  A case of
+  this repository without it fails the configure unless it is listed
+  (with a reason) in ``integration_test/e2e_no_golden.txt``.
 * Optionally, ``output_<solver>/`` directories with solver-specific
   expected results for cases with degenerate LP solutions (where
   different solvers produce equally-valid but numerically different
@@ -61,6 +63,26 @@ found with ``gtopt_find_external_case``).
 
 include_guard(GLOBAL)
 
+# Sets @p out_var TRUE when @p case_name is listed in
+# integration_test/e2e_no_golden.txt (allowed to have no output/ dir).
+function(_gtopt_e2e_no_golden_allowed case_name out_var)
+  set(_list "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../e2e_no_golden.txt")
+  set(_found FALSE)
+  if(EXISTS "${_list}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_list}")
+    file(STRINGS "${_list}" _lines)
+    foreach(_line IN LISTS _lines)
+      string(REGEX REPLACE "#.*$" "" _line "${_line}")
+      string(STRIP "${_line}" _line)
+      if(_line STREQUAL case_name)
+        set(_found TRUE)
+        break()
+      endif()
+    endforeach()
+  endif()
+  set(${out_var} ${_found} PARENT_SCOPE)
+endfunction()
+
 function(add_e2e_case case_name system_json)
   cmake_parse_arguments(ARG "" "CASE_DIR" "LABELS" ${ARGN})
 
@@ -89,8 +111,18 @@ function(add_e2e_case case_name system_json)
   endif()
 
   if(NOT EXISTS "${expected_dir}")
-    message(WARNING "Skipping e2e case '${case_name}': expected output dir not found: ${expected_dir}")
-    return()
+    # A case of this repository without goldens never runs: fail unless
+    # it is listed in integration_test/e2e_no_golden.txt (with a reason).
+    # External cases (CASE_DIR) keep the warning.
+    _gtopt_e2e_no_golden_allowed("${case_name}" _allowed)
+    if(ARG_CASE_DIR OR _allowed)
+      message(WARNING "Skipping e2e case '${case_name}': expected output dir not found: ${expected_dir}")
+      return()
+    endif()
+    message(FATAL_ERROR
+      "e2e case '${case_name}' has no expected output dir ${expected_dir}: "
+      "generate its goldens, or list the case with a reason in "
+      "integration_test/e2e_no_golden.txt")
   endif()
 
   # Test 1: run gtopt on the case and produce output

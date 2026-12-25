@@ -622,7 +622,7 @@ struct Cut
   return obj;
 }
 
-struct SddpRun
+struct ExactSddpRun
 {
   std::vector<SDDPIterationResult> iters;
   /// Optimality cuts per source phase (physical, from the cut store).
@@ -662,9 +662,10 @@ template<typename Key>
 [[nodiscard]] auto collect(const PlanningLP& plp,
                            const SDDPMethod& sddp,
                            const Case& c,
-                           SceneIndex scene = first_scene_index()) -> SddpRun
+                           SceneIndex scene = first_scene_index())
+    -> ExactSddpRun
 {
-  SddpRun out;
+  ExactSddpRun out;
   const auto& sim = plp.simulation();
   const auto nr = c.hydros.size();
   const auto cuts = sddp.stored_cuts();
@@ -751,7 +752,7 @@ template<typename Key>
 
 [[nodiscard]] auto run_sddp(const Case& c,
                             const Knobs& k,
-                            int max_iterations = 30) -> SddpRun
+                            int max_iterations = 30) -> ExactSddpRun
 {
   PlanningLP plp(parse_planning_json(make_json(c, k, /*single_lp=*/false)));
   auto opts = sddp_options(max_iterations);
@@ -789,7 +790,7 @@ struct PhaseTruth
 };
 
 /// Check every phase's cuts against the analytic value function.
-void check_cuts(const SddpRun& run,
+void check_cuts(const ExactSddpRun& run,
                 const std::vector<PhaseTruth>& truth,
                 double opt)
 {
@@ -836,7 +837,7 @@ void check_cuts(const SddpRun& run,
 /// Iteration 0 always solves the first phase with the α bootstrap pin
 /// `α = 0`; that is a valid lower bound only when every cost-to-go is
 /// ≥ 0 (assumption A2 of docs/formulation/sddp-cut-validity.md §9).
-void check_bounds(const SddpRun& run, double opt, int first_valid_lb = 0)
+void check_bounds(const ExactSddpRun& run, double opt, int first_valid_lb = 0)
 {
   REQUIRE_FALSE(run.iters.empty());
   const auto& last = run.iters.back();

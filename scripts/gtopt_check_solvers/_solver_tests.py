@@ -618,11 +618,31 @@ class SolverListing:
     #: Reasons a solver/plugin is missing: gtopt's load errors, probe
     #: warnings, or why the listing itself failed.
     problems: list[str] = field(default_factory=list)
+    #: Solver library version per solver (runtime, else compiled), from
+    #: the per-plugin lines of ``gtopt --solvers``.
+    versions: dict[str, str] = field(default_factory=dict)
 
     def reasons_for(self, solver: str) -> list[str]:
         """The problems that name *solver* (all of them when none does)."""
         named = [p for p in self.problems if f"'{solver}'" in p or solver in p]
         return named or list(self.problems)
+
+
+_VERSION_LINE_RE = re.compile(
+    r"^\s+(\w+):?\s+runtime (\S+), compiled ([^\s,(]+)", re.MULTILINE
+)
+
+
+def parse_solver_versions(stdout: str) -> dict[str, str]:
+    """Solver -> version from the ``runtime X, compiled Y`` listing lines.
+
+    The runtime version wins; ``unknown`` falls back to the compiled one.
+    """
+    versions: dict[str, str] = {}
+    for m in _VERSION_LINE_RE.finditer(stdout):
+        runtime, compiled = m.group(2), m.group(3)
+        versions[m.group(1)] = compiled if runtime == "unknown" else runtime
+    return versions
 
 
 def _listing_problems(stdout: str, stderr: str) -> list[str]:
@@ -641,6 +661,27 @@ def _listing_problems(stdout: str, stderr: str) -> list[str]:
         if _PROBE_LOG_RE.search(line) and line.strip() not in problems:
             problems.append(line.strip())
     return problems
+
+
+def _parse_lp_solver_names(stdout: str) -> list[str]:
+    """Solver names of the ``Available LP solvers:`` section.
+
+    Names are indented lines holding one word (alphanumeric, ``_``, ``-``),
+    which is robust against description text.  Lines under any other
+    section header (``Available NLP solvers (kind nlp):`` lists ``ipopt``,
+    which is not an LP solver) are ignored; lines before any header count,
+    as older binaries printed the bare list.
+    """
+    solvers: list[str] = []
+    in_lp_section = True
+    for line in stdout.splitlines():
+        if line and not line[0].isspace() and line.rstrip().endswith(":"):
+            in_lp_section = line.startswith("Available LP solvers")
+            continue
+        m = re.match(r"^\s+(\w[\w\-]*)$", line)
+        if m and in_lp_section:
+            solvers.append(m.group(1))
+    return solvers
 
 
 def probe_available_solvers(
@@ -669,19 +710,16 @@ def probe_available_solvers(
             problems=[f"'{gtopt_bin} --solvers' did not finish in {timeout:.0f} s"]
         )
 
-    solvers: list[str] = []
-    for line in proc.stdout.splitlines():
-        # Match lines that are indented and contain a single word (solver name).
-        # Robust against additional description text: only lines with exactly
-        # one non-whitespace word that is all alphanumeric/underscore/hyphen.
-        m = re.match(r"^\s+(\w[\w\-]*)$", line)
-        if m:
-            solvers.append(m.group(1))
+    solvers = _parse_lp_solver_names(proc.stdout)
     stderr = proc.stderr if isinstance(proc.stderr, str) else ""
     problems = _listing_problems(proc.stdout, stderr)
     if proc.returncode != 0:
         problems.append(f"'{gtopt_bin} --solvers' exited with code {proc.returncode}")
-    return SolverListing(solvers=solvers, problems=problems)
+    return SolverListing(
+        solvers=solvers,
+        problems=problems,
+        versions=parse_solver_versions(proc.stdout),
+    )
 
 
 def list_available_solvers(

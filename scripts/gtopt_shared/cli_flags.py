@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Literal
 
+from gtopt_shared.arg_types import finite_float
 from gtopt_shared.demand_tiers import (
     DEFAULT_TIER_SEGMENTS,
     FIRST_ALL_SEGMENT_CHOICES,
@@ -58,7 +59,7 @@ __all__ = [
     "add_line_losses_mode_argument",
     "add_line_losses_pwl_argument",
     "add_operator_argument",
-    "add_loss_cost_eps_argument",
+    "add_loss_thermal_cost_argument",
     "add_loss_secant_segments_argument",
     "add_scale_objective_argument",
     "add_soft_storage_bounds_argument",
@@ -125,11 +126,12 @@ LINE_LOSSES_MODE_CHOICES: Final[tuple[str, ...]] = (
 # ``line_loss_pwl_entries``): the PWL shape of the ``tangent_signed_flow``
 # loss rows, ``model_options.line_losses_pwl``.
 #
-#   0 tangent (gtopt default), 1 secant, 2 centered
+#   0 tangent (gtopt default), 1 secant, 2 centered, 3 mean_value
 LINE_LOSSES_PWL_CHOICES: Final[tuple[str, ...]] = (
     "tangent",
     "secant",
     "centered",
+    "mean_value",
 )
 
 # Mirrors the C++ ``ApertureChunkMode`` enum
@@ -436,7 +438,7 @@ def add_scale_objective_argument(
     parser.add_argument(
         "--scale-objective",
         dest="scale_objective",
-        type=float,
+        type=finite_float(0.0, exclusive_minimum=True),
         metavar="FACTOR",
         default=default,
         help=("objective function scaling factor. (default: %(default)s)"),
@@ -454,7 +456,7 @@ def add_scale_theta_argument(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--scale-theta",
         dest="scale_theta",
-        type=float,
+        type=finite_float(0.0, exclusive_minimum=True),
         metavar="FACTOR",
         default=None,
         help=(
@@ -483,7 +485,7 @@ def add_demand_fail_cost_argument(
     parser.add_argument(
         "--demand-fail-cost",
         dest="demand_fail_cost",
-        type=float,
+        type=finite_float(minimum=0.0),
         metavar="COST",
         default=default,
         help=(
@@ -808,9 +810,11 @@ def add_line_losses_pwl_argument(
             "model_options.line_losses_pwl: 'tangent' (outer "
             "approximation, underestimates c*f^2 by up to c*(F/K)^2), "
             "'secant' (inner approximation, m = ceil(K/2) secants per "
-            "direction, overestimates by up to c*F^2/(4m^2)) or "
+            "direction, overestimates by up to c*F^2/(4m^2)), "
             "'centered' (the secants lowered by c*w^2/8: zero-mean error "
-            "+-c*F^2/(8m^2), exact at 0, same rows as secant).  Only "
+            "+-c*F^2/(8m^2), exact at 0, same rows as secant) or "
+            "'mean_value' (the secants lowered by c*w^2/6: least-squares "
+            "pieces).  Only "
             "meaningful under --line-losses-mode tangent_signed_flow.  "
             + (
                 "(default: not set — gtopt picks 'tangent')"
@@ -821,42 +825,44 @@ def add_line_losses_pwl_argument(
     )
 
 
-def add_loss_cost_eps_argument(
+def add_loss_thermal_cost_argument(
     parser: argparse.ArgumentParser,
     *,
     default: float | None = None,
     dialect: str = "plp",
 ) -> None:
-    """Register ``--loss-cost-eps`` (per-MWh cost on the loss columns).
+    """Register ``--loss-thermal-cost`` (per-MWh cost on the loss columns).
 
-    The default lives in gtopt (C++): ``model_options.loss_cost_eps``
+    The default lives in gtopt (C++): ``model_options.loss_thermal_cost``
     unset resolves to 0.1 $/MWh.  Converters therefore keep
     ``default=None`` (flag not passed -> key not emitted) and emit the
     value only when given — an explicit ``0`` is emitted too, since it
-    is the only way to disable ε now that the C++ default is non-zero.
+    is the only way to disable the loss thermal cost now that the C++
+    default is non-zero.
 
     Both dialects (``"plp"`` for plp2gtopt, ``"plexos"`` for
     plexos2gtopt) share the same semantics; the dialect is kept so the
     help text and the ``metavar`` match each converter's conventions.
 
-    Emitted as ``options.model_options.loss_cost_eps``.
+    Emitted as ``options.model_options.loss_thermal_cost``.
     """
     if dialect not in ("plp", "plexos"):
         raise ValueError(
-            f"add_loss_cost_eps_argument: unknown dialect {dialect!r}; "
+            f"add_loss_thermal_cost_argument: unknown dialect {dialect!r}; "
             "expected 'plp' or 'plexos'"
         )
     parser.add_argument(
-        "--loss-cost-eps",
-        dest="loss_cost_eps",
+        "--loss-thermal-cost",
+        dest="loss_thermal_cost",
         type=float,
         default=default,
-        metavar="EPS",
+        metavar="USD_PER_MWH",
         help=(
-            "Cost ($/MWh) stamped on the line-loss columns of PWL / "
-            "tangent_signed_flow loss lines.  Breaks the LP-relax "
-            "bidirectional-flow degeneracy and blocks loss arbitrage under "
-            "negative LMPs.  Emitted as options.model_options.loss_cost_eps; "
+            "Loss thermal cost (USD/MWh of losses) on the line-loss columns "
+            "of PWL / tangent_signed_flow loss lines: the cost of the heat "
+            "the losses dissipate.  It also prevents fictitious losses "
+            "(loss arbitrage) under negative LMPs and breaks the LP-relax "
+            "bidirectional-flow degeneracy.  Emitted as options.model_options.loss_thermal_cost; "
             "pass 0 to disable.  "
             "(default: not set — gtopt picks 0.1 $/MWh)"
         ),
@@ -888,7 +894,7 @@ def add_loss_secant_segments_argument(
             "lower approximation from above). S counts chords on |f| over "
             "[0, envelope], i.e. PER DIRECTION (unlike --loss-tangents, "
             "which counts pieces in total). S>1 tightens the bracket "
-            "but, without SOS2, relies on loss_cost_eps > 0 (the "
+            "but, without SOS2, relies on loss_thermal_cost > 0 (the "
             "internal v-pin) to keep the segment fill-order honest in "
             "a pure LP. S also sets the SOS2 lambda-form resolution "
             "when loss_use_sos2 is enabled per line. Emitted as "
@@ -1225,12 +1231,12 @@ def add_common_arguments(
     defaults
         Per-flag default overrides keyed by ``dest`` name
         (``scale_objective``, ``demand_fail_cost``, ``use_kirchhoff``,
-        ``use_single_bus``, ``line_losses_mode``, ``loss_cost_eps``,
+        ``use_single_bus``, ``line_losses_mode``, ``loss_thermal_cost``,
         ``lift_line_caps``, ``aperture_chunk_mode``,
         ``aperture_chunk_size``).
     dialects
         Per-flag dialect overrides for the multi-dialect flags
-        (``use_single_bus``, ``loss_cost_eps``, ``lift_line_caps``).
+        (``use_single_bus``, ``loss_thermal_cost``, ``lift_line_caps``).
     skip
         Set of ``dest`` names to omit (useful when the converter
         already declares one of these via a converter-specific
@@ -1266,11 +1272,11 @@ def add_common_arguments(
             parser,
             default=defaults.get("line_losses_mode"),
         )
-    if "loss_cost_eps" not in skip:
-        add_loss_cost_eps_argument(
+    if "loss_thermal_cost" not in skip:
+        add_loss_thermal_cost_argument(
             parser,
-            default=defaults.get("loss_cost_eps"),
-            dialect=dialects.get("loss_cost_eps", "plp"),
+            default=defaults.get("loss_thermal_cost"),
+            dialect=dialects.get("loss_thermal_cost", "plp"),
         )
     if "lift_line_caps" not in skip:
         add_lift_line_caps_argument(

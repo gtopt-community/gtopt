@@ -56,8 +56,8 @@ struct GasNodeCase
   int nblocks {1};
   Real hours {10.0};
   bool attach {true};
-  /// Emergency flare enabled explicitly (off by default, as in
-  /// production).
+  /// Gas-side flare at TERM (``surplus_mode = "flare"``, 600 km³/h =
+  /// 1 000 m³_LNG/h, so it never binds here); off by default.
   bool flare {false};
 
   System system;
@@ -125,7 +125,8 @@ struct GasNodeCase
     tank.annual_standing_loss = 0.0;
     tank.use_state_variable = true;
     if (flare) {
-      tank.spillway_capacity = 1'000.0;  // emergency flare, explicit
+      tank.surplus_mode = "flare";
+      tank.flare_capacity = 600.0;
     }
     if (attach) {
       tank.gas_node = SingleId {Name {"TERM"}};
@@ -202,6 +203,20 @@ struct GasNodeSolved
   [[nodiscard]] BlockUid first_block(int t) const
   {
     return stage(t).blocks().front().uid();
+  }
+
+  /// Gas-side flare column [km³/h] of the first block of stage `t`.
+  [[nodiscard]] std::optional<ColIndex> flare(int t) const
+  {
+    const auto it = lng().flare_cols().find({scenario().uid(), stage(t).uid()});
+    if (it == lng().flare_cols().end()) {
+      return std::nullopt;
+    }
+    const auto bit = it->second.find(first_block(t));
+    if (bit == it->second.end()) {
+      return std::nullopt;
+    }
+    return bit->second;
   }
 
   /// Send-out column of the first block of stage `t`.
@@ -353,7 +368,8 @@ TEST_CASE("LngTerminal gas_node: sendout_max caps the send-out")  // NOLINT
   // A 500 MW gas unit (3 $/MWh) against the backup (50 $/MWh, 200 MW):
   // the plant would take all 100 MW, but the regasification capacity is
   // 20 m³/h = 12 km³/h = 20 MW.  The tank is abundant (no end value),
-  // so the cap — not the stock — prices the network gas.
+  // so the cap — not the stock — prices the network gas: the send-out
+  // row (the vaporizer capacity) carries the regas rent.
   GasNodeCase c;
   c.nstages = 1;
   c.gas_capacity = 500.0;
@@ -364,9 +380,14 @@ TEST_CASE("LngTerminal gas_node: sendout_max caps the send-out")  // NOLINT
   const auto r = s.regas(0);
   REQUIRE(r.has_value());
   const auto col = r.value_or(ColIndex {});
-  CHECK(s.li().get_col_upp()[col] == doctest::Approx(20.0));
-  // No linked generators: the column bound is the limit, no row.
-  CHECK(s.lng().sendout_rows().empty());
+  // The regas capacity is a row (its dual is the regas rent), even with
+  // no linked generators; the column itself is open.
+  const auto& rows = s.lng().sendout_rows();
+  REQUIRE(rows.size() == 1);
+  const auto srow =
+      rows.at({s.scenario().uid(), s.stage(0).uid()}).at(s.first_block(0));
+  CHECK(s.li().get_coeff(srow, col) == doctest::Approx(1.0));
+  CHECK(s.li().get_row_upp()[srow] == doctest::Approx(20.0));
   REQUIRE(s.solve());
   CHECK(s.sol(col) == doctest::Approx(20.0));
   CHECK(s.gen(Uid {1}, 0) == doctest::Approx(20.0));
@@ -376,6 +397,9 @@ TEST_CASE("LngTerminal gas_node: sendout_max caps the send-out")  // NOLINT
   CHECK(std::abs(s.li().get_row_dual()[s.tank_row(0)])
         == doctest::Approx(0.0).epsilon(1e-9).scale(1.0));
   CHECK(std::abs(s.li().get_row_dual()[s.node_row(0)]) > 1e-6);
+  // Regas rent: the binding vaporizer capacity has a non-zero dual (one
+  // more m³/h of LNG = 1 MW of gas unit instead of backup, 47 $/MWh).
+  CHECK(std::abs(s.li().get_row_dual()[srow]) > 1e-6);
 
   SUBCASE("enforce_sendout = false leaves the send-out open")
   {
@@ -393,7 +417,7 @@ TEST_CASE("LngTerminal gas_node: sendout_max caps the send-out")  // NOLINT
 }
 
 TEST_CASE(  // NOLINT
-    "LngTerminal gas_node: sendout_min without generators bounds the column")
+    "LngTerminal gas_node: sendout_min without generators bounds the row")
 {
   GasNodeCase c;
   c.nstages = 1;
@@ -403,7 +427,11 @@ TEST_CASE(  // NOLINT
   GasNodeSolved s(c);
   const auto r = s.regas(0);
   REQUIRE(r.has_value());
-  CHECK(s.li().get_col_low()[r.value_or(ColIndex {})] == doctest::Approx(40.0));
+  const auto& rows = s.lng().sendout_rows();
+  REQUIRE(rows.size() == 1);
+  const auto srow =
+      rows.at({s.scenario().uid(), s.stage(0).uid()}).at(s.first_block(0));
+  CHECK(s.li().get_row_low()[srow] == doctest::Approx(40.0));
   REQUIRE(s.solve());
   // The VOM-only plant takes the whole stock (900 m³ / 10 h = 90 MW),
   // above the 40 m³/h floor.
@@ -442,21 +470,22 @@ TEST_CASE(  // NOLINT
   // eini 900, emax 1000, a 600 m³ cargo lands at the start of stage 2
   // (arrival mode, hard room bound): stage 1 must send out ≥ 500 m³.  A
   // 500 MW network plant (VOM 3 $/MWh against the 50 $/MWh backup) uses
-  // all 1 500 m³ (1 m³ = 0.6 km³ = 1 MWh), so nothing is flared,
-  // whatever the flare cost: 3·1 500 + 50·500 = 29 500 $.
+  // all 1 500 m³ (1 m³ = 0.6 km³ = 1 MWh), so nothing is flared at the
+  // node, whatever the flare cost: 3·1 500 + 50·500 = 29 500 $.
   for (const double f : {0.01, LngTerminal::default_flare_cost}) {
     GasNodeCase c;
     c.gas_capacity = 500.0;
+    c.flare = true;
     c.build();
     c.tank().delivery = std::vector<Real> {0.0, 600.0};
     c.tank().delivery_mode = "arrival";
-    c.tank().spillway_cost = f;
+    c.tank().flare_cost = f;
     GasNodeSolved s(c);
     REQUIRE(s.room(1).has_value());
     REQUIRE(s.solve());
-    const auto* flare = s.lng().find_drain_cols(s.scenario(), s.stage(0));
-    REQUIRE(flare != nullptr);
-    CHECK(s.sol(flare->at(s.first_block(0)))
+    const auto fl = s.flare(0);
+    REQUIRE(fl.has_value());
+    CHECK(s.sol(fl.value_or(ColIndex {}))
           == doctest::Approx(0.0).epsilon(1e-9));
     CHECK(s.sol(s.regas(0).value_or(ColIndex {})) >= 50.0 - 1e-6);
     CHECK(s.gen(Uid {1}, 0) + s.gen(Uid {1}, 1) == doctest::Approx(150.0));
@@ -507,17 +536,16 @@ TEST_CASE(  // NOLINT
 }
 
 TEST_CASE(  // NOLINT
-    "LngTerminal without gas_node keeps the former LP")
+    "LngTerminal without gas_node: no send-out column")
 {
-  // Directly linked tank (the 30 MW plant of `lng_flare_2s`: 200 m³
-  // flared, 72 020 $) with an unrelated gas node in the system: no
-  // send-out column, `regas_factor` is inert, the LP and its optimum
-  // are unchanged.
+  // Directly linked tank (the 30 MW plant, 1 m³/MWh, against the
+  // 50 $/MWh backup; no cargo) with an unrelated gas node in the
+  // system: no send-out column, `regas_factor` is inert, the LP and its
+  // optimum are unchanged: 2 · 10 · (30·3 + 70·50) = 71 800 $.
   const auto make = [](std::optional<Real> rf)
   {
     GasNodeCase c;
     c.attach = false;
-    c.flare = true;
     c.build();
     c.system.gas_turbine_array.clear();
     c.tank().generators = {
@@ -526,16 +554,15 @@ TEST_CASE(  // NOLINT
             .heat_rate = 1.0,
         },
     };
-    c.tank().delivery = std::vector<Real> {0.0, 600.0};
-    c.tank().delivery_mode = "arrival";
     c.tank().regas_factor = rf;
     return c;
   };
   auto c0 = make(std::nullopt);
   GasNodeSolved s0(c0);
   CHECK(s0.lng().regas_cols().empty());
+  CHECK(s0.lng().flare_cols().empty());
   REQUIRE(s0.solve());
-  CHECK(s0.li().get_obj_value() == doctest::Approx(72'020.0));
+  CHECK(s0.li().get_obj_value() == doctest::Approx(71'800.0));
 
   auto c1 = make(0.5);
   GasNodeSolved s1(c1);
@@ -543,18 +570,19 @@ TEST_CASE(  // NOLINT
   CHECK(s1.li().get_numrows() == s0.li().get_numrows());
   CHECK(s1.li().get_numcols() == s0.li().get_numcols());
   REQUIRE(s1.solve());
-  CHECK(s1.li().get_obj_value() == doctest::Approx(72'020.0));
+  CHECK(s1.li().get_obj_value() == doctest::Approx(71'800.0));
 }
 
 TEST_CASE(  // NOLINT
     "LngTerminal gas_node: the flare takes what the network cannot")
 {
-  // Same room case with the 30 MW network plant and the emergency flare
-  // enabled: stage 1 sends out the 300 m³ it can burn and flares the
-  // other 200 m³ (20 m³/h):
-  // 3·600 + 50·1 400 + 200·f = 71 800 + 200·f $; one m³ of room is
-  // worth f.
-  const double f = LngTerminal::default_flare_cost;
+  // Same room case with the 30 MW network plant and the gas-side flare
+  // at TERM: stage 1 vaporizes 500 m³, the plant burns 300 m³ of them and
+  // the other 200 m³ (20 m³/h of LNG = 12 km³/h of gas) are flared at
+  // the node: 3·600 + 50·1 400 + 120 km³ · c = 71 800 + 200 · 0.6 · c $
+  // (c = 1.1/0.6 $/km³, i.e. 1.1 $/m³_LNG); one m³ of room is worth
+  // 0.6 · c = 1.1 $/m³.
+  const double f = LngTerminal::default_flare_cost * 0.6;  // $/m³_LNG
   GasNodeCase c;
   c.flare = true;
   c.build();
@@ -563,10 +591,9 @@ TEST_CASE(  // NOLINT
   GasNodeSolved s(c);
   REQUIRE(s.solve());
   CHECK(s.gen(Uid {1}, 0) == doctest::Approx(30.0));
-  CHECK(s.sol(s.regas(0).value_or(ColIndex {})) == doctest::Approx(30.0));
-  const auto* flare = s.lng().find_drain_cols(s.scenario(), s.stage(0));
-  REQUIRE(flare != nullptr);
-  CHECK(s.sol(flare->at(s.first_block(0))) == doctest::Approx(20.0));
+  // The vaporizers take the plant's gas and the flare's: 30 + 20 m³/h.
+  CHECK(s.sol(s.regas(0).value_or(ColIndex {})) == doctest::Approx(50.0));
+  CHECK(s.sol(s.flare(0).value_or(ColIndex {})) == doctest::Approx(12.0));
   CHECK(s.vend(0) == doctest::Approx(400.0));
   CHECK(s.li().get_obj_value() == doctest::Approx(71'800.0 + (200.0 * f)));
   CHECK(std::abs(s.li().get_row_dual()[s.room(1).value_or(RowIndex {})])

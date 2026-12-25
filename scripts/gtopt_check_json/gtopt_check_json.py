@@ -22,7 +22,9 @@ from pathlib import Path
 from typing import Any
 
 from gtopt_config import get_version
+from gtopt_shared.case_files import FragmentError, load_case_planning
 from gtopt_shared.json_input import find_json_file, load_json
+from gtopt_shared.check_options import parse_args_checked
 
 __version__ = get_version()
 
@@ -92,7 +94,13 @@ def _load_planning(
             )
             sys.exit(1)
         p = found
-        data = load_json(p)
+        # the case as gtopt reads it: system_files fragments merged; a
+        # missing fragment means a partial case, never checked silently
+        try:
+            data = load_case_planning(p)
+        except FragmentError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
 
         if not case_dir:
             case_dir = str(p.parent.resolve())
@@ -360,7 +368,7 @@ def _parse_args(
         action="version",
         version=f"%(prog)s {__version__}",
     )
-    return parser.parse_args(argv)
+    return parse_args_checked(parser, argv)
 
 
 def main(argv: list[str] | None = None) -> int:

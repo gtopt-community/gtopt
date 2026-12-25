@@ -79,6 +79,11 @@ if(PLUGINS)
 endif()
 
 set(_failures "")
+# sonames the installed executable resolves.  A plugin may leave them
+# unresolved: the executable that dlopens it has already loaded them
+# (GTOPT_INSTALL_RPATH_HOST_TARGETS, cmake_local/InstallRpath.cmake), e.g.
+# an Arrow outside the system directories.
+set(_host_sonames "")
 set(_i 0)
 foreach(_file IN LISTS _files)
   list(GET _rpaths ${_i} _rpath)
@@ -124,9 +129,15 @@ foreach(_file IN LISTS _files)
     string(REGEX MATCH "^[^=]+" _so "${_e}")
     string(REGEX REPLACE "^[^=]+=" "" _path "${_e}")
     if(_path STREQUAL "not found")
+      if(NOT _dest STREQUAL "bin" AND _so IN_LIST _host_sonames)
+        continue()
+      endif()
       list(APPEND _failures
            "${_dest}/${_name}: ${_so} not found (RUNPATH ${_rpath})")
       continue()
+    endif()
+    if(_dest STREQUAL "bin")
+      list(APPEND _host_sonames "${_so}")
     endif()
     file(REAL_PATH "${_path}" _real)
     foreach(_x IN LISTS _expect)

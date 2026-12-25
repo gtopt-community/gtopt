@@ -67,6 +67,7 @@ from pathlib import Path
 from typing import Optional
 
 from gtopt_config import get_version
+from gtopt_shared.check_options import parse_args_checked
 
 from . import _colors as col
 from ._config import (
@@ -360,7 +361,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     all errors), non-zero only in non-quiet mode on hard errors.
     """
     parser = _build_parser()
-    args = parser.parse_args(argv)
+    args = parse_args_checked(parser, argv)
 
     # ── Colour setup ───────────────────────────────────────────────────────
     # --no-color takes precedence; legacy --color is kept for backward compat.

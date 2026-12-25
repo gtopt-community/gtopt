@@ -34,8 +34,9 @@ TEST_CASE("LngTerminal default construction")  // NOLINT
   CHECK_FALSE(t.sendout_max.has_value());
   CHECK_FALSE(t.sendout_min.has_value());
   CHECK_FALSE(t.delivery.has_value());
-  CHECK_FALSE(t.spillway_cost.has_value());
-  CHECK_FALSE(t.spillway_capacity.has_value());
+  CHECK_FALSE(t.flare_cost.has_value());
+  CHECK_FALSE(t.flare_capacity.has_value());
+  CHECK_FALSE(t.regas_fuel_share.has_value());
   CHECK_FALSE(t.use_state_variable.has_value());
   CHECK_FALSE(t.energy_equivalent_factor.has_value());
   CHECK_FALSE(t.soft_emin.has_value());
@@ -109,7 +110,6 @@ struct LngTestFixture
                   .eini = tank_ini,
                   .sendout_max = 10'000.0,
                   .delivery = 20'000.0,
-                  .spillway_cost = 100.0,
                   .use_state_variable = true,
                   .generators =
                       {
@@ -349,9 +349,19 @@ TEST_CASE(  // NOLINT
 {
   // Limit the per-block tank volume to 55000 m³.
   // The delivery adds 20000 m³ but the constraint prevents the tank
-  // from exceeding 55000, so extra LNG must be vented (drain).
+  // from exceeding 55000, so the extra LNG is vaporized and flared at
+  // the terminal's gas node (the gas-side flare).
   LngTestFixture f;
-  f.system.lng_terminal_array.front().spillway_capacity = 100'000.0;
+  auto& tank = f.system.lng_terminal_array.front();
+  tank.surplus_mode = "flare";
+  tank.gas_node = SingleId {Uid {1}};
+  tank.flare_capacity = 100'000.0;
+  f.system.gas_node_array = {
+      {
+          .uid = Uid {1},
+          .name = "gnl1_gas",
+      },
+  };
 
   f.system.user_constraint_array = {
       {

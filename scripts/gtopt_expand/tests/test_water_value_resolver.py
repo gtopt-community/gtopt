@@ -310,7 +310,11 @@ def test_laja_pinned_costs_ignore_active_resolver():
 
 def test_laja_without_resolver_preserves_legacy_costs():
     """No resolver → cfg values flow into the entities unchanged."""
-    cfg = {**_minimal_laja_config(), "rules_mode": "legacy"}
+    cfg = {
+        **_minimal_laja_config(),
+        "rules_mode": "legacy",
+        "irrigation_options": {"laja_electric_cost": "plp"},
+    }
     agreement = LajaAgreement(cfg)  # water_value_resolver=None by default
 
     fr_d1 = _flow_right(agreement, "D1_1o_reg")
@@ -394,7 +398,11 @@ def test_laja_use_values_unchanged():
     auto-water-fail-cost pipeline must leave them untouched regardless
     of resolver state — pin this in both directions.
     """
-    cfg = {**_minimal_laja_config(), "rules_mode": "legacy"}
+    cfg = {
+        **_minimal_laja_config(),
+        "rules_mode": "legacy",
+        "irrigation_options": {"laja_electric_cost": "plp"},
+    }
     resolver_off = _MockWaterValueResolver(is_active=False)
     resolver_on = _MockWaterValueResolver(
         is_active=True,

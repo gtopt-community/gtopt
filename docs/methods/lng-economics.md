@@ -83,16 +83,15 @@ merit order flips and the stock is burnt against coal.
 | G | `lng_econ_gas_city_power` | congested, city vs power | diesel 200 | 1 094.44 USD/km³ at plant |
 | R | `lng_econ_room_hard` | room pressure, hard take-or-pay | solar 0 | −10 (= −VOM/HR) |
 | R | `lng_econ_room_hard_infeasible` | the plants cannot absorb | infeasible | — |
-| R | `lng_econ_room_reroute` | reroute 3.21 < burn 10 | solar 0 | −3.21 |
-| R | `lng_econ_room_reroute_dear` | reroute 20 > burn 10 | solar 0 | −10 |
+| R | `lng_econ_room_reroute` | cargo sold at the net-back 197.95 | solar 0 | 0 (cargo rerouted) |
 | R | `lng_econ_room_flare` | flare 1.1 | solar 0 | −1.1 |
 | R | `lng_econ_room_flare_co2` | flare + CO₂ price on plants | solar 0 | −1.1 |
-| R | `lng_econ_room_regas_flare` | burn to the regas cap, flare the rest | coal 40 | −1.1 (send-out 124.43) |
+| R | `lng_econ_room_regas_flare` | regas cap 60 m³/h < the 89.29 m³/h to evacuate; the flare needs the vaporizers | infeasible | — |
 | R | `lng_econ_room_hard_bog` | hard + boil-off | solar ≈ 0 (−0.0105) | −10.035 |
-| D | `lng_econ_degenerate_{hard,flare,reroute}` | tank full before a late ship | solar 0 | −10 / −1.1 / −3.21 |
+| D | `lng_econ_degenerate_{hard,flare,reroute}` | tank full before a late ship | solar 0 | −10 / −1.1 / 0 (sold) |
 | H | `lng_econ_hydro_twin` | the same LP as a reservoir | CCGT 2.67 / 3 | −1.1 |
-| S | `lng_econ_sddp_{hard,reroute,flare}` | 6 phases, two ships, SDDP | solar / CCGT | ≈ −10 / −3.21 / −1.1 |
-| L | `lng_econ_loss_{reroute,flare,hard}` | lossy 2-bus network, VOM 0 | CCGT | −3.21 / −1.1 / infeasible |
+| S | `lng_econ_sddp_{hard,reroute,flare}` | 6 phases, two ships, SDDP | solar / CCGT / coal | ≈ −10 / 120–123 / −1.1 |
+| L | `lng_econ_loss_{reroute,flare,hard}` | lossy 2-bus network, VOM 0 | CCGT / coal | 133.33 / −1.1 / infeasible |
 
 Every case directory (`cases/lng_econ_*`) has its README with the data,
 the hand solution, the reference table and the files: the monolithic
@@ -102,24 +101,29 @@ and, for group S, `_stoch_sddp.json` (two equiprobable solar scenes).
 
 ## Findings
 
-### Reroute redesign switch
+### Reroute by net-back
 
-`cells.REROUTE_NETBACK` (default `None` = today's pure-cost reroute) is
-the one switch for the redesign (required `diversion_value`, decided on
-the cargo).  Set to `cells.NETBACK` = 214 − 16.05 (freight
-0.75 USD/MMBtu) = 197.95 USD/m³ it gives every reroute terminal that
-net-back (`diversion_cost` 0), drops the pure-cost cell
-`lng_econ_room_reroute_dear` and checks the reroute cells by bounds:
+gtopt requires `diversion_value` (the net-back) on a reroute terminal
+and `diversion_value ≥ diversion_cost`, so a reroute is a sale, never a
+disposal cost.  `cells.REROUTE_NETBACK` is set to `cells.NETBACK` =
+214 − 16.05 (freight 0.75 USD/MMBtu) = 197.95 USD/m³: every reroute
+terminal carries that net-back (`diversion_cost` 0), the pure-cost cell
+`lng_econ_room_reroute_dear` (reroute dearer than the burn) is dropped,
+and the reroute cells are checked by bounds instead of hand numbers:
 LMP ≥ 0 and the release KKT — landed gas (`x < 1`) worth ϑ + room ≥
-net-back, a fully sold cargo (`x = 1`) ϑ + room ≤ net-back.  With the
-net-back the surplus cargo is simply sold: no negative tank value, no
-negative LMP (`test_reroute_netback_switch`).
+net-back, a fully sold cargo (`x = 1`) ϑ + room ≤ net-back.  The surplus
+cargo is simply sold: no negative tank value, no negative LMP
+(`test_reroute_netback_switch`); a cargo that lands into a full tank
+loses only the freight (16.05 USD/m³ in `lng_econ_room_reroute`).
+`None` restores the former pure-cost cells for the reference LP only;
+gtopt rejects them.  `lng_econ_resale` keeps its own contract
+(cost 3.21, value 214 USD/m³).
 
 ### Signs and bounds (all hold in the reference)
 
 * LMP ≥ `min(0, VOM − HR × outlet bound)`: with a realistic VOM of
-  3 USD/MWh no LMP is negative in any mode (reroute: 3 − 0.963 =
-  2.04 USD/MWh; flare: 2.67).  A VOM-0 unit gives −0.963 (reroute) and
+  3 USD/MWh no LMP is negative in any mode (flare: 2.67 USD/MWh; the
+  net-back reroute has no negative bound at all).  A VOM-0 unit gives
   −0.33 USD/MWh (flare).  Hard mode gives LMP ≥ 0 except the boil-off
   stretch: −VOM × (one block's loss fraction) ≈ −0.01 / −0.02 USD/MWh.
 * room dual ≤ 0, equal to −(outlet cost) or −VOM/HR in hard mode;
@@ -153,27 +157,25 @@ rent.  `python -m gtopt_lng_econ recovery`:
 | lng_econ_gas_congested | gnl | 50 400 | 10 785 600.00 | 0.00 | 0.00 |
 | lng_econ_gas_city_power | gnl | 50 400 | 10 785 600.00 | 0.00 | 0.00 |
 | lng_econ_room_hard | gnl | 25 000 | 5 350 000.00 | -5 500 000.00 | -220.00 |
-| lng_econ_room_reroute | gnl | 25 000 | 5 350 000.00 | -5 398 150.00 | -215.93 |
-| lng_econ_room_reroute_dear | gnl | 25 000 | 5 350 000.00 | -5 500 000.00 | -220.00 |
+| lng_econ_room_reroute | gnl | 25 000 | 5 350 000.00 | -401 250.00 | -16.05 |
 | lng_econ_room_flare | gnl | 25 000 | 5 350 000.00 | -5 366 500.00 | -214.66 |
 | lng_econ_room_flare_co2 | gnl | 25 000 | 5 350 000.00 | -5 366 500.00 | -214.66 |
-| lng_econ_room_regas_flare | gnl | 25 000 | 5 350 000.00 | -1 625 812.00 | -65.03 |
 | lng_econ_room_hard_bog | gnl | 25 000 | 5 350 000.00 | -5 498 423.16 | -219.94 |
 | lng_econ_degenerate_hard | gnl | 25 000 | 5 350 000.00 | -5 550 000.00 | -222.00 |
 | lng_econ_degenerate_flare | gnl | 25 000 | 5 350 000.00 | -5 372 000.00 | -214.88 |
-| lng_econ_degenerate_reroute | gnl | 25 000 | 5 350 000.00 | -5 414 200.00 | -216.57 |
+| lng_econ_degenerate_reroute | gnl | 25 000 | 5 350 000.00 | -401 250.00 | -16.05 |
 | lng_econ_sddp_hard | gnl | 50 000 | 10 700 000.00 | -11 143 009.75 | -222.86 |
-| lng_econ_sddp_reroute | gnl | 50 000 | 10 700 000.00 | -10 841 213.76 | -216.82 |
+| lng_econ_sddp_reroute | gnl | 50 000 | 10 700 000.00 | 3 365 183.75 | 67.30 |
 | lng_econ_sddp_flare | gnl | 50 000 | 10 700 000.00 | -10 748 540.20 | -214.97 |
-| lng_econ_loss_reroute | gnl | 25 000 | 5 350 000.00 | -5 414 200.00 | -216.57 |
+| lng_econ_loss_reroute | gnl | 25 000 | 5 350 000.00 | 4 265 416.67 | 170.62 |
 | lng_econ_loss_flare | gnl | 25 000 | 5 350 000.00 | -5 372 000.00 | -214.88 |
 | mean of group A price formation (8 regimes) | | | | | 97.80 |
 | mean of group G gas network (3 regimes) | | | | | 0.00 |
-| mean of group R room pressure (7 regimes) | | | | | -195.75 |
-| mean of group D degeneracy (3 regimes) | | | | | -217.82 |
-| mean of group S SDDP multi-stage (3 regimes) | | | | | -218.22 |
-| mean of group L lossy network (2 regimes) | | | | | -215.72 |
-| **mean over 26 regimes** | | | | | -89.51 |
+| mean of group R room pressure (5 regimes) | | | | | -177.06 |
+| mean of group D degeneracy (3 regimes) | | | | | -150.98 |
+| mean of group S SDDP multi-stage (3 regimes) | | | | | -123.51 |
+| mean of group L lossy network (2 regimes) | | | | | -22.13 |
+| **mean over 24 regimes** | | | | | -40.44 |
 
 Reading: the marginal cargo (spot, network sales at the import parity)
 makes zero profit; scarcity gives large rents (short gas, late ship);
@@ -187,20 +189,21 @@ expected-value statement across regimes, never a per-case one.
 
 ### No surplus, no outlet cost in the prices
 
-In the twelve no-surplus cases (groups A and G) the surplus mode is
-irrelevant: solved as `hard`, `flare` and `reroute` they give the same
-objective and LMPs, every room dual is 0, no tank value is negative and
-no LMP carries the `VOM − HR × 1.1` or `VOM − HR × 3.21` signature
-(`checks.no_surplus_violations`, monolithic and SDDP in the gtopt
-tests).
+In the twelve no-surplus cases (groups A and G) the flare is
+irrelevant: solved as `hard` and `flare` they give the same objective
+and LMPs, every room dual is 0, no tank value is negative and no LMP
+carries the `VOM − HR × 1.1` signature (`checks.no_surplus_violations`,
+monolithic and SDDP in the gtopt tests).  A net-back `reroute` is a
+sale option rather than a surplus outlet: it can only lower the cost
+(a cargo worth less than the net-back is sold, e.g. the late ship of
+`lng_econ_voll_late_ship`), never creates a negative price.
 
 ### Renewables displaced only by a hard contract
 
 LNG never displaces free solar without room pressure (cases A4, D after
-the ship).  Under room pressure only `hard` (or a reroute dearer than
-the burn) burns gas against solar; `reroute` (3.21 USD/m³) and `flare`
-(1.1 USD/m³) are cheaper than burning against free energy
-(VOM/HR = 10 USD/m³).  This is the reverse of the hydro order (a turbine
+the ship).  Under room pressure only `hard` burns gas against solar;
+`reroute` (the cargo is sold) and `flare` (1.1 USD/m³) are cheaper than
+burning against free energy (VOM/HR = 10 USD/m³).  This is the reverse of the hydro order (a turbine
 has no VOM, the spill costs): **"use first" holds only when the gas
 displaces priced generation**.
 
@@ -215,21 +218,34 @@ displaces priced generation**.
   The flare O&M (1.1 USD/m³) does **not** break it — it orders flare
   against burn, not flare-now against flare-later — just as the hydro
   `drain_cost` orders spill against turbine.
-* `reroute` is not degenerate (the release is a decision on the ship).
-* boil-off breaks the tie towards the **latest** week (an unpriced BOG
-  is a free sink: holding gas longer boils more off); a positive `ecost`
+* `reroute` is not degenerate (the sale is a decision on the ship).
+* boil-off: a free BOG broke the tie towards the **latest** week (a
+  free sink: holding gas longer boils more off); a positive `ecost`
   breaks it towards the earliest.
 * the hydro twin (`lng_econ_hydro_twin` vs `_reservoir`) has the same
   degeneracy (9 920 m³), confirming the analogy.
 
-Proposed minimal physical tie-break (not implemented): price the
-boil-off at its handling cost — the BOG is recondensed into the
-send-out or flared, it does not vanish — i.e. a holding cost
-`ecost = annual_standing_loss / 8760 × Δ × c_BOG` with `c_BOG` the flare
-O&M (1.1 USD/m³): 4.6e-5 USD/m³ per hour at 0.1 %/day.  It removes the
-free-sink incentive of BOG; a further 1e-6 … 1e-4 USD/m³ per block of
-`ecost` (well below every economic quantity: 3·10⁻⁷ USD/MWh) fixes the
-residual timing degeneracy towards early use.
+**Boil-off handling cost (implemented).**  The BOG is now charged
+`boil_off_handling_cost`, default the flare O&M (1.1 USD/m³ of LNG):
+`c_BOG · λ/8760 · Δ · e_{b−1}`, 4.6e-5 USD/m³ per hour at 0.1 %/day.
+The probe shows what a priced BOG does and does not do:
+
+| case | free BOG | BOG at 1.1 USD/m³ | BOG at 5 USD/m³ |
+|---|---|---|---|
+| `degenerate_hard_bog` (burn 10 USD/m³) | unique, latest | unique, latest (+886 USD) | unique, latest |
+| `degenerate_flare_bog` (flare 1.1 USD/m³) | unique, latest | **degenerate** (BOG = flare) | unique, **earliest** (flared in week 1) |
+| `room_hard_bog`, `sddp_hard` | — | same trajectory, objective + BOG volume × 1.1 | — |
+
+The boil-off is an outlet whose cost competes with the surplus outlet:
+it moves the gas early only when its handling cost exceeds the outlet
+cost (1.1 for the flare, VOM/HR = 10 USD/m³ for a burn against free
+energy).  At the default it removes the free sink (the objective now
+pays every m³ lost) but not the timing degeneracy; a 1e-6 … 1e-4
+USD/m³ per block `ecost` (3·10⁻⁷ USD/MWh) still fixes that.  A
+physically sharper model: real BOG comes from the heat leak through
+the tank wall, nearly independent of the fill level (% of the
+**capacity** per day); a level-independent BOG removes the incentive
+entirely (follow-up).
 
 ### Dual intervals: what "the right price" means at a kink
 
@@ -276,19 +292,23 @@ sink); the `two_terminals` departure is structural.
 ### Negative LMPs and line losses
 
 With losses, a negative LMP makes extra loss profitable when
-`|LMP| > loss_cost_eps`.  The LNG floor is `HR × outlet − VOM`:
+`|LMP| > loss_thermal_cost`.  The LNG floor is `HR × outlet − VOM`:
 
 | mode | unit | LMP floor [USD/MWh] | phantom loss possible at ε = 0.1 | at ε = 1 |
 |---|---|---|---|---|
-| reroute 3.21 | CCGT HR 0.3, VOM 0 | −0.963 | yes | no |
+| reroute (net-back ≥ cost) | any | ≥ 0 | no | no |
 | flare 1.1 | CCGT HR 0.3, VOM 0 | −0.33 | yes | no |
-| reroute 3.21 | OCGT HR 0.45, VOM 0 | −1.44 | yes | **yes** |
+| flare 1.1 | OCGT HR 0.45, VOM 0 | −0.495 | yes | no |
 | any | VOM ≥ HR × outlet | ≥ 0 | no | no |
 
-The ε field name lives in one place, `cells.LOSS_EPS_FIELD`
-(`loss_cost_eps` today), for the coming rename.
+(The former pure-cost reroute at 3.21 USD/m³ gave −0.963 for a CCGT and
+−1.44 USD/MWh for an OCGT, a phantom-loss risk even at ε = 1; the
+net-back contract removes it.)
 
-Rule: no phantom loss iff `loss_cost_eps ≥ max(HR × outlet − VOM, 0)`
+The ε field name lives in one place, `cells.LOSS_THERMAL_COST_FIELD`
+(`loss_thermal_cost` today), for the coming rename.
+
+Rule: no phantom loss iff `loss_thermal_cost ≥ max(HR × outlet − VOM, 0)`
 over the tank-fed units.  `hard` has no outlet: an unabsorbable cargo
 must stay infeasible; a lossy run that solves it is burning the surplus
 in phantom losses (`lng_econ_loss_hard`).  The `lng_econ_loss_*`
@@ -300,14 +320,128 @@ checked against the gtopt monolithic objective: with the t23 binary
 both give 5 357 759.04 USD (`loss_flare`; reference without losses
 5 355 368 USD), SDDP converged in 6 iterations with gap 0.
 
-### Flare emissions
+### Flare: gas side, emissions
 
-The flare's CO₂ is reported only.  With a CO₂ price on the plants
-(`lng_econ_room_flare_co2`), burning the surplus pays
-0.37 t/MWh × 50 USD/t = 61.7 USD/m³ while flaring (≈ 1.47 tCO₂e/m³)
-pays nothing: the asymmetry tilts the room outlet towards the flare.
-It does not change the dispatch when the burn displaces free energy
-(the flare already wins), but it would when it displaces coal.
+The flare is a column of the terminal's gas node (gtopt input in km³ of
+gas: the writer converts the cells' m³ LNG with ρ = 0.6 km³/m³ and
+adds a `<terminal>_gas` node when the case has no gas network), so the
+LNG it burns is vaporized first and shares the send-out capacity with
+the plants — `lng_econ_room_regas_flare` is infeasible for that reason.
+The cells write `flare_capacity` explicitly (1 000 m³ LNG/h =
+600 km³/h): gtopt's default, 20 m³ LNG/h, is the boil-off / upset scale
+of a real terminal flare.
+
+In the cost objective the flare's CO₂ is reported only.  With a CO₂
+price on the plants (`lng_econ_room_flare_co2`), burning the surplus
+pays 0.37 t/MWh × 50 USD/t = 61.7 USD/m³ while flaring
+(≈ 1.47 tCO₂e/m³) pays nothing: the asymmetry tilts the room outlet
+towards the flare.  It does not change the dispatch when the burn
+displaces free energy (the flare already wins), but it would when it
+displaces coal.  Under `objective_mode = emissions` the flare and the
+regasification (vaporizer fuel, terminal fugitive methane) are counted
+in tCO₂-eq ([gas.md](../elements/gas.md#lng-terminal-lng_terminal_array)).
+
+### Marginal price and marginal emissions (LMEF)
+
+Every cell reports, per bus and block, the CMg (LMP, USD/MWh), the
+marginal unit and the marginal emissions LMEF (tCO₂e/MWh), and per stage
+the emission value λ of one more m³ of LNG in the tank (tCO₂e/m³_LNG);
+`python -m gtopt_lng_econ marginal` prints the table below and each
+README has the per-block table.  Two independent computations:
+
+* **reference** (`gtopt_lng_econ.marginal.finite_difference`): the
+  accounted emissions of the scipy cost dispatch (emissions not priced)
+  with +1 MWh of load at the bus, or +1 m³ in the tank at the stage's
+  first block, minus the base; the perturbed LP takes the optimum
+  nearest the base one (`min Σ|x − x_base|` on the optimal face), so a
+  degenerate cell does not jump across its face.  Factors are gtopt's:
+  plant combustion `combustion_co2_factor` 1.268 tCO₂/m³ × HR
+  (α = 0 in the cells), every m³ vaporized (plants, send-out, flare)
+  the regas rate 0.00222 tCO₂e/m³ (terminal fugitive methane
+  0.018 % × GWP100 29.8), every m³ flared 1.47134 tCO₂e/m³ (98 %
+  destruction; 91 %, Plant et al. 2022: 2.26423), coal 0.95 and
+  diesel 0.75 tCO₂/MWh; a rerouted cargo 0 at the national boundary,
+  1.268 tCO₂/m³ burnt abroad at the global one.
+* **dual rule** (`gtopt_marginal_units`, what the tool computes from a
+  gtopt output): the marginal unit is the interior unit whose SRMC is
+  the LMP (an exogenous-cost unit before an energy-limited one, whose
+  SRMC is derived from the price); at a kink (solar exactly meets the
+  load, LMP 0 USD/MWh) the cheapest unit with headroom (`ccgt (up)`).
+  A tank-fed unit takes the consequential rate
+  `e_own + hr/(1−α)·(e_regas − λ)`, λ from the outlet the tank value
+  matches (`--lng-reroute-boundary`, `--lng-regas-*` defaults read
+  from the planning: `regas_fuel_share`, `regas_*_factor`).
+  `python -m gtopt_lng_econ marginal --cell <name> --outdir <gtopt
+  output>` compares it with the reference.
+
+Both agree within 1e-3 tCO₂e/MWh on every block where the dual rule is
+defined.  It is undefined (—) where the tank value matches no single
+outlet: a value shifted by the boil-off holding cost
+(`lng_econ_sddp_hard` weeks 1 and 4, `lng_econ_sddp_reroute` weeks
+1–4, `lng_econ_contract_spot` week 1), or chained through a second
+tank (`lng_econ_two_terminals`).  `lng_econ_sddp_flare` is the tie of
+the boil-off and the flare at 1.1 USD/m³: the reference moves the
+extra gas between the two outlets (one accounted at 0, the other at
+1.47 tCO₂e/m³), −0.0579 … −0.0672 against the dual rule's −0.0610
+tCO₂e/MWh.
+
+The anchors at HR 0.3 m³/MWh (the regas fugitive adds
+0.3 × 0.00222 = 0.0007 tCO₂e/MWh to every tank-fed MWh):
+
+| situation | cell | LMEF [tCO₂e/MWh] |
+|---|---|---|
+| spot purchase marginal | `lng_econ_spot_marginal` | +0.3811 (0.3804 + 0.0007) |
+| coal marginal | `lng_econ_surplus_terminal` w1 | +0.95 |
+| hard surplus, curtailed solar | `lng_econ_room_hard` w1 | 0 |
+| flare surplus, 98 % | `lng_econ_room_flare` w1 | −0.0610 |
+| flare surplus, 91 % | `lng_econ_room_flare` w1 | −0.2989 |
+| reroute, national / global | `lng_econ_resale` | +0.3811 / +0.0007 |
+| ship case (late cargo) | `lng_econ_short_diesel` | +0.75 … +0.95 |
+
+The flare cells show the emissions reading of a negative LMEF: the
+extra MWh burns gas that would otherwise be flared, and a flared m³
+emits more CO₂e (1.47 tCO₂e/m³) than the same m³ burnt in the CCGT
+(1.27 tCO₂/m³), so more load lowers the system emissions.  The
+reroute cells read differently by boundary: nationally the rerouted
+cargo leaves the inventory (λ = 0, LMEF = the plant's own rate),
+globally it is burnt abroad (λ = 1.268, LMEF ≈ 0).  In
+`lng_econ_room_reroute` the room-bound cargo is rerouted whole and the
+extra MWh draws on the stock, so both boundaries give +0.3811.
+
+| case | CMg [USD/MWh] | LMEF [tCO2e/MWh] | λ [tCO2e/m³_LNG] per stage |
+|---|---|---|---|
+| lng_econ_short_diesel | 40.00 / 200.00 / 40.00 | +0.9500 / +0.7500 / +0.9500 | gnl: -1.2298 / -1.2298 / -1.8964 |
+| lng_econ_spot_marginal | 67.20 | +0.3811 | gnl: +0.0000 |
+| lng_econ_contract_spot | 73.12 / 73.62 / 73.62 | +0.3811 | gnl: +0.0000 |
+| lng_econ_surplus_noterminal | 3.00 | +0.3811 | gnl: +0.0000 |
+| lng_econ_surplus_terminal | 40.00 / 67.20 / 40.00 | +0.9500 / +0.3811 / +0.9500 | gnl: +0.0000 |
+| lng_econ_voll_late_ship | 1000.00 / 1000.00 / 40.00 | +0.0000 / +0.0000 / +0.9500 | gnl: +1.2702 / +1.2702 / +0.0000 |
+| lng_econ_regas_cap | 200.00 | +0.7500 | gnl: +0.0000 |
+| lng_econ_two_terminals | 83.00 | +0.4065 / +0.4067 | gnl1: -0.0847; gnl2: +0.0000 |
+| lng_econ_co2_switch | 87.50 | +0.9500 | gnl: +0.0000 |
+| lng_econ_resale | 66.24 | +0.3811 (global +0.0007) | gnl: +0.0000 |
+| lng_econ_hydro_competition | 40.00 | +0.9500 | gnl: -1.8964 |
+| lng_econ_gas_uncongested | 67.20 | +0.3810 | gnl: +0.0000 |
+| lng_econ_gas_congested | 80.04 | +0.3803 | gnl: +0.0000 |
+| lng_econ_gas_city_power | 200.00 | +0.7500 | gnl: +0.0000 |
+| lng_econ_room_hard | 0.00 | +0.0000 / +0.3811 / +0.3811 | gnl: +1.2702 |
+| lng_econ_room_hard_infeasible | infeasible | | |
+| lng_econ_room_reroute | 0.00 | +0.3811 (global +0.3811) | gnl: +0.0000 |
+| lng_econ_room_flare | 0.00 | -0.0610 / +0.3811 / +0.3811 (91 %: -0.2989 / +0.3811 / +0.3811) | gnl: +1.4736 |
+| lng_econ_room_flare_co2 | 0.00 | -0.0610 / +0.3811 / +0.3811 (91 %: -0.2989 / +0.3811 / +0.3811) | gnl: +1.4736 |
+| lng_econ_room_regas_flare | infeasible | | |
+| lng_econ_room_hard_bog | 0.00 / -0.01 / 0.00 / 0.00 | +0.0000 / -0.0013 / +0.3811 / +0.3811 | gnl: +1.2702 / +0.0000 / +0.0000 |
+| lng_econ_degenerate_hard | 0.00 | +0.0000 / +0.0000 / +0.0000 / +0.3811 | gnl: +1.2702 |
+| lng_econ_degenerate_flare | 0.00 | -0.0610 / -0.0610 / -0.0610 / +0.3811 (91 %: -0.2989 / -0.2989 / -0.2989 / +0.3811) | gnl: +1.4736 |
+| lng_econ_degenerate_reroute | 0.00 | +0.3811 (global +0.3811) | gnl: +0.0000 |
+| lng_econ_hydro_twin | 2.67 / 2.67 / 3.00 | -0.0610 / -0.0610 / +0.3811 (91 %: -0.2989 / -0.2989 / +0.3811) | gnl: +1.4736 / +1.4736 / +0.0000 |
+| lng_econ_sddp_hard | 0.02 / 0.00 / 0.00 / -0.02 / 3.00 / 3.00 | +0.0027 / +0.0000 / +0.0000 / -0.0027 / +0.3811 / +0.3811 | gnl: +1.2613 / +1.2702 / +1.2702 / +1.2792 / +0.0000 / +0.0000 |
+| lng_econ_sddp_reroute | 38.97 / 39.22 / 39.48 / 39.74 / 40.00 / 40.00 | +0.9342 / +0.9381 / +0.9421 / +0.9460 / +0.9500 / +0.9500 (global +0.9342 / +0.9381 / +0.9421 / +0.9460 / +0.9500 / +0.9500) | gnl: -1.8439 / -1.8569 / -1.8700 / -1.8832 / -1.8964 / -1.8964 |
+| lng_econ_sddp_flare | 2.67 / 2.67 / 2.67 / 2.67 / 3.00 / 3.00 | -0.0579 / -0.0610 / -0.0641 / -0.0673 / +0.3811 / +0.3811 (91 %: -0.2941 / -0.2989 / -0.3037 / -0.3085 / +0.3811 / +0.3811) | gnl: +1.4736 / +1.4736 / +1.4736 / +1.4736 / +0.0000 / +0.0000 |
+| lng_econ_loss_reroute | 40.00 | +0.9500 (global +0.9500) | gnl: -1.8964 |
+| lng_econ_loss_flare | -0.33 / 0.00 / 0.00 | -0.0610 / +0.3811 / +0.3811 (91 %: -0.2989 / +0.3811 / +0.3811) | gnl: +1.4736 / +0.0000 / +0.0000 |
+| lng_econ_loss_hard | infeasible | | |
+
 
 ## Running
 
@@ -320,4 +454,6 @@ ulimit -c unlimited
 GTOPT_BIN=<build>/standalone/gtopt python -m pytest gtopt_lng_econ -m integration
 python -m gtopt_lng_econ goldens ../cases   # e2e goldens (HiGHS)
 python -m gtopt_lng_econ cmake              # add_e2e_case lines
+python -m gtopt_lng_econ marginal           # case | CMg | LMEF | λ
+python -m gtopt_lng_econ marginal --cell lng_econ_room_flare --outdir output
 ```

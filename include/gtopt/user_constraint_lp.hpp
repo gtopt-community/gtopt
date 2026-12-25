@@ -32,13 +32,18 @@
 
 #include <atomic>
 #include <cstddef>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 
 #include <gtopt/constraint_expr.hpp>
 #include <gtopt/index_holder.hpp>
@@ -47,6 +52,7 @@
 #include <gtopt/output_context.hpp>
 #include <gtopt/pampl_limits.hpp>
 #include <gtopt/schedule.hpp>
+#include <gtopt/slack_mode.hpp>
 #include <gtopt/user_constraint.hpp>
 
 namespace gtopt
@@ -110,6 +116,9 @@ private:
  *
  * An empty or unparseable expression is silently skipped (no rows added).
  */
+/// Geometry cache of the `interp()` tables (user_constraint_lp.cpp).
+struct UcInterpCache;
+
 class UserConstraintLP : public ObjectLP<UserConstraint>
 {
 public:
@@ -204,6 +213,27 @@ public:
     return m_rows_;
   }
 
+  /// A row whose right-hand side holds `operation_table` outputs: the
+  /// `OperationRunner` moves its bounds by -sum(coefficient x value).
+  struct OperationRow
+  {
+    RowIndex row {};
+    /// (`table.output`, coefficient on the variable side of the row).
+    std::vector<std::pair<std::string, double>> terms {};
+  };
+
+  /// Rows of (scenario, stage) that read an operation table; the bounds
+  /// written by `add_to_lp` leave the table terms out.
+  [[nodiscard]] std::span<const OperationRow> operation_rows_at(
+      const ScenarioLP& scenario, const StageLP& stage) const
+  {
+    const auto it =
+        m_operation_rows_.find(std::tuple {scenario.uid(), stage.uid()});
+    return it != m_operation_rows_.end()
+        ? std::span<const OperationRow> {it->second}
+        : std::span<const OperationRow> {};
+  }
+
   /// Per-(scenario, stage) soft-constraint slack columns (`slack`/`slack_pos`).
   [[nodiscard]] constexpr const STBIndexHolder<ColIndex>& slack_cols_holder()
       const noexcept
@@ -245,6 +275,13 @@ private:
   /// cell's LAST in-domain stage / LAST in-domain block under the FIRST
   /// in-domain scenario (the FCF terminal-cut shape).  Returns true even
   /// when nothing is in-domain (no rows).
+  /// True (and counted for the run summary) when this level does not
+  /// build a class the expression references, so no row is emitted:
+  /// `skip_commitment` with a `commitment(...)` term.  Dropping only
+  /// those terms would leave a truncated row (an equality would pin its
+  /// other terms, e.g. an inertia total to its constant part).
+  [[nodiscard]] bool skipped_by_level(const SystemContext& sc) const;
+
   [[nodiscard]] bool build_phase_cell_row(const SystemContext& sc,
                                           const SceneLP& scene,
                                           const PhaseLP& phase,
@@ -260,12 +297,20 @@ private:
   /// Parsed once at construction; per-block conversion is applied inside
   /// the `add_to_lp` block loop when the constraint is soft.
   PenaltyClass m_penalty_class_ {PenaltyClass::Raw};
+  /// Hard, or soft at the per-unit `penalty` (directive override first),
+  /// resolved once at construction from `penalty_mode` / `penalty`
+  /// (`resolve_slack`, #1104).
+  ResolvedSlack m_penalty_slack_ {};
   /// Time-granularity at which the constraint's LP rows are instantiated
   /// (`block` default, `stage`, `phase`, `global`).  Parsed once at
   /// construction from the underlying `UserConstraint::scope` field.
   /// `Block`/`Stage` route through `add_to_lp`; `Phase`/`Global` route
   /// through the planning passes (`add_to_phase_lp` / `add_to_global_lp`).
   ConstraintScope m_scope_ {ConstraintScope::Block};
+  /// The expression has a `commitment(...)` term: under
+  /// `model_options.skip_commitment` the whole constraint is not built
+  /// (see `skipped_by_level`).
+  bool m_references_commitment_ {false};
   /// Per-(scenario, stage) row indices produced by add_to_lp.  For
   /// `block`-scope each (scenario, stage) maps a per-block holder; for
   /// `stage`-scope each (scenario, stage) maps a single-entry holder keyed
@@ -273,10 +318,16 @@ private:
   /// passes store the single per-cell row here keyed at the cell's first
   /// (scenario, stage, block) so `add_to_output` reads it uniformly.
   STBIndexHolder<RowIndex> m_rows_ {};
+  /// Rows that read an operation table (empty in every other case).
+  std::map<std::tuple<ScenarioUid, StageUid>, std::vector<OperationRow>>
+      m_operation_rows_ {};
   /// Lax-mode (`constraint_mode: normal`) dedup set for the "term has no
   /// reachable column" warning: one WARN per offending term reference
   /// instead of one per block.  Unused in strict mode (it throws).
   std::unordered_set<std::string> m_warned_unreachable_ {};
+  /// Geometry of the tables read by `interp()` / `pwl()` factors, built
+  /// once per table (shared: the object stays movable).
+  std::shared_ptr<UcInterpCache> m_interp_cache_ {};
   /// Per-(scenario, stage) slack columns for soft constraints.
   /// Used by `LESS_EQUAL` / `GREATER_EQUAL` (single slack) and as the
   /// `+` slack for soft `EQUAL` constraints.  Empty when `penalty` is

@@ -9,6 +9,7 @@
  * `gtopt_cli_main()`.  Everything the binary does before handing a
  * `MainOptions` to `gtopt_main()` — argument parsing, the informational
  * sub-commands (`--help`, `--version`, `--solvers`, `--check-solvers`,
+ * `--solve-mps`,
  * `--list-dialects`, `--json-schema`), config-file merging, logging set-up
  * and the exit-code mapping — lives here so unit tests can drive it with
  * an argument vector and capture the output streams instead of spawning
@@ -23,12 +24,15 @@
 
 #pragma once
 
+#include <array>
+#include <filesystem>
 #include <iosfwd>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include <gtopt/cli_options.hpp>
+#include <gtopt/solver_options.hpp>
 
 namespace gtopt
 {
@@ -42,6 +46,25 @@ void print_cli_help(std::ostream& out, const cli::options_description& desc);
 /// @return 0, or 2 when a plugin check failed under `--plugin-trust
 /// strict` (the listing is still printed, followed by the error).
 [[nodiscard]] int print_available_solvers(std::ostream& out);
+
+class SolverRegistry;
+
+/// The plugins `--version` opens (`SolverRegistry::load_plugins_unprobed`:
+/// no probe, no backend, no licence).  The commercial plugins (CPLEX,
+/// Gurobi, MindOpt, cuOpt) and SCIP are never opened by `--version`:
+/// opening them can initialise a vendor environment or a licence check.
+inline constexpr std::array<std::string_view, 2> k_version_solver_plugins {
+    "highs",
+    "osi",
+};
+
+/// The "LP solver libraries:" block of `--version`: one line per solver
+/// of the loaded plugins of `k_version_solver_plugins` with the library's
+/// own description (`solver_library_summary`; HiGHS: fork, githash,
+/// HiPO), or a "none loaded" line, then a hint to `gtopt --solvers`.
+/// Does not load plugins itself.
+[[nodiscard]] std::string describe_solver_libraries(
+    const SolverRegistry& registry);
 
 /// `--list-linear-solvers`: the sparse LU backends (available or not,
 /// with version, licence and location / why missing).
@@ -57,6 +80,18 @@ void print_cli_help(std::ostream& out, const cli::options_description& desc);
                                             bool verbose,
                                             std::ostream& out,
                                             std::ostream& err);
+
+/// `--solve-mps FILE`: read an MPS file (`.mps`, `.mps.gz`, `.mps.zst`;
+/// mps_reader.hpp), solve it once with the @p solver plugin (empty: the
+/// priority default) and @p options, and print the problem size, solver,
+/// status and objective (one `key: value` line each) on @p out.
+/// @return 0 optimal, 1 not optimal, 2 unreadable / invalid file or
+/// unknown solver, 8 the solver raised an error.
+[[nodiscard]] int run_solve_mps_command(const std::filesystem::path& file,
+                                        std::string_view solver,
+                                        const SolverOptions& options,
+                                        std::ostream& out,
+                                        std::ostream& err);
 
 /// `--list-dialects [NAME]`: tab-separated dump of the naming/unit
 /// registries, optionally restricted to one dialect.

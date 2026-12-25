@@ -42,6 +42,11 @@
  *
  * The header line is never quoted unless a column name needs it, so the
  * move to Arrow changes no file for plain identifiers.
+ *
+ * In a build without Arrow (`GTOPT_USE_ARROW=OFF`) rapidcsv reads and
+ * writes the same data (csv_reader.hpp, csv_writer.hpp) with its own
+ * quoting: only the cells and header names that hold a comma, a quote or
+ * white space.
  */
 
 #pragma once
@@ -61,14 +66,21 @@
 #include <variant>
 #include <vector>
 
+#include <gtopt/arrow_types.hpp>
 #include <gtopt/file_io.hpp>
 #include <gtopt/resource_limits.hpp>
+#include <gtopt/table.hpp>
 
+#if GTOPT_USE_ARROW
 namespace arrow
 {
-class Schema;
-class Table;
+class Status;
+namespace io
+{
+class OutputStream;
+}  // namespace io
 }  // namespace arrow
+#endif
 
 namespace gtopt
 {
@@ -192,8 +204,7 @@ public:
   [[nodiscard]] std::size_t rows() const noexcept { return m_rows_; }
 
   /// The Arrow table (every row complete).
-  [[nodiscard]] std::expected<std::shared_ptr<arrow::Table>, std::string>
-  table() const;
+  [[nodiscard]] std::expected<ArrowTable, std::string> table() const;
   /// The table as CSV text, written by Arrow.
   [[nodiscard]] std::expected<std::string, std::string> csv() const;
   /// Write the CSV to @p path (sandboxed, hashed for the certificate,
@@ -224,7 +235,27 @@ private:
 /// minimal quoting of `CsvTable` (@p quote_text = false: no quotes at all,
 /// an error when a cell needs them).
 [[nodiscard]] std::expected<std::string, std::string> table_to_csv(
-    const arrow::Table& table, bool quote_text = true);
+    const TableRef& table, bool quote_text = true);
+
+#if GTOPT_USE_ARROW
+/// How `write_csv_stream` quotes: Arrow's two layouts gtopt writes.
+enum class CsvStreamQuoting : std::uint8_t
+{
+  /// Nothing quoted; a header name or text cell holding a delimiter, a
+  /// quote or a line end is an error (`QuotingStyle::None`).
+  none,
+  /// The header and every text cell quoted, embedded quotes doubled
+  /// (`WriteOptions::Defaults()`, the layout of the result streams).
+  text,
+};
+
+/// Append @p table to @p out as CSV, written by `arrow::csv::WriteCSV`.
+/// @p header false: the rows only (the later batches of one file).
+[[nodiscard]] arrow::Status write_csv_stream(const arrow::Table& table,
+                                             CsvStreamQuoting quoting,
+                                             bool header,
+                                             arrow::io::OutputStream& out);
+#endif
 
 /// A CSV read by Arrow with every column as text: the header and the
 /// row-major cells (exactly as written, unquoted; empty cells are "").
@@ -259,20 +290,19 @@ struct CsvStrings
 /// allowed.  A column named in @p types is converted to that field's type
 /// instead of the inferred one (e.g. the schema of the same table read from
 /// Parquet, so a whole-valued double column is not read back as int64).
-[[nodiscard]] std::expected<std::shared_ptr<arrow::Table>, std::string>
-read_csv_table(std::string_view text,
-               const std::shared_ptr<arrow::Schema>& types = nullptr);
+[[nodiscard]] std::expected<ArrowTable, std::string> read_csv_table(
+    std::string_view text, const SchemaOverrides& types = {});
 
 /// Read the CSV file @p path like `read_csv_table`, through the path
 /// sandbox.  A `.gz` / `.zst` file name is decompressed (gzip / zstd).
 /// @p max_bytes caps the DECOMPRESSED size (default
 /// `ResourceLimits::default_max_input_file_size`, the decompression-bomb
 /// cap; `std::nullopt` = no cap).
-[[nodiscard]] std::expected<std::shared_ptr<arrow::Table>, std::string>
-read_csv_table_file(const std::filesystem::path& path,
-                    const std::shared_ptr<arrow::Schema>& types = nullptr,
-                    std::optional<std::uint64_t> max_bytes =
-                        ResourceLimits::default_max_input_file_size);
+[[nodiscard]] std::expected<ArrowTable, std::string> read_csv_table_file(
+    const std::filesystem::path& path,
+    const SchemaOverrides& types = {},
+    std::optional<std::uint64_t> max_bytes =
+        ResourceLimits::default_max_input_file_size);
 
 /// CSV file name suffixes in reader precedence: the plain `.csv` first,
 /// then the gzip and zstd variants.  Every CSV reader of gtopt accepts all
@@ -321,8 +351,7 @@ void warn_shadowed_csv_variants(
 /// warning names the others when several exist), like
 /// `read_csv_table_file` (text columns allowed).  Error when none exists or
 /// the existing one cannot be read.
-[[nodiscard]] std::expected<std::shared_ptr<arrow::Table>, std::string>
-read_csv_output_table(const std::filesystem::path& stem,
-                      const std::shared_ptr<arrow::Schema>& types = nullptr);
+[[nodiscard]] std::expected<ArrowTable, std::string> read_csv_output_table(
+    const std::filesystem::path& stem, const SchemaOverrides& types = {});
 
 }  // namespace gtopt

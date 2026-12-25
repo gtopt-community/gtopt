@@ -23,6 +23,7 @@ from osemosys2gtopt._convert import (
 )
 from osemosys2gtopt._reader import read_data
 from osemosys2gtopt._results import compare_tables, format_report, gtopt_tables
+from gtopt_shared.check_options import parse_args_checked
 
 logger = logging.getLogger("osemosys2gtopt")
 
@@ -63,7 +64,7 @@ def _cmd_compare(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     """The argument parser."""
     p = argparse.ArgumentParser(prog="osemosys2gtopt", description=__doc__)
-    p.add_argument("-v", "--verbose", action="store_true")
+    p.add_argument("-v", "--verbose", action="store_true", help="verbose logs")
     sub = p.add_subparsers(dest="command", required=True)
 
     c = sub.add_parser("convert", help="OSeMOSYS data file -> gtopt case")
@@ -111,7 +112,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="warn instead of failing on inputs gtopt does not map yet",
     )
-    c.add_argument("--output-format", default="csv", choices=("csv", "parquet"))
+    c.add_argument(
+        "--output-format",
+        default="csv",
+        choices=("csv", "parquet"),
+        help="gtopt solution output format (default: %(default)s)",
+    )
     c.set_defaults(func=_cmd_convert)
 
     k = sub.add_parser("compare", help="gtopt output vs OSeMOSYS tables")
@@ -123,15 +129,25 @@ def build_parser() -> argparse.ArgumentParser:
         help="OSeMOSYS results directory (CSV); default: the upstream "
         "UTOPIA test tables",
     )
-    k.add_argument("--rtol", type=float, default=1e-3)
-    k.add_argument("--atol", type=float, default=1e-4)
+    k.add_argument(
+        "--rtol",
+        type=float,
+        default=1e-3,
+        help="relative tolerance (default: %(default)s)",
+    )
+    k.add_argument(
+        "--atol",
+        type=float,
+        default=1e-4,
+        help="absolute tolerance (default: %(default)s)",
+    )
     k.set_defaults(func=_cmd_compare)
     return p
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point."""
-    args = build_parser().parse_args(argv)
+    args = parse_args_checked(build_parser(), argv)
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(name)s: %(message)s",

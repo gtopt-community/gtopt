@@ -1,0 +1,24 @@
+{
+  "ccuc_losses_ieee118": {
+    "description": "IEEE 118-bus lossy CCUC (DataPort 10.21227/1pp0-9032), 24 h UC + N-1 generator reserve + PWL losses (K=4) at solver_options.mip_gap = 0.0001: objective [USD/day] within 0.1 % of the CPLEX reference 892 085.28 (deterministic CPLEX 892 074.75), zero unserved load and zero N-1 reserve shortage. HiGHS 1.16 finds a 892 132 USD incumbent quickly but does not close the 1-2 % dual bound within 300 s on the unit-commitment binaries",
+    "objective": 892085.2789234923,
+    "rtol": 0.001,
+    "atol": 1e-06,
+    "checks": [
+      {
+        "file": "Demand/fail_sol",
+        "uid": 1,
+        "stage": 1,
+        "max": 0.0,
+        "note": "zero unserved load in every block and bus (missing rows = 0)"
+      },
+      {
+        "file": "ReserveZone/urshortage_sol",
+        "uid": 1,
+        "stage": 1,
+        "max": 0.0,
+        "note": "N-1 largest-generator up reserve fully covered"
+      }
+    ]
+  }
+}

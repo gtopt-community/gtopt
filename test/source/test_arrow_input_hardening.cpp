@@ -12,7 +12,10 @@
  *    `value` is integer) was read as 8-byte doubles over a 4-byte buffer
  *    (heap over-read); chunk(0) was assumed to hold every row;
  *  - a `.parquet.zst` / `.csv.gz` variant expanded without bound, so a
- *    few-KB file bypassed `resource_limits.max_input_file_size`.
+ *    few-KB file bypassed `resource_limits.max_input_file_size`;
+ *  - a malformed long table in `aperture_directory` threw in a loader
+ *    thread or in the noexcept SDDPMethod constructor (SIGABRT); it is an
+ *    input error that names the file (gtopt 1.5.0).
  *
  * Arrow 24 -> 26.0.1 (audit 2026-12-01) pins two upstream reader fixes
  * on gtopt's own read path (parquet_read_table):
@@ -43,10 +46,14 @@
 #include <doctest/doctest.h>
 #include <gtopt/aperture_data_cache.hpp>
 #include <gtopt/array_index_traits.hpp>
+#include <gtopt/error.hpp>
+#include <gtopt/planning_lp.hpp>
+#include <gtopt/sddp_method.hpp>
 #include <parquet/arrow/writer.h>
 #include <parquet/properties.h>
 
 #include "log_capture.hpp"
+#include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
@@ -218,6 +225,78 @@ TEST_CASE("ApertureDataCache rejects a string stage column")  // NOLINT
   std::filesystem::remove_all(dir);
 }
 
+TEST_CASE(  // NOLINT
+    "a malformed long table in aperture_directory is an input error")
+{
+  // A long table whose `value` is a string or whose `uid` is a float made
+  // the loader throw: in a worker thread (2 files) or inside the noexcept
+  // SDDPMethod constructor (1 file), std::terminate either way (SIGABRT,
+  // no output).
+  const auto long_table = [](const std::shared_ptr<arrow::Array>& uid,
+                             const std::shared_ptr<arrow::Array>& value)
+  {
+    return arrow::Table::Make(arrow::schema({
+                                  arrow::field("stage", arrow::int32()),
+                                  arrow::field("block", arrow::int32()),
+                                  arrow::field("uid", uid->type()),
+                                  arrow::field("value", value->type()),
+                              }),
+                              {
+                                  make_array<arrow::Int32Builder, int32_t>({1}),
+                                  make_array<arrow::Int32Builder, int32_t>({1}),
+                                  uid,
+                                  value,
+                              });
+  };
+  const auto good = long_table(make_array<arrow::Int32Builder, int32_t>({1}),
+                               make_array<arrow::DoubleBuilder, double>({7.0}));
+  const auto string_value =
+      long_table(make_array<arrow::Int32Builder, int32_t>({1}),
+                 make_array<arrow::StringBuilder, std::string>({"abc"}));
+  const auto float_uid =
+      long_table(make_array<arrow::DoubleBuilder, double>({1.5}),
+                 make_array<arrow::DoubleBuilder, double>({7.0}));
+
+  for (const auto& bad : {string_value, float_uid}) {
+    for (const bool two_files : {false, true}) {
+      CAPTURE(bad->schema()->ToString());
+      CAPTURE(two_files);
+      const auto dir = gtopt::test::unique_test_dir("aperture_malformed");
+      write_table(*bad, dir / "Flow" / "BADRIVER.parquet");
+      if (two_files) {
+        write_table(*good, dir / "Flow" / "RIVER.parquet");
+      }
+
+      const ApertureDataCache cache(dir);
+      CHECK(cache.load_error().value_or("").contains("BADRIVER.parquet"));
+      CHECK(cache.empty());
+
+      auto planning = make_2phase_2scenario_planning();
+      planning.options.sddp_options.aperture_directory = dir.string();
+      PlanningLP plp(std::move(planning));
+      SDDPOptions opts;
+      opts.max_iterations = 1;
+      opts.enable_api = false;
+      SDDPMethod sddp(plp, opts);
+      const auto results = sddp.solve();
+      REQUIRE_FALSE(results.has_value());
+      CHECK(results.error().code == ErrorCode::InvalidInput);
+      CHECK(results.error().message.contains("BADRIVER.parquet"));
+      std::filesystem::remove_all(dir);
+    }
+  }
+
+  // Two malformed files: the first one in path order is named.
+  const auto dir = gtopt::test::unique_test_dir("aperture_malformed2");
+  write_table(*string_value, dir / "Flow" / "B.parquet");
+  write_table(*float_uid, dir / "Flow" / "A.parquet");
+  const ApertureDataCache cache(dir);
+  const auto why = cache.load_error().value_or("");
+  CHECK(why.contains("A.parquet"));
+  CHECK(why.contains("1 more file(s) failed"));
+  std::filesystem::remove_all(dir);
+}
+
 namespace
 {
 
@@ -266,6 +345,24 @@ TEST_CASE("Compressed input respects max_decompressed_bytes")  // NOLINT
     write_compressed_file(dir / "t.csv.zst", csv, arrow::Compression::ZSTD);
     CHECK_FALSE(csv_read_table(dir / "t", {}, cap).has_value());
     CHECK(csv_read_table(dir / "t", {}, cap << 6U).has_value());
+  }
+
+  SUBCASE("plain parquet, constant column")
+  {
+    // 2^20 equal doubles: a few KB on disk (dictionary + run lengths),
+    // 8 MiB in memory.  The cap applies to the decoded size.
+    const std::vector<double> values(std::size_t {1} << 20U, 5.0);
+    const auto table = arrow::Table::Make(
+        arrow::schema({arrow::field("uid:1", arrow::float64())}),
+        {make_array<arrow::DoubleBuilder, double>(values)});
+    write_table(*table, dir / "c.parquet");
+    REQUIRE(std::filesystem::file_size(dir / "c.parquet") < cap);
+    CHECK(parquet_read_table(dir / "c").has_value());  // no cap: reads
+    const auto capped = parquet_read_table(dir / "c", {}, cap);
+    REQUIRE_FALSE(capped.has_value());
+    CHECK(capped.error().find("max_input_file_size") != std::string::npos);
+    CHECK(capped.error().find("c.parquet") != std::string::npos);
+    CHECK(parquet_read_table(dir / "c", {}, cap << 6U).has_value());
   }
 
   SUBCASE("parquet.zst")

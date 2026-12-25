@@ -74,7 +74,7 @@ struct EnvCase
   std::string_view layout {};
   int secant_segments {1};
   bool use_sos2 {false};
-  double loss_cost_eps {0.1};
+  double loss_thermal_cost {0.1};
   /// ``loss_envelope``: 0 → unset (legacy, non-decoupled).
   double envelope {kRating};
   double tmax {kTmax};
@@ -198,7 +198,7 @@ private:
     }
     ln.loss_secant_segments = c.secant_segments;
     ln.loss_use_sos2 = c.use_sos2;
-    ln.loss_cost_eps = c.loss_cost_eps;
+    ln.loss_thermal_cost = c.loss_thermal_cost;
     ln.loss_overflow_cost = c.overflow_cost;
     return ln;
   }
@@ -339,15 +339,11 @@ Outcome solve_and_check(const EnvCase& c)
   CAPTURE(obj);
 
   // (1) Demand served in full: the objective is generation cost
-  // (gen = demand + losses) plus the loss-column ε plus, for the
-  // segment-form tangent_signed_flow with ε > 0, the
-  // ``loss_flow_abs_cost`` pin on Σ v = |f| — no demand-fail term.
-  const double pin = (signed_flow && !c.use_sos2 && c.loss_cost_eps > 0.0)
-      ? PlanningOptionsLP::default_loss_flow_abs_cost * std::abs(flow)
-      : 0.0;
+  // (gen = demand + losses) plus the loss-column ε — no |f| toll (no
+  // line has the |f| proxy by default) and no demand-fail term.
   CHECK(obj
         == doctest::Approx((kGcost * (c.demand + loss))
-                           + (c.loss_cost_eps * loss) + pin)
+                           + (c.loss_thermal_cost * loss))
                .epsilon(1e-6));
 
   // (2) Flow reaches past the envelope to (at least) the demand — the
@@ -404,11 +400,8 @@ Outcome solve_and_check(const EnvCase& c)
         CHECK(rc_of(col) <= (1e-6 * std::abs(pi1)) + 1e-9);
       }
     }
-    // |f| auxiliaries: only the loss_flow_abs_cost pin (0.001 $/MWh)
-    // may show.
-    for (const auto& col : cols_containing(li, "line_flow_abs_")) {
-      CHECK(rc_of(col) <= 0.01 * std::abs(pi1));
-    }
+    // No |f| auxiliaries exist by default.
+    CHECK(cols_containing(li, "line_flow_abs_").empty());
     // (Secant flow segments are not checked: a full low-slope segment
     // legitimately prices its slope gap to the marginal one; a hidden
     // cap there shows up as unserved demand in (1)/(2) instead.)
@@ -451,17 +444,17 @@ TEST_CASE(
   std::ignore = solve_and_check({
       .mode = "tangent_signed_flow",
       .secant_segments = 4,
-      .loss_cost_eps = 0.1,
+      .loss_thermal_cost = 0.1,
   });
 }
 
 TEST_CASE(
-    "loss_envelope - tangent_signed_flow without loss eps (L=1) still "
+    "loss_envelope - tangent_signed_flow without loss thermal cost (L=1) still "
     "passes")  // NOLINT
 {
   std::ignore = solve_and_check({
       .mode = "tangent_signed_flow",
-      .loss_cost_eps = 0.0,
+      .loss_thermal_cost = 0.0,
   });
 }
 
@@ -511,27 +504,23 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "loss_envelope - tangent_signed_flow overflow column bounded by "
-    "tmax headroom")  // NOLINT
+    "loss_envelope - tangent_signed_flow past the envelope: no |f| "
+    "column, loss capped by c·tmax²")  // NOLINT
 {
-  EnvFixture fx({.mode = "tangent_signed_flow"});
-  auto& li = fx.lp();
-  const auto upp = li.get_col_upp_raw();
-  const auto abs_cols = cols_containing(li, "line_flow_abs_");
-  // L = 1: the envelope segment v (width = env) + M overflow columns
-  // on the geometric ladder env·10^(j/M), M = ⌈ln 10 / ln 1.4⌉ = 7,
-  // jointly spanning the headroom up to tmax.
-  REQUIRE(abs_cols.size() == 8);
-  double total = 0.0;
-  double widest = 0.0;
-  for (const auto& col : abs_cols) {
-    const double w = upp[static_cast<std::size_t>(value_of(col))];
-    total += w;
-    widest = std::max(widest, w);
+  // Any L (no SOS2): no |f| proxy column, headroom or not; the loss
+  // rows continue on the signed flow up to the cap and ``ℓ``'s column
+  // bound is the loss at the rated flow.
+  for (const int L : {1, 2, 3}) {
+    CAPTURE(L);
+    EnvFixture fx({.mode = "tangent_signed_flow", .secant_segments = L});
+    auto& li = fx.lp();
+    CHECK(cols_containing(li, "line_flow_abs_").empty());
+    const auto upp = li.get_col_upp_raw();
+    const auto loss_cols = cols_containing(li, "line_lossp_");
+    REQUIRE(loss_cols.size() == 1);
+    CHECK(upp[static_cast<std::size_t>(value_of(loss_cols.front()))]
+          == doctest::Approx(kLossK * kTmax * kTmax));
   }
-  CHECK(total == doctest::Approx(kTmax));
-  // Last overflow segment [tmax·10^(−1/7), tmax].
-  CHECK(widest == doctest::Approx(kTmax * (1.0 - std::pow(10.0, -1.0 / 7.0))));
 }
 
 TEST_CASE(
@@ -561,12 +550,10 @@ TEST_CASE(
     auto& b = at_cap.lp();
     REQUIRE(a.get_numcols() == b.get_numcols());
     REQUIRE(a.get_numrows() == b.get_numrows());
-    // Legacy layout: flow + loss + L |f| segments (+ gen + demand
-    // cols; same for both), and exactly L ``line_flow_abs_`` columns.
-    CHECK(cols_containing(a, "line_flow_abs_").size()
-          == static_cast<std::size_t>(L));
-    CHECK(cols_containing(b, "line_flow_abs_").size()
-          == static_cast<std::size_t>(L));
+    // flow + loss (+ gen + demand cols; same for both); no
+    // ``line_flow_abs_`` column at any L (no |f| proxy by default).
+    CHECK(cols_containing(a, "line_flow_abs_").empty());
+    CHECK(cols_containing(b, "line_flow_abs_").empty());
 
     const auto spans_equal = [](auto x, auto y)
     {
@@ -578,13 +565,6 @@ TEST_CASE(
     CHECK(spans_equal(a.get_row_low_raw(), b.get_row_low_raw()));
     CHECK(spans_equal(a.get_row_upp_raw(), b.get_row_upp_raw()));
     CHECK(spans_equal(a.get_obj_coeff(), b.get_obj_coeff()));
-
-    // Abs-segment bounds stay at the envelope share tmax/L.
-    const auto upp = a.get_col_upp_raw();
-    for (const auto& col : cols_containing(a, "line_flow_abs_")) {
-      CHECK(upp[static_cast<std::size_t>(value_of(col))]
-            == doctest::Approx(400.0 / static_cast<double>(L)));
-    }
 
     auto ra = a.resolve();
     auto rb = b.resolve();

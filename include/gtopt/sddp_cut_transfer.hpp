@@ -199,6 +199,17 @@ struct CutLoadOptions
   /// then installs each cut once, whatever file holds it.  Not owned;
   /// may be null.
   std::set<CutKey>* read_keys_out {nullptr};
+  /// Install (and store) every per-scene row on EVERY scene of the
+  /// target, not only on its origin scene.  The cascade sets it when the
+  /// previous level ran a single representative scene
+  /// (`CascadeLevelMethod::forward_scenes`): its cuts were built on the
+  /// one scene, and the next level needs them on all of its scenes.  The
+  /// copies differ only by destination scene (origin-encoded `extra`),
+  /// so their keys and row labels never collide.  The source scene had
+  /// probability 1 (the single active scene is renormalised), so each
+  /// copy is rescaled to its destination scene's probability p_d: the
+  /// rhs and every coefficient except the future-cost (α) one times p_d.
+  bool broadcast_to_all_scenes {false};
 };
 
 /// LP-side lookups of a load (callbacks, so the transform can be unit

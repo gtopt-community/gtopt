@@ -18,6 +18,7 @@ inexact.  With `a = η_in·Δ = 3.6`, `b = Δ/η_out = 4.444`:
 | default LP (power envelope) | `(E + bP)/(a + b)` = 8.0110 | `(aP − E)/(a + b)` = 1.9890 | `−10·4·(50 + 6.0221)` = −2240.88 | `p_d·(1/η_out − η_in)·Δ` = 1.6796 |
 | `energy_envelope/` (`battery_energy_envelope = true`) | `E/a` = 5.5556 | 0 | `−10·4·55.5556` = −2222.22 | 0 |
 | `mip/` (`Battery.commitment = true`) | 5.5556 | 0 | −2222.22 | 0 |
+| `mode_binary/` (`Battery.mode_binary = true`) | 5.5556 | 0 | −2222.22 | 0 |
 
 The default run logs a warning from the post-solve check
 (`model_options.battery_simultaneity_check`) and writes
@@ -30,6 +31,15 @@ it reaches the exclusive (MIP) optimum without binaries.
 gtopt cases/bat_negative_price/bat_negative_price.json -d out_lp
 gtopt cases/bat_negative_price/energy_envelope/bat_negative_price_env.json -d out_env
 gtopt cases/bat_negative_price/mip/bat_negative_price_mip.json -d out_mip
+gtopt cases/bat_negative_price/mode_binary/bat_negative_price_mode.json -d out_mode
 ```
 
-The MIP variant needs a MIP-capable solver (HiGHS, CPLEX, CBC).
+`mode_binary/` reaches the same exclusive optimum with ONE integer per
+block (`p_d ≤ P·z`, `p_c ≤ P·(1 − z)`) instead of the two mode binaries
+and the `u_c + u_d ≤ 1` row of `commitment`; one binary is enough
+because the battery has no minimum charge / discharge level.  The fixed
+mode is `z = 0`, and the post-MIP fixed-integer LP reports a nonzero
+`Converter/mode_discharge_dual`: the rent of burning energy that the
+mode blocks.
+
+The MIP variants need a MIP-capable solver (HiGHS, CPLEX, CBC).

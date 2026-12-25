@@ -1,0 +1,57 @@
+{
+  "options": {
+    "annual_discount_rate": 0.0,
+    "output_format": "csv",
+    "output_compression": "uncompressed",
+    "model_options": {
+      "use_single_bus": true,
+      "use_kirchhoff": false,
+      "scale_objective": 1,
+      "demand_fail_cost": 10000
+    }
+  },
+  "simulation": {
+    "block_array": [
+      { "uid": 1, "duration": 1 },
+      { "uid": 2, "duration": 1 },
+      { "uid": 3, "duration": 1 },
+      { "uid": 4, "duration": 1 }
+    ],
+    "stage_array": [
+      { "uid": 1, "first_block": 0, "count_block": 4, "chronological": true }
+    ],
+    "scenario_array": [
+      { "uid": 1, "probability_factor": 1 }
+    ]
+  },
+  "system": {
+    "name": "plant_ramp",
+    "bus_array": [
+      { "uid": 1, "name": "b1" }
+    ],
+    "generator_array": [
+      { "uid": 1, "name": "HYD_U1", "bus": "b1", "pmax": 100, "gcost": 10,
+        "capacity": 100, "initial_generation": 20 },
+      { "uid": 2, "name": "HYD_U2", "bus": "b1", "pmax": 100, "gcost": 10,
+        "capacity": 100 },
+      { "uid": 3, "name": "PEAKER", "bus": "b1", "pmax": 300, "gcost": 100,
+        "capacity": 300 },
+      { "uid": 4, "name": "PV", "bus": "b1", "pmax": [[30, 30, 0, 0]],
+        "gcost": 0, "capacity": 30 }
+    ],
+    "demand_array": [
+      { "uid": 1, "name": "load", "bus": "b1", "lmax": [[20, 20, 120, 120]] }
+    ],
+    "battery_array": [
+      { "uid": 1, "name": "BAT_PV", "bus": "b1", "charge_source": "PV",
+        "input_efficiency": 1, "output_efficiency": 1,
+        "annual_standing_loss": 0, "emin": 0, "emax": 60, "eini": 0,
+        "pmax_charge": 30, "pmax_discharge": 30, "capacity": 60,
+        "use_state_variable": false, "daily_cycle": false }
+    ],
+    "plant_array": [
+      { "uid": 1, "name": "HYD", "generator_names": ["HYD_U1", "HYD_U2"],
+        "ramp_up": 30, "ramp_down": 30 }
+    ]
+  }
+}

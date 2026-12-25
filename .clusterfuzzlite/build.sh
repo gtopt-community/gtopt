@@ -38,8 +38,16 @@ cmake --build "$build" -j "$(nproc)" --target gtopt_fuzzers
 targets=()
 for f in "$src"/fuzz/fuzz_*.cpp; do
   t=$(basename "$f" .cpp)
+  bin=$(find "$build" -type f -name "$t" -perm -u+x | head -1)
+  # Optional targets are not built here (fuzz_solver_options_apply needs
+  # HiGHS, which the image does not install): skip them, never fail the
+  # whole build on an empty `cp ""` under `bash -e`.
+  if [ -z "$bin" ]; then
+    echo "build.sh: $t not built, skipped"
+    continue
+  fi
   targets+=("$t")
-  cp "$(find "$build" -type f -name "$t" -perm -u+x | head -1)" "$OUT/"
+  cp "$bin" "$OUT/"
   seeds="$src/fuzz/corpus/${t#fuzz_}"
   if [ -d "$seeds" ] && [ -n "$(ls -A "$seeds")" ]; then
     zip -jq "$OUT/${t}_seed_corpus.zip" "$seeds"/*
@@ -52,6 +60,13 @@ zip -jq "$OUT/fuzz_elf_identity_seed_corpus.zip" /bin/true
 # (<target>.dict is picked up by the fuzzing engine).
 cp "$src/fuzz/pampl.dict" "$OUT/fuzz_pampl.dict"
 cp "$src/fuzz/pampl.dict" "$OUT/fuzz_constraint_expr.dict"
+cp "$src/fuzz/fast_float.dict" "$OUT/fuzz_fast_float.dict"
+# The planning JSON dictionary (member names, tokens, UTF-8 names and
+# invalid byte sequences, number edge literals, --set keys) serves the
+# planning JSON, round-trip and number targets.
+for t in fuzz_planning_json fuzz_planning_json_roundtrip fuzz_json_number; do
+  cp "$src/fuzz/planning_json.dict" "$OUT/$t.dict"
+done
 
 # Bundle the shared libraries the runner lacks; glibc stays the runner's.
 mkdir -p "$OUT/lib"

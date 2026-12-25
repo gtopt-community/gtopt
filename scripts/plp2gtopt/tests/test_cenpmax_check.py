@@ -162,13 +162,14 @@ def test_cli_default_off_and_check_off(monkeypatch: pytest.MonkeyPatch) -> None:
     assert opts["cenpmax_check"] is False
 
 
-def test_cli_legacy_profile_cen_selects_discharge_limit(
+def test_cli_legacy_profile_cen_keeps_pmax_curve_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """--legacy-profile cen: PLP's flow cap (closest to PLP's Rendim)."""
+    """--legacy-profile cen: fixed pmax, efficiency at the start volume."""
     opts = _cli_opts(monkeypatch, "--legacy-profile", "cen")
-    assert opts["cenpmax_mode"] == "discharge_limit"
-    assert "cenpmax_mode=discharge_limit" in opts["legacy_toggles"]
+    assert opts["cenpmax_mode"] == "off"
+    assert "production_factor_mode=stage_start" in opts["legacy_toggles"]
+    assert opts["model_options"]["production_factor_mode"] == "stage_start"
 
 
 def test_cli_explicit_mode_wins_over_legacy(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -230,6 +231,26 @@ def test_convert_discharge_limit(tmp_path: Path) -> None:
     rdls = _pmax_rdls(system)
     assert len(rdls) == 1
     assert rdls[0]["reservoir"] == "LakeA"
+
+
+def test_production_factor_mode_reaches_the_case(tmp_path: Path) -> None:
+    """model_options.production_factor_mode is written; unset: absent."""
+    for mode in ("stage_start", None):
+        work = tmp_path / str(mode)
+        work.mkdir()
+        extra = {"model_options": {"production_factor_mode": mode}} if mode else {}
+        _convert(work, **extra)
+        cases = [
+            json.loads(f.read_text(encoding="utf-8"))
+            for f in work.rglob("*.json")
+            if "plp/" not in str(f)
+        ]
+        found = {
+            c["options"]["model_options"].get("production_factor_mode")
+            for c in cases
+            if isinstance(c, dict) and "model_options" in c.get("options", {})
+        }
+        assert found == {mode}
 
 
 def test_convert_production_factor(tmp_path: Path) -> None:

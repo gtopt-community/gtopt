@@ -231,7 +231,11 @@ TEST_SUITE("PamplStageParams")
       FAIL("expected std::invalid_argument for: " << src);
     };
 
-    rejects("set S := 1 2;", "within stage");
+    // `set S := 1 2;` is a numeric set since OperatingMap
+    // (standard AMPL); an unknown word after the name still names
+    // both accepted forms.
+    CHECK_NOTHROW((void)PamplParser::parse("set S := 1 2;"));
+    rejects("set S foo := 1;", "within stage");
     rejects("set S within block := 1;", "unsupported axis 'block'");
     rejects("set S within stage 1;", "':='");
     rejects("set S within stage := 1 x;", "expected a number");

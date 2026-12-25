@@ -10,7 +10,7 @@
       "demand_fail_cost": 1000.0,
       "line_losses_mode": "tangent_signed_flow",
       "line_losses_pwl": "centered",
-      "loss_cost_eps": 1.0
+      "loss_thermal_cost": 1.0
     }
   },
   "simulation": {

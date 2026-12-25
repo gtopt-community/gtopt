@@ -1002,6 +1002,13 @@ TEST_CASE("describe_solver_library")  // NOLINT
 
   lib.statically_linked = true;
   CHECK(describe_solver_library(lib).contains("statically"));
+
+  // A library without a runtime version query (libCbc): "not reported",
+  // never "unknown" (internal #1120; `cli_version` fails on "unknown").
+  lib.runtime = {};
+  const auto no_runtime = describe_solver_library(lib);
+  CHECK(no_runtime.contains("runtime not reported, compiled 1.16.0"));
+  CHECK_FALSE(no_runtime.contains("unknown"));
 }
 
 TEST_CASE("build_info build tag")  // NOLINT

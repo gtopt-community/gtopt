@@ -883,13 +883,14 @@ def test_hydro_4b_cascade_conversion(tmp_path):
     # Method must be cascade
     assert options["method"] == "cascade"
 
-    # cascade_options must be present with 4 levels
-    # (the 4-level ladder warmup/uninodal/transport/full_network
-    # replaced the original 3-level layout in 2026-05).
+    # cascade_options must be present with 5 levels
+    # (warmup/uninodal/transport/full_network_lossless/full_network —
+    # internal #1125; the 4-level ladder replaced the original 3-level
+    # layout in 2026-05).
     cascade = options["cascade_options"]
     assert "level_array" in cascade
     levels = cascade["level_array"]
-    assert len(levels) == 4
+    assert len(levels) == 5
 
     # Level 0: warmup (single-bus, 1 head aperture)
     assert levels[0]["name"] == "warmup"
@@ -905,23 +906,31 @@ def test_hydro_4b_cascade_conversion(tmp_path):
     assert levels[2]["model_options"]["use_kirchhoff"] is False
     assert levels[2]["model_options"]["use_line_losses"] is False
 
-    # Level 3: full network
-    assert levels[3]["name"] == "full_network"
+    # Level 3: full network without line losses; Kirchhoff follows the
+    # case (off here), so L3 is never tighter than L4 (#1107).
+    assert levels[3]["name"] == "full_network_lossless"
+    assert levels[3]["model_options"]["use_kirchhoff"] is False
+    assert levels[3]["model_options"]["use_line_losses"] is False
+
+    # Level 4: full network with line losses
+    assert levels[4]["name"] == "full_network"
 
     # Iteration budgets: L0 = 2·PDMaxIte (cheap 1-aperture bootstrap
-    # gets headroom); L1/L2/L3 each get the full PDMaxIte.  Earlier
+    # gets headroom); L1..L4 each get the full PDMaxIte.  Earlier
     # the deeper levels were capped at PDMaxIte/2 but the asymmetric
     # caps made the transport / full_network exits opaque.
-    # PLP fixture uses PDMaxIte = 60 → 120 / 60 / 60 / 60.
+    # PLP fixture uses PDMaxIte = 60 → 120 / 60 / 60 / 60 / 60.
     assert levels[0]["sddp_options"]["max_iterations"] == 120
     assert levels[1]["sddp_options"]["max_iterations"] == 60
     assert levels[2]["sddp_options"]["max_iterations"] == 60
     assert levels[3]["sddp_options"]["max_iterations"] == 60
+    assert levels[4]["sddp_options"]["max_iterations"] == 60
 
-    # Transitions on levels 1, 2, 3 inherit optimality cuts
+    # Transitions on levels 1..4 inherit optimality cuts
     assert levels[1]["transition"]["inherit_optimality_cuts"] == -1
     assert levels[2]["transition"]["inherit_optimality_cuts"] == -1
     assert levels[3]["transition"]["inherit_optimality_cuts"] == -1
+    assert levels[4]["transition"]["inherit_optimality_cuts"] == -1
 
     # SDDP structure: 3 scenarios → 3 scenes, 3 stages → 3 phases
     sim = data["simulation"]

@@ -69,6 +69,14 @@ KITCHEN_SINK: dict[str, list[dict[str, Any]]] = {
             "gcost": 20,
             "capacity": 200,
             "initial_generation": 50,
+            # dual coal / diesel unit: the declared fuel (block 1 coal,
+            # block 2 diesel) picks which of its two links draws
+            "fuel_schedule": _J(
+                [
+                    {"stage": 1, "fuel_carrier": "coal"},
+                    {"stage": 1, "block": 2, "fuel_carrier": "diesel"},
+                ]
+            ),
         },
         {"uid": 2, "name": "g_gas", "bus": "b2", "pmax": 50, "gcost": 0},
         {"uid": 3, "name": "g_lng", "bus": "b2", "pmax": 50, "gcost": 0},
@@ -82,6 +90,7 @@ KITCHEN_SINK: dict[str, list[dict[str, Any]]] = {
             "capacity": 30,
         },
         {"uid": 6, "name": "g_bat2", "bus": "b1", "pmax": 10, "gcost": 0},
+        {"uid": 7, "name": "g_fo", "bus": "b2", "pmax": 20, "gcost": 30},
     ],
     "demand_array": [
         {"uid": 1, "name": "d1", "bus": "b2", "lmax": 60, "capacity": 60},
@@ -170,6 +179,119 @@ KITCHEN_SINK: dict[str, list[dict[str, Any]]] = {
     "ammonia_node_array": [{"uid": 1, "name": "nh3"}],
     "ammonia_storage_array": [
         {"uid": 1, "name": "nh3s", "ammonia_node": "nh3", "emax": 10, "eini": 5}
+    ],
+    "diesel_node_array": [{"uid": 1, "name": "dt"}, {"uid": 2, "name": "dp"}],
+    "diesel_tank_array": [
+        {"uid": 1, "name": "dtk", "diesel_node": "dt", "emax": 10, "eini": 5}
+    ],
+    "diesel_route_array": [
+        {
+            "uid": 1,
+            "name": "dr",
+            "diesel_node_a": "dt",
+            "diesel_node_b": "dp",
+            "fmax": 2,
+        }
+    ],
+    "diesel_supply_array": [
+        {"uid": 1, "name": "dsup", "diesel_node": "dt", "fmax": 3, "cost": 800}
+    ],
+    "diesel_demand_array": [
+        {"uid": 1, "name": "ddem", "diesel_node": "dt", "load": 0.1}
+    ],
+    "diesel_generator_link_array": [
+        {
+            "uid": 1,
+            "name": "dgl",
+            "generator": "g1",
+            "diesel_node": "dp",
+            "heat_rate": 0.27,
+        }
+    ],
+    "firewood_node_array": [{"uid": 1, "name": "fw"}],
+    "firewood_supply_array": [
+        {"uid": 1, "name": "fws", "firewood_node": "fw", "fmax": 5, "cost": 60}
+    ],
+    "firewood_demand_array": [
+        {"uid": 1, "name": "fwd", "firewood_node": "fw", "load": 0.5}
+    ],
+    "firewood_generator_link_array": [
+        {
+            "uid": 1,
+            "name": "fwl",
+            "generator": "g_sc",
+            "firewood_node": "fw",
+            "heat_rate": 1.2,
+        }
+    ],
+    "fuel_oil_node_array": [{"uid": 1, "name": "fot"}, {"uid": 2, "name": "fop"}],
+    "fuel_oil_tank_array": [
+        {"uid": 1, "name": "fotk", "fuel_oil_node": "fot", "emax": 10, "eini": 5}
+    ],
+    "fuel_oil_route_array": [
+        {
+            "uid": 1,
+            "name": "for",
+            "fuel_oil_node_a": "fot",
+            "fuel_oil_node_b": "fop",
+            "fmax": 2,
+        }
+    ],
+    "fuel_oil_supply_array": [
+        {"uid": 1, "name": "fosup", "fuel_oil_node": "fot", "fmax": 3, "cost": 600}
+    ],
+    "fuel_oil_demand_array": [
+        {"uid": 1, "name": "fodem", "fuel_oil_node": "fot", "load": 0.1}
+    ],
+    "fuel_oil_generator_link_array": [
+        {
+            "uid": 1,
+            "name": "fogl",
+            "generator": "g_fo",
+            "fuel_oil_node": "fop",
+            "heat_rate": 0.25,
+        }
+    ],
+    "lpg_node_array": [{"uid": 1, "name": "lpg"}],
+    "lpg_supply_array": [
+        {"uid": 1, "name": "lpgs", "lpg_node": "lpg", "fmax": 1, "cost": 900}
+    ],
+    "lpg_demand_array": [{"uid": 1, "name": "lpgd", "lpg_node": "lpg", "load": 0.1}],
+    "kerosene_node_array": [{"uid": 1, "name": "ker"}],
+    "kerosene_supply_array": [
+        {"uid": 1, "name": "kers", "kerosene_node": "ker", "fmax": 1, "cost": 800}
+    ],
+    "kerosene_demand_array": [
+        {"uid": 1, "name": "kerd", "kerosene_node": "ker", "load": 0.1}
+    ],
+    "thermal_demand_array": [
+        {"uid": 1, "name": "thd", "thermal_node": "th1", "load": 1.0}
+    ],
+    "coal_grade_array": [
+        {"uid": 1, "name": "cgb", "heating_value": 25.0, "sulfur": 0.004}
+    ],
+    "coal_node_array": [
+        {"uid": 1, "name": "cp", "grade": "cgb"},
+        {"uid": 2, "name": "cq", "grade": "cgb"},
+    ],
+    "coal_stockpile_array": [
+        {"uid": 1, "name": "cyd", "coal_node": "cp", "emax": 1000, "eini": 100}
+    ],
+    "coal_route_array": [
+        {"uid": 1, "name": "ccv", "coal_node_a": "cp", "coal_node_b": "cq", "fmax": 50}
+    ],
+    "coal_supply_array": [
+        {"uid": 1, "name": "csup", "coal_node": "cp", "fmax": 40, "cost": 75}
+    ],
+    "coal_demand_array": [{"uid": 1, "name": "cdem", "coal_node": "cq", "load": 0.5}],
+    "coal_generator_link_array": [
+        {
+            "uid": 1,
+            "name": "cgl",
+            "generator": "g1",
+            "coal_node": "cq",
+            "heat_rate": 9.5,
+        }
     ],
     "carrier_converter_array": [
         {
@@ -286,6 +408,9 @@ KITCHEN_SINK: dict[str, list[dict[str, Any]]] = {
     ],
     "line_commitment_array": [{"uid": 1, "name": "lc1", "line": "l1", "relax": True}],
     "inertia_zone_array": [{"uid": 1, "name": "iz1", "requirement": 10, "cost": 50}],
+    "reliability_zone_array": [
+        {"uid": 1, "name": "rz1", "eens_cost": 2000, "saidi_incentive_rate": 5000}
+    ],
     "inertia_provision_array": [
         {
             "uid": 1,
@@ -347,6 +472,15 @@ KITCHEN_SINK: dict[str, list[dict[str, Any]]] = {
     ],
     "volume_right_array": [
         {"uid": 1, "name": "vr1", "reservoir": "r1", "emax": 100, "eini": 0}
+    ],
+    "operation_table_array": [
+        {
+            "uid": 1,
+            "name": "ot1",
+            "params": _J({"cap": 2}),
+            "inputs": _J([{"name": "v", "volume": "r1"}]),
+            "outputs": _J([{"name": "limit", "expr": "min(v, cap)"}]),
+        }
     ],
     # ── user modelling ──────────────────────────────────────────────────
     "user_param_array": [{"name": "k_cap", "value": 1000}],

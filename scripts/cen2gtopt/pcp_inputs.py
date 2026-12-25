@@ -61,6 +61,7 @@ from cen2gtopt.pcp_archive import (
 )
 from gtopt_shared import safe_archive
 from gtopt_shared.csv_dialect import CsvSettings, read_csv_with_dialect
+from gtopt_shared.check_options import parse_args_checked
 
 _LOG = logging.getLogger("cen2gtopt.pcp_inputs")
 
@@ -1117,7 +1118,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    args = parse_args_checked(build_parser(), argv)
     if args.quiet:
         log_level = logging.WARNING
     elif args.verbose:

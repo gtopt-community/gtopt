@@ -134,6 +134,8 @@ from cen2gtopt.marginal_units import (
     REF_BUSES,
     compute_marginal_units_for_day,
 )
+from gtopt_shared.arg_types import int_at_least
+from gtopt_shared.check_options import parse_args_checked
 
 _LOG = logging.getLogger("cen_marginal_period")
 
@@ -497,7 +499,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--workers",
-        type=int,
+        type=int_at_least(1),
         default=min(6, max(1, os.cpu_count() or 4)),
         help="Process-pool size (default: min(6, ncpu))",
     )
@@ -535,7 +537,7 @@ _BUDGET_THRESHOLD = 100_000
 
 def main(argv: list[str] | None = None) -> int:
     p = build_parser()
-    args = p.parse_args(argv)
+    args = parse_args_checked(p, argv)
 
     if args.quiet:
         log_level = logging.WARNING

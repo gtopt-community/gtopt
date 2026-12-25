@@ -120,13 +120,13 @@ def test_kron_matrices_participation() -> None:
 def test_threshold_and_forced_pairs() -> None:
     build = _mesh()
     group = _group(build, KEPT)
-    # a huge threshold drops every branch but the forced pair
+    # the threshold is for fill-ins: every pair here is a corridor
     _net, report = reduce_with_kron(build, group, threshold=10.0, forced=[KEPT[:2]])
     lines = build.planning["system"]["line_array"]
-    assert [{ln["bus_a"], ln["bus_b"]} for ln in lines] == [set(KEPT[:2])]
-    assert report.forced_branches == 1 and report.dropped_branches == 2
-    assert 0 < report.dropped_susceptance_share < 1
-    assert report.dropped_corridors >= 1
+    assert len(lines) == 3
+    assert report.forced_branches == 1 and report.weak_corridors == 2
+    assert report.dropped_branches == report.dropped_corridors == 0
+    assert report.dropped_susceptance_share == 0.0
     with pytest.raises(ValueError, match="sum|ptdf"):
         reduce_with_kron(_mesh(), group, limits="max")
     with pytest.raises(ValueError, match=">= 0"):
@@ -274,17 +274,94 @@ def test_islands_are_promoted() -> None:
 
 
 def test_dropped_corridor_drops_its_schedules() -> None:
-    build = _mesh(active="active")
+    # m hangs off A but is grouped with B: the A-m corridor couples nothing
+    build = _build(
+        [_bus(1, "A 220"), _bus(2, "m 220"), _bus(3, "B 220"), _bus(4, "n 220")],
+        [
+            _line(1, "A 220", "m 220", 10.0, active="active"),
+            _line(2, "B 220", "n 220", 10.0, active="active"),
+        ],
+    )
     for stage in (1, 2):
-        for uid in range(1, 9):
+        for uid in (1, 2):
             build.schedules.add(
                 "Line", "active", uid, 1.0 if stage == 1 else 0.0, stage=stage
             )
-    net, report = reduce_with_kron(build, _group(build, KEPT), threshold=10.0)
-    assert report.dropped_corridors == 3 and report.branches == 0
-    left = {int(ln["uid"]) for ln in build.planning["system"]["line_array"]}
-    assert set(build.schedules.cols[("Line", "active")]["uid"]) <= left
+    group = {"A 220": "A 220", "m 220": "B 220", "B 220": "B 220", "n 220": "B 220"}
+    net, report = reduce_with_kron(build, group)
+    assert report.dropped_corridors == 1 and report.branches == 0
+    assert not build.schedules.cols[("Line", "active")]["uid"]
     assert any(r.rule == "kron-dropped" for r in net.linemap)
+
+
+def test_weak_fill_in_is_dropped() -> None:
+    # A strong ring A-B-C; m joins A and C weakly but is grouped with B, so
+    # A-C has no line of its own: a weak fill-in with another path.
+    build = _build(
+        [_bus(1, "A 220"), _bus(2, "B 220"), _bus(3, "C 220"), _bus(4, "m 220")],
+        [
+            _line(1, "A 220", "B 220", 1.0),
+            _line(2, "B 220", "C 220", 1.0),
+            _line(3, "A 220", "m 220", 500.0),
+            _line(4, "m 220", "C 220", 500.0),
+        ],
+    )
+    group = {"A 220": "A 220", "B 220": "B 220", "C 220": "C 220", "m 220": "B 220"}
+    _net, report = reduce_with_kron(build, group)
+    assert report.dropped_branches == 1 and report.weak_bridges == 0
+    assert 0 < report.dropped_susceptance_share < 0.01
+    assert report.branches == 2 and _islands(build) == 1
+
+
+def _islands(build: CaseBuild) -> int:
+    root = {b["name"]: b["name"] for b in build.planning["system"]["bus_array"]}
+
+    def find(a: str) -> str:
+        while root[a] != a:
+            a = root[a]
+        return a
+
+    for ln in build.planning["system"]["line_array"]:
+        root[find(ln["bus_a"])] = find(ln["bus_b"])
+    return len({find(b) for b in root})
+
+
+def test_threshold_keeps_the_lines_of_a_station_with_a_coupler() -> None:
+    # Two stations, each a bar and an auxiliary bar joined by a stiff coupler:
+    # the tie lines are weak next to the couplers, yet they are the network.
+    names = ["P 220", "P aux 220", "Q 220", "Q aux 220"]
+    build = _build(
+        [_bus(i + 1, n) for i, n in enumerate(names)],
+        [
+            _line(1, "P 220", "P aux 220", 0.01),
+            _line(2, "Q 220", "Q aux 220", 0.01),
+            _line(3, "P 220", "Q 220", 20.0, tmax_ab=400.0, tmax_ba=400.0),
+            _line(4, "P aux 220", "Q aux 220", 20.0, tmax_ab=290.0, tmax_ba=290.0),
+        ],
+    )
+    net, report = reduce_with_kron(build, {n: n for n in names})
+    assert report.threshold == 0.01 and report.weak_corridors == 2
+    assert report.dropped_corridors == report.dropped_branches == 0
+    assert _islands(build) == 1 and len(net.lines) == 4
+    left = [ln.get("tmax_ab") for ln in build.planning["system"]["line_array"]]
+    assert left.count(400.0) == left.count(290.0) == 1
+
+
+def test_weak_fill_in_stays_when_it_is_the_only_path() -> None:
+    # m hangs between A and C but is grouped with D, a stub of A: no line
+    # joins the groups of A and C, only the fill-in through m.
+    names = ["A 220", "m 220", "C 220", "D 220"]
+    build = _build(
+        [_bus(i + 1, n) for i, n in enumerate(names)],
+        [
+            _line(1, "A 220", "m 220", 10.0),
+            _line(2, "m 220", "C 220", 10.0),
+            _line(3, "A 220", "D 220", 10.0),
+        ],
+    )
+    group = {"A 220": "A 220", "m 220": "D 220", "C 220": "C 220", "D 220": "D 220"}
+    _net, report = reduce_with_kron(build, group, threshold=10.0)
+    assert report.weak_bridges == 1 and _islands(build) == 1
 
 
 def test_plp_and_ose_modes_use_kron(tmp_path: Path, flat_dir: Path) -> None:

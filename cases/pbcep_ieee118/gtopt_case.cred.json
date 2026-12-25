@@ -1,0 +1,119 @@
+{
+  "_type": "https://in-toto.io/Statement/v1",
+  "subject": [
+    {
+      "name": "pbcep_ieee118.json",
+      "digest": {
+        "sha256": "c4bdab9c727bcf14de5707e4db170accaecd7e4ca490529c43406af4ac873398"
+      }
+    }
+  ],
+  "predicateType": "https://github.com/gtopt-community/gtopt/blob/master/docs/design/certification-spec.md#case-credential-v1",
+  "predicate": {
+    "format": "gtopt-case-credential",
+    "format_version": 1,
+    "status": "uncertified",
+    "certification": {
+      "level": "",
+      "key_id": ""
+    },
+    "producer": {
+      "tool": "-",
+      "version": "unknown+v1.4.0-1470-gd50b415d55-dirty",
+      "git_sha": "",
+      "created_at": "2026-12-23T16:46:05Z",
+      "author": "Marcelo Matus"
+    },
+    "source": {
+      "description": "",
+      "source_hash": ""
+    },
+    "case": {
+      "name": "pbcep_ieee118",
+      "planning_files": [
+        "pbcep_ieee118.json"
+      ],
+      "model_options_sha256": ""
+    },
+    "expires_at": "",
+    "inputs": [
+      {
+        "path": "pbcep_ieee118.json",
+        "role": "planning_json",
+        "size": 315603
+      }
+    ],
+    "inputs_digest": "cc9321a1cd3d53b1763e3398a6003bf9c499ecee9ec4445c8be1b05584a5aa11",
+    "sums_file": "SHA256SUMS",
+    "lp_fingerprint": {
+      "level": 0,
+      "cells": []
+    },
+    "cuts": [],
+    "state_variables": [
+      {
+        "class": "Battery",
+        "name": "PSH1",
+        "uid": 1,
+        "attribute": "efin",
+        "unit": "MWh"
+      },
+      {
+        "class": "Battery",
+        "name": "PSH2",
+        "uid": 2,
+        "attribute": "efin",
+        "unit": "MWh"
+      },
+      {
+        "class": "Battery",
+        "name": "PSH3",
+        "uid": 3,
+        "attribute": "efin",
+        "unit": "MWh"
+      },
+      {
+        "class": "Battery",
+        "name": "CAES1",
+        "uid": 4,
+        "attribute": "efin",
+        "unit": "MWh"
+      },
+      {
+        "class": "Battery",
+        "name": "CAES2",
+        "uid": 5,
+        "attribute": "efin",
+        "unit": "MWh"
+      },
+      {
+        "class": "Battery",
+        "name": "CAES3",
+        "uid": 6,
+        "attribute": "efin",
+        "unit": "MWh"
+      },
+      {
+        "class": "Battery",
+        "name": "LiION1",
+        "uid": 7,
+        "attribute": "efin",
+        "unit": "MWh"
+      },
+      {
+        "class": "Battery",
+        "name": "LiION2",
+        "uid": 8,
+        "attribute": "efin",
+        "unit": "MWh"
+      },
+      {
+        "class": "Battery",
+        "name": "LiION3",
+        "uid": 9,
+        "attribute": "efin",
+        "unit": "MWh"
+      }
+    ]
+  }
+}

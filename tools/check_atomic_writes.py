@@ -54,9 +54,10 @@ HELPERS = frozenset(
 # temporary; new entries need the same justification in review.
 ALLOWED: dict[str, str] = {
     "source/output_cert.cpp": "skips *.tmp files in the output walk",
-    "source/confidential_mode.cpp": (
+    "source/staged_output.cpp": (
         "staging_path_of: the documented `.<name>.tmp` of a result stream "
-        " -- written over many phases through Arrow / "
+        "(internal #830; moved here from confidential_mode.cpp) -- "
+        "written over many phases through Arrow / "
         "sealing / hashing streams, one writer per final path, renamed by "
         "commit_staged_output (platform::replace_file); a scene cut short "
         "keeps this name with keep_partial_outputs, and the start-up sweep "

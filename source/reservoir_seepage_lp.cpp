@@ -165,6 +165,14 @@ bool ReservoirSeepageLP::add_to_lp(SystemContext& sc,
     effective_slope = coeffs.slope;
     effective_rhs = coeffs.intercept;
   }
+  // No roundoff residual (a slope of 1e-19, say) in the row.
+  {
+    const auto line = seepage_drop_residual(
+        {.slope = effective_slope, .constant = effective_rhs},
+        seepage().segments);
+    effective_slope = line.slope;
+    effective_rhs = line.constant;
+  }
 
   // Physical slope — flatten() applies col_scale to matrix coefficients.
   const Real lp_slope = effective_slope;
@@ -222,7 +230,9 @@ bool ReservoirSeepageLP::add_to_lp(SystemContext& sc,
       // at vini, so there is no per-stage floor and nothing to update.
       std::vector<RowIndex> rows;
       rows.reserve(seepage().segments.size());
-      for (const auto& [k, seg] : enumerate(seepage().segments)) {
+      for (const auto& [k, raw] : enumerate(seepage().segments)) {
+        const auto seg = seepage_drop_residual(
+            {.slope = raw.slope, .constant = raw.constant}, seepage().segments);
         auto srow =
             SparseRow {
                 .class_name = Element::class_name.full_name(),
@@ -369,9 +379,12 @@ std::optional<ReservoirSeepageCoeffs> ReservoirSeepageLP::seepage_chord_cap(
     return q;
   };
   const Real slope = (envelope(hi) - envelope(lo)) / (hi - lo);
+  const auto line = seepage_drop_residual(
+      {.slope = slope, .constant = envelope(lo) - (slope * lo)},
+      seepage().segments);
   return ReservoirSeepageCoeffs {
-      .slope = slope,
-      .intercept = envelope(lo) - (slope * lo),
+      .slope = line.slope,
+      .intercept = line.constant,
   };
 }
 
@@ -832,8 +845,12 @@ int ReservoirSeepageLP::update_lp(SystemLP& sys,
       physical_eini_from_cache(sys, scenario, stage, state.reservoir_cache);
   const auto coeffs = select_seepage_coeffs(seepage().segments, vini);
 
-  const auto new_slope = coeffs.slope;
-  const auto new_rhs = coeffs.intercept;
+  // Same residual filter as `add_to_lp`.
+  const auto line = seepage_drop_residual(
+      {.slope = coeffs.slope, .constant = coeffs.intercept},
+      seepage().segments);
+  const auto new_slope = line.slope;
+  const auto new_rhs = line.constant;
 
   // No in-memory short-circuit: under `LowMemoryMode::compress` /
   // `snapshot`, `load_flat` reverts the LP's structural matval and

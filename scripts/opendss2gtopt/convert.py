@@ -294,6 +294,8 @@ def build_planning(  # pylint: disable=too-many-arguments
         loss_segments = LDF_LOSS_SEGMENTS
     if loss_segments is not None:
         model_options["loss_segments"] = int(loss_segments)
+    if ldf and any(ln.get("ldf_mutual_lines") for ln in lines):
+        model_options["ldf_phase_model"] = "coupled"
     if ldf and ldf_loop_rows is not None:
         model_options["ldf_loop_rows"] = ldf_loop_rows
     elif ldf and _num_loops(lines) > 0:
@@ -452,6 +454,12 @@ def _line_json(
         line["type"] = "switch"
     if ldf and br.normally_open:
         line["switchable"] = True
+    if ldf and br.phase and br.mutuals:
+        # three-phase LinDistFlow: the line's row of Z_abc
+        line["ldf_phase"] = br.phase
+        line["ldf_mutual_lines"] = [m[0] for m in br.mutuals]
+        line["ldf_mutual_resistance"] = [_r(m[1]) for m in br.mutuals]
+        line["ldf_mutual_reactance"] = [_r(m[2]) for m in br.mutuals]
     if br.rating_mva:
         line["tmax_ab"] = _r(br.rating_mva, 6)
         line["tmax_ba"] = _r(br.rating_mva, 6)

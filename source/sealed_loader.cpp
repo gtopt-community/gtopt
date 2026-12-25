@@ -108,13 +108,6 @@ std::optional<std::expected<TrustedFiles, std::string>>& testing_trusted()
   return value;
 }
 
-[[nodiscard]] bool env_flag(std::string_view name)
-{
-  // NOLINTNEXTLINE(concurrency-mt-unsafe)
-  const char* v = std::getenv(std::string {name}.c_str());
-  return v != nullptr && parse_env_flag(v).value_or(false);
-}
-
 [[nodiscard]] std::expected<void*, std::string> dlopen_verified_impl(
     const fs::path& path,
     const TrustedFiles& trusted,
@@ -178,7 +171,23 @@ std::optional<std::expected<TrustedFiles, std::string>>& testing_trusted()
   {
     const auto dep = trusted.find_by_name(companion);
     if (dep.empty()) {
-      SPDLOG_DEBUG("sealed: {} may load {} (not in the manifest)",
+      // Installed next to the library but not listed: the library's own
+      // dlopen would map it unverified (#1214).  Refused, like
+      // an unlisted DT_NEEDED inside the install.
+      std::error_code ec;
+      const auto beside = file.path().parent_path() / companion;
+      if (fs::exists(beside, ec)) {
+        return std::unexpected(std::format(
+            "companion {} of {} is installed ({}) but not listed in the "
+            "install manifest",
+            companion,
+            file.path().string(),
+            beside.string()));
+      }
+      // Not installed (a HiGHS built without HiPO): nothing to verify.
+      // With the loader variables refused in an installed sealed gtopt
+      // (strict_loader_implied) the library's dlopen finds nothing else.
+      SPDLOG_DEBUG("sealed: {} may load {} (not installed, not listed)",
                    file.path().string(),
                    companion);
       continue;
@@ -271,6 +280,22 @@ bool TrustedFiles::inside_prefix(const fs::path& abs_path) const
   return !rel.empty() && *rel.begin() != "..";
 }
 
+bool require_signature_for(const char* env_value)
+{
+  if (env_value == nullptr || *env_value == '\0') {
+    return true;
+  }
+  if (const auto flag = parse_env_flag(env_value); flag.has_value()) {
+    return *flag;
+  }
+  SPDLOG_WARN(
+      "sealed: ignoring {}='{}' (expected 0/false/no/off to opt out); a "
+      "verified install manifest signature stays required",
+      require_signature_env,
+      env_value);
+  return true;
+}
+
 std::expected<TrustedFiles, std::string> load_trusted_files(
     const fs::path& manifest_path,
     const fs::path& trust_dir,
@@ -281,19 +306,38 @@ std::expected<TrustedFiles, std::string> load_trusted_files(
   if (!signed_manifest) {
     return std::unexpected(signed_manifest.error());
   }
-  if (require_signature && !signed_manifest->signature.starts_with("verified"))
-  {
-    return std::unexpected(std::format(
-        "{}: signature {} ({} requires one verified by a key of {})",
+  const auto& signature = signed_manifest->signature;
+  if (!signature.starts_with("verified")) {
+    const auto missing = signature == "unsigned"
+        ? std::format("no {}.minisig signature next to it",
+                      manifest_path.filename().string())
+        : std::format("its signer ({}) has no key in {}",
+                      signature,
+                      trust_dir.string());
+    if (require_signature) {
+      return std::unexpected(std::format(
+          "{}: install manifest signature {}: a sealed install requires one "
+          "verified by a key of {} ({}); sign the manifest and install the "
+          "release key there, or set {}=0 to accept an unsigned or untrusted "
+          "manifest with a warning",
+          manifest_path.string(),
+          signature,
+          trust_dir.string(),
+          missing,
+          require_signature_env));
+    }
+    SPDLOG_WARN(
+        "sealed: install manifest {} signature {} ({}); accepted because "
+        "{}=0 opts out of the required signature",
         manifest_path.string(),
-        signed_manifest->signature,
-        require_signature_env,
-        trust_dir.string()));
+        signature,
+        missing,
+        require_signature_env);
   }
   TrustedFiles out {
       .manifest = manifest_path,
       .prefix = absolute_normal(signed_manifest->prefix),
-      .signature = signed_manifest->signature,
+      .signature = signature,
       .sha256 = {},
   };
   for (const auto& s : signed_manifest->manifest.subjects) {
@@ -318,22 +362,16 @@ const std::expected<TrustedFiles, std::string>& running_trusted_files()
           "signed install)",
           manifest.empty() ? std::string {} : " " + manifest.string()));
     }
-    auto t = load_trusted_files(manifest,
-                                install_manifest::release_trust_dir(),
-                                env_flag(require_signature_env));
-    if (t && !t->signature.starts_with("verified")) {
-      SPDLOG_WARN(
-          "sealed: install manifest {} signature: {} (set {}=1 to require a "
-          "trusted one)",
-          manifest.string(),
-          t->signature,
-          require_signature_env);
-    }
+    // NOLINTNEXTLINE(concurrency-mt-unsafe)
+    const char* require =
+        std::getenv(std::string {require_signature_env}.c_str());
     // Returned BY VALUE: the lambda's return type is the expected itself,
     // not the reference running_trusted_files() returns (cppcheck mixes the
     // two up).
-    // cppcheck-suppress returnReference
-    return t;
+    // cppcheck-suppress [returnReference, returnTempReference]
+    return load_trusted_files(manifest,
+                              install_manifest::release_trust_dir(),
+                              require_signature_for(require));
   }();
   return files;
 }

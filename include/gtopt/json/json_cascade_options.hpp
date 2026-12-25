@@ -12,6 +12,7 @@
 
 #include <daw/json/daw_json_link.h>
 #include <gtopt/cascade_options.hpp>
+#include <gtopt/json/json_ampl_options.hpp>
 #include <gtopt/json/json_basic_types.hpp>
 #include <gtopt/json/json_model_options.hpp>
 #include <gtopt/json/json_sddp_options.hpp>
@@ -36,7 +37,9 @@ struct json_data_contract<CascadeTransition>
                        json_string_null<"inherit_cuts_state_map_file", OptName>,
                        json_number_null<"inherit_cuts_max_loss", OptReal>,
                        json_number_null<"inherit_cuts_lb_tol", OptReal>,
-                       json_string_null<"inherit_cuts_lb_failed", OptName>>;
+                       json_string_null<"inherit_cuts_lb_failed", OptName>,
+                       json_string_null<"demand_loss_estimate", OptName>,
+                       json_number_null<"demand_loss_scale", OptReal>>;
 
   constexpr static auto to_json_data(CascadeTransition const& opt)
   {
@@ -48,7 +51,9 @@ struct json_data_contract<CascadeTransition>
                                  opt.inherit_cuts_state_map_file,
                                  opt.inherit_cuts_max_loss,
                                  opt.inherit_cuts_lb_tol,
-                                 opt.inherit_cuts_lb_failed);
+                                 opt.inherit_cuts_lb_failed,
+                                 opt.demand_loss_estimate,
+                                 opt.demand_loss_scale);
   }
 };
 
@@ -63,6 +68,8 @@ struct json_data_contract<CascadeLevelMethod>
                       json_number_no_name<Uid>>,
       json_number_null<"num_apertures", OptInt>,
       json_string_null<"aperture_selection_mode", OptName>,
+      json_number_null<"aperture_quantile", OptReal>,
+      json_number_null<"forward_scenes", OptInt>,
       json_string_null<"aperture_solve_mode", OptName>,
       json_string_null<"aperture_chunk_mode", OptName>,
       json_number_null<"aperture_chunk_size", OptInt>,
@@ -72,9 +79,15 @@ struct json_data_contract<CascadeLevelMethod>
       json_bool_null<"aperture_fcut_sharing", OptBool>,
       json_number_null<"aperture_fcut_after_drops", OptInt>,
       json_number_null<"aperture_fcut_reduced_iterations", OptInt>,
+      json_string_null<"aperture_timeout_retry", OptName>,
+      json_number_null<"aperture_timeout_barrier_factor", OptReal>,
+      json_number_null<"aperture_barrier_after_timeouts", OptInt>,
+      json_number_null<"aperture_timeout_floor", OptReal>,
+      json_bool_null<"aperture_barrier_reset", OptBool>,
       json_number_null<"convergence_tol", OptReal>,
       json_number_null<"stationary_tol", OptReal>,
-      json_number_null<"stationary_gap_ceiling", OptReal>,
+      json_number_null<"stationary_lb_tol", OptReal>,
+      json_bool_null<"stationary_stop_with_fcuts", OptBool>,
       json_number_null<"stationary_window", OptInt>,
       json_string_null<"stationary_bound", OptName>,
       json_string_null<"stationary_ub_best_filter", OptName>,
@@ -87,7 +100,8 @@ struct json_data_contract<CascadeLevelMethod>
       json_string_null<"cuts_input_file", OptName>,
       json_bool_null<"simulation_mode", OptBool>,
       json_number_null<"algorithm_switch_iteration", OptInt>,
-      json_string_null<"algorithm_after_switch", OptName>>;
+      json_string_null<"algorithm_after_switch", OptName>,
+      json_string_null<"shared_root_phase", OptName>>;
 
   constexpr static auto to_json_data(CascadeLevelMethod const& opt)
   {
@@ -96,6 +110,8 @@ struct json_data_contract<CascadeLevelMethod>
                                  opt.apertures,
                                  opt.num_apertures,
                                  opt.aperture_selection_mode,
+                                 opt.aperture_quantile,
+                                 opt.forward_scenes,
                                  opt.aperture_solve_mode,
                                  opt.aperture_chunk_mode,
                                  opt.aperture_chunk_size,
@@ -105,9 +121,15 @@ struct json_data_contract<CascadeLevelMethod>
                                  opt.aperture_fcut_sharing,
                                  opt.aperture_fcut_after_drops,
                                  opt.aperture_fcut_reduced_iterations,
+                                 opt.aperture_timeout_retry,
+                                 opt.aperture_timeout_barrier_factor,
+                                 opt.aperture_barrier_after_timeouts,
+                                 opt.aperture_timeout_floor,
+                                 opt.aperture_barrier_reset,
                                  opt.convergence_tol,
                                  opt.stationary_tol,
-                                 opt.stationary_gap_ceiling,
+                                 opt.stationary_lb_tol,
+                                 opt.stationary_stop_with_fcuts,
                                  opt.stationary_window,
                                  opt.stationary_bound,
                                  opt.stationary_ub_best_filter,
@@ -120,23 +142,27 @@ struct json_data_contract<CascadeLevelMethod>
                                  opt.cuts_input_file,
                                  opt.simulation_mode,
                                  opt.algorithm_switch_iteration,
-                                 opt.algorithm_after_switch);
+                                 opt.algorithm_after_switch,
+                                 opt.shared_root_phase);
   }
 };
 
 template<>
 struct json_data_contract<CascadeLevel>
 {
-  using type =
-      json_member_list<json_number_null<"uid", OptUid>,
-                       json_string_null<"name", OptName>,
-                       json_bool_null<"active", OptBool>,
-                       json_class_null<"model_options", ModelOptions>,
-                       json_string_null<"model_options_inherit", OptName>,
-                       json_string_null<"system_file", OptName>,
-                       json_string_null<"aperture_system_file", OptName>,
-                       json_class_null<"sddp_options", CascadeLevelMethod>,
-                       json_class_null<"transition", CascadeTransition>>;
+  using type = json_member_list<
+      json_number_null<"uid", OptUid>,
+      json_string_null<"name", OptName>,
+      json_bool_null<"active", OptBool>,
+      json_class_null<"model_options", ModelOptions>,
+      json_string_null<"model_options_inherit", OptName>,
+      json_string_null<"system_file", OptName>,
+      json_string_null<"aperture_system_file", OptName>,
+      json_array_null<"exclude_files", std::vector<gtopt::Name>, std::string>,
+      json_array_null<"only_files", std::vector<gtopt::Name>, std::string>,
+      json_ampl_options_null<"ampl">,
+      json_class_null<"sddp_options", CascadeLevelMethod>,
+      json_class_null<"transition", CascadeTransition>>;
 
   constexpr static auto to_json_data(CascadeLevel const& opt)
   {
@@ -147,6 +173,9 @@ struct json_data_contract<CascadeLevel>
                                  opt.model_options_inherit,
                                  opt.system_file,
                                  opt.aperture_system_file,
+                                 opt.exclude_files,
+                                 opt.only_files,
+                                 opt.ampl,
                                  opt.sddp_options,
                                  opt.transition);
   }

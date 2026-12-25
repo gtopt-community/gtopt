@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "id": "highs_mip_interrupt_inner_lp",
+  "class": "MIP",
+  "kind": "gtopt",
+  "problem_ref": "cases/vad_atd1_f1/vad_atd1_f1.json",
+  "origin": "cases/vad_atd1_f1 (synthetic VAD area-typical feeder, LinDistFlow expansion MIP, 72,646 rows x 91,561 cols, about 1.1k binaries; root LP about 30k simplex iterations). Reproducer of the HiGHS interrupt study (2026-12-14).",
+  "symptom": "A stop request (gtopt's first SIGTERM, wired to the HiGHS interrupt callbacks) raised while the MIP solves an LP on an inner Highs object (HighsLpRelaxation::lpsolver: root LP, cut loop, randomizedRounding, IPM fallback, sub-MIP LPs) is only honoured when that LP ends. HiGHS 1.16.1 and HiGHS master d61f5fa: 11.7 to 39 s latency; fork gtopt/mip-fixes-1.16.1: 0.3 s; shipped fork HiGHS-dse gtopt-1.16.1-dse.3: 2.7 s (2026-12-14). Interrupt latency only, no wrong result.",
+  "issues": [
+    "highs-mip-interrupt-latency"
+  ],
+  "interrupt": {
+    "after_seconds": 8,
+    "max_latency_seconds": 5
+  },
+  "reference": {
+    "status": "optimal",
+    "objective": 2144161.5393067547,
+    "rel_tol": 0.001,
+    "abs_tol": 1e-06,
+    "source": "cases/vad_atd1_f1/expected.json (mip_gap 1 %, HiGHS and CPLEX within 0.03 %); not checked in interrupt mode"
+  },
+  "stall_seconds": 120,
+  "known_failures": [
+    {
+      "solver": "cbc",
+      "outcome": "slow_interrupt",
+      "issue": "highs-mip-interrupt-latency",
+      "note": "Measured 10.4 and 12.3 s after SIGTERM at 8 s (the root LP runs to its end); not analysed yet."
+    }
+  ]
+}

@@ -45,17 +45,26 @@
 #pragma once
 
 #include <cstddef>
+#include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
 #include <gtopt/basic_types.hpp>
+#include <gtopt/block_lp.hpp>
+#include <gtopt/index_holder.hpp>
+#include <gtopt/lp_class_name.hpp>
 #include <gtopt/reservoir.hpp>
+#include <gtopt/reservoir_enums.hpp>
 #include <gtopt/waterway.hpp>
 
 namespace gtopt
 {
 
 struct System;
+class LinearProblem;
+class ScenarioLP;
+class StageLP;
 
 /// Physical hm³ per (m³/s)·h: the spill O&M conversion, independent of the
 /// reservoir's `flow_conversion_rate` (its volume unit).
@@ -68,6 +77,9 @@ struct SpillOmRef
   Uid reservoir_uid {unknown_uid};
   OptReal element_cost {};  ///< `Reservoir.spill_om_cost` [USD/hm³]
   OptReal cap {};  ///< `Reservoir.spill_om_cost_cap` [USD/hm³]
+  std::optional<SpillProfile> profile {};  ///< `Reservoir.spill_profile`
+  /// The volume passes from one stage to the next (`storage_carries_state`).
+  bool carries_state {true};
 
   [[nodiscard]] static SpillOmRef from(const Reservoir& rsv) noexcept;
 };
@@ -85,6 +97,42 @@ struct SpillOmRef
 /// `type = "spill"`).  The caller also checks that it leaves a
 /// reservoir's junction.
 [[nodiscard]] bool is_spill_waterway(const Waterway& ww) noexcept;
+
+/// Row name of `add_uniform_spill`.
+inline constexpr std::string_view spill_uniform_name {"spill_uniform"};
+
+/// True when the spill of a reservoir must be one flow over the blocks of
+/// @p stage under the resolved @p profile (see `SpillProfile`).  Never for
+/// a reservoir without a state variable, whatever the profile.
+[[nodiscard]] bool spill_is_uniform(SpillProfile profile,
+                                    const StageLP& stage,
+                                    const SpillOmRef& ref) noexcept;
+
+/// Usable volume a reservoir needs so that ONE spill flow over the blocks
+/// can pass the fixed inflow @p volumes (one per block, signed) of blocks
+/// @p hours long, from any start volume and with no other outlet.
+///
+/// With C_b and T_b the accumulated inflow and hours, a full start needs
+/// the flow w = max(C_b / T_b) and then falls max(w·T_b − C_b); an empty
+/// start allows w = min(C_b / T_b) and rises max(C_b − w·T_b).  The
+/// result is the larger of both; the starts in between need no more (the
+/// feasible (start, w) pairs are a convex set).  0 for a constant inflow.
+/// @return volume in the unit of @p volumes
+[[nodiscard]] double uniform_spill_volume(
+    std::span<const double> volumes, std::span<const double> hours) noexcept;
+
+/// Tie the spill columns @p cols of (scenario, stage) to one flow:
+/// `spill_b − spill_ref = 0` [m³/s], `ref` = the first open block.  A
+/// block whose spill is closed (upper bound 0, e.g. a spillway in
+/// maintenance) is left out; so is the whole stage when a block carries a
+/// floor above 0 (a forced release, not a spill).
+/// @return the number of rows added
+int add_uniform_spill(LinearProblem& lp,
+                      std::string_view class_name,
+                      Uid uid,
+                      const ScenarioLP& scenario,
+                      const StageLP& stage,
+                      const BIndexHolder<ColIndex>& cols);
 
 /// Outcome of the validation pass over the reservoirs
 /// (`summarize_spill_om`).

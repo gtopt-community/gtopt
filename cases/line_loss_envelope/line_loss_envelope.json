@@ -8,7 +8,7 @@
       "use_kirchhoff": false,
       "scale_objective": 1000,
       "demand_fail_cost": 1000,
-      "loss_cost_eps": 0.1
+      "loss_thermal_cost": 0.1
     }
   },
   "simulation": {

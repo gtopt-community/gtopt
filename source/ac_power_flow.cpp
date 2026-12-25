@@ -18,6 +18,7 @@
 #include <utility>
 
 #include <gtopt/ac_power_flow.hpp>
+#include <gtopt/sparse_lu_dump.hpp>
 
 namespace gtopt::acpf
 {
@@ -249,10 +250,33 @@ double sweep_once(const Network& net,
   return dv;
 }
 
+[[nodiscard]] bool finite_value(double v) noexcept
+{
+  return std::isfinite(v);
+}
+
+[[nodiscard]] bool finite_value(const Complex& v) noexcept
+{
+  return std::isfinite(v.real()) && std::isfinite(v.imag());
+}
+
 /// Gaussian elimination with partial pivoting, in place (A x = b).
+/// False when A holds a NaN / Inf, when a pivot is relatively singular
+/// (|pivot| <= n * eps * max|a_ij|: an absolute floor let a matrix of
+/// scale 1e10 with a 1e-6 pivot through), or when x came out non-finite
+/// (overflow, a NaN / Inf in b): never true with a non-finite x.
 template<typename T>
 bool lu_solve(std::vector<T>& a, std::vector<T>& b, std::size_t n)
 {
+  double amax = 0.0;
+  for (std::size_t q = 0; q < n * n; ++q) {
+    if (!finite_value(a[q])) {
+      return false;
+    }
+    amax = std::max(amax, std::abs(a[q]));
+  }
+  const double pivot_floor = static_cast<double>(std::max<std::size_t>(n, 1))
+      * std::numeric_limits<double>::epsilon() * amax;
   for (std::size_t k = 0; k < n; ++k) {
     std::size_t piv = k;
     double best = std::abs(a[(k * n) + k]);
@@ -262,7 +286,7 @@ bool lu_solve(std::vector<T>& a, std::vector<T>& b, std::size_t n)
         piv = r;
       }
     }
-    if (!(best > 1e-300)) {
+    if (!(best > pivot_floor) || !(best > 0.0)) {
       return false;
     }
     if (piv != k) {
@@ -290,7 +314,7 @@ bool lu_solve(std::vector<T>& a, std::vector<T>& b, std::size_t n)
     }
     b[k] = s / a[(k * n) + k];
   }
-  return true;
+  return std::ranges::all_of(b, [](const T& v) { return finite_value(v); });
 }
 
 void flat_start(const Network& net, const Tree& t, std::vector<Complex>& v)
@@ -727,23 +751,58 @@ bool solve_sweep(const Network& net,
   return order;
 }
 
+/// GTOPT_LU_DUMP_DIR: the Newton Jacobian as the LU gets it (p.u.) and
+/// in physical units, scaled = Dr·raw·Dc: rows P_i / Q_i [MW, MVAr]
+/// (Dr = 1 / base_mva), columns θ_i [rad] (1), |V|_i [kV] (Dc = V base
+/// kV) and the distributed-slack λ [MW] (Dc = base_mva).
+void dump_newton_jacobian(const Network& net,
+                          const NewtonWorkspace& ws,
+                          std::span<const int> order)
+{
+  if (!ws.symbolic) {
+    return;
+  }
+  const double base = net.base_mva > 0.0 ? net.base_mva : 1.0;
+  std::vector<double> dr(ws.nu, 1.0 / base);
+  std::vector<double> dc(ws.nu, 1.0);
+  for (std::size_t q = 0; q < ws.cv.size() && q < order.size(); ++q) {
+    if (const int c = ws.cv[q]; c >= 0) {
+      const auto b = static_cast<std::size_t>(order[q]);
+      const double kv = b < net.v_base_kv.size() ? net.v_base_kv[b] : 0.0;
+      dc[static_cast<std::size_t>(c)] = kv > 0.0 ? kv : 1.0;
+    }
+  }
+  if (ws.cl >= 0) {
+    dc[static_cast<std::size_t>(ws.cl)] = base;
+  }
+  sparse_lu::dump_matrix(
+      ws.symbolic->pattern(), ws.values, "acpf_newton_jacobian", dr, dc);
+}
+
 /// One Newton linear solve J Δx = f in place (f becomes Δx): the
 /// workspace's sparse LU (refactor, re-pivot when that fails), else a
 /// dense LU with partial pivoting up to `max_dense` unknowns.  False
 /// when J is singular or the dense LU is refused; `why` then says so,
-/// with the sparse LU's error (`ws.lu_error`).
+/// with the sparse LU's error (`ws.lu_error`).  The dense LU solves the
+/// ORIGINAL f: a sparse solve that overflowed leaves its non-finite x in
+/// f (gtopt-lu `failed`), so f is kept in `ws.step_rhs` first.
 bool newton_step(NewtonWorkspace& ws,
                  std::vector<double>& f,
                  int max_dense,
                  std::string& why)
 {
+  bool f_overwritten = false;
   if (ws.numeric) {
     auto& num = *ws.numeric;
     const bool had = num.factored();
     auto r = num.refactor(ws.values);
     ++(had ? ws.refactors : ws.factors);
-    if (!r && had && ws.backend != sparse_lu::Backend::builtin
-        && r.error().status != sparse_lu::Status::invalid)
+    // re-pivot a failed refactor (`refactor_repivots`), unless the
+    // input is bad: `invalid` (call order / sizes) and `invalid_value`
+    // (a NaN / Inf in J) fail again under any pivot order
+    const bool repivots = refactor_repivots(ws.backend, ws.lu_options);
+    if (!r && had && repivots && r.error().status != sparse_lu::Status::invalid
+        && r.error().status != sparse_lu::Status::invalid_value)
     {
       ++ws.repivots;
       ++ws.factors;
@@ -753,11 +812,13 @@ bool newton_step(NewtonWorkspace& ws,
       ws.fill_nnz = num.fill_nnz();
       ws.peak_bytes = std::max(
           ws.peak_bytes, ws.symbolic->memory_bytes() + num.memory_bytes());
+      ws.step_rhs.assign(f.begin(), f.end());
       auto s = num.solve(f);
       if (s) {
         ++ws.solves;
         return true;
       }
+      f_overwritten = true;
       ws.lu_error = std::move(s.error().message);
     } else {
       ws.lu_error = std::move(r.error().message);
@@ -779,6 +840,9 @@ bool newton_step(NewtonWorkspace& ws,
         max_dense);
     return false;
   }
+  if (f_overwritten) {
+    f.assign(ws.step_rhs.begin(), ws.step_rhs.end());
+  }
   ++ws.dense_fallbacks;
   std::vector<double> dense(nu * nu, 0.0);
   for (Index c = 0; c < p.n; ++c) {
@@ -788,7 +852,7 @@ bool newton_step(NewtonWorkspace& ws,
     }
   }
   if (!lu_solve(dense, f, nu)) {
-    why = std::format("{}; dense LU: singular", sparse_why);
+    why = std::format("{}; dense LU: singular or not finite", sparse_why);
     return false;
   }
   return true;
@@ -1313,6 +1377,9 @@ bool solve_newton(const Network& net,
             ws.values[ws.slot[at++]] += v;
           }
         });
+    if (sparse_lu::dump_enabled()) {
+      dump_newton_jacobian(net, ws, order);
+    }
     if (std::string why; !newton_step(ws, f, opts.max_dense_unknowns, why)) {
       res.message = std::format("singular Newton Jacobian ({})", why);
       return false;
@@ -2029,5 +2096,23 @@ void Workspace::clear()
   const auto backend = m_impl_->newton.backend;
   m_impl_ = std::make_unique<Impl>(backend);
 }
+
+namespace detail
+{
+bool dense_lu_solve(std::vector<double>& a,
+                    std::vector<double>& b,
+                    std::size_t n)
+{
+  return lu_solve(a, b, n);
+}
+
+bool newton_linear_solve(NewtonWorkspace& ws,
+                         std::vector<double>& f,
+                         int max_dense,
+                         std::string& why)
+{
+  return newton_step(ws, f, max_dense, why);
+}
+}  // namespace detail
 
 }  // namespace gtopt::acpf

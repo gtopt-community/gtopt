@@ -39,6 +39,24 @@ if(GTOPT_HIGHS_ALLOW_UNPINNED)
   target_compile_definitions(gtopt_solver_highs
                              PRIVATE GTOPT_HIGHS_ALLOW_UNPINNED_BUILD=1)
 endif()
-if(GTOPT_HIGHS_DSE)
+if(GTOPT_HIGHS_IS_DSE)
   target_compile_definitions(gtopt_solver_highs PRIVATE GTOPT_HIGHS_DSE_BUILD=1)
+endif()
+
+# The fork pin (tools/highs_pin.sh, the single source): the plugin names
+# the fork in `gtopt --version` / `--solvers` when the githash of the
+# libhighs it loaded is this commit (internal #1120).  Informative only.
+set(_highs_pin_file "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/highs_pin.sh")
+if(EXISTS "${_highs_pin_file}")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+                                         "${_highs_pin_file}")
+  file(STRINGS "${_highs_pin_file}" _highs_pin_lines
+       REGEX "^HIGHS_FORK_(TAG|COMMIT)=[A-Za-z0-9._-]+$")
+  foreach(_line IN LISTS _highs_pin_lines)
+    if(_line MATCHES "^HIGHS_FORK_(TAG|COMMIT)=(.+)$")
+      target_compile_definitions(
+        gtopt_solver_highs
+        PRIVATE "GTOPT_HIGHS_FORK_${CMAKE_MATCH_1}=\"${CMAKE_MATCH_2}\"")
+    endif()
+  endforeach()
 endif()

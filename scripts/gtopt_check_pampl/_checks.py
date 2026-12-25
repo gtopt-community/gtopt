@@ -55,6 +55,12 @@ ELEMENT_TYPES = {
     "capacitor",
     "carrier_converter",
     "carrier_process",
+    "coal_demand",
+    "coal_generator_link",
+    "coal_node",
+    "coal_route",
+    "coal_stockpile",
+    "coal_supply",
     "commitment",
     "commodity_demand",
     "commodity_node",
@@ -62,11 +68,27 @@ ELEMENT_TYPES = {
     "converter",
     "decision_variable",
     "demand",
+    "diesel_demand",
+    "diesel_generator_link",
+    "diesel_node",
+    "diesel_route",
+    "diesel_supply",
+    "diesel_tank",
     "emission_source",
     "emission_zone",
+    "firewood_demand",
+    "firewood_generator_link",
+    "firewood_node",
+    "firewood_supply",
     "flow",
     "flow_right",
     "fuel",
+    "fuel_oil_demand",
+    "fuel_oil_generator_link",
+    "fuel_oil_node",
+    "fuel_oil_route",
+    "fuel_oil_supply",
+    "fuel_oil_tank",
     "gas_compressor",
     "gas_demand",
     "gas_node",
@@ -80,15 +102,25 @@ ELEMENT_TYPES = {
     "inertia_provision",
     "inertia_zone",
     "junction",
+    "kerosene_demand",
+    "kerosene_node",
+    "kerosene_supply",
     "line",
     "line_commitment",
     "lng_terminal",
+    "lpg_demand",
+    "lpg_node",
+    "lpg_supply",
+    "reliability_zone",
+    "operating_map",
+    "operation_table",
     "reserve_provision",
     "reserve_zone",
     "reservoir",
     "reservoir_discharge_limit",
     "seepage",
     "simple_commitment",
+    "thermal_demand",
     "thermal_node",
     "thermal_storage",
     "turbine",
@@ -112,6 +144,8 @@ LP_VARIABLES = {
     "capacity",
     "capainst",
     "expmod",
+    # Converter charge/discharge mode binary (Battery.mode_binary)
+    "mode",
     # CarrierProcess activity per mode of operation
     "activity",
     "activity_2",
@@ -142,6 +176,7 @@ LP_VARIABLES = {
     "diversion",
     "spot",
     "regas",
+    "flare",
     # Every column name registered via `add_ampl_variable` in source/ and
     # include/gtopt/ (storage state, reserves, commitment, emissions,
     # gas / LNG, user models).  Gate: tests/test_check_pampl_registry.py.
@@ -160,6 +195,10 @@ LP_VARIABLES = {
     "offtake",
     "prov",
     "req",
+    # reliability_zone (reliability_mode = radial_flow)
+    "eens",
+    "saidi",
+    "saifi",
     "saving",
     "shutdown",
     "slack_neg",
@@ -231,6 +270,7 @@ PARAM_ATTRIBUTES = {
     "capacity",
     "capacity_factor",
     "capacity_to_activity",
+    "capacity_value",
     "capmin",
     "combustion_emission_factor",
     "conductor_rating_ab",
@@ -252,6 +292,7 @@ PARAM_ATTRIBUTES = {
     "fcost",
     "fmax",
     "fmin",
+    "fuel_active",
     "fuel_rate",
     "gcost",
     "heat_content",
@@ -271,9 +312,11 @@ PARAM_ATTRIBUTES = {
     "max_offtake_cost",
     "max_rating",
     "max_ratio",
+    "max_sulfur",
     "min_energy",
     "min_energy_cost",
     "min_flow",
+    "min_heating_value",
     "min_offtake",
     "min_offtake_cost",
     "min_rating",
@@ -292,6 +335,14 @@ PARAM_ATTRIBUTES = {
     "production_factor",
     "qload",
     "rate",
+    "ratio_1",
+    "ratio_2",
+    "ratio_3",
+    "ratio_4",
+    "ratio_5",
+    "ratio_6",
+    "ratio_7",
+    "ratio_8",
     "reactance",
     "resistance",
     "rhs",
@@ -300,6 +351,10 @@ PARAM_ATTRIBUTES = {
     "security_limit_ba",
     "spot_cargo_max",
     "spot_cost",
+    "state_1",
+    "state_2",
+    "state_3",
+    "state_4",
     "ste_rating_ab",
     "ste_rating_ba",
     "tap_ratio",
@@ -460,7 +515,8 @@ def check_semicolons(
 
         # Detect statement starts (constraint or param)
         if re.match(
-            r"^\s*(?:(?:inactive\s+)?constraint\s+\w+|(?:param|set)\s+\w+)",
+            r"^\s*(?:(?:inactive\s+)?constraint\s+\w+|(?:param|set|table|module)\s+\w+"
+            r"|read\s+table\s+\w+)",
             stripped,
         ):
             if in_statement:
@@ -584,7 +640,13 @@ def check_param_declarations(
         stripped = _strip_comments(line).strip()
 
         # param without '='
-        if re.match(r"^\s*param\s+\w+", stripped) and "=" not in stripped:
+        if (
+            re.match(r"^\s*param\s+\w+", stripped)
+            and "=" not in stripped
+            and "{" not in stripped  # `param p{S1, S2};` is filled by a table
+            # `param p binary, default 1;`: a run-time option (module files)
+            and not re.search(r"\bdefault\b", stripped)
+        ):
             # Could be a multi-line param; check if next lines have '='
             # For simplicity, just warn if the line has a ';' but no '='
             if ";" in stripped:
@@ -623,6 +685,16 @@ def check_param_declarations(
 
 # Mirrors source/pampl_parser.cpp (parse_set / parse_indexed_param).
 _RE_SET_STMT = re.compile(r"^set\s+(\w+)(?:\s+within\s+(\w+))?\s*:=(.*)$", re.DOTALL)
+_RE_NUM_SET_DECL = re.compile(r"^set\s+(\w+)\s*$")
+_RE_MD_PARAM_STMT = re.compile(
+    r"^param\s+(\w+)\s*\{\s*(\w+(?:\s*,\s*\w+)*)\s*\}\s*(.*)$", re.DOTALL
+)
+_RE_TABLE_STMT = re.compile(
+    r"^table\s+(\w+)\s+(\w+)\s*(?:\"[^\"]*\"\s*)?\"([^\"]*)\"\s*:\s*"
+    r"\[([^\]]*)\]\s*((?:,\s*\w+(?:\s*~\s*\w+)?\s*)*)$",
+    re.DOTALL,
+)
+_RE_READ_TABLE_STMT = re.compile(r"^read\s+table\s+(\w+)\s*$")
 _RE_INDEXED_PARAM_STMT = re.compile(
     r"^param\s+(\w+)\s*\{\s*(\w+)\s*\}"
     r"(?:\s*default\s+([^:]+?))?\s*:=(.*)$",
@@ -644,14 +716,19 @@ def _check_sets_and_indexed_params(  # pylint: disable=too-many-branches
 ) -> list[Finding]:
     """Check ``set S within stage := ...;`` and ``param p{S} := k v ...;``.
 
-    Same rules as the C++ PAMPL parser: a set needs ``within stage`` and
-    integer stage uids without duplicates; an indexed param must be
+    Same rules as the C++ PAMPL parser: a stage set (``within stage``)
+    lists integer stage uids without duplicates; a set without ``within``
+    is a numeric set (OperatingMap axis grid, `_check_numeric_data_stmt`);
+    a stage-indexed param must be
     declared over an earlier set, with integer keys that are members of
     the set, each given once, and one numeric value per key.
     """
     findings: list[Finding] = []
     templated = _has_template_syntax(source)
     sets: dict[str, set[int] | None] = {}
+    # Numeric sets (OperatingMap axis grids); None = filled by a table.
+    num_sets: dict[str, list[float] | None] = {}
+    tables: set[str] = set()
 
     def add(lineno: int, message: str, action: str) -> None:
         findings.append(
@@ -667,6 +744,8 @@ def _check_sets_and_indexed_params(  # pylint: disable=too-many-branches
 
     for stmt_text, lineno in _split_statements(_strip_template_syntax(source)):
         stmt = stmt_text.strip()
+        if _check_numeric_data_stmt(stmt, lineno, sets, num_sets, tables, add):
+            continue
         if re.match(r"set\b", stmt):
             m = _RE_SET_STMT.match(stmt)
             if m is None:
@@ -768,6 +847,159 @@ def _check_sets_and_indexed_params(  # pylint: disable=too-many-branches
                 )
 
     return findings
+
+
+def _check_numeric_data_stmt(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    stmt: str,
+    lineno: int,
+    sets: dict[str, set[int] | None],
+    num_sets: dict[str, list[float] | None],
+    tables: set[str],
+    add: Callable[[int, str, str], None],
+) -> bool:
+    """OperatingMap data (numeric sets, n-D params, ``table``, ``read``).
+
+    Returns True when ``stmt`` is one of these statements (checked here);
+    the stage-set / stage-indexed forms are left to the caller.
+    """
+    m_decl = _RE_NUM_SET_DECL.match(stmt)
+    if m_decl:
+        num_sets[m_decl.group(1)] = None
+        return True
+    m_set = _RE_SET_STMT.match(stmt)
+    if m_set and m_set.group(2) is None:
+        name, body = m_set.group(1), m_set.group(3)
+        if name in sets or name in num_sets:
+            add(
+                lineno,
+                f"Duplicate set '{name}' on line {lineno}",
+                "Use unique set names.",
+            )
+        elems: list[float] = []
+        for tok in _data_tokens(body):
+            if not _RE_NUMBER.match(tok):
+                add(
+                    lineno,
+                    f"Set '{name}' on line {lineno}: element '{tok}' is not a number",
+                    "List numeric breakpoints (`set S := 22 24.21;`).",
+                )
+            elif float(tok) in elems:
+                add(
+                    lineno,
+                    f"Set '{name}' on line {lineno}: duplicate element {tok}",
+                    "List each element once.",
+                )
+            else:
+                elems.append(float(tok))
+        num_sets[name] = elems
+        return True
+    m_tab = _RE_TABLE_STMT.match(stmt)
+    if re.match(r"table\b", stmt):
+        if m_tab is None or m_tab.group(2) != "IN":
+            add(
+                lineno,
+                f"Malformed table statement on line {lineno}",
+                "Use 'table <NAME> IN \"file.csv\": [K1, K2], p1, p2 ~ col;'.",
+            )
+            return True
+        tables.add(m_tab.group(1))
+        for key in _data_tokens(m_tab.group(4)):
+            num_sets.setdefault(key, None)
+        return True
+    m_read = _RE_READ_TABLE_STMT.match(stmt)
+    if re.match(r"read\b", stmt):
+        if m_read is None or m_read.group(1) not in tables:
+            add(
+                lineno,
+                f"'read table' on line {lineno} names no earlier table statement",
+                "Write 'table <NAME> IN ...;' before 'read table <NAME>;'.",
+            )
+        return True
+    m_md = _RE_MD_PARAM_STMT.match(stmt)
+    if m_md is None:
+        return False
+    name, set_list, rest = m_md.groups()
+    index_sets = [x.strip() for x in set_list.split(",")]
+    if len(index_sets) == 1 and index_sets[0] not in num_sets:
+        return False  # stage-indexed param: the caller checks it
+    for sname in index_sets:
+        if sname not in num_sets:
+            add(
+                lineno,
+                f"Param '{name}' on line {lineno} is indexed over '{sname}', "
+                "which is not a numeric set",
+                f"Declare 'set {sname} := ...;' (or fill it with a table) first.",
+            )
+            return True
+    rest = rest.strip()
+    if rest == "":
+        return True  # declared, filled by a table
+    grids = [num_sets[s] for s in index_sets]
+
+    def member(j: int, tok: str) -> bool:
+        grid = grids[j]
+        return grid is None or (
+            _RE_NUMBER.match(tok) is not None and float(tok) in grid
+        )
+
+    if rest.startswith(":="):
+        toks = _data_tokens(rest[2:])
+        width = len(index_sets) + 1
+        if len(toks) % width != 0:
+            add(
+                lineno,
+                f"Param '{name}' on line {lineno}: list data must be "
+                f"{len(index_sets)} keys and a value per entry (ragged list)",
+                "Give every entry all its keys and one value ('.' = missing).",
+            )
+            return True
+        for k in range(0, len(toks), width):
+            for j, sname in enumerate(index_sets):
+                if not member(j, toks[k + j]):
+                    add(
+                        lineno,
+                        f"Param '{name}' on line {lineno}: key '{toks[k + j]}' "
+                        f"is not a member of set '{sname}'",
+                        "Use keys of the index sets.",
+                    )
+        return True
+    if rest.startswith(":") and len(index_sets) == 2:
+        head, _, body = rest[1:].partition(":=")
+        cols = _data_tokens(head)
+        rows = _data_tokens(body)
+        width = len(cols) + 1
+        if not cols or len(rows) % width != 0:
+            add(
+                lineno,
+                f"Param '{name}' on line {lineno}: every row needs a key and "
+                f"{len(cols)} values (ragged table)",
+                "Fill missing entries with '.'.",
+            )
+            return True
+        for c in cols:
+            if not member(1, c):
+                add(
+                    lineno,
+                    f"Param '{name}' on line {lineno}: column '{c}' is not a "
+                    f"member of set '{index_sets[1]}'",
+                    "Use keys of the index sets.",
+                )
+        for k in range(0, len(rows), width):
+            if not member(0, rows[k]):
+                add(
+                    lineno,
+                    f"Param '{name}' on line {lineno}: row '{rows[k]}' is not a "
+                    f"member of set '{index_sets[0]}'",
+                    "Use keys of the index sets.",
+                )
+        return True
+    add(
+        lineno,
+        f"Malformed multi-dimensional param on line {lineno}",
+        "Use ':= k1 .. kn v ...' (list form) or ': c1 c2 := r v v ...' "
+        "(two-dimensional table form).",
+    )
+    return True
 
 
 def check_element_references(
@@ -896,7 +1128,7 @@ def check_operator_usage(
 
         # Skip param and var declarations (``var slack_<NAME>;`` names the
         # soft-constraint slack column; it has no comparison operator).
-        if re.match(r"(?:param|var|set)\s", stripped):
+        if re.match(r"(?:param|var|set|table|module)\s|read\s+table\s", stripped):
             continue
 
         # Remove the constraint header if present
@@ -1210,7 +1442,9 @@ def compute_stats(source: str, filename: str = "") -> PamplStats:
     clean = _strip_template_syntax(source)
     for stmt_text, _ in _split_statements(clean):
         stripped = stmt_text.strip()
-        if stripped and not stripped.startswith("param "):
+        if stripped and not re.match(
+            r"(?:param|set|var|table|read|module)\s", stripped
+        ):
             if not re.match(r"(?:inactive\s+)?constraint\s+", stripped):
                 # Bare expression counts as a constraint
                 stats.num_constraints += 1
@@ -1267,7 +1501,11 @@ def check_limits(
 # gtopt accepts a product when at most one factor holds a decision
 # variable: numbers, per-block profiles ``[...]`` and named params (scalar,
 # monthly ``p`` / ``p[month]``, stage-indexed) are coefficients resolved per
-# stage.  Every ``class(...).attr`` / ``state(...)`` / ``prev(...)`` /
+# stage.  So are element parameters (``class('x').attr`` with ``attr`` in
+# ``PARAM_ATTRIBUTES`` and not in ``LP_VARIABLES``): gtopt reads them per
+# block and rejects a product
+# of two LP variables at LP build.  Every other ``class(...).attr`` /
+# ``state(...)`` / ``prev(...)`` /
 # ``sum(...)`` / ``sum{...}`` reference and every ``options.`` /
 # ``system.`` / ``stage.`` scalar is a variable-bearing term in the C++
 # parser; ``block.duration`` is the one scalar allowed to multiply one.  A
@@ -1285,6 +1523,10 @@ _RE_LIN_TOKEN = re.compile(
 
 _LIN_SINGLETONS = frozenset({"options", "system", "stage", "block"})
 _LIN_CALL_FUNCS = frozenset({"abs", "max", "min"})
+#: Classes with params only (no LP column): ``cls('x').attr`` is data.
+_LIN_PARAM_ONLY_CLASSES = frozenset({"operating_map"})
+#: OperatingMap table interpolation at data arguments (a coefficient).
+_LIN_INTERP_FUNCS = frozenset({"interp", "pwl"})
 _LIN_WRAP_FUNCS = frozenset({"state", "prev"})
 _LIN_STOP = frozenset({"<=", ">=", "=", "==", ",", "for", ")"})
 
@@ -1554,6 +1796,10 @@ class _LinearityAnalyser:
             self._skip_group("{", "}")
             inner = self.mul_expr()
             return _Degree(max(inner.variables, 1), False)
+        if value in _LIN_INTERP_FUNCS and nxt == "(":
+            # interp(T, x...) / pwl(x, T) with data arguments: a coefficient
+            self._skip_group("(", ")")
+            return _Degree(0, False, profile=True)
         if value in _LIN_CALL_FUNCS and nxt == "(":
             self._next()
             variables = self.add_expr().variables
@@ -1567,8 +1813,16 @@ class _LinearityAnalyser:
             self._skip_group("(", ")")
             if value not in _LIN_WRAP_FUNCS and value != "sum":
                 self._expect(".")
-                if self._next()[0] != "ident":
+                kind, attr, _ = self._next()
+                if kind != "ident":
                     raise _LinAbort
+                if value in _LIN_PARAM_ONLY_CLASSES or (
+                    attr in PARAM_ATTRIBUTES and attr not in LP_VARIABLES
+                ):
+                    # An element parameter is a coefficient (only
+                    # `var * var` is non-linear); an attribute that is
+                    # both counts as a variable, as in gtopt.
+                    return _Degree(0, False)
             return _Degree(1, False)
         if value in _LIN_SINGLETONS and nxt == ".":
             self._next()

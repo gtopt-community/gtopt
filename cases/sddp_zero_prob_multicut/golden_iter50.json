@@ -1,0 +1,21 @@
+{
+  "// description": [
+    "Golden reference for sddp_zero_prob_multicut: sddp_hydro_3phase with a",
+    "second scene of probability 0 (a wetter inflow, 20 per hour) under",
+    "cut_sharing_mode = multicut.  The probable scene is sddp_hydro_3phase",
+    "itself, so the converged LB = UB = 323 100.  Before the zero-mass",
+    "pricing fix the p = 0 scene priced its varphi columns 1/2 and carried",
+    "half of the probable scene's future into the LB (LB > UB)."
+  ],
+  "tolerance": {
+    "abs": 1.0,
+    "rel": 0.0001
+  },
+  "objective_value": 323100.0,
+  "solver_status": {
+    "converged": true,
+    "lower_bound": 323100.0,
+    "upper_bound": 323100.0,
+    "gap": 0.0
+  }
+}

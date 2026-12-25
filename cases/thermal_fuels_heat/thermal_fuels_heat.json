@@ -1,0 +1,1004 @@
+{
+ "options": {
+  "annual_discount_rate": 0.0,
+  "output_format": "csv",
+  "output_compression": "uncompressed",
+  "model_options": {
+   "use_single_bus": false,
+   "use_kirchhoff": true,
+   "scale_objective": 1000,
+   "demand_fail_cost": 1000
+  }
+ },
+ "simulation": {
+  "block_array": [
+   {
+    "uid": 1,
+    "duration": 744
+   },
+   {
+    "uid": 2,
+    "duration": 672
+   },
+   {
+    "uid": 3,
+    "duration": 744
+   },
+   {
+    "uid": 4,
+    "duration": 720
+   },
+   {
+    "uid": 5,
+    "duration": 744
+   },
+   {
+    "uid": 6,
+    "duration": 720
+   },
+   {
+    "uid": 7,
+    "duration": 744
+   },
+   {
+    "uid": 8,
+    "duration": 744
+   },
+   {
+    "uid": 9,
+    "duration": 720
+   },
+   {
+    "uid": 10,
+    "duration": 744
+   },
+   {
+    "uid": 11,
+    "duration": 720
+   },
+   {
+    "uid": 12,
+    "duration": 744
+   }
+  ],
+  "stage_array": [
+   {
+    "uid": 1,
+    "first_block": 0,
+    "count_block": 1
+   },
+   {
+    "uid": 2,
+    "first_block": 1,
+    "count_block": 1
+   },
+   {
+    "uid": 3,
+    "first_block": 2,
+    "count_block": 1
+   },
+   {
+    "uid": 4,
+    "first_block": 3,
+    "count_block": 1
+   },
+   {
+    "uid": 5,
+    "first_block": 4,
+    "count_block": 1
+   },
+   {
+    "uid": 6,
+    "first_block": 5,
+    "count_block": 1
+   },
+   {
+    "uid": 7,
+    "first_block": 6,
+    "count_block": 1
+   },
+   {
+    "uid": 8,
+    "first_block": 7,
+    "count_block": 1
+   },
+   {
+    "uid": 9,
+    "first_block": 8,
+    "count_block": 1
+   },
+   {
+    "uid": 10,
+    "first_block": 9,
+    "count_block": 1
+   },
+   {
+    "uid": 11,
+    "first_block": 10,
+    "count_block": 1
+   },
+   {
+    "uid": 12,
+    "first_block": 11,
+    "count_block": 1
+   }
+  ],
+  "scenario_array": [
+   {
+    "uid": 1,
+    "probability_factor": 1
+   }
+  ]
+ },
+ "system": {
+  "name": "thermal_fuels_heat",
+  "bus_array": [
+   {
+    "uid": 1,
+    "name": "b_temuco"
+   },
+   {
+    "uid": 2,
+    "name": "b_valdivia"
+   },
+   {
+    "uid": 3,
+    "name": "b_coyhaique"
+   }
+  ],
+  "generator_array": [
+   {
+    "uid": 1,
+    "name": "g_sen",
+    "bus": "b_temuco",
+    "gcost": 50.0,
+    "pmax": 900.0,
+    "capacity": 900.0
+   },
+   {
+    "uid": 2,
+    "name": "g_valdivia_peak",
+    "bus": "b_valdivia",
+    "gcost": 200.0,
+    "pmax": 200.0,
+    "capacity": 200.0
+   },
+   {
+    "uid": 3,
+    "name": "g_aysen_hydro",
+    "bus": "b_coyhaique",
+    "gcost": 10.0,
+    "pmax": 25.0,
+    "capacity": 25.0
+   },
+   {
+    "uid": 4,
+    "name": "g_aysen_diesel",
+    "bus": "b_coyhaique",
+    "gcost": 250.0,
+    "pmax": 60.0,
+    "capacity": 60.0
+   }
+  ],
+  "demand_array": [
+   {
+    "uid": 1,
+    "name": "d_temuco",
+    "bus": "b_temuco",
+    "lmax": [
+     [
+      212.5
+     ],
+     [
+      217.52
+     ],
+     [
+      231.25
+     ],
+     [
+      250.0
+     ],
+     [
+      268.75
+     ],
+     [
+      282.48
+     ],
+     [
+      287.5
+     ],
+     [
+      282.48
+     ],
+     [
+      268.75
+     ],
+     [
+      250.0
+     ],
+     [
+      231.25
+     ],
+     [
+      217.52
+     ]
+    ],
+    "fail_segments": [
+     {
+      "fraction": 0.05,
+      "cost": 150.0
+     },
+     {
+      "fraction": 0.05,
+      "cost": 300.0
+     },
+     {
+      "cost": 1000.0
+     }
+    ]
+   },
+   {
+    "uid": 2,
+    "name": "d_valdivia",
+    "bus": "b_valdivia",
+    "lmax": [
+     [
+      93.5
+     ],
+     [
+      95.71
+     ],
+     [
+      101.75
+     ],
+     [
+      110.0
+     ],
+     [
+      118.25
+     ],
+     [
+      124.29
+     ],
+     [
+      126.5
+     ],
+     [
+      124.29
+     ],
+     [
+      118.25
+     ],
+     [
+      110.0
+     ],
+     [
+      101.75
+     ],
+     [
+      95.71
+     ]
+    ],
+    "fail_segments": [
+     {
+      "fraction": 0.05,
+      "cost": 150.0
+     },
+     {
+      "fraction": 0.05,
+      "cost": 300.0
+     },
+     {
+      "cost": 1000.0
+     }
+    ]
+   },
+   {
+    "uid": 3,
+    "name": "d_coyhaique",
+    "bus": "b_coyhaique",
+    "lmax": [
+     [
+      17.0
+     ],
+     [
+      17.4
+     ],
+     [
+      18.5
+     ],
+     [
+      20.0
+     ],
+     [
+      21.5
+     ],
+     [
+      22.6
+     ],
+     [
+      23.0
+     ],
+     [
+      22.6
+     ],
+     [
+      21.5
+     ],
+     [
+      20.0
+     ],
+     [
+      18.5
+     ],
+     [
+      17.4
+     ]
+    ],
+    "fail_segments": [
+     {
+      "fraction": 0.05,
+      "cost": 150.0
+     },
+     {
+      "fraction": 0.05,
+      "cost": 300.0
+     },
+     {
+      "cost": 1000.0
+     }
+    ]
+   }
+  ],
+  "line_array": [
+   {
+    "uid": 1,
+    "name": "l_temuco_valdivia",
+    "bus_a": "b_temuco",
+    "bus_b": "b_valdivia",
+    "reactance": 0.05,
+    "tmax_ab": 130.0,
+    "tmax_ba": 130.0
+   }
+  ],
+  "thermal_node_array": [
+   {
+    "uid": 1,
+    "name": "heat_araucania"
+   },
+   {
+    "uid": 2,
+    "name": "heat_los_rios"
+   },
+   {
+    "uid": 3,
+    "name": "heat_aysen"
+   }
+  ],
+  "thermal_demand_array": [
+   {
+    "uid": 1,
+    "name": "heat_res_araucania",
+    "thermal_node": "heat_araucania",
+    "load": [
+     [
+      0.0
+     ],
+     [
+      0.0
+     ],
+     [
+      41.623
+     ],
+     [
+      154.123
+     ],
+     [
+      266.623
+     ],
+     [
+      348.979
+     ],
+     [
+      379.123
+     ],
+     [
+      348.979
+     ],
+     [
+      266.623
+     ],
+     [
+      154.123
+     ],
+     [
+      41.623
+     ],
+     [
+      0.0
+     ]
+    ],
+    "fail_cost": 500.0,
+    "elastic": {
+     "reference_price": 70.0,
+     "elasticity": -0.55,
+     "steps": 2,
+     "max_down": 0.2,
+     "elasticity_up": -0.55,
+     "steps_up": 1,
+     "max_up": 0.1
+    },
+    "sector": "residential",
+    "end_use": "space_heating",
+    "region": "araucania"
+   },
+   {
+    "uid": 2,
+    "name": "heat_res_los_rios",
+    "thermal_node": "heat_los_rios",
+    "load": [
+     [
+      0.0
+     ],
+     [
+      0.0
+     ],
+     [
+      25.884
+     ],
+     [
+      69.759
+     ],
+     [
+      113.634
+     ],
+     [
+      145.752
+     ],
+     [
+      157.509
+     ],
+     [
+      145.752
+     ],
+     [
+      113.634
+     ],
+     [
+      69.759
+     ],
+     [
+      25.884
+     ],
+     [
+      0.0
+     ]
+    ],
+    "fail_cost": 500.0,
+    "elastic": {
+     "reference_price": 70.0,
+     "elasticity": -0.55,
+     "steps": 2,
+     "max_down": 0.2,
+     "elasticity_up": -0.55,
+     "steps_up": 1,
+     "max_up": 0.1
+    },
+    "sector": "residential",
+    "end_use": "space_heating",
+    "region": "los_rios"
+   },
+   {
+    "uid": 3,
+    "name": "heat_res_aysen",
+    "thermal_node": "heat_aysen",
+    "load": [
+     [
+      4.559
+     ],
+     [
+      8.428
+     ],
+     [
+      18.997
+     ],
+     [
+      33.434
+     ],
+     [
+      47.872
+     ],
+     [
+      58.441
+     ],
+     [
+      62.309
+     ],
+     [
+      58.441
+     ],
+     [
+      47.872
+     ],
+     [
+      33.434
+     ],
+     [
+      18.997
+     ],
+     [
+      8.428
+     ]
+    ],
+    "fail_cost": 500.0,
+    "elastic": {
+     "reference_price": 70.0,
+     "elasticity": -0.55,
+     "steps": 2,
+     "max_down": 0.2,
+     "elasticity_up": -0.55,
+     "steps_up": 1,
+     "max_up": 0.1
+    },
+    "sector": "residential",
+    "end_use": "space_heating",
+    "region": "aysen"
+   }
+  ],
+  "firewood_node_array": [
+   {
+    "uid": 1,
+    "name": "firewood_araucania"
+   },
+   {
+    "uid": 2,
+    "name": "pellet_araucania"
+   },
+   {
+    "uid": 3,
+    "name": "firewood_los_rios"
+   },
+   {
+    "uid": 4,
+    "name": "pellet_los_rios"
+   },
+   {
+    "uid": 5,
+    "name": "firewood_aysen"
+   },
+   {
+    "uid": 6,
+    "name": "pellet_aysen"
+   }
+  ],
+  "firewood_supply_array": [
+   {
+    "uid": 1,
+    "name": "supply_firewood_araucania",
+    "type": "forest",
+    "firewood_node": "firewood_araucania",
+    "cost": 120.0,
+    "volume": 45000.0
+   },
+   {
+    "uid": 2,
+    "name": "supply_pellet_araucania",
+    "type": "pellet_plant",
+    "firewood_node": "pellet_araucania",
+    "cost": 280.0,
+    "volume": 5000.0
+   },
+   {
+    "uid": 3,
+    "name": "supply_firewood_los_rios",
+    "type": "forest",
+    "firewood_node": "firewood_los_rios",
+    "cost": 110.0,
+    "volume": 60000.0
+   },
+   {
+    "uid": 4,
+    "name": "supply_pellet_los_rios",
+    "type": "pellet_plant",
+    "firewood_node": "pellet_los_rios",
+    "cost": 290.0,
+    "volume": 2000.0
+   },
+   {
+    "uid": 5,
+    "name": "supply_firewood_aysen",
+    "type": "forest",
+    "firewood_node": "firewood_aysen",
+    "cost": 140.0,
+    "volume": 12000.0
+   },
+   {
+    "uid": 6,
+    "name": "supply_pellet_aysen",
+    "type": "pellet_plant",
+    "firewood_node": "pellet_aysen",
+    "cost": 320.0,
+    "volume": 500.0
+   }
+  ],
+  "kerosene_node_array": [
+   {
+    "uid": 1,
+    "name": "kerosene_araucania"
+   },
+   {
+    "uid": 2,
+    "name": "kerosene_los_rios"
+   },
+   {
+    "uid": 3,
+    "name": "kerosene_aysen"
+   }
+  ],
+  "kerosene_supply_array": [
+   {
+    "uid": 1,
+    "name": "retail_kerosene_araucania",
+    "type": "retail",
+    "kerosene_node": "kerosene_araucania",
+    "cost": 1050.0
+   },
+   {
+    "uid": 2,
+    "name": "retail_kerosene_los_rios",
+    "type": "retail",
+    "kerosene_node": "kerosene_los_rios",
+    "cost": 1060.0
+   },
+   {
+    "uid": 3,
+    "name": "retail_kerosene_aysen",
+    "type": "retail",
+    "kerosene_node": "kerosene_aysen",
+    "cost": 1150.0
+   }
+  ],
+  "lpg_node_array": [
+   {
+    "uid": 1,
+    "name": "lpg_araucania"
+   },
+   {
+    "uid": 2,
+    "name": "lpg_los_rios"
+   },
+   {
+    "uid": 3,
+    "name": "lpg_aysen"
+   }
+  ],
+  "lpg_supply_array": [
+   {
+    "uid": 1,
+    "name": "retail_lpg_araucania",
+    "type": "retail",
+    "lpg_node": "lpg_araucania",
+    "cost": 1550.0
+   },
+   {
+    "uid": 2,
+    "name": "retail_lpg_los_rios",
+    "type": "retail",
+    "lpg_node": "lpg_los_rios",
+    "cost": 1560.0
+   },
+   {
+    "uid": 3,
+    "name": "retail_lpg_aysen",
+    "type": "retail",
+    "lpg_node": "lpg_aysen",
+    "cost": 1700.0
+   }
+  ],
+  "carrier_converter_array": [
+   {
+    "uid": 1,
+    "name": "wood_stove_araucania",
+    "type": "wood_stove",
+    "from_carrier": "firewood",
+    "from_node": "firewood_araucania",
+    "to_carrier": "thermal",
+    "to_node": "heat_araucania",
+    "efficiency": 1.8423
+   },
+   {
+    "uid": 2,
+    "name": "pellet_stove_araucania",
+    "type": "pellet_stove",
+    "from_carrier": "firewood",
+    "from_node": "pellet_araucania",
+    "to_carrier": "thermal",
+    "to_node": "heat_araucania",
+    "efficiency": 3.8958
+   },
+   {
+    "uid": 3,
+    "name": "kerosene_heater_araucania",
+    "type": "kerosene_heater",
+    "from_carrier": "kerosene",
+    "from_node": "kerosene_araucania",
+    "to_carrier": "thermal",
+    "to_node": "heat_araucania",
+    "efficiency": 7.884
+   },
+   {
+    "uid": 4,
+    "name": "lpg_heater_araucania",
+    "type": "lpg_heater",
+    "from_carrier": "lpg",
+    "from_node": "lpg_araucania",
+    "to_carrier": "thermal",
+    "to_node": "heat_araucania",
+    "efficiency": 10.5111
+   },
+   {
+    "uid": 5,
+    "name": "heat_pump_araucania",
+    "type": "heat_pump",
+    "from_carrier": "electric",
+    "from_node": "b_temuco",
+    "to_carrier": "thermal",
+    "to_node": "heat_araucania",
+    "efficiency": [
+     [
+      3.88
+     ],
+     [
+      3.823
+     ],
+     [
+      3.671
+     ],
+     [
+      3.469
+     ],
+     [
+      3.276
+     ],
+     [
+      3.14
+     ],
+     [
+      3.091
+     ],
+     [
+      3.14
+     ],
+     [
+      3.276
+     ],
+     [
+      3.469
+     ],
+     [
+      3.671
+     ],
+     [
+      3.823
+     ]
+    ],
+    "ocost": 60.0,
+    "capacity": 40.0
+   },
+   {
+    "uid": 6,
+    "name": "resistive_araucania",
+    "type": "resistive",
+    "from_carrier": "electric",
+    "from_node": "b_temuco",
+    "to_carrier": "thermal",
+    "to_node": "heat_araucania",
+    "efficiency": 1.0,
+    "ocost": 60.0,
+    "capacity": 20.0
+   },
+   {
+    "uid": 7,
+    "name": "wood_stove_los_rios",
+    "type": "wood_stove",
+    "from_carrier": "firewood",
+    "from_node": "firewood_los_rios",
+    "to_carrier": "thermal",
+    "to_node": "heat_los_rios",
+    "efficiency": 1.8423
+   },
+   {
+    "uid": 8,
+    "name": "pellet_stove_los_rios",
+    "type": "pellet_stove",
+    "from_carrier": "firewood",
+    "from_node": "pellet_los_rios",
+    "to_carrier": "thermal",
+    "to_node": "heat_los_rios",
+    "efficiency": 3.8958
+   },
+   {
+    "uid": 9,
+    "name": "kerosene_heater_los_rios",
+    "type": "kerosene_heater",
+    "from_carrier": "kerosene",
+    "from_node": "kerosene_los_rios",
+    "to_carrier": "thermal",
+    "to_node": "heat_los_rios",
+    "efficiency": 7.884
+   },
+   {
+    "uid": 10,
+    "name": "lpg_heater_los_rios",
+    "type": "lpg_heater",
+    "from_carrier": "lpg",
+    "from_node": "lpg_los_rios",
+    "to_carrier": "thermal",
+    "to_node": "heat_los_rios",
+    "efficiency": 10.5111
+   },
+   {
+    "uid": 11,
+    "name": "heat_pump_los_rios",
+    "type": "heat_pump",
+    "from_carrier": "electric",
+    "from_node": "b_valdivia",
+    "to_carrier": "thermal",
+    "to_node": "heat_los_rios",
+    "efficiency": [
+     [
+      3.824
+     ],
+     [
+      3.774
+     ],
+     [
+      3.638
+     ],
+     [
+      3.457
+     ],
+     [
+      3.284
+     ],
+     [
+      3.16
+     ],
+     [
+      3.116
+     ],
+     [
+      3.16
+     ],
+     [
+      3.284
+     ],
+     [
+      3.457
+     ],
+     [
+      3.638
+     ],
+     [
+      3.774
+     ]
+    ],
+    "ocost": 60.0,
+    "capacity": 30.0
+   },
+   {
+    "uid": 12,
+    "name": "resistive_los_rios",
+    "type": "resistive",
+    "from_carrier": "electric",
+    "from_node": "b_valdivia",
+    "to_carrier": "thermal",
+    "to_node": "heat_los_rios",
+    "efficiency": 1.0,
+    "ocost": 60.0,
+    "capacity": 10.0
+   },
+   {
+    "uid": 13,
+    "name": "wood_stove_aysen",
+    "type": "wood_stove",
+    "from_carrier": "firewood",
+    "from_node": "firewood_aysen",
+    "to_carrier": "thermal",
+    "to_node": "heat_aysen",
+    "efficiency": 1.8423
+   },
+   {
+    "uid": 14,
+    "name": "pellet_stove_aysen",
+    "type": "pellet_stove",
+    "from_carrier": "firewood",
+    "from_node": "pellet_aysen",
+    "to_carrier": "thermal",
+    "to_node": "heat_aysen",
+    "efficiency": 3.8958
+   },
+   {
+    "uid": 15,
+    "name": "kerosene_heater_aysen",
+    "type": "kerosene_heater",
+    "from_carrier": "kerosene",
+    "from_node": "kerosene_aysen",
+    "to_carrier": "thermal",
+    "to_node": "heat_aysen",
+    "efficiency": 7.884
+   },
+   {
+    "uid": 16,
+    "name": "lpg_heater_aysen",
+    "type": "lpg_heater",
+    "from_carrier": "lpg",
+    "from_node": "lpg_aysen",
+    "to_carrier": "thermal",
+    "to_node": "heat_aysen",
+    "efficiency": 10.5111
+   },
+   {
+    "uid": 17,
+    "name": "heat_pump_aysen",
+    "type": "heat_pump",
+    "from_carrier": "electric",
+    "from_node": "b_coyhaique",
+    "to_carrier": "thermal",
+    "to_node": "heat_aysen",
+    "efficiency": [
+     [
+      3.675
+     ],
+     [
+      3.615
+     ],
+     [
+      3.454
+     ],
+     [
+      3.243
+     ],
+     [
+      3.041
+     ],
+     [
+      2.899
+     ],
+     [
+      2.848
+     ],
+     [
+      2.899
+     ],
+     [
+      3.041
+     ],
+     [
+      3.243
+     ],
+     [
+      3.454
+     ],
+     [
+      3.615
+     ]
+    ],
+    "ocost": 60.0,
+    "capacity": 8.0
+   },
+   {
+    "uid": 18,
+    "name": "resistive_aysen",
+    "type": "resistive",
+    "from_carrier": "electric",
+    "from_node": "b_coyhaique",
+    "to_carrier": "thermal",
+    "to_node": "heat_aysen",
+    "efficiency": 1.0,
+    "ocost": 60.0,
+    "capacity": 5.0
+   }
+  ]
+ }
+}

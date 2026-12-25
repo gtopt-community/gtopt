@@ -8,7 +8,7 @@
       "use_kirchhoff": true,
       "scale_objective": 1000,
       "demand_fail_cost": 1000,
-      "loss_cost_eps": 0.1
+      "loss_thermal_cost": 0.1
     }
   },
   "simulation": {
@@ -50,6 +50,7 @@
        "reactance": 1.0, "voltage": 100, "resistance": 0.1,
        "line_losses_mode": "tangent_signed_flow", "loss_segments": 6,
        "loss_envelope": 100, "tmax_ab": 1000, "tmax_ba": 1000,
+       "loss_thermal_cost": 20,
        "capacity": 1000}
     ]
   }

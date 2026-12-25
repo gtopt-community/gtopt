@@ -17,8 +17,9 @@ Selection, from the canonical ``laja.json`` / ``maule.json``:
 
 Each item lists the value of both models plus any extra value that
 keeps an earlier gtopt behaviour reachable.  The numeric items of
-:data:`NUMERIC_ITEMS` (Laguna del Maule zone thresholds in hm3) take a
-volume instead of a choice and are unset unless given.  The difference table that
+:data:`NUMERIC_ITEMS` (Laguna del Maule zone thresholds in hm3, the
+Laja electric cost in USD/hm3) take a number instead of a choice and
+are unset unless given.  The difference table that
 justifies every default is in ``docs/irrigation-agreements.md`` §10.6.
 """
 
@@ -108,6 +109,112 @@ def resolve_rules(cfg: Mapping[str, Any]) -> RulesPolicy:
     return RulesPolicy(mode=mode, infeasible_rules=infeasible, split_cost=split_cost)
 
 
+#: ``irrigation_sign_form`` values (owner 2026-12-23).  ``balance_cost``
+#: writes every agreement state as a remaining balance (reservoir sign:
+#: more state, lower or equal future cost) and every objective term as
+#: a cost >= 0: the anticipado up-counter becomes the remaining
+#: allowance, unused rights are always forfeitable, the Maule
+#: irrigation rewards become shortfall costs (their constant is
+#: reported in ``<artifact>_sign_form.json``, never put in the LP).
+#: ``legacy`` keeps the earlier output byte for byte.
+BALANCE_COST = "balance_cost"
+LEGACY_SIGN_FORM = "legacy"
+SIGN_FORMS = (BALANCE_COST, LEGACY_SIGN_FORM)
+
+
+def resolve_sign_form(cfg: Mapping[str, Any]) -> str:
+    """Resolve ``irrigation_sign_form`` of *cfg*.
+
+    An explicit value wins.  Unset: ``balance_cost`` when ``method`` is
+    a cascade (``cascade``, ``cascade-reduced``: the early levels drop
+    the agreement files, a pure relaxation only in this form), else
+    ``legacy``.
+    """
+    form = cfg.get("irrigation_sign_form")
+    if form is None:
+        method = str(cfg.get("method") or "").strip().lower()
+        return BALANCE_COST if method.startswith("cascade") else LEGACY_SIGN_FORM
+    form = str(form).strip().lower()
+    if form not in SIGN_FORMS:
+        raise ValueError(
+            f"unknown irrigation_sign_form {form!r}: expected one of {SIGN_FORMS}"
+        )
+    return form
+
+
+def check_balance_cost_entities(
+    artifact: str,
+    flow_rights: list[dict[str, Any]],
+    volume_rights: list[dict[str, Any]],
+    exempt_volume_rights: tuple[str, ...] = (),
+    *,
+    keep_unused: bool = False,
+) -> None:
+    """Raise ``ValueError`` when a ``balance_cost`` invariant fails.
+
+    * no FlowRight carries a positive ``uvalue`` (a reward) or a
+      negative ``fcost``;
+    * every VolumeRight with ``ecost > 0`` (a holding cost) has
+      ``forfeit: true``, which neutralises it, unless *keep_unused*
+      (``unused_rights = keep``: PLP's equality ledgers, where a stored
+      right pays its holding cost until it is used or lost);
+    * no VolumeRight is an up-counter (``reset_value: 0`` on a
+      non-economy ledger, or the source of a ``reset_debit_right``
+      not in ``reset_debit_mode: remaining``), except the documented
+      *exempt_volume_rights*;
+    * no VolumeRight has a negative ``ecost``.
+    """
+
+    def _values(value: Any) -> list[float]:
+        if value is None:
+            return []
+        if isinstance(value, (int, float)):
+            return [float(value)]
+        if isinstance(value, list):
+            out: list[float] = []
+            for item in value:
+                out.extend(_values(item))
+            return out
+        return []  # file-backed schedule: not checked here
+
+    errors: list[str] = []
+    for fr in flow_rights:
+        name = fr.get("name")
+        if any(v > 0.0 for v in _values(fr.get("uvalue"))):
+            errors.append(f"FlowRight {name}: positive uvalue (a reward)")
+        if any(v < 0.0 for v in _values(fr.get("fcost"))):
+            errors.append(f"FlowRight {name}: negative fcost")
+    for vr in volume_rights:
+        name = str(vr.get("name"))
+        ecosts = _values(vr.get("ecost"))
+        if any(v < 0.0 for v in ecosts):
+            errors.append(f"VolumeRight {name}: negative ecost")
+        if (
+            not keep_unused
+            and any(v > 0.0 for v in ecosts)
+            and vr.get("forfeit") is not True
+        ):
+            errors.append(
+                f"VolumeRight {name}: ecost > 0 (a holding cost) needs forfeit"
+            )
+        if name in exempt_volume_rights:
+            continue
+        if vr.get("purpose") != "economy" and vr.get("reset_value") == 0:
+            errors.append(f"VolumeRight {name}: up-counter (reset_value 0)")
+        if vr.get("reset_debit_right") is not None and (
+            vr.get("reset_debit_mode") != "remaining"
+        ):
+            errors.append(
+                f"VolumeRight {name}: debits the up-counter"
+                f" {vr['reset_debit_right']} (reset_debit_mode != remaining)"
+            )
+    if errors:
+        raise ValueError(
+            f"{artifact}: irrigation_sign_form = balance_cost violated: "
+            + "; ".join(errors)
+        )
+
+
 @dataclass(frozen=True)
 class IrrigationItem:
     """One agreement mechanism whose PLP form differs from the text."""
@@ -123,6 +230,18 @@ class IrrigationItem:
 ITEMS: dict[str, IrrigationItem] = {
     item.name: item
     for item in (
+        IrrigationItem(
+            "first_stage_reset",
+            agreement="keep",
+            plp="keep",
+            choices=("keep", "provision"),
+            summary=(
+                "a horizon that starts in the reset month of a rights "
+                "ledger: keep the initial balance of the case (keep; PLP "
+                "resets only for IEta > 1) | re-provision the ledger at the "
+                "first stage (provision, gtopt before 2026-12-23)"
+            ),
+        ),
         IrrigationItem(
             "laja_reserve_economy",
             agreement="cancel",
@@ -141,8 +260,124 @@ ITEMS: dict[str, IrrigationItem] = {
             choices=("ignore", "apply"),
             summary=(
                 "plplajam NumCaudalToro forced El Toro flows: ignore (not "
-                "agreement terms) | apply (cap El Toro, drop the riego "
-                "cap in those stages, genpdlajam.f:290/761)"
+                "agreement terms) | apply (fix the stage average of El "
+                "Toro, drop the riego cap in those stages, "
+                "genpdlajam.f:290/761)"
+            ),
+        ),
+        IrrigationItem(
+            "laja_district_deficit",
+            agreement="per_block",
+            plp="stage_average",
+            choices=("per_block", "stage_average"),
+            summary=(
+                "Laja district demand and deficit: per_block | "
+                "stage_average (delivery free over the blocks, deficit on "
+                "the average, genpdlajam.f:302)"
+            ),
+        ),
+        IrrigationItem(
+            "laja_districts",
+            agreement="all",
+            plp="plp",
+            choices=("all", "plp"),
+            summary=(
+                "Laja irrigation districts (plplajam.dat retiros): all "
+                "(every district, with or without an injection central) "
+                "| plp (drop the districts with a blank injection, as "
+                "PLP's reader does, leelajam.f:290 -- in the CEN data "
+                "only RieSaltos is left)"
+            ),
+        ),
+        IrrigationItem(
+            "laja_mixed_generation",
+            agreement="until_november",
+            plp="riego_cap",
+            choices=("until_november", "riego_cap"),
+            summary=(
+                "Laja mixed right (lower zone, 30 hm3) outside the riego "
+                "season: until_november (the unused mixed volume may go to "
+                "generation from May to 30 Nov, 2017 Acuerdo Art. 1 b: "
+                "laja_der_mixto leaves the riego-side cap in those stages) "
+                "| riego_cap (always inside qdrh + qdmh + qgah <= qdefm, "
+                "genpdlajam.f:289-296, so with qdefm = 0 in May-Aug it is "
+                "never used for generation)"
+            ),
+        ),
+        IrrigationItem(
+            "laja_electric_cost",
+            agreement="none",
+            plp="plp",
+            choices=("none", "plp"),
+            summary=(
+                "Laja electric-right usage cost: none (the 2017 Acuerdo "
+                "Art. 3 c puts no restriction on extraction rates or "
+                "months, and no agreement prices the electric volumes; "
+                "laja_electric_cost_usd_hm3 sets an explicit uniform cost "
+                "instead) | plp (plplajam.dat CQVar(IQDE) x the monthly "
+                "factors, 1150 USD/(m3/s*h) x 1.5 = 479,167 USD/hm3 in "
+                "Dec-Jan in the CEN data, genpdlajam.f:163-165)"
+            ),
+        ),
+        IrrigationItem(
+            "maule_deficit_inflow",
+            agreement="hydrology",
+            plp="hydrology",
+            choices=("mean", "hydrology"),
+            summary=(
+                "hoya-intermedia inflow of the Maule irrigation deficit: "
+                "mean (one series, mean of the hydrologies) | hydrology "
+                "(the inflow of each scenario and aperture, GetQsMaule, "
+                "genpdmaule.f:597-634)"
+            ),
+        ),
+        IrrigationItem(
+            "laja_qdefm_inflow",
+            agreement="hydrology",
+            plp="hydrology",
+            choices=("mean", "hydrology"),
+            summary=(
+                "hoya-intermedia inflow of the Laja net lake requirement "
+                "(qdefm): mean (one series, mean of the hydrologies) | "
+                "hydrology (the inflow of each scenario and aperture, "
+                "GetQsLajaM, genpdlajam.f:403-473)"
+            ),
+        ),
+        IrrigationItem(
+            "laja_primary_target",
+            agreement="hydrology",
+            plp="hydrology",
+            choices=("mean", "hydrology"),
+            summary=(
+                "Laja first-irrigators (1o_reg) demand: mean (netted by the "
+                "mean hoya-intermedia inflow) | hydrology (min(QP, QFiltHist "
+                "+ QHoya) of each scenario and aperture, the deficit priced "
+                "against it like PLP qrhr, genpdlajam.f:448-467 / 302-309)"
+            ),
+        ),
+        IrrigationItem(
+            "unused_rights",
+            agreement="forfeit",
+            plp="keep",
+            choices=("forfeit", "keep"),
+            summary=(
+                "unused Laja / Maule rights: forfeit (free disposal at any "
+                "stage) | keep (lost only at the reset, PLP ledger rows "
+                "are equalities, genpdlajam.f:229-252)"
+            ),
+        ),
+        IrrigationItem(
+            "maule_reserve_rows",
+            agreement="per_block",
+            plp="stage_end",
+            choices=("per_block", "stage_end"),
+            summary=(
+                "Laguna del Maule extraordinary reserve and ordinary-reserve "
+                "ledgers: per_block (the volume and the balances hold in "
+                "every block, accrual <= the share of the inflow) | "
+                "stage_end (PLP: one row per stage on the final volume, use "
+                "and accrual of the whole stage, accrual = the share of the "
+                "inflow, genpdmaule.f:300-329)"
             ),
         ),
         IrrigationItem(
@@ -171,6 +406,37 @@ ITEMS: dict[str, IrrigationItem] = {
             ),
         ),
         IrrigationItem(
+            "invernada_relaxation",
+            agreement="elastic",
+            plp="plp",
+            choices=("elastic", "plp"),
+            summary=(
+                "How the 1947 art. 8 La Invernada rule stays feasible: "
+                "elastic (gtopt: the rule is always emitted; water spilled "
+                "from La Invernada passes the inflow on like turbined "
+                "water; only the rest may be stored, priced at VOLL x the "
+                "energy factor of the Invernada chain, the SDDP elastic-"
+                "penalty convention; releasing more than the inflow is "
+                "free) | plp (PLP: RelaxInvern = T switches the rule off, "
+                "IQNINV <=; CostoEmbalsar / CostoNoEmbalsar steering costs)"
+            ),
+        ),
+        IrrigationItem(
+            "invernada_excess",
+            agreement="physical",
+            plp="off",
+            choices=("physical", "off"),
+            summary=(
+                "1947 art. 8 La Invernada deficit-stage release, capped by "
+                "what can physically pass: physical (storing the inflow the "
+                "tunnel cannot carry, max(0, inflow - tunnel capacity) per "
+                "scenario / aperture, is free (no fixed filtration taken "
+                "off: a dry lake does not seep); only "
+                "the rest pays the storing price) | off (every stored "
+                "m3/s pays, as PLP CostoEmbalsar)"
+            ),
+        ),
+        IrrigationItem(
             "invernada_economy",
             agreement="upper_portion",
             plp="plp_flags",
@@ -195,6 +461,49 @@ ITEMS: dict[str, IrrigationItem] = {
             ),
         ),
         IrrigationItem(
+            "operation_tables",
+            agreement="rules",
+            plp="tables",
+            choices=("rules", "tables"),
+            summary=(
+                "Values set between stages (regime, reserve rights, "
+                "irrigation deficit, La Invernada class, Laja rights): "
+                "tables (operation_table_array, computed from the stage-start "
+                "state and each hydrology's inflow as FijaMaule / FijaLajaM "
+                "do) | rules (stage-start bound rules, calendar resets and "
+                "inflow rules)"
+            ),
+        ),
+        IrrigationItem(
+            "grant_volume_slope",
+            agreement="cut",
+            plp="none",
+            choices=("cut", "none"),
+            summary=(
+                "SDDP cuts of the stage that grants a right from the lake "
+                "volume (Laguna del Maule in January and on entering the "
+                "ordinary reserve, Laja in December), operation_tables = "
+                "tables only: cut (the grant keeps its slope with the "
+                "volume, as VolumeRight.start_set_volume / start_set_slope) "
+                "| none (the grant is a constant of the stage, as PLP: the "
+                "lake is undervalued before the grant and the cut is not "
+                "valid at larger volumes)"
+            ),
+        ),
+        IrrigationItem(
+            "maule_reserve_electric",
+            agreement="once_a_year",
+            plp="each_entry",
+            choices=("once_a_year", "each_entry"),
+            summary=(
+                "Electric 20 % of the ordinary reserve when the lake enters "
+                "it again within a calendar year, operation_tables = tables "
+                "only: once_a_year (1947 art. 5 b: only the inflow share is "
+                "added) | each_entry (granted again on every entry, "
+                "genpdmaule.f:802-810)"
+            ),
+        ),
+        IrrigationItem(
             "maule_flow_caps",
             agreement="agreement",
             plp="plp",
@@ -203,7 +512,106 @@ ITEMS: dict[str, IrrigationItem] = {
                 "Maule rights flow caps: agreement (compensation <= "
                 "GastoElecDiaMax, art. 4; irrigation <= monthly curve x "
                 "GastoRiegoMax, art. 2) | plp (DINFTY in season / in the "
-                "normal regime, FijaMaule)"
+                "normal regime; GastoElecDiaMax on the stage average, not "
+                "per block; ordinary rights open below the extraordinary "
+                "threshold, FijaMaule)"
+            ),
+        ),
+        IrrigationItem(
+            "maule_monthly_electric",
+            agreement="all_electric",
+            plp="plp",
+            choices=("all_electric", "plp"),
+            summary=(
+                "Maule monthly 25 m3/s ENDESA counter (1947 art. 4: every "
+                "electric extraction): all_electric (normal + ordinary + "
+                "compensation + Invernada economias) | plp (normal + "
+                "ordinary only, IVMGEMF, genpdmaule.f:268-272)"
+            ),
+        ),
+        IrrigationItem(
+            "maule_irrigation_cap",
+            agreement="deficit",
+            plp="none",
+            choices=("deficit", "none"),
+            summary=(
+                "Maule irrigation-labelled release (qmnr + qmor <= qdrah): "
+                "deficit (qdrah <= QDefRiego, 1947 art. 2/3: the lake only "
+                "completes the river deficit, so lake water beyond it can "
+                "not be booked as irrigation and escape ENDESA's limits) "
+                "| none (qdrah bounded below only, genpdmaule.f:404-416)"
+            ),
+        ),
+        IrrigationItem(
+            "maule_irrigation_cap_inflow",
+            agreement="hydrology",
+            plp="mean",
+            choices=("mean", "hydrology"),
+            summary=(
+                "QDefRiego of the maule_irrigation_cap = deficit row: mean "
+                "(one series, mean of the hydrologies) | hydrology (the "
+                "deficit max(QRiego - QHoyaInter, 0) of each scenario and "
+                "aperture, GetQsMaule, genpdmaule.f:597-634; needs a gtopt "
+                "with FlowRight.fmax_rule)"
+            ),
+        ),
+        IrrigationItem(
+            "maule_reward_mode",
+            agreement="deficit_capped",
+            plp="plp",
+            choices=("deficit_capped", "plp"),
+            summary=(
+                "Maule irrigation rewards (ValorRiegoMaule on qmnr / qmor, "
+                "ValorRiego105 on qa105): deficit_capped (each reward at "
+                "most the shortfall cost of its account, CostoRiegoNSMaule "
+                "/ CostoRiegoNS105: a Maule release above the irrigation "
+                "deficit max(QDefRiego - qinv, 0) earns nothing) | plp "
+                "(1100 against 1000: every release, needed or not, earns "
+                "the difference, genpdmaule.f:404-416, 523-525)"
+            ),
+        ),
+        IrrigationItem(
+            "res105_shape",
+            agreement="per_block",
+            plp="stage_uniform",
+            choices=("per_block", "stage_uniform"),
+            summary=(
+                "Res. 105 delivery over the blocks of a stage: per_block "
+                "(free, stage balance only) | stage_uniform (one constant "
+                "flow per stage, PLP qa105 / qri, genpdmaule.f:476-487)"
+            ),
+        ),
+        IrrigationItem(
+            "maule_offtake_slack",
+            agreement="none",
+            plp="plp",
+            choices=("plp", "sur123scdz", "all", "none"),
+            summary=(
+                "Res. 105 offtakes with a deficit slack: plp (only those "
+                "flagged in plpmaulen.dat HolgRiego; in the CEN data only "
+                "Melado, so every share falls to 0 when one offtake has no "
+                "water, e.g. Sur123SCDZ in March with COLBUN out) | "
+                "sur123scdz (also RieSur123SCDZ, priced like the others; not "
+                "enough with COLBUN out, RieMolinosOtros is fed through it) | "
+                "all (every offtake, so one canal without water does not "
+                "cancel the Res. 105 delivery of the rest) | "
+                "none (no priced deficit: exact shares; an offtake fed only by "
+                "its own river, e.g. Melado, takes the least of its share, "
+                "its canal and the river inflow of the hydrology; "
+                "COLBUN out in an irrigation stage only gives a warning)"
+            ),
+        ),
+        IrrigationItem(
+            "agreement_requirements",
+            agreement="warning",
+            plp="warning",
+            choices=("warning", "error"),
+            summary=(
+                "What the case data must meet for the agreement to work "
+                "(COLBUN in service in the stages with Res. 105 irrigation; "
+                "a known river and canal of a hard offtake): warning "
+                "(report and go on) | error (critical: the conversion stops "
+                "and writes no case, so nothing runs)"
             ),
         ),
         IrrigationItem(
@@ -219,17 +627,20 @@ ITEMS: dict[str, IrrigationItem] = {
         ),
         IrrigationItem(
             "maule_zone_thresholds",
-            agreement="plp",
+            agreement="curve2025",
             plp="plp",
             choices=("plp", "design1947", "curve2025"),
             summary=(
-                "Laguna del Maule zone thresholds: plp (plpmaulen.dat "
-                "VReservaExtraord / VReservaOrdinaria, 170 + 460 = 630 hm3 "
-                "in 2026-10) | design1947 (1947 art. 1 volumes at full "
-                "irrigation development: 170 + 500 = 670 hm3) | curve2025 "
-                "(upper / intermediate boundary 670 hm3 under the 2026 DGA "
-                "capacity curve, JVRM Memoria 2025-26; extraordinary "
-                "reserve from the data).  Per-threshold overrides: "
+                "Laguna del Maule zone thresholds: curve2025 (upper / "
+                "intermediate boundary 670 hm3 under the DGA capacity curve "
+                "adopted in January 2026, JVRM Memoria 2025-26 p. 67; the "
+                "document defines no lower boundary, so the extraordinary "
+                "reserve follows PLP's plpmaulen.dat, 170 hm3 in the CEN "
+                "data) | plp (plpmaulen.dat VReservaExtraord / "
+                "VReservaOrdinaria, 170 + 460 = 630 hm3 in the CEN 2026-11 "
+                "data) | design1947 (1947 art. 1 volumes at full "
+                "irrigation development: 170 + 500 = 670 hm3).  "
+                "Per-threshold overrides: "
                 "maule_extraordinary_hm3, maule_ordinary_hm3, "
                 "maule_upper_min_hm3"
             ),
@@ -244,6 +655,19 @@ ITEMS: dict[str, IrrigationItem] = {
                 "(--maule-agreements): model | none (PLP has no savings "
                 "ledger; only the Colbun minimum trajectory of "
                 "plpminembh.dat stands in)"
+            ),
+        ),
+        IrrigationItem(
+            "maule_savings_return",
+            agreement="hard",
+            plp="hard",
+            choices=("hard", "soft"),
+            summary=(
+                "irrigation_sign_form = balance_cost only: the A25 savings "
+                "return plan (§4.a Periodo de Devolución) as hard rows with "
+                "a balance floor S.efin >= return still due - deposits to "
+                "come, no penalty (hard) | a target whose shortfall is "
+                "priced at the irrigation value, no floor (soft)"
             ),
         ),
     )
@@ -264,6 +688,11 @@ NUMERIC_ITEMS: dict[str, str] = {
     "maule_upper_min_hm3": (
         "upper / intermediate boundary [hm3] (bottom of the upper portion)"
     ),
+    "laja_electric_cost_usd_hm3": (
+        "uniform usage cost of the Laja electric right [USD/hm3], every "
+        "month; wins over laja_electric_cost (default: unset = 0 under "
+        "none)"
+    ),
 }
 
 #: 1947 Convenio art. 1: lower portion 170 hm3, intermediate 500 hm3 at
@@ -273,8 +702,9 @@ DESIGN_1947_EXTRAORDINARY_HM3 = 170.0
 DESIGN_1947_ORDINARY_HM3 = 500.0
 #: Upper / intermediate boundary under the DGA capacity curve adopted in
 #: January 2026 (JVRM Memoria Anual 2025-2026: the lake at 670 hm3 on
-#: 31 Mar 2026 "coincides with" the boundary).  Opt-in only: the sole
-#: source is a private association's report (cited, not redistributed).
+#: 31 Mar 2026 "coincides with" the boundary).  The agreement-model
+#: default (owner 2026-12-22: a post-2012 document wins over PLP data);
+#: the source is cited, not redistributed.
 CURVE_2025_UPPER_MIN_HM3 = 670.0
 
 
@@ -374,8 +804,7 @@ def validate_option(item: str, value: str) -> None:
             number = math.nan
         if not math.isfinite(number) or number < 0.0:
             raise ValueError(
-                f"irrigation option {item}={value!r}: expected a finite"
-                " volume >= 0 [hm3]"
+                f"irrigation option {item}={value!r}: expected a finite value >= 0"
             )
         return
     spec = ITEMS.get(item)

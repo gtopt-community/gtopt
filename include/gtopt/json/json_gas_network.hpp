@@ -133,12 +133,14 @@ struct json_data_contract<GasPipe>
       json_number_null<"segments", OptInt>,
       json_string_null<"tangent_layout", OptName>,
       json_string_null<"weymouth_mode", OptName>,
+      json_bool_null<"bidirectional", OptBool>,
       json_string_null<"linearization", OptName>,
       json_number_null<"reference_flow", OptReal>,
       json_bool_null<"linepack", OptBool>,
       json_number_null<"linepack_coeff", OptReal>,
       json_number_null<"linepack_pressure_ref", OptReal>,
-      json_number_null<"linepack_ini", OptReal>>;
+      json_number_null<"linepack_ini", OptReal>,
+      json_number_null<"energy_equivalent_factor", OptReal>>;
 
   [[nodiscard]] constexpr static auto to_json_data(GasPipe const& o) noexcept
   {
@@ -160,12 +162,14 @@ struct json_data_contract<GasPipe>
                                  o.segments,
                                  o.tangent_layout,
                                  o.weymouth_mode,
+                                 o.bidirectional,
                                  o.linearization,
                                  o.reference_flow,
                                  o.linepack,
                                  o.linepack_coeff,
                                  o.linepack_pressure_ref,
-                                 o.linepack_ini);
+                                 o.linepack_ini,
+                                 o.energy_equivalent_factor);
   }
 };
 
@@ -195,7 +199,8 @@ struct json_data_contract<GasCompressor>
       json_string_null<"drive", OptName>,
       json_variant_null<"bus", OptSingleId, jvtl_SingleId>,
       json_number_null<"motor_efficiency", OptReal>,
-      json_number_null<"power_max", OptReal>>;
+      json_number_null<"power_max", OptReal>,
+      json_variant_null<"vom_cost", OptTRealFieldSched, jvtl_TRealFieldSched>>;
 
   [[nodiscard]] constexpr static auto to_json_data(
       GasCompressor const& o) noexcept
@@ -222,7 +227,8 @@ struct json_data_contract<GasCompressor>
                                  o.drive,
                                  o.bus,
                                  o.motor_efficiency,
-                                 o.power_max);
+                                 o.power_max,
+                                 o.vom_cost);
   }
 };
 

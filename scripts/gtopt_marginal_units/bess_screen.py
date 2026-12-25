@@ -65,6 +65,7 @@ from gtopt_marginal_units._bess_prices import (
     from_hourly_long,
     load_planning,
 )
+from gtopt_shared.check_options import parse_args_checked
 
 _LOG = logging.getLogger("gtopt_marginal_units.bess_screen")
 
@@ -700,11 +701,28 @@ def build_parser() -> argparse.ArgumentParser:
         description=__doc__.split("\n\n", 1)[0] if __doc__ else None,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    p.add_argument("--gtopt-output", action="append", default=[], metavar="[LABEL=]DIR")
     p.add_argument(
-        "--hourly-prices", action="append", default=[], metavar="[LABEL=]FILE"
+        "--gtopt-output",
+        action="append",
+        default=[],
+        metavar="[LABEL=]DIR",
+        help="a solved gtopt run (Bus/balance_dual, planning.json); repeatable",
     )
-    p.add_argument("--cen-cmg", action="append", default=[], metavar="[LABEL=]DIR")
+    p.add_argument(
+        "--hourly-prices",
+        action="append",
+        default=[],
+        metavar="[LABEL=]FILE",
+        help="hourly long table, parquet or csv: bus, date, hour (0-23), "
+        "price[, kv, name]; repeatable",
+    )
+    p.add_argument(
+        "--cen-cmg",
+        action="append",
+        default=[],
+        metavar="[LABEL=]DIR",
+        help="CEN real marginal costs fetched with bess-screen fetch-cen; repeatable",
+    )
     p.add_argument(
         "--planning",
         action="append",
@@ -728,14 +746,32 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="LABEL=W",
         help="weight of a source in the combined score (default 1)",
     )
-    p.add_argument("--power-mw", type=float, default=1.0)
+    p.add_argument(
+        "--power-mw",
+        type=float,
+        default=1.0,
+        help="battery power of the arbitrage LP [MW] (default: %(default)s)",
+    )
     p.add_argument("--durations", default="2,4", help="hours, comma separated")
     p.add_argument("--rte", type=float, default=0.88, help="round-trip efficiency")
     p.add_argument("--cycles", type=float, default=1.0, help="full cycles per day")
-    p.add_argument("--solar-hours", default="10-16")
-    p.add_argument("--night-hours", default="20-5")
+    p.add_argument(
+        "--solar-hours",
+        default="10-16",
+        help="solar hours A-B of solar_mean / solar_depression (default: %(default)s)",
+    )
+    p.add_argument(
+        "--night-hours",
+        default="20-5",
+        help="night hours A-B of night_mean (default: %(default)s)",
+    )
     p.add_argument("--zero-price", type=float, default=1.0, help="USD/MWh")
-    p.add_argument("--min-kv", type=float, default=0.0)
+    p.add_argument(
+        "--min-kv",
+        type=float,
+        default=0.0,
+        help="drop buses below this voltage [kV] (default: %(default)s)",
+    )
     p.add_argument("--exclude-bus", default=DEFAULT_EXCLUDE, help="regex ('' = none)")
     p.add_argument("--weights", help="JSON object metric -> weight, or a file")
     p.add_argument(
@@ -743,7 +779,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="JSON battery_array (committed projects) counted as nearby BESS",
     )
-    p.add_argument("--top", type=int, default=10)
+    p.add_argument(
+        "--top",
+        type=int,
+        default=10,
+        help="candidates written to candidates.csv (default: %(default)s)",
+    )
     p.add_argument(
         "--diversify",
         type=float,
@@ -751,11 +792,27 @@ def build_parser() -> argparse.ArgumentParser:
         help="candidates: skip buses whose intra-day price shape correlates "
         "above CORR with an already picked one (e.g. 0.98)",
     )
-    p.add_argument("--annex", type=int, default=30)
-    p.add_argument("-j", "--jobs", type=int, default=1)
-    p.add_argument("--no-excel", action="store_true")
-    p.add_argument("-o", "--output", type=Path, required=True)
-    p.add_argument("-v", "--verbose", action="count", default=0)
+    p.add_argument(
+        "--annex",
+        type=int,
+        default=30,
+        help="rows of the annex tables (top N ranking, sensitivity) "
+        "(default: %(default)s)",
+    )
+    p.add_argument(
+        "-j",
+        "--jobs",
+        type=int,
+        default=1,
+        help="parallel arbitrage-LP batches (default: %(default)s)",
+    )
+    p.add_argument(
+        "--no-excel", action="store_true", help="do not write bess_screen.xlsx"
+    )
+    p.add_argument("-o", "--output", type=Path, required=True, help="output directory")
+    p.add_argument(
+        "-v", "--verbose", action="count", default=0, help="more logging (repeatable)"
+    )
     return p
 
 
@@ -847,13 +904,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     """Entry point of ``gtopt-marginal-units bess-screen``."""
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "fetch-cen":
-        fargs = build_fetch_parser().parse_args(argv[1:])
+        fargs = parse_args_checked(build_fetch_parser(), argv[1:])
         logging.basicConfig(level=logging.INFO, format="%(message)s")
         months = [m.strip() for m in fargs.months.split(",") if m.strip()]
         for msg in _bess_cen.fetch_months(months, fargs.output):
             print(msg)
         return 0
-    args = build_parser().parse_args(argv)
+    args = parse_args_checked(build_parser(), argv)
     logging.basicConfig(
         level=logging.DEBUG
         if args.verbose > 1

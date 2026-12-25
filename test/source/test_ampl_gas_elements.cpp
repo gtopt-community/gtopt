@@ -576,8 +576,6 @@ System lng_system(std::vector<std::string> exprs)
                   .ecost = 0.5,
                   .eini = 50'000.0,
                   .delivery = 20'000.0,
-                  .spillway_cost = 100.0,
-                  .spillway_capacity = 100'000.0,
                   .use_state_variable = true,
                   .generators =
                       {
@@ -683,14 +681,23 @@ TEST_CASE("AMPL LNG terminal - attributes and parameters")  // NOLINT
 
   SUBCASE("volume is the tank level (alias of energy) vs emax param")
   {
-    const auto s = lng_solve(lng_system(
-        {"lng_terminal('gnl1').volume <= lng_terminal('gnl1').emax - 45000"}));
+    // LNG flare v2: no liquid spillway any more.  Under the default hard
+    // take-or-pay the 20 000 m³ cargo must land (volume ~70 000), so the
+    // tank gets the reroute outlet at a zero net-back: the holding cost
+    // pushes the level down to the user floor emax − 45 000 = 55 000 m³
+    // in the first block (the second holds the rest of the kept cargo).
+    auto sys = lng_system(
+        {"lng_terminal('gnl1').volume >= lng_terminal('gnl1').emax - 45000"});
+    auto& tank = sys.lng_terminal_array.front();
+    tank.surplus_mode = "reroute";
+    tank.diversion_value = 0.0;
+    const auto s = lng_solve(sys);
     REQUIRE(s.optimal);
     REQUIRE(s.volume.size() == 2);
     for (const double v : s.volume) {
-      CHECK(v <= 55'000.0 + 1e-6);
+      CHECK(v >= 55'000.0 - 1e-6);
     }
-    CHECK(*std::ranges::max_element(s.volume) == doctest::Approx(55'000.0));
+    CHECK(*std::ranges::min_element(s.volume) == doctest::Approx(55'000.0));
   }
 
   SUBCASE("misspelled attribute is rejected")

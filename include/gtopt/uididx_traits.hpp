@@ -68,7 +68,7 @@ struct UidColumn
   /// Int32Array (`arrow::CTypeTraits<Uid>::ArrayType`), or an error.
   [[nodiscard]]
   static auto make_uid_column(const ArrowTable& table, std::string_view name)
-      -> std::expected<std::shared_ptr<arrow::Int32Array>, std::string>;
+      -> std::expected<ArrowInt32Array, std::string>;
 };
 
 template<typename Value, typename... Uids>

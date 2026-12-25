@@ -15,7 +15,7 @@ gtopt runs on ``--host`` over ssh (argument lists, no shell on this side),
 under ``--remote-dir``, with ``nice -n 19``, ``ulimit -c unlimited`` and
 ``LD_LIBRARY_PATH=$HOME/.local/lib``; one run at a time.
 
-    python3 run_bench.py OUT_DIR --host myhost \\
+    python3 run_bench.py OUT_DIR --host HOST \\
         --gtopt '~/opt/gtopt-73694b9ab1/bin/gtopt' --remote-dir '~/tmp/proj-ptdf'
 """
 

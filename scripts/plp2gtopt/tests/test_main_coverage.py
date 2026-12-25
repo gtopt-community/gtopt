@@ -103,9 +103,8 @@ def test_init_config(tmp_path, capsys):
     """_init_config writes defaults and prints a message."""
     from plp2gtopt.main import _init_config  # noqa: PLC0415
 
-    with (
-        patch("plp2gtopt.main.save_section") as mock_save,
-        patch("plp2gtopt.main.DEFAULT_CONFIG_PATH", tmp_path / ".gtopt.conf"),
+    with patch("plp2gtopt.main.save_section") as mock_save, patch(
+        "plp2gtopt.main.DEFAULT_CONFIG_PATH", tmp_path / ".gtopt.conf"
     ):
         _init_config()
     mock_save.assert_called_once()
@@ -248,6 +247,7 @@ class TestBuildOptions:
             cut_sharing_mode="none",
             boundary_cuts_mode="forward",
             boundary_max_iterations=100,
+            boundary_cut_filter="dominated",
             no_boundary_cuts=True,
             stationary_tol=0.01,
             stationary_window=5,
@@ -259,6 +259,7 @@ class TestBuildOptions:
         assert opts["cut_sharing_mode"] == "none"
         assert opts["boundary_cuts_mode"] == "forward"
         assert opts["boundary_max_iterations"] == 100
+        assert opts["boundary_cut_filter"] == "dominated"
         assert opts["no_boundary_cuts"] is True
         assert opts["stationary_tol"] == 0.01
         assert opts["stationary_window"] == 5
@@ -368,7 +369,7 @@ class TestBuildOptions:
         #   * forward  — primal crossover (deterministic vertex duals) on the
         #     pass-default barrier with presolve on;
         #   * backward — nothing emitted: the aperture chain already runs warm
-        # dual with presolve OFF.
+        #     dual with presolve OFF.
         args = self._make_args(method="sddp", solver_invariant=True)
         opts = build_options(args)
         assert opts["sddp_options"]["forward_solver_options"] == {
@@ -499,10 +500,9 @@ class TestMainCLI:
 
     def test_init_config_mode(self):
         """--init-config calls _init_config and returns."""
-        with (
-            patch("plp2gtopt.main.make_parser") as mock_parser,
-            patch("plp2gtopt.main._init_config") as mock_init,
-        ):
+        with patch("plp2gtopt.main.make_parser") as mock_parser, patch(
+            "plp2gtopt.main._init_config"
+        ) as mock_init:
             ns = argparse.Namespace(init_config=True)
             mock_parser.return_value.parse_args.return_value = ns
             main(["--init-config"])
@@ -510,10 +510,9 @@ class TestMainCLI:
 
     def test_show_info_mode(self, tmp_path):
         """--info calls display_plp_info."""
-        with (
-            patch("plp2gtopt.main.make_parser") as mock_parser,
-            patch("plp2gtopt.main.display_plp_info") as mock_info,
-        ):
+        with patch("plp2gtopt.main.make_parser") as mock_parser, patch(
+            "plp2gtopt.main.display_plp_info"
+        ) as mock_info:
             ns = argparse.Namespace(
                 init_config=False,
                 show_info=True,
@@ -529,9 +528,8 @@ class TestMainCLI:
 
     def test_show_info_error_handling(self):
         """--info handles RuntimeError gracefully."""
-        with (
-            patch("plp2gtopt.main.make_parser") as mock_parser,
-            patch("plp2gtopt.main.display_plp_info", side_effect=RuntimeError("bad")),
+        with patch("plp2gtopt.main.make_parser") as mock_parser, patch(
+            "plp2gtopt.main.display_plp_info", side_effect=RuntimeError("bad")
         ):
             ns = argparse.Namespace(
                 init_config=False,
@@ -565,11 +563,9 @@ class TestMainCLI:
 
     def test_validate_mode_success(self):
         """--validate calls validate_plp_case and exits 0 on success."""
-        with (
-            patch("plp2gtopt.main.make_parser") as mock_parser,
-            patch("plp2gtopt.main.validate_plp_case", return_value=True) as mock_val,
-            patch("plp2gtopt.main.build_options", return_value={}),
-        ):
+        with patch("plp2gtopt.main.make_parser") as mock_parser, patch(
+            "plp2gtopt.main.validate_plp_case", return_value=True
+        ) as mock_val, patch("plp2gtopt.main.build_options", return_value={}):
             ns = TestBuildOptions._make_args(
                 validate=True,
                 show_info=False,
@@ -585,11 +581,9 @@ class TestMainCLI:
 
     def test_validate_mode_failure(self):
         """--validate exits 1 on validation failure."""
-        with (
-            patch("plp2gtopt.main.make_parser") as mock_parser,
-            patch("plp2gtopt.main.validate_plp_case", return_value=False),
-            patch("plp2gtopt.main.build_options", return_value={}),
-        ):
+        with patch("plp2gtopt.main.make_parser") as mock_parser, patch(
+            "plp2gtopt.main.validate_plp_case", return_value=False
+        ), patch("plp2gtopt.main.build_options", return_value={}):
             ns = TestBuildOptions._make_args(
                 validate=True,
                 show_info=False,
@@ -604,13 +598,9 @@ class TestMainCLI:
 
     def test_variable_scales_template_mode(self):
         """--variable-scales-template calls print_variable_scales_template."""
-        with (
-            patch("plp2gtopt.main.make_parser") as mock_parser,
-            patch(
-                "plp2gtopt.main.print_variable_scales_template", return_value=0
-            ) as mock_tmpl,
-            patch("plp2gtopt.main.build_options", return_value={}),
-        ):
+        with patch("plp2gtopt.main.make_parser") as mock_parser, patch(
+            "plp2gtopt.main.print_variable_scales_template", return_value=0
+        ) as mock_tmpl, patch("plp2gtopt.main.build_options", return_value={}):
             ns = TestBuildOptions._make_args(
                 validate=False,
                 show_info=False,
@@ -626,14 +616,11 @@ class TestMainCLI:
 
     def test_convert_error_handling_no_args(self, capsys):
         """main shows usage hint when convert fails and no args were given."""
-        with (
-            patch("plp2gtopt.main.make_parser") as mock_parser,
-            patch(
-                "plp2gtopt.main.convert_plp_case",
-                side_effect=RuntimeError("fail"),
-            ),
-            patch("plp2gtopt.main.build_options", return_value={}),
-            patch.object(sys, "argv", ["plp2gtopt"]),
+        with patch("plp2gtopt.main.make_parser") as mock_parser, patch(
+            "plp2gtopt.main.convert_plp_case",
+            side_effect=RuntimeError("fail"),
+        ), patch("plp2gtopt.main.build_options", return_value={}), patch.object(
+            sys, "argv", ["plp2gtopt"]
         ):
             ns = TestBuildOptions._make_args(
                 validate=False,
@@ -652,14 +639,11 @@ class TestMainCLI:
 
     def test_convert_error_handling_with_args(self, capsys):
         """main prints error without usage when args were given."""
-        with (
-            patch("plp2gtopt.main.make_parser") as mock_parser,
-            patch(
-                "plp2gtopt.main.convert_plp_case",
-                side_effect=FileNotFoundError("missing"),
-            ),
-            patch("plp2gtopt.main.build_options", return_value={}),
-            patch.object(sys, "argv", ["plp2gtopt", "-i", "somedir"]),
+        with patch("plp2gtopt.main.make_parser") as mock_parser, patch(
+            "plp2gtopt.main.convert_plp_case",
+            side_effect=FileNotFoundError("missing"),
+        ), patch("plp2gtopt.main.build_options", return_value={}), patch.object(
+            sys, "argv", ["plp2gtopt", "-i", "somedir"]
         ):
             ns = TestBuildOptions._make_args(
                 validate=False,

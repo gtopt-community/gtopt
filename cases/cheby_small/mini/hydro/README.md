@@ -4,7 +4,7 @@
 junction `j_up`: `eini 0.36 hm³` (= 100 (m³/s)·h at 0.0036 hm³ per
 (m³/s)·h), `emax 10`, no spill; inflow 5 m³/s; waterway `j_up → j_down`
 (`j_down` drains) ≤ 100 m³/s with a turbine of 1 MW per m³/s feeding
-`hydro` (0 $/MWh, 100 MW).  Thermal: 50 $/MWh.
+`hydro` (0 \$/MWh, 100 MW).  Thermal: 50 \$/MWh.
 
 By hand (block and point): the water is free and worth 50 $/MWh, so all
 of it is used: `100 + 5 · 24 = 220 MWh`; the turbine never needs more

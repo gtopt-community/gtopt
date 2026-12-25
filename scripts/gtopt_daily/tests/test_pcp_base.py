@@ -12,32 +12,40 @@ import pyarrow.parquet as pq
 import pytest
 
 from gtopt_daily.builder import BuildOptions, build_case
+from gtopt_daily.calendar import LayoutOptions
+from gtopt_daily.names import DEFAULT_ALIASES, match_names
 from gtopt_daily.pcp_base import (
     Grid,
     IsolationNetworks,
     PcpBaseReport,
-    nearest_bus,
-    relocate_isolated_plp_elements,
-    rescale_volume_terms,
-    volume_map,
-    split_plant_turbines,
+    _drop_native_charge_source_dups,
     extend,
     hourly,
     is_schedule,
+    later_battery_power,
     load_hydro_map,
+    nearest_bus,
     plant_of,
+    relocate_isolated_plp_elements,
+    rescale_volume_terms,
     rewrite_hydro_units,
     rewrite_pampl,
+    split_plant_turbines,
+    volume_map,
 )
-from gtopt_daily.pcp_overlay import map_reservoir_eini
+from gtopt_daily.pcp_overlay import OverlayOptions, map_reservoir_eini
+from gtopt_daily.tests.synth import write_base, write_pcp
 from gtopt_daily.uc_grid import (
+    NAMED_GRIDS,
     apply_uc_grid,
     breaks_of,
     cells_per_day,
+    day_cells,
+    incompatible_breaks,
     mixed_fixed_cells,
+    parse_day_grid,
     parse_uc_grid,
 )
-from gtopt_daily.tests.synth import write_base, write_pcp
 
 DAY = date(2026, 2, 10)
 CMD = 0.0864  # m3/s-day -> hm3
@@ -53,6 +61,11 @@ def _case_file(out: Path) -> Path:
         p for p in out.glob("daily_*.json") if p.name != "daily_build_report.json"
     )
     return case
+
+
+def _n_phase0(case: dict) -> int:
+    """Stages of phase 0: 1 (default ``week``) or 7 (``day``)."""
+    return int(case["simulation"]["phase_array"][0]["count_stage"])
 
 
 def _build(tmp_path: Path, **kw: object) -> tuple[dict, dict, Path]:
@@ -218,6 +231,32 @@ def test_parse_uc_grid_cne() -> None:
     assert cells_per_day(g[0]) == 6
 
 
+def test_sscc_cne_grids() -> None:
+    """SSCC + CNE grids: wrapping 9 cells, 12 cells from midnight."""
+    g = parse_uc_grid("sscc_cne:1d,sscc_cne12:rest", 2)
+    assert g[0] == [2.0, 7.0, 8.0, 10.0, 16.0, 18.0, 19.0, 22.0, 23.0]
+    # on a day stage the wrapping cell 23-02 is cut at midnight
+    assert [cells_per_day(x) for x in g] == [10, 12]
+    start, cells = day_cells(parse_day_grid("sscc_cne"))
+    assert start == 23
+    assert [len(c) for c in cells] == [3, 5, 1, 2, 6, 2, 1, 3, 1]
+    assert cells[0] == [23, 0, 1] and cells[-1] == [22]
+    start, cells = day_cells(parse_day_grid("sscc_cne12"))
+    assert start == 0
+    assert [len(c) for c in cells] == [2, 1, 4, 1, 2, 3, 3, 2, 1, 3, 1, 1]
+    # every sscc_cne / cne / cne5 break is a sscc_cne12 break
+    for name in ("sscc_cne", "cne", "cne5"):
+        assert incompatible_breaks(NAMED_GRIDS[name], NAMED_GRIDS["sscc_cne12"]) == []
+    assert incompatible_breaks([0.0, 4.0, 7.5, 24.0], [0, 2, 23]) == [4.0, 7.5]
+    assert parse_day_grid("4h") == [0, 4, 8, 12, 16, 20]
+    assert parse_day_grid("3,9") == [3, 9]
+    for bad in ("5h", "x", "9,3", "0,24", "-1,3"):
+        with pytest.raises(ValueError, match="block"):
+            parse_day_grid(bad)
+    with pytest.raises(ValueError, match="increasing"):
+        day_cells([])
+
+
 def test_apply_uc_grid_breaks() -> None:
     stages = [{"uid": i, "commitment_breaks": [1.0]} for i in range(1, 5)]
     assert apply_uc_grid(stages, [None, breaks_of(2), breaks_of(4), breaks_of(4)]) == 3
@@ -283,7 +322,8 @@ def test_build_pcp_base(tmp_path: Path) -> None:
     sub = lmax[lmax["uid"] == uid_b1].sort_values("block")
     assert len(sub) == n_blocks
     # later blocks of load_b1 follow the PLP demand of bus b1 (60/100/120)
-    late = sub[sub["stage"] > 7]["value"].to_numpy()
+    assert _n_phase0(case) == 1  # default: the PCP week is one stage
+    late = sub[sub["stage"] > _n_phase0(case)]["value"].to_numpy()
     assert set(np.round(late, 6)) <= {60.0, 100.0, 120.0} | set(np.round(late, 6))
     assert late.max() <= 120.0 + 1e-9
     # generator schedules cover the kept PLP hydro generator too
@@ -311,7 +351,13 @@ def test_build_plp_base_unchanged(tmp_path: Path) -> None:
 
 
 def test_build_uc_grid(tmp_path: Path) -> None:
-    rep, case, _ = _build(tmp_path, uc_grid="1h:2d,2h:1d,4h:rest")
+    # day layout: the grid on Stage.commitment_breaks (the one-stage week
+    # writes Block.commitment_cell, test_phase0_week.py)
+    rep, case, _ = _build(
+        tmp_path,
+        uc_grid="1h:2d,2h:1d,4h:rest",
+        layout=LayoutOptions(phase0_stages="day"),
+    )
     st = case["simulation"]["stage_array"]
     assert "commitment_breaks" not in st[0]
     assert st[2]["commitment_breaks"] == breaks_of(2)
@@ -334,6 +380,66 @@ def test_build_pcp_base_units(tmp_path: Path) -> None:
     pmax = pq.read_table(out / "Generator" / "pmax.parquet").to_pandas()
     sub = pmax[pmax["uid"] == gens["g_hy"]["uid"]]
     assert len(sub) == len(case["simulation"]["block_array"])
+
+
+def _phase0_inflows(out: Path) -> set[float]:
+    n0 = _n_phase0(json.loads(_case_file(out).read_text(encoding="utf-8")))
+    q = pq.read_table(out / "Flow" / "discharge.parquet").to_pandas()
+    return set(np.round(q[q["stage"] <= n0]["value"].to_numpy(), 9))
+
+
+def test_build_pcp_base_phase0_inflows_pcp(tmp_path: Path) -> None:
+    """``--phase0-inflows pcp`` is honoured under ``--base pcp`` too."""
+    ov = OverlayOptions(inflows="pcp", commitments=False, initial_states=False)
+    rep, _, out = _build(tmp_path, base="pcp", overlay=ov)
+    assert rep["pcp_base"]["phase0_inflows"] == {"mode": "pcp", "overlaid": 1}
+    assert _phase0_inflows(out) == {25.0}
+
+
+def test_build_pcp_base_phase0_inflows_pcp_three_level(tmp_path: Path) -> None:
+    """The real PCP writes the inflow ``[scenario][stage][block]`` (3-D)."""
+    pcp = tmp_path / "pcp"
+    write_pcp(pcp, DAY)
+    f = pcp / "pcp.json"
+    data = json.loads(f.read_text(encoding="utf-8"))
+    flow = data["system"]["flow_array"][0]
+    flow["discharge"] = [flow["discharge"]]
+    f.write_text(json.dumps(data), encoding="utf-8")
+    base = tmp_path / "base"
+    write_base(base)
+    out = tmp_path / "out"
+    ov = OverlayOptions(inflows="pcp", commitments=False, initial_states=False)
+    rep = build_case(base, out, DAY, pcp, BuildOptions(base="pcp", overlay=ov))
+    assert rep["pcp_base"]["phase0_inflows"] == {"mode": "pcp", "overlaid": 1}
+    assert _phase0_inflows(out) == {25.0}
+
+
+def test_build_pcp_base_phase0_inflows_plp(tmp_path: Path) -> None:
+    assert OverlayOptions().inflows == "pcp"
+    ov = OverlayOptions(inflows="plp", commitments=False, initial_states=False)
+    rep, _, out = _build(tmp_path, base="pcp", overlay=ov)
+    assert rep["pcp_base"]["phase0_inflows"] == {"mode": "plp", "overlaid": 0}
+    assert 25.0 not in _phase0_inflows(out)
+
+
+def test_build_pcp_base_contingency_off_in_cascade(tmp_path: Path) -> None:
+    """The PCP N-1 mode is off in the SDDP / cascade case (monolithic only)."""
+    base = tmp_path / "base"
+    pcp = tmp_path / "pcp"
+    write_base(base)
+    write_pcp(pcp, DAY)
+    f = pcp / "pcp.json"
+    data = json.loads(f.read_text(encoding="utf-8"))
+    data.setdefault("options", {}).setdefault("model_options", {})[
+        "contingency_mode"
+    ] = "preventive"
+    f.write_text(json.dumps(data), encoding="utf-8")
+    out = tmp_path / "out"
+    rep = build_case(base, out, DAY, pcp, BuildOptions(base="pcp"))
+    case = json.loads(_case_file(out).read_text(encoding="utf-8"))
+    assert case["options"]["model_options"]["contingency_mode"] == "off"
+    assert rep["contingency_mode_week"] == "preventive"
+    assert any("contingency_mode" in n for n in rep["notes"])
 
 
 def test_split_plant_turbines_waterway_and_capacity() -> None:
@@ -590,7 +696,10 @@ def test_volume_map_total_and_useful_frames() -> None:
     assert vm["POND"]["b"] == pytest.approx(1250.0)
 
 
-def test_build_pcp_base_plp_constraints_later_phases_only(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("phase0_stages", "n0"), [("week", 1), ("day", 7)])
+def test_build_pcp_base_plp_constraints_later_phases_only(
+    tmp_path: Path, phase0_stages: str, n0: int
+) -> None:
     """PLP charge-source rows must not override the PCP-week schedules."""
     base = tmp_path / "base"
     pcp = tmp_path / "pcp"
@@ -606,19 +715,24 @@ def test_build_pcp_base_plp_constraints_later_phases_only(tmp_path: Path) -> Non
     path.write_text(json.dumps(data), encoding="utf-8")
     write_pcp(pcp, DAY)
     out = tmp_path / "out"
-    rep = build_case(base, out, DAY, pcp, BuildOptions(base="pcp"))
+    lay = LayoutOptions(phase0_stages=phase0_stages)
+    rep = build_case(base, out, DAY, pcp, BuildOptions(base="pcp", layout=lay))
     case = json.loads(_case_file(out).read_text(encoding="utf-8"))
     ucs = {u["name"]: u for u in case["system"]["user_constraint_array"]}
     act = ucs["BAT_X_charge_source"]["active_stages"]
     n_stages = len(case["simulation"]["stage_array"])
-    n_p0 = 7
+    n_p0 = _n_phase0(case)
+    assert n_p0 == n0
     assert act == [0] * n_p0 + [1] * (n_stages - n_p0)
     assert rep["pcp_base"]["counts"]["plp_user_constraints_later_phases_only"] == 1
 
 
 def test_hydro_map_compressed_and_packaged(tmp_path: Path) -> None:
     """``x.csv`` names the map; the committed ``x.csv.zst`` is read."""
-    from gtopt_daily.pcp_base import default_hydro_map_path  # noqa: PLC0415
+    from gtopt_daily.pcp_base import (  # noqa: PLC0415
+        default_hydro_map_path,
+        load_hydro_elements,
+    )
     from gtopt_shared.committed_csv import store_for_commit  # noqa: PLC0415
 
     f = tmp_path / "map.csv"
@@ -631,3 +745,277 @@ def test_hydro_map_compressed_and_packaged(tmp_path: Path) -> None:
     packaged = default_hydro_map_path()
     assert packaged is not None and packaged.name == "plexos_hydro_map.csv"
     assert load_hydro_map(packaged)
+    # the non-generator rows too: the packaged map is only shipped as .zst
+    elements = load_hydro_elements(packaged)
+    assert len(elements) > 40
+    assert all(cls != "generator" for cls, _ in elements)
+    assert not load_hydro_elements(tmp_path / "absent.csv")
+
+
+def test_drop_native_charge_source_dups() -> None:
+    """A PLP charge-source row duplicating a native ``charge_source`` goes."""
+
+    def row(bat: str, gen: str) -> dict:
+        return {
+            "name": f"{bat}_charge_source",
+            "expression": f"battery('{bat}').charge - generator('{gen}').generation <= 0",
+        }
+
+    ucs = [row("B1", "PV1"), row("B2", "PV2"), row("B3", "PV3"), {"name": "X"}]
+    bats = [
+        {"name": "B1", "charge_source": "PV1"},
+        {"name": "B2", "charge_source": "OTHER"},
+        {"name": "B3", "charge_source": 3},
+    ]
+    keep, dropped = _drop_native_charge_source_dups(ucs, bats)
+    assert dropped == ["B1_charge_source"]
+    assert [u["name"] for u in keep] == [
+        "B2_charge_source",
+        "B3_charge_source",
+        "X",
+    ]
+
+
+def test_member_schedules_resampled_onto_new_stages() -> None:
+    """A configuration commitment's member pmin follows the new grid.
+
+    plexos2gtopt --uc-fuel-variants merge writes each member's pmin as the
+    PCP's one-stage ``[1][168]`` schedule; left as is, gtopt read stage 2 of
+    a one-stage list (LP build error in the daily UC week, 2026-12-20).
+    """
+    # pylint: disable=import-outside-toplevel,protected-access
+    from gtopt_daily.pcp_base import _member_schedules
+
+    grid = Grid(
+        stage=np.array([1, 1, 2, 2, 3]),
+        block=np.array([1, 2, 3, 4, 5]),
+        hours=[
+            np.arange(0, 12),
+            np.arange(12, 24),
+            np.arange(24, 36),
+            np.arange(36, 48),
+            np.arange(48, 72),
+        ],
+        n0=48,
+        n_stages=3,
+    )
+    pmin = [float(h) for h in range(1, 49)]
+    e = {
+        "name": "uc_cfg_X",
+        "members": [
+            {"generator": "X_GN_A", "name": "uc_X_GN_A", "pmin": [pmin]},
+            {"generator": "X_GN_B", "name": "uc_X_GN_B", "pmin": [[1.0, 2.0]]},
+        ],
+    }
+    rep = PcpBaseReport()
+    _member_schedules("Commitment", e, grid, rep)
+    got = e["members"][0]["pmin"]
+    assert [len(r) for r in got] == [2, 2, 1]
+    assert got[0] == pytest.approx([6.5, 18.5])
+    assert got[1] == pytest.approx([30.5, 42.5])
+    assert got[2] == [0.0]  # conditional minimum: free after phase 0
+    assert "pmin" not in e["members"][1]  # short schedule dropped, reported
+    assert rep.lists["short_schedules_dropped"] == [
+        "Commitment:uc_cfg_X.members[uc_X_GN_B].pmin"
+    ]
+    assert rep.lists["member_schedules_resampled"] == [
+        "Commitment:uc_cfg_X.members[uc_X_GN_A].pmin"
+    ]
+
+
+# ── Commitment.fixed_status after the PCP week ───────────────────────────
+
+
+def _build_with_week_status(tmp_path: Path, **kw: object) -> tuple[dict, Path]:
+    """Build with a PCP week ``fixed_status`` of 1 (hours 1-100), 0 (rest)."""
+    base = tmp_path / "base"
+    pcp = tmp_path / "pcp"
+    write_base(base)
+    pcp_json = write_pcp(pcp, DAY)
+    data = json.loads(pcp_json.read_text(encoding="utf-8"))
+    status = [1.0] * 100 + [0.0] * 68
+    data["system"]["commitment_array"][0]["fixed_status"] = [status]
+    pcp_json.write_text(json.dumps(data), encoding="utf-8")
+    out = tmp_path / "out"
+    build_case(base, out, DAY, pcp, BuildOptions(**kw))  # type: ignore[arg-type]
+    return json.loads(_case_file(out).read_text(encoding="utf-8")), out
+
+
+@pytest.mark.parametrize("base", ["pcp", "plp"])
+def test_fixed_status_later_blocks_free_not_absent(tmp_path: Path, base: str) -> None:
+    """Later blocks carry the free sentinel; the week's zeros stay pins.
+
+    A long file's absent row reads as 0 in gtopt, i.e. "pinned OFF": the
+    file must have a row for every block, ``-1`` (no pin) after the week.
+    """
+    kw: dict[str, object] = {"base": base}
+    if base == "pcp":
+        kw["hydro_units"] = "absorb"
+    case, out = _build_with_week_status(tmp_path, **kw)
+    (cmt,) = [
+        c
+        for c in case["system"]["commitment_array"]
+        if c.get("fixed_status") == "fixed_status"
+    ]
+    fs = pq.read_table(out / "Commitment" / "fixed_status.parquet").to_pandas()
+    sub = fs[fs["uid"] == cmt["uid"]].sort_values("block")
+    n_blocks = len(case["simulation"]["block_array"])
+    assert sub["block"].tolist() == list(range(1, n_blocks + 1))
+    week = sub[sub["block"] <= 168]["value"].to_numpy()
+    later = sub[sub["block"] > 168]["value"].to_numpy()
+    assert week.tolist() == [1.0] * 100 + [0.0] * 68  # pinned OFF kept
+    assert later.size > 0 and set(later.tolist()) == {-1.0}
+    pmin = pq.read_table(out / "Commitment" / "pmin.parquet").to_pandas()
+    psub = pmin[pmin["uid"] == cmt["uid"]]
+    assert len(psub) == n_blocks
+    assert set(psub[psub["block"] > 168]["value"]) == {0.0}
+
+
+def test_build_pcp_base_no_commitments_drops_member_constraints(
+    tmp_path: Path,
+) -> None:
+    """A constraint naming a configuration member's status goes with it."""
+    base = tmp_path / "base"
+    pcp = tmp_path / "pcp"
+    write_base(base)
+    write_pcp(pcp, DAY)
+    f = pcp / "pcp.json"
+    data = json.loads(f.read_text(encoding="utf-8"))
+    sysp = data["system"]
+    gen = sysp["commitment_array"][0]["generator"]
+    sysp["commitment_array"].append(
+        {
+            "uid": 900,
+            "name": "uc_cfg_X",
+            "members": [{"name": "uc_X_DIE", "generator": gen, "pmin": 1.0}],
+        }
+    )
+    row = 'commitment("uc_X_DIE").startup + commitment("uc_X_DIE").shutdown <= 1'
+    sysp["user_constraint_array"] = [
+        *sysp.get("user_constraint_array", []),
+        {"uid": 901, "name": "member_row", "expression": row},
+    ]
+    sysp["user_constraint_files"] = ["cfg.pampl"]
+    (pcp / "cfg.pampl").write_text(
+        f"constraint member_file_row: {row};\n", encoding="utf-8"
+    )
+    f.write_text(json.dumps(data), encoding="utf-8")
+    out = tmp_path / "out"
+    ov = OverlayOptions(commitments=False, initial_states=False)
+    rep = build_case(base, out, DAY, pcp, BuildOptions(base="pcp", overlay=ov))
+    disabled = rep["pcp_base"]["constraints_disabled_hydro_unit_uc"]
+    assert {"member_row", "member_file_row"} <= set(disabled)
+    case = json.loads(_case_file(out).read_text(encoding="utf-8"))
+    names = {u["name"] for u in case["system"].get("user_constraint_array", [])}
+    assert "member_row" not in names
+    text = (out / "cfg.pampl").read_text(encoding="utf-8")
+    assert "inactive constraint member_file_row" in text
+
+
+def test_build_pcp_base_weights_decision_variable_costs(tmp_path: Path) -> None:
+    """A raw PCP cost would count once per hydrology: probability weighted."""
+    base = tmp_path / "base"
+    pcp = tmp_path / "pcp"
+    write_base(base)
+    write_pcp(pcp, DAY)
+    f = pcp / "pcp.json"
+    data = json.loads(f.read_text(encoding="utf-8"))
+    data["system"]["decision_variable_array"] = [
+        {"uid": 1, "name": "gas_short_T", "lower_bound": 0.0, "cost": 5.0},
+        {"uid": 2, "name": "typed", "cost": 2.0, "cost_type": "power"},
+        {"uid": 3, "name": "free"},
+    ]
+    f.write_text(json.dumps(data), encoding="utf-8")
+    out = tmp_path / "out"
+    rep = build_case(base, out, DAY, pcp, BuildOptions(base="pcp"))
+    assert rep["pcp_base"]["decision_variable_costs_weighted"] == ["gas_short_T"]
+    case = json.loads(_case_file(out).read_text(encoding="utf-8"))
+    dvs = {d["name"]: d for d in case["system"]["decision_variable_array"]}
+    assert dvs["gas_short_T"]["cost_type"] == "energy"
+    assert dvs["typed"]["cost_type"] == "power"
+    assert "cost_type" not in dvs["free"]
+
+
+def _later_bats(pcp: list[dict], plp: list[dict], dis: dict, chg: dict) -> tuple:
+    bat_map = match_names(
+        "battery",
+        [b["name"] for b in pcp],
+        [b["name"] for b in plp],
+        DEFAULT_ALIASES["battery"],
+    )
+    rep = PcpBaseReport()
+    out = later_battery_power(
+        {"battery_array": pcp},
+        {"battery_array": plp},
+        bat_map,
+        {"dis": dis, "chg": chg},
+        rep,
+    )
+    return out, rep
+
+
+def test_later_battery_power_from_plp_service_date() -> None:
+    """0 MW or test power in the week is not the power of later months."""
+    pcp = [
+        {"name": "OFF", "emax": 1100.0, "pmax_discharge": 0.0, "pmax_charge": 0.0},
+        {"name": "TEST", "emax": 3010.0, "pmax_discharge": 180.0},
+        {"name": "SWAP", "emax": 312.0, "pmax_discharge": [[0.0, 98.0]]},
+        {"name": "NONE", "emax": 26.0, "pmax_discharge": 0.0},
+        {"name": "BAT_BOLERO_FV", "emax": 438.0, "pmax_discharge": 146.0},
+        {"name": "SCALAR", "emax": 650.0, "pmax_discharge": 50.0},
+        {"name": "PCP_ONLY", "emax": 5.0, "pmax_discharge": 2.0},
+        {"name": "ONE_HOUR", "emax": 2.0, "pmax_discharge": 2.0},
+    ]
+    plp = [
+        {"uid": 1, "name": "OFF", "emax": 1100.0, "pmax_charge": 220.0},
+        {"uid": 2, "name": "TEST", "emax": 3010.0, "pmax_charge": "pmax_charge"},
+        {"uid": 3, "name": "SWAP", "emax": 98.0, "pmax_charge": 312.0},
+        {"uid": 4, "name": "BAT_BOLERO_1_FV", "emax": 438.0, "pmax_charge": 146.0},
+        {
+            "uid": 5,
+            "name": "SCALAR",
+            "emax": 650.0,
+            "pmax_charge": 130.0,
+            "pmax_discharge": 130.0,
+        },
+        {
+            "uid": 6,
+            "name": "ONE_HOUR",
+            "emax": 2.0,
+            "pmax_charge": 2.0,
+            "pmax_discharge": 2.0,
+        },
+    ]
+    dis = {
+        1: np.array([0.0, 0.0, 220.0]),
+        2: np.array([0.0, 485.0, 485.0]),
+        3: np.array([0.0, 312.0, 312.0]),
+        4: np.array([0.0, 146.0, 146.0]),
+    }
+    out, rep = _later_bats(pcp, plp, dis, {2: np.array([0.0, 470.0, 485.0])})
+
+    def got(name: str, fld: str) -> list[float]:
+        return np.nan_to_num(out["Battery", name, fld], nan=-1.0).tolist()
+
+    assert got("OFF", "pmax_discharge") == [-1.0, -1.0, 220.0]
+    assert got("OFF", "pmax_charge") == [-1.0, -1.0, 220.0]  # not before service
+    assert got("TEST", "pmax_discharge") == [-1.0, 485.0, 485.0]
+    assert got("TEST", "pmax_charge") == [-1.0, 470.0, 485.0]
+    assert got("BAT_BOLERO_FV", "pmax_discharge") == [-1.0, 146.0, 146.0]
+    assert got("SCALAR", "pmax_discharge") == [130.0] * 3
+    assert got("ONE_HOUR", "pmax_discharge") == [2.0] * 3  # 1 h, not swapped
+    names = {k[1] for k in out}
+    assert not names & {"SWAP", "NONE", "PCP_ONLY"}
+    assert rep.lists["plp_battery_mw_mwh_swapped"] == ["SWAP"]
+    assert rep.lists["batteries_without_power_in_any_stage"] == ["NONE"]
+    assert set(rep.lists["battery_power_raised_after_week"]) == {
+        "OFF",
+        "SCALAR",
+        "TEST",
+    }
+    assert any("NONE" in n for n in rep.notes)
+
+
+def test_later_battery_power_without_batteries() -> None:
+    out, rep = _later_bats([], [], {}, {})
+    assert not out and not rep.notes

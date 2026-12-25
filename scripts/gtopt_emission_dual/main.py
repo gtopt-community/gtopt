@@ -40,6 +40,7 @@ import pandas as pd
 from gtopt_shared import output_reader
 from gtopt_shared.gtopt_binary import find_gtopt_binary
 from gtopt_shared.dataframe import write_parquet
+from gtopt_shared.check_options import parse_args_checked
 
 logger = logging.getLogger(__name__)
 
@@ -224,7 +225,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the workflow; returns the process exit code."""
-    args = build_parser().parse_args(argv)
+    args = parse_args_checked(build_parser(), argv)
     logging.basicConfig(
         level=logging.INFO if args.verbose else logging.WARNING,
         format="%(levelname)s %(message)s",

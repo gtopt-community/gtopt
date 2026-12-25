@@ -22,6 +22,7 @@
 #include <gtopt/json/json_capacity_profile.hpp>
 #include <gtopt/json/json_carrier_converter.hpp>
 #include <gtopt/json/json_carrier_process.hpp>
+#include <gtopt/json/json_coal_network.hpp>
 #include <gtopt/json/json_commitment.hpp>
 #include <gtopt/json/json_commodity_demand.hpp>
 #include <gtopt/json/json_commodity_node.hpp>
@@ -32,12 +33,14 @@
 #include <gtopt/json/json_decision_variable.hpp>
 #include <gtopt/json/json_demand.hpp>
 #include <gtopt/json/json_demand_profile.hpp>
+#include <gtopt/json/json_diesel_network.hpp>
 #include <gtopt/json/json_emission.hpp>
 #include <gtopt/json/json_emission_source.hpp>
 #include <gtopt/json/json_emission_zone.hpp>
 #include <gtopt/json/json_flow.hpp>
 #include <gtopt/json/json_flow_right.hpp>
 #include <gtopt/json/json_fuel.hpp>
+#include <gtopt/json/json_fuel_oil_network.hpp>
 #include <gtopt/json/json_future_cost.hpp>
 #include <gtopt/json/json_gas_network.hpp>
 #include <gtopt/json/json_generator.hpp>
@@ -51,8 +54,11 @@
 #include <gtopt/json/json_line.hpp>
 #include <gtopt/json/json_line_commitment.hpp>
 #include <gtopt/json/json_lng_terminal.hpp>
+#include <gtopt/json/json_operating_map.hpp>
+#include <gtopt/json/json_operation_table.hpp>
 #include <gtopt/json/json_plant.hpp>
 #include <gtopt/json/json_pump.hpp>
+#include <gtopt/json/json_reliability_zone.hpp>
 #include <gtopt/json/json_reserve_market.hpp>
 #include <gtopt/json/json_reserve_provision.hpp>
 #include <gtopt/json/json_reserve_zone.hpp>
@@ -61,6 +67,7 @@
 #include <gtopt/json/json_reservoir_production_factor.hpp>
 #include <gtopt/json/json_reservoir_seepage.hpp>
 #include <gtopt/json/json_simple_commitment.hpp>
+#include <gtopt/json/json_thermal_fuels.hpp>
 #include <gtopt/json/json_thermal_node.hpp>
 #include <gtopt/json/json_thermal_storage.hpp>
 #include <gtopt/json/json_turbine.hpp>
@@ -116,6 +123,62 @@ struct json_data_contract<System>
       json_array_null<"ammonia_storage_array",
                       Array<AmmoniaStorage>,
                       AmmoniaStorage>,
+      json_array_null<"diesel_node_array", Array<DieselNode>, DieselNode>,
+      json_array_null<"diesel_tank_array", Array<DieselTank>, DieselTank>,
+      json_array_null<"diesel_route_array", Array<DieselRoute>, DieselRoute>,
+      json_array_null<"diesel_supply_array", Array<DieselSupply>, DieselSupply>,
+      json_array_null<"diesel_demand_array", Array<DieselDemand>, DieselDemand>,
+      json_array_null<"diesel_generator_link_array",
+                      Array<DieselGeneratorLink>,
+                      DieselGeneratorLink>,
+      json_array_null<"fuel_oil_node_array", Array<FuelOilNode>, FuelOilNode>,
+      json_array_null<"fuel_oil_tank_array", Array<FuelOilTank>, FuelOilTank>,
+      json_array_null<"fuel_oil_route_array",
+                      Array<FuelOilRoute>,
+                      FuelOilRoute>,
+      json_array_null<"fuel_oil_supply_array",
+                      Array<FuelOilSupply>,
+                      FuelOilSupply>,
+      json_array_null<"fuel_oil_demand_array",
+                      Array<FuelOilDemand>,
+                      FuelOilDemand>,
+      json_array_null<"fuel_oil_generator_link_array",
+                      Array<FuelOilGeneratorLink>,
+                      FuelOilGeneratorLink>,
+      json_array_null<"coal_grade_array", Array<CoalGrade>, CoalGrade>,
+      json_array_null<"coal_node_array", Array<CoalNode>, CoalNode>,
+      json_array_null<"coal_stockpile_array",
+                      Array<CoalStockpile>,
+                      CoalStockpile>,
+      json_array_null<"coal_route_array", Array<CoalRoute>, CoalRoute>,
+      json_array_null<"coal_supply_array", Array<CoalSupply>, CoalSupply>,
+      json_array_null<"coal_demand_array", Array<CoalDemand>, CoalDemand>,
+      json_array_null<"coal_generator_link_array",
+                      Array<CoalGeneratorLink>,
+                      CoalGeneratorLink>,
+      json_array_null<"firewood_node_array", Array<FirewoodNode>, FirewoodNode>,
+      json_array_null<"firewood_supply_array",
+                      Array<FirewoodSupply>,
+                      FirewoodSupply>,
+      json_array_null<"firewood_demand_array",
+                      Array<FirewoodDemand>,
+                      FirewoodDemand>,
+      json_array_null<"firewood_generator_link_array",
+                      Array<FirewoodGeneratorLink>,
+                      FirewoodGeneratorLink>,
+      json_array_null<"lpg_node_array", Array<LpgNode>, LpgNode>,
+      json_array_null<"lpg_supply_array", Array<LpgSupply>, LpgSupply>,
+      json_array_null<"lpg_demand_array", Array<LpgDemand>, LpgDemand>,
+      json_array_null<"kerosene_node_array", Array<KeroseneNode>, KeroseneNode>,
+      json_array_null<"kerosene_supply_array",
+                      Array<KeroseneSupply>,
+                      KeroseneSupply>,
+      json_array_null<"kerosene_demand_array",
+                      Array<KeroseneDemand>,
+                      KeroseneDemand>,
+      json_array_null<"thermal_demand_array",
+                      Array<ThermalDemand>,
+                      ThermalDemand>,
       json_array_null<"carrier_converter_array",
                       Array<CarrierConverter>,
                       CarrierConverter>,
@@ -131,6 +194,7 @@ struct json_data_contract<System>
       json_array_null<"carrier_process_array",
                       Array<CarrierProcess>,
                       CarrierProcess>,
+      json_array_null<"operating_map_array", Array<OperatingMap>, OperatingMap>,
       json_array_null<"allowance_pool_array",
                       Array<AllowancePool>,
                       AllowancePool>,
@@ -168,6 +232,9 @@ struct json_data_contract<System>
       json_array_null<"inertia_provision_array",
                       Array<InertiaProvision>,
                       InertiaProvision>,
+      json_array_null<"reliability_zone_array",
+                      Array<ReliabilityZone>,
+                      ReliabilityZone>,
       json_array_null<"junction_array", Array<Junction>, Junction>,
       json_array_null<"waterway_array", Array<Waterway>, Waterway>,
       json_array_null<"flow_array", Array<Flow>, Flow>,
@@ -185,7 +252,12 @@ struct json_data_contract<System>
                       ReservoirProductionFactor>,
       json_array_null<"flow_right_array", Array<FlowRight>, FlowRight>,
       json_array_null<"volume_right_array", Array<VolumeRight>, VolumeRight>,
+      json_array_null<"operation_table_array",
+                      Array<OperationTable>,
+                      OperationTable>,
       json_array_null<"user_param_array", Array<UserParam>, UserParam>,
+      json_array_null<"user_set_array", Array<UserSet>, UserSet>,
+      json_array_null<"user_table_array", Array<UserTable>, UserTable>,
       json_array_null<"decision_variable_array",
                       Array<DecisionVariable>,
                       DecisionVariable>,
@@ -196,7 +268,8 @@ struct json_data_contract<System>
                       UserConstraint>,
       json_array_null<"user_model_array", Array<UserModel>, UserModel>,
       json_string_null<"user_constraint_file", OptName>,
-      json_array_null<"user_constraint_files", std::vector<Name>, std::string>>;
+      json_array_null<"user_constraint_files", std::vector<Name>, std::string>,
+      json_array_null<"system_files", std::vector<Name>, std::string>>;
 
   [[nodiscard]] constexpr static auto to_json_data(System const& system)
   {
@@ -220,11 +293,42 @@ struct json_data_contract<System>
                                  system.hydrogen_demand_array,
                                  system.ammonia_node_array,
                                  system.ammonia_storage_array,
+                                 system.diesel_node_array,
+                                 system.diesel_tank_array,
+                                 system.diesel_route_array,
+                                 system.diesel_supply_array,
+                                 system.diesel_demand_array,
+                                 system.diesel_generator_link_array,
+                                 system.fuel_oil_node_array,
+                                 system.fuel_oil_tank_array,
+                                 system.fuel_oil_route_array,
+                                 system.fuel_oil_supply_array,
+                                 system.fuel_oil_demand_array,
+                                 system.fuel_oil_generator_link_array,
+                                 system.coal_grade_array,
+                                 system.coal_node_array,
+                                 system.coal_stockpile_array,
+                                 system.coal_route_array,
+                                 system.coal_supply_array,
+                                 system.coal_demand_array,
+                                 system.coal_generator_link_array,
+                                 system.firewood_node_array,
+                                 system.firewood_supply_array,
+                                 system.firewood_demand_array,
+                                 system.firewood_generator_link_array,
+                                 system.lpg_node_array,
+                                 system.lpg_supply_array,
+                                 system.lpg_demand_array,
+                                 system.kerosene_node_array,
+                                 system.kerosene_supply_array,
+                                 system.kerosene_demand_array,
+                                 system.thermal_demand_array,
                                  system.carrier_converter_array,
                                  system.commodity_node_array,
                                  system.commodity_storage_array,
                                  system.commodity_demand_array,
                                  system.carrier_process_array,
+                                 system.operating_map_array,
                                  system.allowance_pool_array,
                                  system.lng_terminal_array,
                                  system.gas_node_array,
@@ -246,6 +350,7 @@ struct json_data_contract<System>
                                  system.contingency_array,
                                  system.inertia_zone_array,
                                  system.inertia_provision_array,
+                                 system.reliability_zone_array,
                                  system.junction_array,
                                  system.waterway_array,
                                  system.flow_array,
@@ -257,14 +362,18 @@ struct json_data_contract<System>
                                  system.reservoir_production_factor_array,
                                  system.flow_right_array,
                                  system.volume_right_array,
+                                 system.operation_table_array,
                                  system.user_param_array,
+                                 system.user_set_array,
+                                 system.user_table_array,
                                  system.decision_variable_array,
                                  system.future_cost_array,
                                  system.plant_array,
                                  system.user_constraint_array,
                                  system.user_model_array,
                                  system.user_constraint_file,
-                                 system.user_constraint_files);
+                                 system.user_constraint_files,
+                                 system.system_files);
   }
 };
 }  // namespace daw::json

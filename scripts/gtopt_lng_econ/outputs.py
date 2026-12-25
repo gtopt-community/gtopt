@@ -14,13 +14,15 @@ A stream that is needed and absent is an error
   demand, tank volume and value) are required and the mode-dependent ones
   (room dual, flare, regas, spot, diversion, sendout dual, gas network,
   line flows) are read when gtopt wrote them -- it writes them only when
-  the column / row exists (e.g. ``drain_sol`` only in flare mode).  An
+  the column / row exists (e.g. ``flare_sol`` only in flare mode).  An
   absent optional stream leaves its :class:`Result` field empty, so a
   comparison on it reports a mismatch instead of matching zeros.
 
 Units: ``Bus/balance_dual`` [USD/MWh], ``LngTerminal/energy_dual``
 [USD/m³], ``room_dual`` raw (≤ 0) [USD/m³], ``GasNode/balance_dual``
-[USD/km³].  gtopt writes primal ``*_sol`` streams sparse (zero values
+[USD/km³].  ``LngTerminal/flare_sol`` is the gas-side flare [km³ gas/h];
+it is read as m³ LNG/h (÷ the terminal's ``regas_factor``), the
+reference's unit.  gtopt writes primal ``*_sol`` streams sparse (zero values
 dropped), so a missing (uid, block) row of a ``_sol`` stream is 0, while
 a dual stream must hold every block of the horizon (1-based block uids)
 for every element; stage-keyed quantities (``spot_sol``,
@@ -42,7 +44,12 @@ import pyarrow.csv as pacsv
 
 from gtopt_lng_econ.lp_ref import Result
 from gtopt_shared import output_reader
-from gtopt_shared.solution_csv import default_scale_objective, resolve_objective
+from gtopt_shared.solution_csv import (
+    cost_cells,
+    default_scale_objective,
+    method_of,
+    resolve_objective,
+)
 
 Key = Literal["sol", "dual", "stage", "room"]
 
@@ -71,7 +78,7 @@ STREAMS: dict[str, Stream] = {
         "lng_terminal_array", "LngTerminal/energy_dual", "dual", required=True
     ),
     "room": Stream("lng_terminal_array", "LngTerminal/room_dual", "room"),
-    "flare": Stream("lng_terminal_array", "LngTerminal/drain_sol"),
+    "flare": Stream("lng_terminal_array", "LngTerminal/flare_sol"),
     "regas": Stream("lng_terminal_array", "LngTerminal/regas_sol"),
     "spot": Stream("lng_terminal_array", "LngTerminal/spot_sol", "stage"),
     "release": Stream("lng_terminal_array", "LngTerminal/diversion_sol", "stage"),
@@ -133,8 +140,8 @@ def _series(
 def objective(
     outdir: Path, planning: dict[str, Any] | None = None
 ) -> tuple[str, float]:
-    """(status name, objective [USD]) of ``solution.csv``, summed over its
-    (scene, phase) rows.  Raises :class:`MissingOutputError` if absent.
+    """(status name, objective [USD]) of ``solution.csv``, the total
+    of its (scene, phase) rows.  Raises :class:`MissingOutputError` if absent.
 
     gtopt writes an infeasible cell as ``status_name = infeasible`` with
     ``obj_value = nan``, so the total is NaN then.
@@ -151,6 +158,7 @@ def objective(
         name = str(row.get("status_name", "optimal"))
         if name != "optimal":
             status = name
+    for row in cost_cells(rows, method_of(planning)):
         obj = resolve_objective(row, fallback_scale=fallback)
         total += obj.value if obj is not None else math.nan
     return status, total
@@ -204,8 +212,27 @@ def read_result(
         size = n["stage"] if spec.key in ("stage", "room") else n["block"]
         for e in elements:
             label = e["bus"] if name == "fail" else e["name"]
-            target[label] = _series(table, spec.stem, int(e["uid"]), size, spec.key)
+            vals = _series(table, spec.stem, int(e["uid"]), size, spec.key)
+            if name == "flare":  # gas-side flare [km³/h] → m³ LNG/h
+                rho = float(e.get("regas_factor", 0.6))
+                vals = [v / rho for v in vals]
+            target[label] = vals
+    if "value" in wanted:
+        _read_twin_values(outdir, planning, scenario, n["block"], res)
     return res
+
+
+def _read_twin_values(
+    outdir: Path, planning: dict[str, Any], scenario: int, nb: int, res: Result
+) -> None:
+    """Stock values of the ``Reservoir`` twins of a terminal (USD/m³)."""
+    stem = "Reservoir/water_value_dual"
+    twins = _uids(planning, "reservoir_array")
+    table = read_table(outdir, stem, scenario, required=False) if twins else None
+    if table is None:
+        return
+    for name, uid in twins.items():
+        res.value[name] = _series(table, stem, uid, nb, "dual")
 
 
 def line_losses(outdir: Path, planning: dict[str, Any]) -> dict[str, list[float]]:

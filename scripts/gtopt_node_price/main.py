@@ -37,6 +37,7 @@ from gtopt_node_price.prices import (
     peak_power_price,
     price_buses,
 )
+from gtopt_shared.check_options import parse_args_checked
 
 __all__ = ["main", "make_parser"]
 
@@ -69,7 +70,13 @@ def make_parser() -> argparse.ArgumentParser:
     cmg.add_argument(
         "--results", type=Path, help="output directory (default: from the planning)"
     )
-    cmg.add_argument("--level", choices=("block", "stage"), default="block")
+    cmg.add_argument(
+        "--level",
+        choices=("block", "stage"),
+        default="block",
+        help="per block, or per stage with the duals averaged over the blocks "
+        "by hours (default: %(default)s)",
+    )
     cmg.add_argument(
         "--first-month", type=year_month, help="YYYY-MM of the first (monthly) stage"
     )
@@ -82,8 +89,18 @@ def make_parser() -> argparse.ArgumentParser:
     pbe.add_argument(
         "--start", type=year_month, required=True, help="first month YYYY-MM"
     )
-    pbe.add_argument("--months", type=int, default=48)
-    pbe.add_argument("--annual-rate", type=float, default=0.10)
+    pbe.add_argument(
+        "--months",
+        type=int,
+        default=48,
+        help="months averaged from --start (default: %(default)s)",
+    )
+    pbe.add_argument(
+        "--annual-rate",
+        type=float,
+        default=0.10,
+        help="annual discount rate (default: %(default)s)",
+    )
     pbe.add_argument("--factor", type=float, default=1.0, help="uniform factor")
     pbe.add_argument(
         "--map", type=Path, help="CSV price_bus,cmg_bus,energy_bus (default: each bus)"
@@ -100,8 +117,18 @@ def make_parser() -> argparse.ArgumentParser:
         "--years", type=float, nargs=3, default=(25.0, 41.0, 48.0),
         metavar=("TG", "SE", "LT"), help="lives of unit, substation and line",
     )  # fmt: skip
-    peak.add_argument("--annual-rate", type=float, default=0.10)
-    peak.add_argument("--cf", type=float, default=1.0)
+    peak.add_argument(
+        "--annual-rate",
+        type=float,
+        default=0.10,
+        help="annual rate of the capital recovery factors (default: %(default)s)",
+    )
+    peak.add_argument(
+        "--cf",
+        type=float,
+        default=1.0,
+        help="factor on the annualised investment costs (default: %(default)s)",
+    )
     peak.add_argument("--cfijo", type=float, default=0.0, help="[currency/kW/month]")
     peak.add_argument(
         "--mrt", type=float, required=True, help="theoretical reserve margin"
@@ -115,7 +142,9 @@ def make_parser() -> argparse.ArgumentParser:
     band.add_argument(
         "--power-price", type=float, required=True, help="[currency/kW/month]"
     )
-    band.add_argument("--load-factor", type=float, required=True)
+    band.add_argument(
+        "--load-factor", type=float, required=True, help="load factor LF of PMB"
+    )
     band.add_argument(
         "--market-price", type=float, required=True, help="[currency/kWh]"
     )
@@ -200,7 +229,7 @@ def _band(args: argparse.Namespace) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point; returns the process exit code."""
-    args = make_parser().parse_args(argv)
+    args = parse_args_checked(make_parser(), argv)
     configure_logging(args, fmt="%(levelname)s %(name)s: %(message)s")
     commands = {"cmg": _cmg, "pbe": _pbe, "peak": _peak, "band": _band}
     try:

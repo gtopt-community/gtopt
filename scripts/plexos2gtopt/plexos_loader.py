@@ -254,7 +254,7 @@ def _locate_xml_file(xml_input: Path) -> PlexosBundle:
         # The bundle root is the private tempdir: these per-class CSVs
         # (Nod_Load, Gen_Rating, Hydro_WaterFlows, ...) are NOT read, and
         # every optional CSV input falls back to the XML statics
-        #.
+        # .
         logger.warning(
             "PLEXOS XML %s is read from a compressed copy, so the %d CSV "
             "file(s) next to it are ignored (%s%s).  Decompress the XML in "

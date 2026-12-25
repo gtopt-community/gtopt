@@ -140,7 +140,7 @@ namespace
       phases));
 }
 
-struct SddpRun
+struct CutFilterSddpRun
 {
   double lb {};
   double ub {};
@@ -148,11 +148,12 @@ struct SddpRun
   int stored_cuts {};
 };
 
-[[nodiscard]] SddpRun run_sddp(Planning planning, SDDPOptions opts)
+[[nodiscard]] CutFilterSddpRun run_cut_filter_sddp(Planning planning,
+                                                   SDDPOptions opts)
 {
   PlanningLP plp(std::move(planning));
   SDDPMethod sddp(plp, std::move(opts));
-  SddpRun run;
+  CutFilterSddpRun run;
   sddp.set_iteration_callback(
       [&run](const SDDPIterationResult& r)
       {
@@ -285,8 +286,9 @@ TEST_CASE(
 {
   SDDPOptions off = filter_opts(1, 0, 0);
   off.cut_filter_mode = CutFilterMode::off;
-  const auto plain = run_sddp(filter_planning(), off);
-  const auto filtered = run_sddp(filter_planning(), filter_opts(1, 0, 0));
+  const auto plain = run_cut_filter_sddp(filter_planning(), off);
+  const auto filtered =
+      run_cut_filter_sddp(filter_planning(), filter_opts(1, 0, 0));
 
   CAPTURE(plain.lb);
   CAPTURE(plain.ub);
@@ -315,7 +317,8 @@ TEST_CASE(
 {
   constexpr int k_interval = 3;
   gtopt::test::LogCapture logs(1U << 16U);
-  const auto run = run_sddp(filter_planning(), filter_opts(k_interval, 0, 0));
+  const auto run =
+      run_cut_filter_sddp(filter_planning(), filter_opts(k_interval, 0, 0));
   (void)run;
 
   std::vector<int> swept_iters;

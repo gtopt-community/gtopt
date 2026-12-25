@@ -6,7 +6,9 @@
  *            see LICENSING.md
  */
 
+#include <cmath>
 #include <cstddef>
+#include <optional>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -210,7 +212,7 @@ TEST_CASE(  // NOLINT
   using namespace gtopt;
 
   // Legacy broadcast (`share_cut_own_scene = true`): every cut lands on
-  // every scene, its own scene included.
+  // every scene, its own scene included (internal #961).
   auto planning = make_2scene_3phase_hydro_planning(0.7, 0.3);
   planning.options.sddp_options.share_cut_own_scene = true;
   PlanningLP plp(std::move(planning));
@@ -324,7 +326,7 @@ TEST_CASE(  // NOLINT
 {
   using namespace gtopt;
 
-  //: the backward pass already installed each cut on its
+  // internal #961: the backward pass already installed each cut on its
   // own scene, so the default broadcast adds only the OTHER scenes'
   // cuts: scene 0 gets scene 1's cut, scene 1 gets scene 0's two cuts.
   auto planning = make_2scene_3phase_hydro_planning(0.7, 0.3);
@@ -440,8 +442,8 @@ TEST_CASE(  // NOLINT
 // share_cuts_for_phase routes through `add_cut_row` so optimality cuts that
 // reference α release the bootstrap pin (bound_alpha_for_cut).
 //
-// Regression for the large hydrothermal case iter i1 p1 infeasibility
-// (2026-04-30): every scene declared "no predecessor phase to cut on" because
+// Regression for a large hydrothermal case iter i1 p1 infeasibility (2026-04-30):
+// every scene declared "no predecessor phase to cut on" because
 // `sddp_share_m1_*` cuts demanded α ≈ 1.16e8 against a pinned α = 0.
 // Root cause: `share_cuts_for_phase` used the raw `add_row + record_cut_row`
 // pair instead of the unified `add_cut_row` free function, so
@@ -457,7 +459,7 @@ namespace
 /// infinity representation on read-back (CPLEX -1e20, HiGHS -1e30, CBC
 /// -1e30); any raw value past ±1e15 confirms α is unbounded in that
 /// direction.
-[[maybe_unused]] constexpr double kEffectivelyMinusInf = -1e15;
+constexpr double kEffectivelyMinusInf = -1e15;
 constexpr double kEffectivelyPlusInf = 1e15;
 
 /// Read α's raw LP bounds at (scene, phase) — `std::nullopt` if α is
@@ -482,7 +484,7 @@ auto alpha_bounds_raw(const PlanningLP& plp,
 /// Build an optimality-shaped Benders cut that references α at
 /// (scene, phase) with coefficient 1 and a single state-var coefficient
 /// on a structural reservoir column.  RHS is `>= rhs` (α + state·coeff
-/// >= rhs).  Mirrors the `sddp_share_m1_*` shape observed in the large case's
+/// >= rhs).  Mirrors the `sddp_share_m1_*` shape observed in a large case's
 /// error LPs.
 SparseRow make_alpha_referring_cut(const PlanningLP& plp,
                                    SceneIndex scene_index,
@@ -685,7 +687,7 @@ TEST_CASE(  // NOLINT
 {
   using namespace gtopt;
 
-  // Default: the backward pass already installed scene S's
+  // Default (internal #961): the backward pass already installed scene S's
   // cut on S's own LP, so the broadcast skips the source scene: 2 cuts,
   // each lands on the one other scene → +1 row per scene.
   // `share_cut_own_scene = true` restores the legacy duplicate copy:
@@ -750,3 +752,93 @@ TEST_CASE(  // NOLINT
 }
 
 // NOLINTEND(hicpp-use-auto,modernize-use-auto)
+
+// ---------------------------------------------------------------------------
+// one_phi / exchangeable — the shared cuts go through the cut coefficient
+// filter (`filter_cut_row`), as the multicut broadcast and every other
+// install path do.  The one_phi branch used to install the rescaled rows
+// unfiltered.
+// ---------------------------------------------------------------------------
+
+TEST_CASE(  // NOLINT
+    "share_cuts_for_phase one_phi - shared cuts are coefficient-filtered "
+    "like multicut")
+{
+  constexpr double kEps = 1e-6;
+  constexpr double kTiny = 1e-9;
+  constexpr PhaseIndex target_phase {0};
+
+  for (const auto mode : {CutSharingMode::one_phi,
+                          CutSharingMode::exchangeable,
+                          CutSharingMode::multicut})
+  {
+    CAPTURE(enum_name(mode));
+    auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
+    planning.options.sddp_options.cut_coeff_eps = kEps;
+    PlanningLP plp(std::move(planning));
+
+    SDDPOptions sddp_opts;
+    sddp_opts.max_iterations = 0;
+    sddp_opts.enable_api = false;
+    SDDPMethod sddp(plp, sddp_opts);
+    REQUIRE(sddp.ensure_initialized().has_value());
+
+    const auto num_scenes =
+        static_cast<Index>(plp.simulation().scenes().size());
+    REQUIRE(num_scenes == 2);
+
+    // A column with a finite box of positive width other than col 0 and
+    // α: its tiny term is dropped whatever the filter's safe-drop mode.
+    const auto& li0 =
+        plp.system(first_scene_index(), target_phase).linear_interface();
+    const auto* alpha0 = find_alpha_state_var(
+        plp.simulation(), first_scene_index(), target_phase);
+    REQUIRE(alpha0 != nullptr);
+    const auto low = li0.get_col_low();
+    const auto upp = li0.get_col_upp();
+    std::optional<ColIndex> boxed;
+    for (Index c = 1; c < li0.get_numcols(); ++c) {
+      const auto col = ColIndex {c};
+      if (col == alpha0->col()) {
+        continue;
+      }
+      const double lo = low[col];
+      const double hi = upp[col];
+      if (std::isfinite(lo) && std::isfinite(hi) && std::abs(lo) < 1e15
+          && std::abs(hi) < 1e15 && hi > lo)
+      {
+        boxed = col;
+        break;
+      }
+    }
+    REQUIRE(boxed.has_value());
+    const auto tiny_col = boxed.value_or(ColIndex {0});
+
+    StrongIndexVector<SceneIndex, std::vector<SparseRow>> scene_cuts;
+    scene_cuts.resize(num_scenes);
+    for (const auto si : iota_range<SceneIndex>(0, num_scenes)) {
+      const auto* vs = find_alpha_state_var(plp.simulation(), si, target_phase);
+      REQUIRE(vs != nullptr);
+      SparseRow cut;
+      cut[vs->col()] = 1.0;
+      cut[ColIndex {0}] = 0.5;
+      cut[tiny_col] = kTiny;
+      cut.lowb = 10.0;
+      cut.uppb = LinearProblem::DblMax;
+      scene_cuts[si].push_back(cut);
+    }
+
+    const auto dst = SceneIndex {1};
+    auto& li_dst = plp.system(dst, target_phase).linear_interface();
+    const auto rows_before = li_dst.get_numrows();
+
+    share_cuts_for_phase(target_phase, scene_cuts, mode, plp);
+
+    // Scene 1 receives scene 0's cut (its own is never broadcast back).
+    REQUIRE(li_dst.get_numrows() == rows_before + 1);
+    const auto row = RowIndex {static_cast<Index>(rows_before)};
+    CHECK(li_dst.get_coeff(row, ColIndex {0}) == doctest::Approx(0.5));
+    // Exactly dropped, not merely small (Approx(0.0) would accept 1e-9).
+    CHECK(std::abs(li_dst.get_coeff(row, tiny_col)) < 0.5 * kTiny);
+  }
+}

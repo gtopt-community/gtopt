@@ -10,7 +10,7 @@ Handles:
 
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from .base_parser import BaseParser
+from .base_parser import BaseParser, fortran_logical
 
 
 class LineParser(BaseParser):
@@ -49,7 +49,7 @@ class LineParser(BaseParser):
             num_lines = self._parse_int(config_parts[0])
             # FPerdTram: global loss modeling flag (T/F)
             self._fperdtram = (
-                config_parts[1].upper() == "T" if len(config_parts) > 1 else True
+                fortran_logical(config_parts[1]) if len(config_parts) > 1 else True
             )
             # FPerdLin: loss allocation mode ('E'=sender, 'R'=receiver, 'M'=split)
             self._fperdlin = "M"  # PLP default
@@ -73,7 +73,9 @@ class LineParser(BaseParser):
                     {
                         "number": line_num,
                         "name": line_parts[0].strip("'"),
-                        "operational": int(line_parts[10] == "T"),  # Operational status
+                        "operational": int(
+                            fortran_logical(line_parts[10])
+                        ),  # Operational status
                         "bus_a": int(line_parts[3]),  # Bus A number
                         "bus_b": int(line_parts[4]),  # Bus B number
                         "voltage": float(line_parts[5]),
@@ -81,10 +83,12 @@ class LineParser(BaseParser):
                         "x": float(line_parts[7]),  # Reactance (Ohm)
                         "tmax_ab": float(line_parts[1]),  # Forward rating (MW)
                         "tmax_ba": float(line_parts[2]),  # Reverse rating (MW)
-                        "mod_perdidas": line_parts[8] == "T",  # Loss modeling flag
+                        "mod_perdidas": fortran_logical(
+                            line_parts[8]
+                        ),  # Loss modeling flag
                         "num_sections": int(line_parts[9]),  # Number of sections
                         **(
-                            {"hvdc": line_parts[11] == "T"}
+                            {"hvdc": fortran_logical(line_parts[11])}
                             if len(line_parts) > 11
                             else {}
                         ),  # HVDC line if more than 11 parts

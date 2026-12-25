@@ -68,7 +68,7 @@ reactive candidates that fix such a block.
 ## Why `candidate_line_kvl_disjunctive = false` here
 
 The expansion is continuous (no `integer_expmod`).  Under the
-disjunctive candidate-line KVL (the default), a candidate built to a
+disjunctive candidate-line KVL (opt-in), a candidate built to a
 fraction u of its capacity relaxes its voltage law by M·(1 − u), so the
 LP flows need not follow the impedances.  The AC check sees it: the
 disjunctive plan (objective 2.787e8, 20 % cheaper) is AC-infeasible in

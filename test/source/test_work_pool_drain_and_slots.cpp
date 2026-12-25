@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <future>
 #include <stdexcept>
 #include <thread>
@@ -18,6 +19,8 @@
 
 #include <doctest/doctest.h>
 #include <gtopt/work_pool.hpp>
+
+#include "log_capture.hpp"
 
 using namespace gtopt;  // NOLINT(google-global-names-in-headers)
 
@@ -182,4 +185,100 @@ TEST_CASE(  // NOLINT
       std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
           .count();
   CHECK(elapsed < 10.0);
+}
+
+TEST_CASE(  // NOLINT
+    "get_all_futures_logged reports the wait on a busy pool (#1196)")
+{
+  gtopt::test::LogCapture logs;
+  WorkPoolConfig cfg;
+  cfg.max_threads = 1;  // one worker: the other tasks stay queued
+  cfg.enable_periodic_stats = false;
+  BasicWorkPool<> pool {cfg};
+  pool.start();
+
+  std::atomic<int> completed {0};
+  std::vector<std::future<void>> futures;
+  for (int i = 0; i < 3; ++i) {
+    auto fut = pool.submit(std::function<void()> {
+        [&completed]
+        {
+          std::this_thread::sleep_for(std::chrono::milliseconds {150});
+          completed.fetch_add(1, std::memory_order_relaxed);
+        }});
+    REQUIRE(fut.has_value());
+    futures.push_back(std::move(*fut));
+  }
+
+  get_all_futures_logged(futures,
+                         pool,
+                         "test pool",
+                         /*report_every=*/std::chrono::milliseconds {20},
+                         /*poll=*/std::chrono::milliseconds {5});
+  CHECK(completed.load() == 3);
+  CHECK(logs.contains("[test pool] pool grew to 1 workers after"));
+  CHECK(logs.contains("[test pool] waiting for workers after"));
+  CHECK(logs.contains("pending; workers 1/"));
+  CHECK(logs.contains("free memory"));
+  CHECK(logs.contains("held back since last report:"));
+}
+
+TEST_CASE(  // NOLINT
+    "get_all_futures_logged is silent when nothing waits (#1196)")
+{
+  gtopt::test::LogCapture logs;
+  WorkPoolConfig cfg;
+  cfg.max_threads = 1;
+  cfg.enable_periodic_stats = false;
+  BasicWorkPool<> pool {cfg};
+  pool.start();
+
+  // Futures already satisfied: the first wait returns at once.
+  std::vector<std::promise<void>> promises(3);
+  std::vector<std::future<void>> futures;
+  for (auto& p : promises) {
+    futures.push_back(p.get_future());
+    p.set_value();
+  }
+  futures.emplace_back();  // an invalid entry is skipped, as in the plain join
+  get_all_futures_logged(futures, pool, "quiet pool");
+  CHECK_FALSE(logs.contains("[quiet pool]"));
+}
+
+TEST_CASE(  // NOLINT
+    "get_all_futures_logged rethrows the first task error after the join "
+    "(#1196)")
+{
+  WorkPoolConfig cfg;
+  cfg.max_threads = 2;
+  cfg.enable_periodic_stats = false;
+  BasicWorkPool<> pool {cfg};
+  pool.start();
+
+  std::atomic<int> completed {0};
+  std::vector<std::future<void>> futures;
+  {
+    auto fut = pool.submit(std::function<void()> {
+        [] { throw std::runtime_error("logged-boom"); }});
+    REQUIRE(fut.has_value());
+    futures.push_back(std::move(*fut));
+  }
+  for (int i = 0; i < 3; ++i) {
+    auto fut = pool.submit(std::function<void()> {
+        [&completed]
+        {
+          std::this_thread::sleep_for(std::chrono::milliseconds {30});
+          completed.fetch_add(1, std::memory_order_relaxed);
+        }});
+    REQUIRE(fut.has_value());
+    futures.push_back(std::move(*fut));
+  }
+  CHECK_THROWS_WITH_AS(get_all_futures_logged(futures,
+                                              pool,
+                                              "boom pool",
+                                              std::chrono::milliseconds {20},
+                                              std::chrono::milliseconds {5}),
+                       "logged-boom",
+                       std::runtime_error);
+  CHECK(completed.load() == 3);
 }

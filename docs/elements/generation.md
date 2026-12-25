@@ -56,6 +56,7 @@ input reference: [input data §3.2](../input-data.md#32-generator).
 | `type` | string | — | — | Element type tag (free-form metadata; not used by the LP). |
 | `description` | string | — | — | Free-form label for UI/post-processing; not used by the LP solver. |
 | `bus` | integer or string (uid or name) | — | required | Connected bus uid or name |
+| `pricing_node` | integer or string (uid or name) | — | — | Pricing node (Pnode bus uid or name) whose marginal cost values this element's energy; unset = the connection bus. Metadata only: not read by the LP. |
 | `pmin` | number \| array \| filename | MW | — | Minimum active power output [MW] |
 | `pmax` | number \| array \| filename | MW | — | Maximum active power output [MW] |
 | `lossfactor` | number \| array \| filename | p.u. | 0 | Network loss factor [p.u.] (default: 0) |
@@ -83,6 +84,7 @@ input reference: [input data §3.2](../input-data.md#32-generator).
 | `emission_rate` | number \| array \| filename | tCO2/MWh | — | Direct CO2 emission rate [tCO2/MWh] per-(stage, block); additive with fuel-derived combustion+upstream emissions. |
 | `emissions` | JSON array | — | — | Inline list of EmissionSource rows scoped to this generator (each with zone + emission FKs and per-MWh rate / upstream_rate). |
 | `emission_captures` | JSON array | — | — | Inline list of EmissionCapture (CCS / abatement) rows scoped to this generator. |
+| `fuel_schedule` | JSON array | — | — | Declared fuel in use of a multi-fuel unit: switch points {stage, block?, fuel_carrier} ("coal", "diesel", "fuel_oil"); only that carrier's generator link draws fuel (input data, never optimised). |
 | `outage_fraction` | number \| array \| filename | p.u. | no outage | Maintenance outage fraction of the unit in [0, 1] per (stage, block): output bounds scale by 1 - f (default: no outage) [p.u.] |
 | `qmin` | number | MVAr | — | LinDistFlow minimum reactive output [MVAr] |
 | `qmax` | number | MVAr | — | LinDistFlow maximum reactive output [MVAr] |
@@ -392,10 +394,11 @@ input reference: [input data §3.23](../input-data.md#323-commitment).
 | `active` | integer \| array \| filename | — | 1 | 1 = active, 0 = inactive (default: 1) |
 | `type` | string | — | — | Optional element type/category tag |
 | `description` | string | — | — | Optional free-text description |
-| `generator` | integer or string (uid or name) | — | — | Generator uid or name (exactly one of generator / demand / battery) |
+| `generator` | integer or string (uid or name) | — | — | Generator uid or name (exactly one of generator / members / demand / battery) |
 | `demand` | integer or string (uid or name) | — | — | Dispatchable Demand uid or name: the served load is gated by u. |
 | `battery` | integer or string (uid or name) | — | — | Battery uid or name: commits one operating mode (see ``mode``). |
 | `mode` | string | — | — | Battery mode with ``battery``: ``discharge`` (default) or ``charge``. |
+| `members` | JSON array | — | — | Configuration commitment: generators (fuel / contract variants of one unit) sharing ONE status y; entries {generator, name, pmin, noload_cost, startup_cost}; Σ u_k = y, pmin_k·u_k ≤ p_k ≤ pmax_k·u_k. |
 | `startup_cost` | number \| array \| filename | \$/start | — | Startup cost [\$/start], stage-schedulable. |
 | `shutdown_cost` | number \| array \| filename | \$/stop | — | Shutdown cost [\$/stop], stage-schedulable. |
 | `noload_cost` | number | \$/h | — | No-load cost when committed [\$/h]. |
@@ -408,14 +411,14 @@ input reference: [input data §3.23](../input-data.md#323-commitment).
 | `startup_ramp` | number \| array \| filename | MW | — | Max output in startup block [MW]. |
 | `shutdown_ramp` | number \| array \| filename | MW | — | Max output in shutdown block [MW]. |
 | `initial_status` | number | 0/1 | — | Initial on/off status (1.0 = online, 0.0 = offline) [0/1]. |
-| `initial_hours` | number | h | — | Hours in current state at t=0 [h]. |
+| `initial_hours` | number | h | — | Hours already spent in initial_status at t=0 (ON hours when 1, OFF hours when 0; the unit keeps that status for the rest of min_up_time / min_down_time) [h]. |
 | `ini_hours_up` | number | h | — | Raw PLEXOS ``Gen_IniHoursUp.csv`` value [h] |
 | `ini_hours_down` | number | h | — | Raw PLEXOS ``Gen_IniHoursDown.csv`` value [h] |
 | `initial_power` | number | MW | — | Initial power output [MW] |
 | `relax` | boolean (true/false) | — | — | LP relaxation: u/v/w continuous in [0,1]. |
 | `must_run` | boolean (true/false) | — | — | Force committed: u = 1 always. |
 | `fast_start` | boolean (true/false) | — | — | Fast-start unit for pricing_mode = fast_start (status relaxed in the pricing LP). Unset = auto rule: min_up_time and min_down_time <= model_options.fast_start_max_hours. |
-| `transition_integrality` | string | — | auto | Startup/shutdown integrality: auto (continuous with the transition status rows, binary without), continuous or binary. Unset = model_options.transition_integrality (default auto). |
+| `transition_integrality` | string | — | auto | Startup/shutdown integrality: auto (binary), continuous, binary or selective (binary only where a ramp, tier, min-starts or user row or a negative cost needs it). Unset = model_options.transition_integrality (default auto). |
 | `transition_status_rows` | integer or string | — | — | REMOVED 2026-11-26 (the rows v <= u, w <= 1 - u no longer exist): still parsed so old inputs load, ignored with a warning. Leave empty. |
 | `startup_tier_integrality` | string | — | continuous | Hot/warm/cold start selector integrality: continuous or integer. Unset = model_options.startup_tier_integrality (default continuous). |
 | `fixed_status` | number \| array \| filename | 0/1 | — | Per-(stage, block) forced commitment status: 1.0 = committed, 0.0 = not committed. Pins the u variable [0/1]. |
@@ -441,6 +444,8 @@ input reference: [input data §3.23](../input-data.md#323-commitment).
 | `startup_wear_cost` | number \| array \| filename | \$/start | off | Wear part of one start [\$/start], kept apart from startup_cost (output startup_wear_cost); >= 0, default off |
 | `wear_hour_cost` | number \| array \| filename | \$/h | off | Operation wear a [\$/h] per committed hour (term a·u); >= 0, default off |
 | `wear_load_cost` | number \| array \| filename | \$/MWh | — | Operation wear b [\$/MWh] above the committed floor (term b·(p − Pmin·u)), any sign; a + b·(Pmax − Pmin) >= 0 |
+| `startup_cost_mode` | string | — | — | Configuration commitments: ``configuration`` (default, startup_cost on the configuration start) or ``member`` (fuel-weighted start with the member startup_cost). |
+| `prohibited_zones` | JSON array | MW | — | Prohibited (rough-running) operating zones [MW], entries {lower, upper}: the committed output never lies strictly inside (lower, upper); one band binary per allowed band and block, reserve headroom kept inside the band. Integer commitments only (chronological, monolithic); model_options.use_prohibited_zones = false ignores them. |
 
 <!-- END generated-fields commitment_array -->
 
@@ -593,8 +598,10 @@ No case in `cases/` uses it yet; see the JSON example above and
 
 A group of generators that model the operating configurations of one
 physical plant, for example the gas-turbine-only and combined-cycle
-modes of a combined-cycle unit.  It adds no column: it caps the joint
-output and limits how many configurations can be committed at once.
+modes of a combined-cycle unit, or the units of one hydro plant.  It
+adds no column: it caps the joint output, limits how many
+configurations can be committed at once and limits how fast the joint
+output may change (`ramp_up` / `ramp_down`, MW/h).
 
 **JSON example**
 
@@ -628,6 +635,8 @@ input reference: [input data §3.30](../input-data.md#330-plant).
 | `n_units` | integer | — | — | Number of physical units the plant can commit. |
 | `commit_coeffs` | JSON array | — | — | Per-variant commitment coefficients (same length as ``generator_names``). |
 | `uniq_mutex` | boolean (true/false) | — | off | When true, at most one configuration is committed: one ``Σ status ≤ 1`` row per commitment period (default off). |
+| `ramp_up` | number \| array \| filename | MW/h | — | Plant ramp-up limit [MW/h] on the sum of the members' generation: Σp[b] − Σp[b−1] ≤ ramp_up·Δ_b per block (chronological stages) |
+| `ramp_down` | number \| array \| filename | MW/h | — | Plant ramp-down limit [MW/h]: Σp[b−1] − Σp[b] ≤ ramp_down·Δ_b per block (chronological stages) |
 
 <!-- END generated-fields plant_array -->
 
@@ -645,7 +654,20 @@ least two members are active:
 ```
 
 (`pmax`, `n_units` with `commit_coeffs`, `uniq_mutex`), one row per
-commitment period.  No cost term.
+commitment period.  On a chronological stage `ramp_up` / `ramp_down`
+add, per block $b$ with duration $\Delta_b$ [h],
+
+```math
+\sum_{g \in \mathcal{G}_\psi} p_{g,s,t,b} - \sum_{g \in \mathcal{G}_\psi} p_{g,s,t,b-1}
+\le R^{up}_{\psi,t,b}\,\Delta_b,
+\qquad
+\sum_{g \in \mathcal{G}_\psi} p_{g,s,t,b-1} - \sum_{g \in \mathcal{G}_\psi} p_{g,s,t,b}
+\le R^{dn}_{\psi,t,b}\,\Delta_b
+```
+
+(also with a single member); the first block reaches back to the
+previous stage of the same phase, or to the members'
+`initial_generation` at the horizon start.  No cost term.
 
 See also:
 [formulation §5.20](../formulation/mathematical-formulation.md#520-plant-configuration-groups).
@@ -663,8 +685,9 @@ parameter in the
 
 **Cases**
 
-No case in `cases/` uses it yet; see the JSON example above and
-[test_plant_commit_rows.cpp](../../test/source/test_plant_commit_rows.cpp).
+`cases/plant_ramp` (a two-unit hydro plant whose joint ramp binds);
+see also [test_plant_commit_rows.cpp](../../test/source/test_plant_commit_rows.cpp)
+and [test_plant_ramp.cpp](../../test/source/test_plant_ramp.cpp).
 
 ## Fuel (`fuel_array`)
 

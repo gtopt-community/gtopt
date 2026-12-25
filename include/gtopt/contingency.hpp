@@ -41,14 +41,15 @@ namespace gtopt
 
 /**
  * @struct Contingency
- * @brief A set of branches opened together (preventive N-1 / N-k)
+ * @brief A set of branches and/or generators tripped together (N-1 / N-k)
  *
  * Fields:
  * - `lines`: the branches that trip together (uid or name).  Each must
  *   be an AC branch (a line with a reactance); DC links and
- *   zero-impedance ties are rejected.
- * - `generators`: reserved for generator contingencies (Phase 1).  The
- *   MVP rejects a non-empty list with a clear error.
+ *   zero-impedance ties are rejected.  May be empty when `generators`
+ *   is set (`report` / `corrective`).
+ * - `generators`: the generators that trip together (uid or name), in
+ *   `report` and `corrective` mode (rejected in `preventive`).
  * - `rating`: the post-contingency rating of the monitored lines for
  *   this contingency, `"normal"`, `"lte"` or `"ste"` (unset:
  *   `model_options.contingency_rating`, default `"ste"`).  Per line the
@@ -69,7 +70,8 @@ struct Contingency
   OptName description {};  ///< Optional free-text description
 
   Array<SingleId> lines {};  ///< Branches that trip together
-  Array<SingleId> generators {};  ///< Reserved (Phase 1): rejected
+  Array<SingleId>
+      generators {};  ///< Generators tripped (`report` / `corrective`)
   OptName rating {};  ///< `normal` / `lte` / `ste` (unset: model option)
   OptReal penalty {};  ///< Soft-row price [$/MWh] (unset: model option)
   /// Lines this contingency monitors (uids or names).  Unset: every line

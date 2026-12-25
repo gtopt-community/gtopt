@@ -9,11 +9,12 @@
  *            see LICENSING.md
  *
  * Coverage:
- *  1. Pure helpers: the margin k·eps·max(1, |r|) + |Δ| (linear in k, off
- *     at eps = 0), the repeat cap (auto = 2·N, explicit, 0), the dump
- *     threshold (auto = floor(N/2) + 1 at N = 1, 2, odd, even) and its
- *     window [T, cap], the normalised cut distance and the repeat
- *     tolerance at its boundary, the convergence tolerance gate.
+ *  1. Pure helpers: the margin k·eps·max(1, |r|) (linear in k, no
+ *     repair term, off at eps = 0), the repeat cap (auto = 2·N,
+ *     explicit, 0), the dump threshold (auto = floor(N/2) + 1 at
+ *     N = 1, 2, odd, even) and its window [T, cap], the normalised cut
+ *     distance and the repeat tolerance at its boundary, the
+ *     convergence tolerance gate.
  *  2. The repetition counter of `ApertureDropTracker` (starts at 0,
  *     counts every proven-infeasible solve, cut or dropped, never a
  *     failed one; per (scene, phase, aperture); reset).
@@ -21,7 +22,9 @@
  *     unchanged cut, k = 0 adds the repair distance, k > 0 grows
  *     linearly, the cut moves outward and never inward.
  *  4. `evaluate_convergence_check` with dropped / cut apertures at the
- *     tolerance boundary; default 0 = the strict rule.
+ *     tolerance boundary; default 0 = the strict rule.  The stationary
+ *     stop and `stationary_stop_with_fcuts`: cut only, dropped only,
+ *     both, old rule, gap / CI / stateless criteria, sampled pass.
  *  5. Option plumbing (JSON, merge, accessors, runtime defaults) and the
  *     aperture-failure dump (split caps, trial state in the sidecar).
  *  6. SDDP on the hard-efin 4-aperture fixture: default off is
@@ -72,56 +75,85 @@ using namespace gtopt;
 
 TEST_CASE("aperture_fcut_margin - off, k from 0, linear in k")  // NOLINT
 {
-  SUBCASE("eps = 0 is off whatever k and the repair distance")
+  SUBCASE("eps = 0 is off whatever k")
   {
-    CHECK(aperture_fcut_margin(0.0, 0, 70.0, 30.0) == 0.0);
-    CHECK(aperture_fcut_margin(0.0, 5, 70.0, 30.0) == 0.0);
-    CHECK(aperture_fcut_margin(-1e-3, 5, 70.0, 30.0) == 0.0);
+    CHECK(aperture_fcut_margin(0.0, 0, 70.0) == 0.0);
+    CHECK(aperture_fcut_margin(0.0, 5, 70.0) == 0.0);
+    CHECK(aperture_fcut_margin(-1e-3, 5, 70.0) == 0.0);
   }
-  SUBCASE("k = 0: only the repair distance |Δ|")
+  SUBCASE("k = 0: no margin (the rhs already holds the repair)")
   {
-    CHECK(aperture_fcut_margin(1e-3, 0, 70.0, 30.0) == doctest::Approx(30.0));
-    CHECK(aperture_fcut_margin(1e-3, 0, 70.0, -30.0) == doctest::Approx(30.0));
-    CHECK(aperture_fcut_margin(1e-3, 0, 70.0, 0.0) == 0.0);
+    CHECK(aperture_fcut_margin(1e-3, 0, 70.0) == 0.0);
+    CHECK(aperture_fcut_margin(1e-3, 0, -70.0) == 0.0);
   }
   SUBCASE("k·eps·max(1, |r|) accumulates linearly")
   {
     const double eps = 1e-3;
     const double r = 500.0;
-    const double base = aperture_fcut_margin(eps, 0, r, 2.0);
     for (int k = 1; k <= 6; ++k) {
       CAPTURE(k);
-      const double m = aperture_fcut_margin(eps, k, r, 2.0);
-      CHECK(m == doctest::Approx(2.0 + (k * eps * r)));
-      CHECK(m - base == doctest::Approx(k * eps * r));
+      const double m = aperture_fcut_margin(eps, k, r);
+      CHECK(m == doctest::Approx(k * eps * r));
       // Each repetition adds exactly one eps·|r| step.
-      CHECK(m - aperture_fcut_margin(eps, k - 1, r, 2.0)
+      CHECK(m - aperture_fcut_margin(eps, k - 1, r)
             == doctest::Approx(eps * r));
     }
   }
   SUBCASE("|r| < 1 uses the unit floor, negative rhs its magnitude")
   {
-    CHECK(aperture_fcut_margin(1e-2, 3, 0.0, 0.0) == doctest::Approx(3e-2));
-    CHECK(aperture_fcut_margin(1e-2, 3, 0.25, 0.0) == doctest::Approx(3e-2));
-    CHECK(aperture_fcut_margin(1e-2, 3, -400.0, 0.0) == doctest::Approx(12.0));
+    CHECK(aperture_fcut_margin(1e-2, 3, 0.0) == doctest::Approx(3e-2));
+    CHECK(aperture_fcut_margin(1e-2, 3, 0.25) == doctest::Approx(3e-2));
+    CHECK(aperture_fcut_margin(1e-2, 3, -400.0) == doctest::Approx(12.0));
   }
   SUBCASE("negative k clamps to 0; non-finite inputs give no margin")
   {
-    CHECK(aperture_fcut_margin(1e-2, -4, 100.0, 1.0) == doctest::Approx(1.0));
+    CHECK(aperture_fcut_margin(1e-2, -4, 100.0) == 0.0);
     const double inf = std::numeric_limits<double>::infinity();
     const double nan = std::numeric_limits<double>::quiet_NaN();
-    CHECK(aperture_fcut_margin(1e-2, 2, inf, 1.0) == 0.0);
-    CHECK(aperture_fcut_margin(1e-2, 2, 1.0, nan) == 0.0);
+    CHECK(aperture_fcut_margin(1e-2, 2, inf) == 0.0);
+    CHECK(aperture_fcut_margin(1e-2, 2, nan) == 0.0);
   }
   SUBCASE("the margin is never negative")
   {
     for (const double r : {-1e6, -1.0, 0.0, 1.0, 1e6}) {
-      for (const double d : {-5.0, 0.0, 5.0}) {
-        for (int k = 0; k < 4; ++k) {
-          CHECK(aperture_fcut_margin(1e-4, k, r, d) >= 0.0);
-        }
+      for (int k = 0; k < 4; ++k) {
+        CHECK(aperture_fcut_margin(1e-4, k, r) >= 0.0);
       }
     }
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "aperture_cut_intercept - an interior aperture solve is guarded like "
+    "the Benders cut")
+{
+  constexpr double z = 1.0e6;
+  SolverOptions vertex;
+  vertex.algorithm = LPAlgo::dual;
+  vertex.crossover = CrossoverMode::none;
+  CHECK(aperture_cut_intercept(z, vertex) == z);
+
+  SolverOptions crossed;
+  crossed.algorithm = LPAlgo::barrier;
+  crossed.crossover = CrossoverMode::automatic;
+  CHECK(aperture_cut_intercept(z, crossed) == z);
+
+  // Barrier (or the default algorithm) without crossover: the clone's
+  // value sits above Q_a(v̂) by up to the barrier gap, so the intercept
+  // is lowered by interior_cut_rel_gap·max(1, |z|) — never above Q_a.
+  for (const auto algo : {LPAlgo::barrier, LPAlgo::default_algo}) {
+    SolverOptions interior;
+    interior.algorithm = algo;
+    interior.crossover = CrossoverMode::none;
+    CHECK(aperture_cut_intercept(z, interior) < z);
+    CHECK(aperture_cut_intercept(z, interior)
+          == doctest::Approx(z - (interior_cut_rel_gap * z)));
+    CHECK(aperture_cut_intercept(z, interior)
+          == guarded_cut_intercept(z, /*interior=*/true));
+    // |z| < 1: the unit floor (an absolute 1e-8 shift).
+    CHECK(aperture_cut_intercept(0.5, interior)
+          == guarded_cut_intercept(0.5, /*interior=*/true));
+    CHECK(aperture_cut_intercept(0.5, interior) < 0.5);
   }
 }
 
@@ -641,7 +673,7 @@ TEST_CASE(  // NOLINT
     REQUIRE(out.base.has_value());
     CHECK((out.base && out.base->lowb == p.lowb));
   }
-  SUBCASE("same cut: k-th repeat adds k·eps·|r| + repair distance")
+  SUBCASE("same cut: k-th repeat adds k·eps·|r|, never the repair again")
   {
     const double eps = 1e-2;
     double prev = relax_threshold(p);
@@ -664,8 +696,11 @@ TEST_CASE(  // NOLINT
       // Same direction as the plain cut, rhs raised by the margin.
       CHECK(pi == doctest::Approx(p.cmap.at(RelaxAperture::source)));
       CHECK(c.lowb == doctest::Approx(p.lowb + out.margin));
-      CHECK(out.margin
-            == doctest::Approx((k * eps * std::abs(p.lowb)) + (30.0 * pi)));
+      // The rhs of the plain cut already holds the repair of the trial
+      // (40 -> 70, i.e. 30·π): only the eps step is added, so the
+      // threshold is 70·(1 + k·eps), not 70 + 30 + k·eps·70.
+      CHECK(out.margin == doctest::Approx(k * eps * std::abs(p.lowb)));
+      CHECK(relax_threshold(c) == doctest::Approx(70.0 * (1.0 + (k * eps))));
       // The stored base is the UN-margined row.
       REQUIRE(out.base.has_value());
       CHECK((out.base && out.base->lowb == doctest::Approx(p.lowb)));
@@ -906,6 +941,266 @@ TEST_CASE("evaluate_convergence_check - aperture_drop_tolerance")  // NOLINT
   }
 }
 
+namespace
+{
+
+/// An iteration whose bounds have stalled (flat UB and LB, 5 % gap: no
+/// gap criterion), with the given aperture counts.
+[[nodiscard]] SDDPIterationResult relax_stalled_iter(int dropped,
+                                                     int fcuts,
+                                                     int solves)
+{
+  auto ir = relax_gap_iter(dropped, fcuts, solves);
+  ir.lower_bound = 95.0;
+  ir.gap = 0.05;
+  ir.gap_change = 0.0;
+  ir.lb_change = 0.0;
+  ir.ub_best_change = 0.0;
+  return ir;
+}
+
+[[nodiscard]] SDDPOptions relax_stationary_opts(bool with_fcuts,
+                                                double tolerance = 0.0)
+{
+  SDDPOptions o;
+  o.min_iterations = 1;
+  o.aperture_drop_tolerance = tolerance;
+  o.stationary_stop_with_fcuts = with_fcuts;
+  return o;
+}
+
+}  // namespace
+
+TEST_CASE("stationary stop with aperture feasibility cuts")  // NOLINT
+{
+  REQUIRE(SDDPOptions {}.stationary_stop_with_fcuts);
+  REQUIRE(SDDPOptions {}.stationarity_enabled());
+
+  SUBCASE("fcuts only: stops, the old rule refuses")
+  {
+    const auto ir = relax_stalled_iter(0, 6, 1000);
+    const auto c = relax_gate(ir, relax_stationary_opts(/*with_fcuts=*/true));
+    CHECK(c.stationary_ok);
+    CHECK_FALSE(c.apertures_ok);
+    CHECK(c.stationary_apertures_ok);
+    CHECK(c.converged());
+    CHECK(c.stationary_past_fcuts());
+    CHECK_FALSE(c.apertures_blocked());
+    CHECK(convergence_stop(c, /*ci_applies=*/false, /*ci_ok=*/false)
+          == ConvergenceStop::stationary);
+
+    const auto old =
+        relax_gate(ir, relax_stationary_opts(/*with_fcuts=*/false));
+    CHECK(old.stationary_ok);
+    CHECK_FALSE(old.stationary_apertures_ok);
+    CHECK_FALSE(old.converged());
+    CHECK(old.apertures_blocked());
+    CHECK_FALSE(old.stationary_past_fcuts());
+    CHECK(convergence_stop(old, /*ci_applies=*/false, /*ci_ok=*/false)
+          == ConvergenceStop::none);
+  }
+  SUBCASE("every aperture cut still stops")
+  {
+    CHECK(relax_gate(relax_stalled_iter(0, 1000, 1000),
+                     relax_stationary_opts(/*with_fcuts=*/true))
+              .converged());
+  }
+  SUBCASE("dropped only and dropped + cut: refused by both rules")
+  {
+    for (const bool rule : {true, false}) {
+      for (const int fcuts : {0, 6}) {
+        CAPTURE(rule);
+        CAPTURE(fcuts);
+        const auto c = relax_gate(relax_stalled_iter(1, fcuts, 1000),
+                                  relax_stationary_opts(rule));
+        CHECK(c.stationary_ok);
+        CHECK_FALSE(c.converged());
+        CHECK(c.apertures_blocked());
+        CHECK_FALSE(c.stationary_past_fcuts());
+      }
+    }
+  }
+  SUBCASE("aperture_drop_tolerance counts the drops only")
+  {
+    // 1 dropped of 1000 is within 0.1 %; 1 + 6 is not.
+    const auto ir = relax_stalled_iter(1, 6, 1000);
+    const auto c =
+        relax_gate(ir, relax_stationary_opts(/*with_fcuts=*/true, 1e-3));
+    CHECK(c.converged());
+    CHECK(c.stationary_past_fcuts());
+    CHECK_FALSE(c.apertures_tolerated);
+    CHECK_FALSE(
+        relax_gate(ir, relax_stationary_opts(/*with_fcuts=*/false, 1e-3))
+            .converged());
+    CHECK_FALSE(relax_gate(relax_stalled_iter(2, 0, 1000),
+                           relax_stationary_opts(/*with_fcuts=*/true, 1e-3))
+                    .converged());
+    // Within the tolerance together: accepted by it, as before.
+    const auto tol =
+        relax_gate(ir, relax_stationary_opts(/*with_fcuts=*/true, 7e-3));
+    CHECK(tol.converged());
+    CHECK(tol.apertures_tolerated);
+    CHECK_FALSE(tol.stationary_past_fcuts());
+  }
+  SUBCASE("no fcuts, no drops: plain stationary stop")
+  {
+    const auto c = relax_gate(relax_stalled_iter(0, 0, 1000),
+                              relax_stationary_opts(/*with_fcuts=*/true));
+    CHECK(c.converged());
+    CHECK_FALSE(c.stationary_past_fcuts());
+  }
+  SUBCASE("a moving bound never stops, fcuts or not")
+  {
+    auto ir = relax_stalled_iter(0, 6, 1000);
+    ir.gap_change = 0.1;
+    const auto c = relax_gate(ir, relax_stationary_opts(/*with_fcuts=*/true));
+    CHECK_FALSE(c.converged());
+    CHECK_FALSE(c.apertures_blocked());
+  }
+  SUBCASE("min_iterations still applies")
+  {
+    auto o = relax_stationary_opts(/*with_fcuts=*/true);
+    o.min_iterations = 10;
+    const auto c = relax_gate(relax_stalled_iter(0, 6, 1000), o);
+    CHECK(c.stationary_ok);
+    CHECK_FALSE(c.converged());
+    CHECK_FALSE(c.stationary_past_fcuts());
+  }
+  SUBCASE("gap criterion: fcuts keep blocking")
+  {
+    auto o = relax_gap_opts(0.0);
+    REQUIRE(o.stationary_stop_with_fcuts);
+    const auto c = relax_gate(relax_gap_iter(0, 6, 1000), o);
+    CHECK(c.gap_ok);
+    CHECK_FALSE(c.converged());
+    CHECK(c.apertures_blocked());
+    // Async per-scene gap test: same gate.
+    const auto scene = evaluate_scene_gap_check(
+        0.0, IterationIndex {5}, IterationIndex {0}, o, 0, 6, 1000);
+    CHECK(scene.gap_ok);
+    CHECK_FALSE(scene.converged());
+    CHECK(scene.apertures_blocked());
+  }
+  SUBCASE("stateless LB = UB: fcuts keep blocking")
+  {
+    const auto o = relax_stationary_opts(/*with_fcuts=*/true);
+    auto ir = relax_gap_iter(0, 6, 1000);
+    ir.gap_change = 1.0;  // nothing stalled
+    const auto c = evaluate_convergence_check(ir,
+                                              IterationIndex {5},
+                                              IterationIndex {0},
+                                              o,
+                                              5,
+                                              0,
+                                              0,
+                                              /*stateless=*/true);
+    CHECK(c.stateless_gap_ok);
+    CHECK_FALSE(c.converged());
+  }
+  SUBCASE("statistical CI: fcuts keep blocking")
+  {
+    auto o = relax_stationary_opts(/*with_fcuts=*/true);
+    o.convergence_mode = ConvergenceMode::statistical;
+    o.convergence_confidence = 0.95;
+    auto ir = relax_stalled_iter(0, 6, 1000);
+    ir.gap_change = 0.1;  // not stationary: the CI test alone
+    CHECK_FALSE(statistical_ci_applies(relax_gate(ir, o), o, 2));
+    ir.aperture_fcuts = 0;
+    CHECK(statistical_ci_applies(relax_gate(ir, o), o, 2));
+  }
+  SUBCASE("sampled forward pass: same gate, the CI veto stays")
+  {
+    const auto sampled_check =
+        [](const SDDPIterationResult& ir, bool rule, bool ci_ok)
+    {
+      const SampledStationaryInputs in {
+          .window_mean_gap = 0.05,
+          .ci_required = true,
+          .ci_ok = ci_ok,
+      };
+      return evaluate_convergence_check(ir,
+                                        IterationIndex {5},
+                                        IterationIndex {0},
+                                        relax_stationary_opts(rule),
+                                        5,
+                                        0,
+                                        0,
+                                        /*stateless=*/false,
+                                        &in);
+    };
+    CHECK(
+        sampled_check(relax_stalled_iter(0, 6, 1000), true, true).converged());
+    CHECK_FALSE(
+        sampled_check(relax_stalled_iter(0, 6, 1000), false, true).converged());
+    CHECK_FALSE(
+        sampled_check(relax_stalled_iter(1, 6, 1000), true, true).converged());
+    const auto veto =
+        sampled_check(relax_stalled_iter(0, 6, 1000), true, false);
+    CHECK(veto.ci_vetoed);
+    CHECK_FALSE(veto.converged());
+  }
+  SUBCASE("nested mean-CVaR: same gate")
+  {
+    for (const bool rule : {true, false}) {
+      auto o = relax_stationary_opts(rule);
+      o.risk_measure = RiskMeasure::cvar;
+      o.cvar_weight = 0.5;
+      const auto c = relax_gate(relax_stalled_iter(0, 6, 1000), o);
+      CHECK(c.stationary_ok);
+      CHECK(c.converged() == rule);
+    }
+  }
+  SUBCASE("LB above UB never blocks the stop")
+  {
+    auto ir = relax_stalled_iter(0, 6, 1000);
+    ir.lower_bound = 120.0;
+    ir.gap = -0.2;
+    CHECK(
+        relax_gate(ir, relax_stationary_opts(/*with_fcuts=*/true)).converged());
+  }
+  SUBCASE("the result records the stop past the cuts")
+  {
+    auto ir = relax_stalled_iter(0, 6, 1000);
+    const auto o = relax_stationary_opts(/*with_fcuts=*/true);
+    const auto c = relax_gate(ir, o);
+    apply_convergence_stop(
+        ir,
+        c,
+        convergence_stop(c, /*ci_applies=*/false, /*ci_ok=*/false),
+        o.stationary_bound);
+    CHECK(ir.converged);
+    CHECK(ir.stationary_converged);
+    CHECK(ir.stationary_with_fcuts);
+    CHECK(ir.stalled_bound == StationaryBound::ub_lb);
+  }
+}
+
+TEST_CASE("SddpOptions - stationary_stop_with_fcuts plumbing")  // NOLINT
+{
+  const auto off = daw::json::from_json<SddpOptions>(
+      std::string_view {R"({"stationary_stop_with_fcuts": false})"});
+  CHECK_FALSE(off.stationary_stop_with_fcuts.value_or(true));
+  const auto back = daw::json::from_json<SddpOptions>(daw::json::to_json(off));
+  CHECK_FALSE(back.stationary_stop_with_fcuts.value_or(true));
+  const auto none = daw::json::from_json<SddpOptions>(std::string_view {"{}"});
+  CHECK_FALSE(none.stationary_stop_with_fcuts.has_value());
+
+  SddpOptions base;
+  base.stationary_stop_with_fcuts = false;
+  base.merge(SddpOptions {});
+  CHECK_FALSE(base.stationary_stop_with_fcuts.value_or(true));
+  SddpOptions overlay;
+  overlay.stationary_stop_with_fcuts = true;
+  base.merge(std::move(overlay));
+  CHECK(base.stationary_stop_with_fcuts.value_or(false));
+
+  auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
+  CHECK(PlanningOptionsLP {planning.options}.sddp_stationary_stop_with_fcuts());
+  planning.options.sddp_options.stationary_stop_with_fcuts = false;
+  CHECK_FALSE(
+      PlanningOptionsLP {planning.options}.sddp_stationary_stop_with_fcuts());
+}
+
 // ─── 5. Options and the failure dump ───────────────────────────────────────
 
 TEST_CASE(
@@ -1138,6 +1433,10 @@ auto run_relax(const std::string& solver,
                int max_iterations,
                const std::function<void(SDDPOptions&)>& edit = {}) -> RelaxRun
 {
+  // The dumps this driver counts are skipped when the TMPDIR volume is
+  // short of room (`dump_disk_has_room`): pin ample space so the result
+  // does not depend on the host's free disk.
+  const RelaxRoomGuard room;
   auto planning = make_4aperture_10phase_two_reservoir_planning(
       /*soft_efin=*/false);
   planning.options.lp_matrix_options.solver_name = solver;
@@ -1335,8 +1634,12 @@ TEST_CASE(  // NOLINT
                              });
     CHECK(r.dumped_repeats.empty());
   }
-  SUBCASE("cap 0: never cut, every proven infeasibility dropped")
+  SUBCASE("cap 0: never cut, every capped aperture valued elastic")
   {
+    // Past the cap no feasibility cut can recover the aperture
+    // (`sddp_aperture_unrecoverable`): it takes its real-cost elastic
+    // value cut at full probability whatever `aperture_failure_value`
+    // says (e35924095c), so it is not a drop.
     const auto r = run_relax(solver,
                              ApertureInfeasibilityMode::feasibility_cut,
                              8,
@@ -1349,7 +1652,11 @@ TEST_CASE(  // NOLINT
     CHECK(r.afcut_rhs.empty());
     CHECK(r.summary.relax_capped > 0);
     CHECK(r.summary.relax_capped >= r.summary.fcut_fallbacks);
-    CHECK(r.summary.infeasible >= r.summary.relax_capped);
+    CHECK(r.summary.valued_elastic > 0);
+    // Each capped aperture is valued, or dropped only when its elastic
+    // solve fails.
+    CHECK(r.summary.valued_elastic + r.summary.infeasible
+          >= r.summary.relax_capped);
   }
   SUBCASE("explicit cap 1: one cut per aperture")
   {
@@ -1557,17 +1864,21 @@ TEST_CASE(  // NOLINT
             <= last.upper_bound + (1e-6 * std::abs(last.upper_bound)) + 1e-6);
     }
   }
-  SUBCASE("drop_weighting, eps > 0: dropped past the same cap")
+  SUBCASE("drop_weighting, eps > 0: valued elastic past the same cap")
   {
+    // Unrecoverable past the cap: the real-cost elastic value cut
+    // replaces the drop under every `aperture_failure_value`
+    // (e35924095c); only the stale source stays unused.
     const auto dw = run_relax(solver,
                               ApertureInfeasibilityMode::feasibility_cut,
                               12,
                               with(ApertureFailureValue::drop_weighting, 1e-4));
     CHECK(dw.summary.fcuts > 0);
     CHECK(dw.summary.relax_capped > 0);
-    CHECK(dw.summary.valued_elastic == 0);
+    CHECK(dw.summary.valued_elastic > 0);
     CHECK(dw.summary.valued_stale == 0);
-    CHECK(dw.summary.infeasible >= dw.summary.relax_capped);
+    CHECK(dw.summary.valued_elastic + dw.summary.infeasible
+          >= dw.summary.relax_capped);
   }
   SUBCASE("drop_weighting, eps = 0: the cap stays ignored (legacy)")
   {

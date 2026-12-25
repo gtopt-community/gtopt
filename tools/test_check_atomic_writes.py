@@ -31,6 +31,12 @@ def test_allowlist_entries_are_live() -> None:
         assert scan(rel, src), f"stale ALLOWED entry: {rel}"
 
 
+def test_helper_entries_exist() -> None:
+    """A moved / renamed helper leaves no dead HELPERS entry behind."""
+    missing = [rel for rel in caw.HELPERS if not (ROOT / rel).is_file()]
+    assert not missing, f"HELPERS names missing files: {missing}"
+
+
 @pytest.mark.parametrize(
     "line",
     [

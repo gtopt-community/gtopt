@@ -30,6 +30,7 @@ from gtopt_shared.source_versions import (
     apply_source_version,
 )
 from gtopt_shared.time_grid import parse_hour_range
+from gtopt_shared.check_options import parse_args_checked
 from nrel2gtopt._cases import CASES, DEFAULT_CASE, get_case
 from nrel2gtopt._converter import (
     COMMITMENT_MODES,
@@ -296,7 +297,7 @@ def main(argv: list[str] | None = None) -> int:
     """
     parser = make_parser()
     cli_argv = list(argv) if argv is not None else sys.argv[1:]
-    args = parser.parse_args(cli_argv)
+    args = parse_args_checked(parser, cli_argv)
     configure_logging(args, fmt="%(levelname)s %(message)s")
     if args.from_state is not None:
         args = _apply_from_state(parser, args, cli_argv)

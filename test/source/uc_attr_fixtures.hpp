@@ -108,7 +108,7 @@ inline constexpr std::string_view kGas = R"({
  "gas_turbine_array":[{"uid":1,"name":"G_T_gas","generator":"G_T",
    "gas_node":"T","heat_rate":0.2}],
  "lng_terminal_array":[{"uid":1,"name":"lng1","emin":10,"emax":1000,
-   "ecost":0.6,"eini":100,"delivery":300,"spillway_capacity":100,
+   "ecost":0.6,"eini":100,"delivery":300,
    "spot_cargo_volume":100,"spot_cargo_max":1,"spot_cost":5,
    "spot_integer":false,
    "generators":[{"generator":"G_lng","heat_rate":0.1}]}]})";

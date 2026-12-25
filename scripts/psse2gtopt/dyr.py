@@ -3,8 +3,8 @@
 
 A dyr record is ``IBUS 'MODEL' ID data... /`` (free format, any number
 of lines, ``/`` ends it).  Models of the gtopt-stability schema
-(:data:`gtopt_shared.dyn_schema.MODELS`: GENCLS, GENROU, GENSAL, REGCA1,
-REECA1, REECB1, REPCA1, CSVGN1, SEXS, IEEET1, ESST1A, ESST4B, TGOV1, HYGOV,
+(:data:`gtopt_shared.dyn_schema.MODELS`: GENCLS, GENROU, GENSAL, GENROE, GENSAE,
+REGCA1, REECA1, REECB1, REPCA1, CSVGN1, SEXS, IEEET1, ESST1A, ESST4B, TGOV1, HYGOV,
 GGOV1, IEEEG1, IEEEG3, STAB1, IEEEST, PSS1A, PSS2A) become side-car records with
 the parameters in ICON / CON order; every other record is listed in
 ``unmapped_array`` by model, with the reason.

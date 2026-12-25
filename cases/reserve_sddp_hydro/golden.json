@@ -2,26 +2,32 @@
   "// description": [
     "Golden reference for reserve_sddp_hydro (SDDP, 3 phases, gap_only).",
     "Captured with HiGHS and CPLEX (identical pinned values), low_memory",
-    "off and compress.  The converged objective equals the one-phase LP",
-    "optimum (test_sddp_reserve_extended.cpp).  Phases 2-3 obj_value tails",
-    "are the degenerate reservoir / SoC split across phases (they differ",
-    "between solvers and low_memory modes), so only their status is",
-    "pinned.  The cpf requirement dual (8 $/MW: the rp_peaker offer) is",
-    "unique and pinned in the first and last phase."
+    "off and compress, monolithic and SDDP.  The converged objective",
+    "equals the one-phase LP optimum (test_sddp_reserve_extended.cpp).",
+    "Phases 2-3 obj_value tails are the degenerate reservoir / SoC split",
+    "across phases (they differ between solvers and low_memory modes), so",
+    "only their status is pinned.  The cpf requirement dual is pinned in",
+    "phases 1 and 2 (unique).  Since the BESS deployment energy crosses",
+    "the bus (fdc6ab2064, 2026-12-18; 62189.415211 before), phase 3 is",
+    "dual degenerate: SDDP on CPLEX prices cpf at 4.584687, the one-phase",
+    "LP and SDDP on HiGHS at 8 (the rp_peaker offer), so it is not pinned.",
+    "Battery self-discharge default 0.48 -> 0.24 p.u./year: 61809.828566",
+    "-> 61809.714387, cpf price of block 1 7.994296 -> 7.997148 (both old",
+    "values come back with battery_annual_standing_loss = 0.48)."
   ],
   "tolerance": {
     "abs": 1.0e-3,
     "rel": 1.0e-6
   },
-  "objective_value": 62189.415211,
+  "objective_value": 61809.714387,
   "solver_status": {
     "converged": true,
-    "lower_bound": 62189.4152,
-    "upper_bound": 62189.415211,
+    "lower_bound": 61809.714387,
+    "upper_bound": 61809.714387,
     "gap": 0.0
   },
   "solution_csv_rows": [
-    {"scene": 0, "phase": 1, "status": 0, "obj_value": 62189.415211},
+    {"scene": 0, "phase": 1, "status": 0, "obj_value": 61809.714387},
     {"scene": 0, "phase": 2, "status": 0},
     {"scene": 0, "phase": 3, "status": 0}
   ],
@@ -32,13 +38,13 @@
       "stem": "urequirement_dual",
       "filter": {"scene": 0, "phase": 1, "stage": 1, "block": 1},
       "value_column": "uid:1",
-      "expected": 8.0
+      "expected": 7.997148
     },
     {
-      "// cpf up-requirement price, phase 3:": "",
+      "// cpf up-requirement price, phase 2 (rp_peaker offer):": "",
       "class": "ReserveZone",
       "stem": "urequirement_dual",
-      "filter": {"scene": 0, "phase": 3, "stage": 3, "block": 12},
+      "filter": {"scene": 0, "phase": 2, "stage": 2, "block": 8},
       "value_column": "uid:1",
       "expected": 8.0
     }

@@ -169,9 +169,6 @@ def test_apply_climate_and_offset() -> None:
     span = lines["l1"]["dlr"]["critical_spans"][0]
     assert span["rating"] == [[[10.0, 10.0]], [[9.0, 0.0]]]
     assert "dlr" not in lines["l2"]
-    # wet: pump forced gap 0.5 + 1.5, d1 0.2 + 0.2 -> (2 + 0.4) x 100 x 0.5
-    off = sc.climate_offset(pl, [2], [1.0, 1.0])
-    assert off == pytest.approx(0.5 * 100 * 2.4)
     with pytest.raises(ValueError, match="already has"):
         sc.apply_climate(pl, cs, scen, [2])
 

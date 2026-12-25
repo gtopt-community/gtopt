@@ -125,6 +125,30 @@ int gtopt_solver_build_info(const char* solver_name,  // NOLINT
       out_size);
 }
 
+// What libhighs says about its own build, for `gtopt --version` /
+// `--solvers`: version, the gtopt fork (gtopt-community/HiGHS-dse) when it
+// is one, its githash and whether HiPO is built in.  Informative only.
+int gtopt_solver_library_detail(const char* solver_name,  // NOLINT
+                                gtopt::SolverLibraryDetail* out,
+                                int out_size)
+{
+  if (std::strcmp(solver_name, "highs") != 0) {
+    return 0;
+  }
+  gtopt::SolverLibraryDetail detail {
+      .struct_version = gtopt::k_solver_library_detail_version,
+  };
+  try {
+    gtopt::copy_c_text(detail.description,
+                       gtopt::HighsSolverBackend::plugin_library_description());
+    gtopt::copy_c_text(detail.build,
+                       gtopt::HighsSolverBackend::plugin_githash());
+  } catch (...) {  // NOLINT(bugprone-empty-catch)
+    // Informative only: never let a formatting failure cross the C ABI.
+  }
+  return gtopt::versioned_pod_write(detail, out, out_size);
+}
+
 // The HiGHS release this gtopt pins: SolverRegistry refuses the plugin
 // when the libhighs loaded at runtime is another release (unless built
 // with -DGTOPT_HIGHS_ALLOW_UNPINNED=ON or $GTOPT_HIGHS_ALLOW_UNPINNED=1).

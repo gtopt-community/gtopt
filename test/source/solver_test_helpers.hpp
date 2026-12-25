@@ -105,13 +105,12 @@ template<typename Body>
   }
 }
 
-/// Loaded MIP-capable solvers that are safe for generic branch-and-bound
-/// sweeps.  cuOpt is excluded on two grounds: (a) its B&B logs from its
-/// OpenMP worker threads through a non-thread-safe logger — observed
-/// SIGSEGV inside libcuopt (`logger_t::print_format` during
-/// `variable_bounds_t` construction), unfixable from gtopt; (b) its GPU
-/// branch-and-bound is not bit-exact (same reason it is excluded from
-/// `first_mip_solver()`).
+/// Loaded MIP-capable solvers whose branch-and-bound is bit-exact.  cuOpt
+/// is excluded: its GPU branch-and-bound is not deterministic (same reason
+/// it is excluded from `first_mip_solver()`).  The SIGSEGV once blamed on
+/// its logger was std::format symbol interposition, fixed by the
+/// executable export whitelist (internal #1086).  The all-solver MIP sweep
+/// `sweep_mip_solvers()` does include cuOpt (internal #1095).
 [[nodiscard]] inline std::vector<std::string> exact_mip_solvers()
 {
   auto& reg = SolverRegistry::instance();
@@ -255,8 +254,12 @@ template<typename Keep>
       { return std::ranges::find(exclude, name) == exclude.end(); });
 }
 
-/// MIP sweep: the `exact_mip_solvers()` candidates (MIP-capable, no
-/// cuOpt) minus `exclude`, narrowed by `$GTOPT_TEST_SOLVERS`.
+/// MIP sweep: every loaded MIP-capable solver, cuOpt included
+/// (internal #1095), minus `exclude`, narrowed by `$GTOPT_TEST_SOLVERS`.
+/// cuOpt is never the ambient default (opt-in plugin), so it only runs
+/// under `GTOPT_TEST_SOLVERS=all|cuopt` or `GTOPT_SOLVER=cuopt` on a GPU
+/// host.  Fixtures it cannot run pass `{"cuopt"}` in `exclude` with the
+/// reason next to the call.
 [[nodiscard]] inline std::vector<std::string> sweep_mip_solvers(
     std::initializer_list<std::string_view> exclude = {})
 {
@@ -264,8 +267,7 @@ template<typename Keep>
   return select_sweep_solvers(
       [&](const std::string& name)
       {
-        return name != "cuopt"
-            && std::ranges::find(exclude, name) == exclude.end()
+        return std::ranges::find(exclude, name) == exclude.end()
             && reg.supports_mip(name);
       });
 }

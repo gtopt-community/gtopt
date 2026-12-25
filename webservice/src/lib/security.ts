@@ -199,11 +199,45 @@ export interface AuthInput {
   authorization: string | null;
   /** Value of the X-GTOpt-Api-Token header. */
   tokenHeader: string | null;
+  /** HTTP method (defaults to GET when omitted). */
+  method?: string | null;
+  /** Value of the Origin header, if any. */
+  origin?: string | null;
+  /** Value of the Sec-Fetch-Site header, if any. */
+  secFetchSite?: string | null;
 }
 
 export type AuthResult =
   | { ok: true }
   | { ok: false; status: number; error: string };
+
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+/**
+ * True when a state-changing request comes from a browser page of another
+ * origin (CSRF).  A multipart `POST /api/jobs` is a CORS "simple request":
+ * a page on any site can send it to `http://127.0.0.1:3000` without a
+ * preflight, and its Host header is then the loopback name, so the
+ * loopback-only policy alone does not stop it.  Browsers always send
+ * `Origin` on such requests (and `Sec-Fetch-Site`); non-browser clients
+ * (the GUI service, curl, scripts) send neither and are unaffected.
+ */
+export function crossOriginWrite(input: AuthInput): boolean {
+  const method = (input.method ?? "GET").toUpperCase();
+  if (SAFE_METHODS.has(method)) return false;
+  const site = (input.secFetchSite ?? "").trim().toLowerCase();
+  if (site === "cross-site") return true;
+  const origin = (input.origin ?? "").trim();
+  if (origin === "") return false;
+  if (origin.toLowerCase() === "null") return true; // sandboxed / opaque origin
+  let originHost: string;
+  try {
+    originHost = new URL(origin).host.toLowerCase();
+  } catch {
+    return true;
+  }
+  return originHost !== (input.host ?? "").trim().toLowerCase();
+}
 
 /** Paths reachable without a token (liveness only, no information leak). */
 const PUBLIC_PATHS = new Set(["/api"]);
@@ -258,6 +292,15 @@ export function authorizeRequest(
       error:
         `No ${API_TOKEN_ENV} configured: only loopback clients ` +
         "(localhost / 127.0.0.1 / ::1) are accepted.",
+    };
+  }
+  if (crossOriginWrite(input)) {
+    return {
+      ok: false,
+      status: 403,
+      error:
+        "Cross-origin request refused: a page of another origin may not " +
+        `change state without ${API_TOKEN_ENV}.`,
     };
   }
   return { ok: true };

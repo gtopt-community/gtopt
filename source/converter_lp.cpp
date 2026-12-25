@@ -11,6 +11,8 @@
  */
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
 #include <format>
 #include <optional>
@@ -21,12 +23,14 @@
 #include <vector>
 
 #include <gtopt/battery_lp.hpp>
+#include <gtopt/bus_lp.hpp>
 #include <gtopt/commitment_lp.hpp>
 #include <gtopt/converter_lp.hpp>
 #include <gtopt/coupler_fail_closed.hpp>
 #include <gtopt/demand_lp.hpp>
 #include <gtopt/generator_lp.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/lossless_mode.hpp>
 #include <gtopt/lp_build_error.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/reserve_provision_lp.hpp>
@@ -111,8 +115,79 @@ bool ConverterLP::add_to_lp(SystemContext& sc,
         uid(),
         dem_ptr->uid()));
   }
+  // Lossless mode: one signed flow per block instead of the pair.  A
+  // battery that charges on one bus and discharges on another (a user
+  // converter, `source_generator`) keeps two columns: they are two
+  // different exchanges, and at 100 % they burn nothing.
+  const bool signed_flow = sc.options().lossless()
+      && stage_conversion_rate > 0.0 && same_bus(sc, *gen_ptr, *dem_ptr);
+
   auto&& finp_cols = bat_ptr->finp_cols_at(scenario, stage);
   auto&& fout_cols = bat_ptr->fout_cols_at(scenario, stage);
+
+  // Power axis not built yet: a converter marked for expansion
+  // (`power_expcap`·`power_expmod` > 0 in some stage) has no capacity
+  // column in a stage before its first expansion stage, and its rating
+  // there is the existing `power_capacity` (0 when unset, as
+  // `capacity_and_col` reports).  The synthetic discharge generator and
+  // charge demand are rated at the largest per-stage power bound
+  // (`power_capmax`), so without this the unbuilt candidate charged and
+  // discharged at full power, burning energy for free through
+  // simultaneous operation.  Same capacity row as an expansion stage,
+  // with the constant rating in place of the column: p_charge +
+  // p_discharge ≤ C; with C = 0 both columns are closed instead (no
+  // row).  A converter that is not marked for expansion keeps its
+  // historical form (its rating lives in the synthetic columns' bounds).
+  const auto prebuild_capacity = [&] -> std::optional<double>
+  {
+    if (capacity_col || !expansion_marked() || !opt_capacity
+        || *opt_capacity >= LinearProblem::DblMax / 2)
+    {
+      return std::nullopt;
+    }
+    return std::max(*opt_capacity, 0.0);
+  }();
+  if (prebuild_capacity && *prebuild_capacity <= 0.0) {
+    const auto close_col = [&](ColIndex col)
+    {
+      auto& c = lp.col_at(col);
+      c.uppb = 0.0;
+      c.lowb = std::min(c.lowb, 0.0);
+    };
+    for (const auto& [buid, gcol] : gen_cols) {
+      close_col(gcol);
+    }
+    for (const auto& [buid, dcol] : demand_cols) {
+      close_col(dcol);
+    }
+    // A Commitment gating the closed discharge generator or charge demand
+    // is off too (#1214): its status could stay pinned on
+    // (`must_run`, `fixed_status = 1`), and p ≥ pmin·u against a column
+    // closed at 0 made the stage infeasible.  CommitmentLP runs before
+    // ConverterLP (system_lp.hpp), so its status columns exist here.
+    const auto gen_index = sc.element_index(generator_sid());
+    const auto dem_index = sc.element_index(demand_sid());
+    for (const auto& cmt : sc.elements<CommitmentLP>()) {
+      const bool gates = cmt.targets_generator()
+          ? sc.element_index(cmt.generator_sid()) == gen_index
+          : cmt.demand_index() == dem_index;
+      if (!gates) {
+        continue;
+      }
+      if (const auto* ucols = cmt.find_status_cols(scenario, stage);
+          ucols != nullptr)
+      {
+        for (const auto& [buid, ucol] : *ucols) {
+          auto& c = lp.col_at(ucol);
+          c.lowb = 0.0;
+          c.uppb = 0.0;
+        }
+      }
+    }
+  }
+  // Rating as a constant row (only for an existing C > 0).
+  const auto prebuild_row_capacity =
+      prebuild_capacity.value_or(0.0) > 0.0 ? prebuild_capacity : std::nullopt;
 
   BIndexHolder<RowIndex> grows;
   BIndexHolder<RowIndex> drows;
@@ -120,6 +195,38 @@ bool ConverterLP::add_to_lp(SystemContext& sc,
   map_reserve(grows, blocks.size());
   map_reserve(drows, blocks.size());
   map_reserve(crows, blocks.size());
+
+  // Who owns the mode binaries (see "Conditional commitment" below).
+  const auto legacy_commitment = converter().commitment.value_or(false);
+  const CommitmentLP* charge_cmt = nullptr;
+  {
+    const auto dem_index = sc.element_index(demand_sid());
+    for (const auto& cmt : sc.elements<CommitmentLP>()) {
+      if (!cmt.targets_generator() && cmt.demand_index() == dem_index
+          && cmt.find_status_cols(scenario, stage) != nullptr)
+      {
+        charge_cmt = &cmt;
+        break;
+      }
+    }
+  }
+  // Status columns of the CommitmentLP on the discharge generator, paired
+  // by resolved element index (uid and name references alike).
+  const BIndexHolder<ColIndex>* shared_ucol = nullptr;
+  if (legacy_commitment || charge_cmt != nullptr) {
+    const auto gen_index = sc.element_index(generator_sid());
+    for (const auto& cmt : sc.elements<CommitmentLP>()) {
+      if (!cmt.targets_generator()
+          || sc.element_index(cmt.generator_sid()) != gen_index)
+      {
+        continue;
+      }
+      shared_ucol = cmt.find_status_cols(scenario, stage);
+      if (shared_ucol != nullptr) {
+        break;
+      }
+    }
+  }
 
   for (const auto& block : blocks) {
     const auto buid = block.uid();
@@ -149,6 +256,21 @@ bool ConverterLP::add_to_lp(SystemContext& sc,
       }
       if (dcol_it == demand_cols.end() && finp_it != finp_cols.end()) {
         lp.col_at(finp_it->second).uppb = 0.0;
+      }
+      // Unbuilt power axis with an existing rating: the one surviving
+      // direction is bounded by it alone.
+      if (prebuild_row_capacity) {
+        const auto cap_col = [&](ColIndex col)
+        {
+          auto& c = lp.col_at(col);
+          c.uppb = std::min(c.uppb, *prebuild_row_capacity);
+        };
+        if (gcol_it != gen_cols.end()) {
+          cap_col(gcol_it->second);
+        }
+        if (dcol_it != demand_cols.end()) {
+          cap_col(dcol_it->second);
+        }
       }
       const auto ctx =
           make_block_context(scenario.uid(), stage.uid(), block.uid());
@@ -200,6 +322,90 @@ bool ConverterLP::add_to_lp(SystemContext& sc,
       grows[buid] = lp.add_row(std::move(grow));
     }
 
+    // Lossless mode: discharge and charge are the two signs of one flow.
+    // The generation column runs over [−Pc, Pd] (negative = charging), the
+    // battery outflow follows it, and the charge columns are closed.  The
+    // cycling costs move to |flow|.
+    if (signed_flow) {
+      // The cost of |flow| is an envelope z ≥ |p|: a negative one would
+      // let z grow for free.
+      if (const double cost = lp.col_at(gcol).cost; cost < 0.0) {
+        fail_lp(*this,
+                scenario,
+                stage,
+                {
+                    .field = "discharge_cost",
+                    .value = std::format("{} (objective units)", cost),
+                    .expected = ">= 0 under model_options.lossless",
+                    .block = buid,
+                });
+      }
+      // With ``Converter.commitment`` a floor holds only while its mode is
+      // on: take it off the bounds, then gate it with the mode binary.
+      const auto take_floor = [&](bool gated, ColIndex col)
+      {
+        const double floor = gated ? std::max(lp.get_col_lowb(col), 0.0) : 0.0;
+        if (floor > 0.0) {
+          lp.col_at(col).lowb = 0.0;
+        }
+        return floor;
+      };
+      const double discharge_floor =
+          take_floor(legacy_commitment && shared_ucol == nullptr, gcol);
+      const double charge_floor = take_floor(
+          legacy_commitment && charge_cmt == nullptr, dcol_it->second);
+      add_signed_block(lp,
+                       {
+                           .generation = gcol,
+                           .load = dcol_it->second,
+                           .fout = fout_it->second,
+                           .finp = finp_it->second,
+                           .rate = stage_conversion_rate,
+                           .capacity_col = capacity_col,
+                           .capacity = prebuild_row_capacity,
+                           .context = block_context,
+                       },
+                       crows);
+      for (const auto& [floor, charging] :
+           {
+               std::pair {discharge_floor, false},
+               std::pair {charge_floor, true},
+           })
+      {
+        if (floor > 0.0) {
+          add_signed_floor(sc,
+                           scenario,
+                           stage,
+                           lp,
+                           buid,
+                           {
+                               .flow = gcol,
+                               .floor = floor,
+                               .charging = charging,
+                           });
+        }
+      }
+      add_signed_flow_headroom(
+          sc,
+          scenario,
+          stage,
+          lp,
+          *gen_ptr,
+          *dem_ptr,
+          {
+              .flow = gcol,
+              .closed = dcol_it->second,
+              .capacity_col = capacity_col,
+              .labels =
+                  {
+                      .class_name = Element::class_name.full_name(),
+                      .uid = uid(),
+                      .context = block_context,
+                  },
+          });
+      continue;
+    }
+
     const auto dcol = dcol_it->second;
     {
       const auto icol = finp_it->second;
@@ -228,6 +434,20 @@ bool ConverterLP::add_to_lp(SystemContext& sc,
               .greater_equal(0);
 
       crow[*capacity_col] = 1;
+      crow[gcol] = -1;
+      crow[dcol] = -1;
+
+      crows[buid] = lp.add_row(std::move(crow));
+    } else if (prebuild_row_capacity) {
+      // Unbuilt power axis: p_charge + p_discharge ≤ C (existing rating).
+      auto crow =
+          SparseRow {
+              .class_name = Element::class_name.full_name(),
+              .constraint_name = CapacityName,
+              .variable_uid = uid(),
+              .context = block_context,
+          }
+              .greater_equal(-*prebuild_row_capacity);
       crow[gcol] = -1;
       crow[dcol] = -1;
 
@@ -362,38 +582,11 @@ bool ConverterLP::add_to_lp(SystemContext& sc,
   // CommitmentLP gating this converter's charge Demand) owns the charge
   // binary and its rows; this converter then adds only the exclusivity
   // row on the two Commitment statuses.
-  const auto legacy_commitment = converter().commitment.value_or(false);
-  const CommitmentLP* charge_cmt = nullptr;
-  {
-    const auto dem_index = sc.element_index(demand_sid());
-    for (const auto& cmt : sc.elements<CommitmentLP>()) {
-      if (!cmt.targets_generator() && cmt.demand_index() == dem_index
-          && cmt.find_status_cols(scenario, stage) != nullptr)
-      {
-        charge_cmt = &cmt;
-        break;
-      }
-    }
-  }
-  if (legacy_commitment || charge_cmt != nullptr) {
+  // One signed flow is exclusive by itself: its only mode binaries are the
+  // ones that gate a floor (`add_signed_floor`).
+  if (!signed_flow && (legacy_commitment || charge_cmt != nullptr)) {
     const bool exclusive =
         converter().exclusive_charge_discharge.value_or(true);
-    // Look up the CommitmentLP that points at this converter's
-    // discharge generator.
-    const BIndexHolder<ColIndex>* shared_ucol = nullptr;
-    // Pair by resolved element index (uid and name references alike).
-    const auto gen_index = sc.element_index(generator_sid());
-    for (const auto& cmt : sc.elements<CommitmentLP>()) {
-      if (!cmt.targets_generator()
-          || sc.element_index(cmt.generator_sid()) != gen_index)
-      {
-        continue;
-      }
-      shared_ucol = cmt.find_status_cols(scenario, stage);
-      if (shared_ucol != nullptr) {
-        break;
-      }
-    }
     // Same LP-relaxation rule as CommitmentLP for a continuous phase.
     const auto mode_domain = sc.simulation().phase_is_continuous(stage)
         ? IntegerDomain::Relaxed
@@ -594,6 +787,34 @@ bool ConverterLP::add_to_lp(SystemContext& sc,
     }
   }
 
+  // Single charge/discharge mode binary (opt-in).  A mode commitment
+  // (``Converter.commitment``, a charge-mode Commitment, or a binary
+  // discharge Commitment on the generator) already owns the exclusivity.
+  {
+    bool committed = legacy_commitment || charge_cmt != nullptr;
+    if (!committed) {
+      const auto gen_index = sc.element_index(generator_sid());
+      committed = std::ranges::any_of(
+          sc.elements<CommitmentLP>(),
+          [&](const CommitmentLP& cmt)
+          {
+            return cmt.targets_generator()
+                && sc.element_index(cmt.generator_sid()) == gen_index
+                && !cmt.commitment().relax.value_or(false);
+          });
+    }
+    add_mode_binary(sc,
+                    scenario,
+                    stage,
+                    lp,
+                    gen_cols,
+                    demand_cols,
+                    {
+                        .committed = committed,
+                        .signed_flow = signed_flow,
+                    });
+  }
+
   // storing the indices for this scenario and stage
   const auto st_key = std::tuple {scenario.uid(), stage.uid()};
   capacity_rows[st_key] = std::move(crows);
@@ -625,6 +846,14 @@ bool ConverterLP::add_to_output(OutputContext& out) const
   out.add_row_dual(cname, DemandName, id(), demand_rows);
   out.add_row_dual(cname, CapacityName, id(), capacity_rows);
   out.add_row_dual(cname, PowerEnvelopeName, id(), power_envelope_rows);
+  // Single mode binary: z per block, and the duals of its bound rows.
+  // After a MIP the fixed-integer pricing LP (`pricing_mode = fixed`)
+  // holds z at the incumbent, so a nonzero `mode_charge_dual` /
+  // `mode_discharge_dual` marks a block whose bus price is conditional
+  // on the fixed mode (an arbitrage rent the mode blocks).
+  out.add_col_sol_integer(cname, ModeName, id(), mode_cols_);
+  out.add_row_dual(cname, ModeDischargeName, id(), mode_discharge_rows_);
+  out.add_row_dual(cname, ModeChargeName, id(), mode_charge_rows_);
   out.add_row_dual(
       cname, ReserveUpHeadroomName, id(), reserve_up_headroom_rows);
   out.add_row_dual(
@@ -641,6 +870,189 @@ bool ConverterLP::add_to_output(OutputContext& out) const
   }
 
   return CapacityBase::add_to_output(out);
+}
+
+namespace
+{
+/// The single-signed-flow no-op of the mode binary is logged once per
+/// process (every converter of every LP hits the same branch): true only
+/// on the first call.
+[[nodiscard]] bool first_mode_binary_signed_flow_note() noexcept
+{
+  static std::atomic<bool> logged {false};
+  return !logged.exchange(true);
+}
+}  // namespace
+
+/**
+ * Single charge/discharge mode binary.  Per block, with ``g`` / ``d`` the
+ * synthetic discharge-generator / charge-demand columns and ``Pd`` /
+ * ``Pc`` their hard upper bounds:
+ *
+ *   mode_discharge:  g − Pd·z ≤ 0
+ *   mode_charge:     d + Pc·z ≤ Pc        (d ≤ Pc·(1 − z))
+ *
+ * z ∈ {0, 1} (relaxed in a continuous phase).  Idle (g = d = 0) is
+ * feasible for either z.  One integer is enough because the battery has
+ * no minimum charge / discharge level here; with floors use
+ * ``commitment`` (two independent mode binaries, a floor gated by each).
+ */
+void ConverterLP::add_mode_binary(SystemContext& sc,
+                                  const ScenarioLP& scenario,
+                                  const StageLP& stage,
+                                  LinearProblem& lp,
+                                  const BIndexHolder<ColIndex>& gen_cols,
+                                  const BIndexHolder<ColIndex>& demand_cols,
+                                  ModeContext mode)
+{
+  static constexpr auto ampl_name = Element::class_name.snake_case();
+
+  const auto& own = converter().mode_binary;
+  const bool explicit_on = own.value_or(false);
+  if (own.has_value() ? !*own : !sc.options().battery_mode_binary()) {
+    return;
+  }
+  if (mode.committed) {
+    if (explicit_on) {
+      fail_lp(*this,
+              scenario,
+              stage,
+              {
+                  .field = "mode_binary",
+                  .value = "true",
+                  .expected = "false or unset with a mode commitment",
+                  .detail = "the converter already has mode commitment "
+                            "binaries (commitment / a mode Commitment); "
+                            "use one exclusivity form, not both",
+              });
+    }
+    return;  // global option: the commitment keeps its own form
+  }
+  if (mode.signed_flow) {
+    if (first_mode_binary_signed_flow_note()) {
+      SPDLOG_INFO(
+          "battery mode_binary: no-op under one signed charge/discharge "
+          "flow (model_options.lossless); there is nothing to exclude");
+    }
+    return;
+  }
+  // `skip_commitment` (LP levels): no commitment binaries at all.
+  if (sc.options().model_options().skip_commitment.value_or(false)) {
+    return;
+  }
+
+  // Integer only where commitments are integer.
+  const auto domain = sc.simulation().phase_is_continuous(stage)
+      ? IntegerDomain::Relaxed
+      : IntegerDomain::Binary;
+  const auto inf_lim = std::min(lp.infinity(), LinearProblem::DblMax);
+  const auto finite = [&](double v)
+  { return std::isfinite(v) && !is_infinity(v, inf_lim); };
+
+  BIndexHolder<ColIndex> zcols;
+  BIndexHolder<RowIndex> dis_rows;
+  BIndexHolder<RowIndex> chg_rows;
+  for (const auto& block : stage.blocks()) {
+    const auto buid = block.uid();
+    const auto gcol_it = gen_cols.find(buid);
+    const auto dcol_it = demand_cols.find(buid);
+    if (gcol_it == gen_cols.end() || dcol_it == demand_cols.end()) {
+      continue;  // one direction elided: nothing to exclude
+    }
+    const auto gcol = gcol_it->second;
+    const auto dcol = dcol_it->second;
+    const double pd_max = lp.get_col_uppb(gcol);
+    const double pc_max = lp.get_col_uppb(dcol);
+    if (pd_max <= 0.0 || pc_max <= 0.0) {
+      continue;  // one direction closed: nothing to exclude
+    }
+    const bool floored =
+        lp.get_col_lowb(gcol) > 0.0 || lp.get_col_lowb(dcol) > 0.0;
+    const bool bounded = finite(pd_max) && finite(pc_max);
+    if (floored || !bounded) {
+      if (explicit_on) {
+        fail_lp(*this,
+                scenario,
+                stage,
+                {
+                    .field = floored ? "pmin_charge / pmin_discharge"
+                                     : "pmax_charge / pmax_discharge",
+                    .value = floored ? "> 0" : "unbounded",
+                    .expected = floored
+                        ? "0 with mode_binary (use commitment for floors)"
+                        : "a finite rating of both sides",
+                    .detail = floored
+                        ? "one mode binary cannot gate a minimum charge / "
+                          "discharge level; set commitment = true (two "
+                          "independent mode binaries) instead"
+                        : "the mode rows take the power rating as big-M",
+                    .block = buid,
+                });
+      }
+      continue;  // global option: this block keeps its own form
+    }
+
+    const auto ctx = make_block_context(scenario.uid(), stage.uid(), buid);
+    const std::array<BlockUid, 1> z_blocks {buid};
+    const auto zcol =
+        sc.add_integer_col(lp,
+                           IntegerVariable::key(scenario,
+                                                stage,
+                                                Element::class_name,
+                                                uid(),
+                                                ModeName,
+                                                IntegerScope::Block,
+                                                buid),
+                           SparseCol {
+                               .lowb = 0.0,
+                               .uppb = 1.0,
+                               .cost = 0.0,
+                               .class_name = Element::class_name.full_name(),
+                               .variable_name = ModeName,
+                               .variable_uid = uid(),
+                               .context = ctx,
+                           },
+                           domain,
+                           IntegerScope::Block,
+                           buid,
+                           std::span<const BlockUid> {z_blocks});
+    zcols[buid] = zcol;
+    {
+      auto row =
+          SparseRow {
+              .class_name = Element::class_name.full_name(),
+              .constraint_name = ModeDischargeName,
+              .variable_uid = uid(),
+              .context = ctx,
+          }
+              .less_equal(0.0);
+      row[gcol] = 1.0;
+      row[zcol] = -pd_max;
+      dis_rows[buid] = lp.add_row(std::move(row));
+    }
+    {
+      auto row =
+          SparseRow {
+              .class_name = Element::class_name.full_name(),
+              .constraint_name = ModeChargeName,
+              .variable_uid = uid(),
+              .context = ctx,
+          }
+              .less_equal(pc_max);
+      row[dcol] = 1.0;
+      row[zcol] = pc_max;
+      chg_rows[buid] = lp.add_row(std::move(row));
+    }
+  }
+
+  if (zcols.empty()) {
+    return;
+  }
+  sc.add_ampl_variable(ampl_name, uid(), ModeName, scenario, stage, zcols);
+  const auto st_key = std::tuple {scenario.uid(), stage.uid()};
+  mode_cols_[st_key] = std::move(zcols);
+  mode_discharge_rows_[st_key] = std::move(dis_rows);
+  mode_charge_rows_[st_key] = std::move(chg_rows);
 }
 
 std::vector<ColIndex> ConverterLP::reserve_split_columns() const
@@ -691,13 +1103,181 @@ bool is_native_bess_reserve_generator(const SystemContext& sc,
  *   reserve_up_energy:    e − (T/ηd)·Σ r_up ≥ e_lowb      (T > 0)
  *   reserve_dn_energy:    e + T·ηc·Σ r_dn  ≤ e_uppb      (T > 0)
  *
- * Pd_max / Pc_max / e bounds are the hard per-block column bounds.  No
- * reserve column enters a bus balance: the reserve price reaches the bus
- * price only through the battery's own dispatch columns.  The up rows
+ * Pd_max / Pc_max / e bounds are the hard per-block column bounds.  The
+ * reserve columns enter a bus balance only through the expected
+ * deployment energy (`reserve_energy_usage_*` / `ur|dr_energy_usage`):
+ * the energy a deployment moves into or out of the state of charge also
+ * crosses the battery's bus, as a withdrawal (down: the battery charges
+ * more or discharges less) or an injection (up), so the deployment never
+ * creates or destroys energy.  The up rows
  * reward withdrawals / penalise injections (they can only raise a bus
  * price); the default (no discharge credit) down headroom never rewards
  * an injection.
  */
+void ConverterLP::add_signed_block(LinearProblem& lp,
+                                   const SignedBlock& b,
+                                   BIndexHolder<RowIndex>& crows) const
+{
+  const auto cname = Element::class_name.full_name();
+  const SignedFlowLabels labels {
+      .class_name = cname,
+      .uid = uid(),
+      .context = b.context,
+  };
+  auto& gen = lp.col_at(b.generation);
+  auto& load = lp.col_at(b.load);
+  auto& fout = lp.col_at(b.fout);
+  auto& finp = lp.col_at(b.finp);
+
+  const double cap = b.capacity.value_or(LinearProblem::DblMax);
+  auto [low, upp] =
+      signed_flow_bounds(gen.lowb,
+                         std::min(gen.uppb, cap),
+                         load.lowb,
+                         std::min({load.uppb, b.rate * finp.uppb, cap}));
+  static constexpr double unrated = 1e20;
+  low = low <= -unrated ? -lp.infinity() : low;
+  upp = upp >= unrated ? lp.infinity() : upp;
+
+  const double pos = gen.cost + (fout.cost / b.rate);
+  // A credit for the served charge energy would pay for nothing: none.
+  const double neg = std::max(load.cost + (finp.cost / b.rate), 0.0);
+
+  gen.lowb = low;
+  gen.uppb = upp;
+  gen.cost = 0.0;
+  fout.lowb = low <= -unrated ? -lp.infinity() : std::min(low / b.rate, 0.0);
+  fout.cost = 0.0;
+  for (auto* col : {&load, &finp}) {
+    col->lowb = 0.0;
+    col->uppb = 0.0;
+    col->cost = 0.0;
+  }
+  add_signed_flow_cost(lp, b.generation, pos, neg, labels);
+
+  lp.add_signed_flow({
+      .flow = b.generation,
+      .closed = b.load,
+      .capacity_col = b.capacity_col,
+      .labels = labels,
+  });
+  lp.add_signed_flow({
+      .flow = b.fout,
+      .closed = b.finp,
+      .capacity_col = b.capacity_col,
+      .capacity_ratio = 1.0 / b.rate,
+      .labels =
+          {
+              .class_name = BatteryLP::Element::class_name.full_name(),
+              .uid = fout.variable_uid,
+              .context = b.context,
+          },
+  });
+
+  if (!b.capacity_col) {
+    return;
+  }
+  // |flow| ≤ capainst, one row per direction.
+  const auto add_capacity = [&](std::string_view name, double sign)
+  {
+    auto row =
+        SparseRow {
+            .class_name = cname,
+            .constraint_name = name,
+            .variable_uid = uid(),
+            .context = b.context,
+        }
+            .greater_equal(0.0);
+    row[*b.capacity_col] = 1.0;
+    row[b.generation] = sign;
+    const auto index = lp.add_row(std::move(row));
+    lp.mark_signed_row(index);
+    return index;
+  };
+  crows[std::get<BlockUid>(b.context)] = add_capacity(CapacityName, -1.0);
+  std::ignore = add_capacity(CapacityChargeName, 1.0);
+}
+
+void ConverterLP::add_signed_floor(SystemContext& sc,
+                                   const ScenarioLP& scenario,
+                                   const StageLP& stage,
+                                   LinearProblem& lp,
+                                   BlockUid buid,
+                                   const SignedFloor& f) const
+{
+  // q = ±flow is the power in the gated mode: q ∈ [−opposite, rating].
+  const double sign = f.charging ? -1.0 : 1.0;
+  const double low = lp.get_col_lowb(f.flow);
+  const double upp = lp.get_col_uppb(f.flow);
+  const double rating = f.charging ? -low : upp;
+  const double opposite = std::max(f.charging ? upp : -low, 0.0);
+  if (rating <= 0.0) {
+    return;
+  }
+  const auto inf_lim = std::min(lp.infinity(), LinearProblem::DblMax);
+  if (is_infinity(rating, inf_lim) || is_infinity(opposite, inf_lim)) {
+    fail_lp(*this,
+            scenario,
+            stage,
+            {
+                .field = f.charging ? "pmin_charge" : "pmin_discharge",
+                .value = std::format("{} MW", f.floor),
+                .expected = "finite pmax_charge and pmax_discharge",
+                .detail = "a conditional floor on one signed flow needs both "
+                          "ratings (big-M of the mode row)",
+                .block = buid,
+            });
+  }
+
+  const auto context = make_block_context(scenario.uid(), stage.uid(), buid);
+  const auto name = f.charging ? UChargeName : UDischargeName;
+  const std::array<BlockUid, 1> mode_blocks {buid};
+  const auto mode = sc.add_integer_col(
+      lp,
+      IntegerVariable::key(scenario,
+                           stage,
+                           Element::class_name,
+                           uid(),
+                           name,
+                           IntegerScope::Block,
+                           buid),
+      SparseCol {
+          .lowb = 0.0,
+          .uppb = 1.0,
+          .cost = 0.0,
+          .class_name = Element::class_name.full_name(),
+          .variable_name = name,
+          .variable_uid = uid(),
+          .context = context,
+      },
+      sc.simulation().phase_is_continuous(stage) ? IntegerDomain::Relaxed
+                                                 : IntegerDomain::Binary,
+      IntegerScope::Block,
+      buid,
+      std::span<const BlockUid> {mode_blocks});
+
+  const auto mode_row = [&](std::string_view row_name, double coeff)
+  {
+    auto row = SparseRow {
+        .class_name = Element::class_name.full_name(),
+        .constraint_name = row_name,
+        .variable_uid = uid(),
+        .context = context,
+    };
+    row[f.flow] = sign;
+    row[mode] = coeff;
+    return row;
+  };
+  // q ≤ rating·u
+  auto upper =
+      mode_row(f.charging ? ChargeUpperName : DischargeUpperName, -rating);
+  lp.mark_signed_row(lp.add_row(std::move(upper.less_equal(0.0))));
+  // q ≥ floor·u − opposite·(1 − u)
+  auto lower = mode_row(f.charging ? ChargeLowerName : DischargeLowerName,
+                        -(f.floor + opposite));
+  lp.mark_signed_row(lp.add_row(std::move(lower.greater_equal(-opposite))));
+}
+
 void ConverterLP::add_native_reserve_rows(const SystemContext& sc,
                                           const ScenarioLP& scenario,
                                           const StageLP& stage,
@@ -779,7 +1359,10 @@ void ConverterLP::add_native_reserve_rows(const SystemContext& sc,
     const bool has_g = gcol_it != gen_cols.end();
     const bool has_d = dcol_it != demand_cols.end();
     const double pd_max = has_g ? lp.get_col_uppb(gcol_it->second) : 0.0;
-    const double pc_max = has_d ? lp.get_col_uppb(dcol_it->second) : 0.0;
+    // A signed flow holds the charge rating as its negative lower bound.
+    const double pc_max =
+        std::max(has_d ? lp.get_col_uppb(dcol_it->second) : 0.0,
+                 has_g ? -lp.get_col_lowb(gcol_it->second) : 0.0);
     // An unrated side (the 1e20 / DblMax "no rating" sentinel) makes the
     // headroom row vacuous: omit it rather than emit an infinite RHS.
     const auto unrated = [&](double v)
@@ -795,8 +1378,10 @@ void ConverterLP::add_native_reserve_rows(const SystemContext& sc,
                                  [upward](const ReserveProvisionLP* rp)
                                  { return rp->has_response_caps(upward); });
     };
-    const bool split_up = split_dir(true);
-    const bool split_dn = split_dir(false);
+    // One signed flow has no sides to split: the aggregate row holds.
+    const bool signed_flow = sc.options().lossless() && same_bus(sc, gen, dem);
+    const bool split_up = !signed_flow && split_dir(true);
+    const bool split_dn = !signed_flow && split_dir(false);
 
     if (!ups.empty() && !split_up && !unrated(pd_max)) {
       auto row =
@@ -851,7 +1436,10 @@ void ConverterLP::add_native_reserve_rows(const SystemContext& sc,
     }
 
     // Expected deployment energy charged to the SoC (replaces the PLEXOS
-    // CF_GEN_COMP / CF_LOAD_COMP AUX injection; no bus term).
+    // CF_GEN_COMP / CF_LOAD_COMP AUX battery) and to the bus balance with
+    // the sign of the physical deployment: down = the battery takes the
+    // energy from its bus, up = it gives it back.  Without the bus term
+    // a down provision filled the SoC from nowhere (energy created).
     if (energy_rows != nullptr) {
       if (const auto erow_it = energy_rows->find(buid);
           erow_it != energy_rows->end())
@@ -873,6 +1461,41 @@ void ConverterLP::add_native_reserve_rows(const SystemContext& sc,
         };
         const auto unit_up = unit_of(fout_cols);
         const auto unit_dn = unit_of(finp_cols);
+        // Bus side: the balance row of the discharge (generator) and charge
+        // (demand) columns and their coefficient there, so one MW of
+        // deployment moves the bus exactly as one MW of discharge / charge.
+        struct BusTerm
+        {
+          RowIndex row;
+          double coef;
+        };
+        const auto bus_term_of =
+            [&](const auto& elem,
+                const std::optional<ColIndex>& col) -> std::optional<BusTerm>
+        {
+          if (!col) {
+            return std::nullopt;
+          }
+          try {
+            const auto& rows = sc.element<BusLP>(elem.bus_sid())
+                                   .balance_rows_at(scenario, stage);
+            const auto it = rows.find(buid);
+            if (it == rows.end()) {
+              return std::nullopt;
+            }
+            const double coef = lp.get_coeff(it->second, *col);
+            if (coef == 0.0) {
+              return std::nullopt;
+            }
+            return BusTerm {.row = it->second, .coef = coef};
+          } catch (const std::exception&) {
+            return std::nullopt;
+          }
+        };
+        const auto bus_up = bus_term_of(
+            gen, has_g ? std::optional {gcol_it->second} : std::nullopt);
+        const auto bus_dn = bus_term_of(
+            dem, has_d ? std::optional {dcol_it->second} : std::nullopt);
         // Split side columns of one provision at this block (present when
         // the direction has Max Response caps).
         const auto split_of = [&](const ReserveProvisionLP& rp, bool upward)
@@ -897,6 +1520,8 @@ void ConverterLP::add_native_reserve_rows(const SystemContext& sc,
           for (const bool upward : {true, false}) {
             const auto primary = upward ? unit_up : unit_dn;
             const auto other = upward ? unit_dn : unit_up;
+            const auto& bus_primary = upward ? bus_up : bus_dn;
+            const auto& bus_other = upward ? bus_dn : bus_up;
             if (!primary) {
               continue;
             }
@@ -914,6 +1539,9 @@ void ConverterLP::add_native_reserve_rows(const SystemContext& sc,
             const auto [dis_c, chg_c] = split_of(*rp, upward);
             if (!dis_c && !chg_c) {
               lp.set_coeff(erow, *c, a * *primary);
+              if (bus_primary) {
+                lp.set_coeff(bus_primary->row, *c, a * bus_primary->coef);
+              }
               continue;
             }
             // Up: discharge side = primary, charge side = −other.
@@ -922,9 +1550,16 @@ void ConverterLP::add_native_reserve_rows(const SystemContext& sc,
             const auto& other_side = upward ? chg_c : dis_c;
             if (primary_side) {
               lp.set_coeff(erow, *primary_side, a * *primary);
+              if (bus_primary) {
+                lp.set_coeff(
+                    bus_primary->row, *primary_side, a * bus_primary->coef);
+              }
             }
             if (other_side && other) {
               lp.set_coeff(erow, *other_side, -a * *other);
+              if (bus_other) {
+                lp.set_coeff(bus_other->row, *other_side, -a * bus_other->coef);
+              }
             }
           }
         }

@@ -50,6 +50,11 @@ public:
   static constexpr std::string_view RatioName {"ratio"};
   static constexpr std::string_view NoExpandName {"noexpand"};
   static constexpr std::string_view FuelPlaneName {"fuel_plane"};
+  /// Binary: the fuel sits on plane j (Σ_j ≤ 1; none = no fuel).
+  static constexpr std::string_view FuelActiveName {"fuel_active"};
+  static constexpr std::string_view FuelCapName {"fuel_cap"};
+  static constexpr std::string_view FuelOffName {"fuel_off"};
+  static constexpr std::string_view FuelPickName {"fuel_pick"};
   static constexpr std::string_view MotorName {"motor"};
   static constexpr std::string_view GasNodeInKey {"gas_node_in"};
   static constexpr std::string_view GasNodeOutKey {"gas_node_out"};
@@ -79,6 +84,8 @@ public:
 
   [[nodiscard]] bool add_to_output(OutputContext& out) const;
 
+  /// The station's fuel model; `none` under `model_options.lossless`
+  /// (no own gas or electricity use).
   [[nodiscard]] FuelModel fuel_model() const noexcept;
   [[nodiscard]] bool is_electric() const noexcept;
   [[nodiscard]] double max_ratio() const noexcept
@@ -94,6 +101,8 @@ public:
   [[nodiscard]] double gamma() const;
   /// Fixed fuel fraction γ_ff (explicit or γ (β̄^α − 1)).
   [[nodiscard]] double fixed_fraction() const;
+  /// Shaft power per fuel [MW per km³/h]: LHV · η_driver.
+  [[nodiscard]] double shaft_mw_per_fuel() const;
   /// Electric conversion κ [MW per km³/h].
   [[nodiscard]] double kappa() const;
 
@@ -127,7 +136,9 @@ public:
   /// @}
 
 private:
+  bool m_lossless_ {false};  ///< `model_options.lossless`
   OptTRealSched fmax_;
+  OptTRealSched vom_cost_;
 
   STBIndexHolder<ColIndex> flow_cols_;
   STBIndexHolder<ColIndex> fuel_cols_;

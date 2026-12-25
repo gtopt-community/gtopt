@@ -338,6 +338,8 @@ void scan_solution(SystemLP& sys, bool with_duals, Run& r)
   }
   for (auto& scene : plp.systems()) {
     for (auto& sys : scene) {
+      // SDDP under low_memory = compress drops the element collections.
+      sys.rebuild_collections_if_needed();
       scan_solution(sys, !c.mip && !c.sddp, r);
     }
   }
@@ -425,14 +427,14 @@ constexpr std::string_view kSos2Opts =
 /// No pure-LP loss hull is immune to it: every mode can book up to its
 /// chord / secant ceiling over the loss range as loss (here the whole
 /// 50 MW surplus), unlimited line or not.  The documented guard is a
-/// loss-side price ``loss_cost_eps >= ½·|bus-price pair sum|``
-/// (`Line.loss_cost_eps`), which `kGuardEps` applies.
+/// loss-side price ``loss_thermal_cost >= ½·|bus-price pair sum|``
+/// (`Line.loss_thermal_cost`), which `kGuardEps` applies.
 constexpr std::string_view kNegativeGen =
     R"(, {"uid": 3, "name": "gneg", "bus": 4, "gcost": -30, "pmax": 400})";
 
-/// ``loss_cost_eps`` sized for the −30 USD/MWh prices: at least half the
+/// ``loss_thermal_cost`` sized for the −30 USD/MWh prices: at least half the
 /// bus-price pair sum (−60), i.e. above 30 USD/MWh.
-constexpr std::string_view kGuardEps = R"(, "loss_cost_eps": 35)";
+constexpr std::string_view kGuardEps = R"(, "loss_thermal_cost": 35)";
 
 constexpr std::array kCaps {
     std::string_view {""},

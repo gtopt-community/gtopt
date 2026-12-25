@@ -332,10 +332,8 @@ TEST_CASE(  // NOLINT
   CHECK(obj_noscale == doctest::Approx(obj_scaled).epsilon(1e-3));
 
   // Kappa values should differ — scale_theta has a measurable effect.
-  // Some solver backends (e.g. CLP) use largestDualError() as a kappa
-  // proxy, which may return near-zero (~1e-19) for well-conditioned LPs.
-  // Backends that don't support kappa return -1 (e.g. MindOpt); skip in
-  // that case.  When both values are effectively zero the comparison is
+  // Backends that don't support kappa return -1 (MindOpt, CLP / CBC);
+  // skip in that case.  When both values are effectively zero the comparison is
   // meaningless, so only assert non-equality when at least one value is
   // above a small threshold.
   constexpr double kappa_threshold = 1e-10;

@@ -35,6 +35,7 @@ from cen2gtopt.daily_update import (
     daily_update,
     summarise,
 )
+from gtopt_shared.check_options import parse_args_checked
 
 
 def _make_client() -> CenApiClient:
@@ -219,7 +220,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     d.set_defaults(func=_cmd_daily_update)
 
-    args = p.parse_args(argv)
+    args = parse_args_checked(p, argv)
     return args.func(args)
 
 

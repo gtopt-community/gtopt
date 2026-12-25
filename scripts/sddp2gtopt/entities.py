@@ -120,7 +120,7 @@ class HydroSpec:
     p_inst: float = 0.0
     vmin: float = 0.0
     vmax: float = 0.0
-    vinic: float = 0.0  # raw PSR ``VInic`` (initial reservoir elevation, m)
+    vinic: float = 0.0  # raw PSR ``VInic`` (p.u. of useful volume, or m if tini=1)
     qmin: float = 0.0
     qmax: float = 0.0
     fp_med: float = 0.0
@@ -135,7 +135,7 @@ class HydroSpec:
     spill_downstream_code: int | None = None
     committed: bool = True  # commith.dat on/off (off ⇒ pmax 0, water bypasses)
     max_gen: list[float] = field(default_factory=list)  # cprmxhgu pmax cap [MW/hour]
-    eini: float = 0.0  # initial volume [hm³] (interpolated from VInic on cota–vol)
+    eini: float = 0.0  # initial volume [hm³] (from VInic, per its tini type)
     efin: float = 0.0  # expected end-of-horizon volume [hm³] (PSR ``volfincp``)
     inflow: float = 0.0  # representative natural inflow [m³/s] (dispatch-start day)
     inflow_profile: list[float] = field(

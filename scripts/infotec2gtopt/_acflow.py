@@ -922,6 +922,16 @@ def _metrics(
     return m, red
 
 
+def close_opened(net: Any, opened: Sequence[str]) -> None:
+    """Put back in service the transformers :func:`open_weak_loops` opened.
+
+    They are opened only so Newton-Raphson converges; the exported network
+    (the AC-OPF input) must keep them, or the OPF sees a network without,
+    e.g., the 500/220 kV link of a whole hydro basin."""
+    if opened:
+        net.trafo.loc[net.trafo.name.isin(opened), "in_service"] = True
+
+
 def open_weak_loops(net: Any, threshold: float) -> list[str]:
     """Open the in-service transformers loaded beyond ``threshold`` % by
     a DC power flow whose two buses stay connected without them; returns
@@ -1241,11 +1251,11 @@ def run(op_dir: Path, net_dir: Path, opts: AcOptions | None = None) -> dict[str,
                     {"scenario": rec["scenario"], "block": rec["block"], **r}
                 )
         rows.append(rec)
+        # the next block and the export start from the full network again
+        close_opened(pn.net, opened)
         if opts.export_dir is not None:
             opts.export_dir.mkdir(parents=True, exist_ok=True)
             pp.to_json(pn.net, str(opts.export_dir / f"pp_s{key[0]}_b{key[1]}.json"))
-        if opened:  # the next block starts from the full network again
-            pn.net.trafo.loc[pn.net.trafo.name.isin(opened), "in_service"] = True
     res = pd.DataFrame(rows)
     res.to_parquet(op_dir / "ac_blocks.parquet", index=False)
     pd.DataFrame(red_rows).to_parquet(op_dir / "ac_redispatch.parquet", index=False)

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
 //
 // Battery self-discharge default (model_options.battery_annual_standing_loss,
-// 0.48 p.u./year = 4 %/month) and the battery power-envelope valid
+// 0.24 p.u./year = 2 %/month) and the battery power-envelope valid
 // inequality (model_options.battery_power_envelope,
 // p_c/Pc_max + p_d/Pd_max <= 1).
 //
@@ -36,8 +36,8 @@ using namespace gtopt;
 namespace
 {
 
-/// Hourly drain of the default (0.48 p.u./year / 8760 h).
-constexpr double k_h = 0.48 / 8760.0;
+/// Hourly drain of the default (0.24 p.u./year / 8760 h).
+constexpr double k_h = 0.24 / 8760.0;
 
 using Vec = std::vector<double>;
 using Vec2 = std::vector<std::vector<double>>;
@@ -219,16 +219,16 @@ Battery idle_battery(std::optional<double> annual_standing_loss)
 
 }  // namespace
 
-TEST_CASE("Battery self-discharge default - 4 %/month SoC decay")  // NOLINT
+TEST_CASE("Battery self-discharge default - 2 %/month SoC decay")  // NOLINT
 {
-  SUBCASE("absent annual_standing_loss: one 730 h block loses exactly 4 %")
+  SUBCASE("absent annual_standing_loss: one 730 h block loses exactly 2 %")
   {
     const auto r = solve({730.0}, k_flat_gen(), k_flat_dem(), idle_battery({}));
     REQUIRE(r.soc.size() == 1);
     CHECK(r.c[0] == doctest::Approx(0.0));
     CHECK(r.d[0] == doctest::Approx(0.0));
-    // 100 · (1 − 0.48/8760 · 730) = 100 · (1 − 0.04)
-    CHECK(r.soc[0] == doctest::Approx(96.0).epsilon(1e-9));
+    // 100 · (1 − 0.24/8760 · 730) = 100 · (1 − 0.02)
+    CHECK(r.soc[0] == doctest::Approx(98.0).epsilon(1e-9));
   }
 
   SUBCASE("absent annual_standing_loss: 730 hourly blocks compound the drain")
@@ -236,7 +236,7 @@ TEST_CASE("Battery self-discharge default - 4 %/month SoC decay")  // NOLINT
     const auto r =
         solve(Vec(730, 1.0), k_flat_gen(), k_flat_dem(), idle_battery({}));
     REQUIRE(r.soc.size() == 730);
-    const double expected = 100.0 * std::pow(1.0 - k_h, 730.0);  // 96.077
+    const double expected = 100.0 * std::pow(1.0 - k_h, 730.0);  // 98.0197
     CHECK(r.soc.back() == doctest::Approx(expected).epsilon(1e-9));
     CHECK(r.soc.front() == doctest::Approx(100.0 * (1.0 - k_h)));
   }
@@ -273,15 +273,15 @@ TEST_CASE("Battery self-discharge default - 4 %/month SoC decay")  // NOLINT
 
   SUBCASE("explicit per-battery value wins over the planning override")
   {
-    // 0.24 p.u./year → 2 % over 730 h, override (0) ignored.
+    // 0.36 p.u./year → 3 % over 730 h, override (0) ignored.
     const auto r = solve({730.0},
                          k_flat_gen(),
                          k_flat_dem(),
-                         idle_battery(0.24),
+                         idle_battery(0.36),
                          {
                              .battery_annual_standing_loss = 0.0,
                          });
-    CHECK(r.soc[0] == doctest::Approx(98.0).epsilon(1e-9));
+    CHECK(r.soc[0] == doctest::Approx(97.0).epsilon(1e-9));
   }
 }
 
@@ -807,7 +807,7 @@ Battery user_battery(std::optional<double> loss,
     // 20 MW in 9, 11, 13, 15 — forced by capping the SoC at the value it
     // reaches after a 20 MW discharge (`pmin_discharge` is only a
     // commitment-gated floor, so the SoC cap is the hard pin).
-    const double h = loss.value_or(0.48) / 8760.0;
+    const double h = loss.value_or(0.24) / 8760.0;
     double e = 0.0;
     for (std::size_t i = 8; i <= 15; ++i) {
       if (i % 2 == 0) {
@@ -901,7 +901,7 @@ TEST_CASE("User case: zig-zag in a 0 $/MWh window")  // NOLINT
     CHECK(zz.soc[17] == doctest::Approx(k_ue));
   }
 
-  SUBCASE("b) 4 %/month default: STILL a tie at exactly 0 $/MWh")
+  SUBCASE("b) 2 %/month default: STILL a tie at exactly 0 $/MWh")
   {
     // The extra self-loss of the zig-zag trajectory is replaced by free
     // energy before 18:00 — both schedules reach SoC = 200 MWh at 18:00

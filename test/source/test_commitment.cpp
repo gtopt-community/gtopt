@@ -1453,13 +1453,10 @@ TEST_CASE("Startup tier warm window is correct with valid tier ordering")
 
 TEST_CASE("Initial min-up obligation prevents early shutdown")
 {
-  // KNOWN LIMITATION: the current min-up-time formulation
-  // Σ u[τ] ≥ UT_blocks · v[t] only fires on startups (v[t]=1)
-  // within the horizon.  A unit already online at t=0 has no
-  // v[t]=1 event, so the min-up obligation from before the
-  // horizon is NOT enforced.  This test documents that behavior:
-  // g1 (expensive) CAN shut down immediately despite
-  // initial_hours < min_up_time.
+  // The min-up obligation carried in from before the horizon is
+  // enforced: g1 has been online 1 h of its 3 h min up time, so it stays
+  // on (u = 1, column bound) over the first 2 h even though it is the
+  // expensive unit (test_commitment_initial_carry.cpp covers the rule).
 
   auto tc = TestCase::make_basic(/*chronological=*/true);
 
@@ -1498,10 +1495,11 @@ TEST_CASE("Initial min-up obligation prevents early shutdown")
   REQUIRE(result.has_value());
   CHECK(result.value() == 0);
 
-  // g1 shuts down immediately (known limitation).
-  // g2 dispatches all demand: 5 × 100 × 4 = 2000, scaled = 2.0
+  // g1 stays on at its 20 MW floor in blocks 1-2 (20 × 50 + 80 × 5 =
+  // 1400 USD each), then g2 serves alone (100 × 5 = 500 USD each):
+  // 3800 USD, scaled = 3.8
   const auto obj = li.get_obj_value_raw();
-  CHECK(obj == doctest::Approx(2000.0 / 1000.0));
+  CHECK(obj == doctest::Approx(3800.0 / 1000.0));
 }
 
 TEST_CASE("Hot start at t=0 with recent shutdown")
@@ -3133,7 +3131,7 @@ TEST_CASE(  // NOLINT
 
   SUBCASE("Commitment.relax: nothing integer, whatever the mode")
   {
-    for (const auto* mode : {"auto", "continuous", "binary"}) {
+    for (const auto* mode : {"auto", "continuous", "binary", "selective"}) {
       CAPTURE(mode);
       const auto r = integrality({
           .with_ramps = true,
@@ -3146,7 +3144,7 @@ TEST_CASE(  // NOLINT
 
   SUBCASE("continuous_phases=all (--no-mip): nothing integer")
   {
-    for (const auto* mode : {"auto", "continuous", "binary"}) {
+    for (const auto* mode : {"auto", "continuous", "binary", "selective"}) {
       CAPTURE(mode);
       const auto r = integrality({
           .with_ramps = true,
@@ -3252,7 +3250,7 @@ TEST_CASE(  // NOLINT
 
   SUBCASE("validate_planning accepts every known name")
   {
-    for (const auto* name : {"auto", "continuous", "binary"}) {
+    for (const auto* name : {"auto", "continuous", "binary", "selective"}) {
       CAPTURE(name);
       Planning planning;
       planning.options.model_options.transition_integrality = name;

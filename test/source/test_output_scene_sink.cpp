@@ -544,7 +544,7 @@ TEST_CASE(
   }
   CHECK(st.errors == 1);
   CHECK(st.row_groups == 1);
-  //: the failed stream leaves no file under any name.
+  // the failed stream leaves no file under any name.
   CHECK_FALSE(fs::exists(stem.string() + ".parquet"));
   CHECK_FALSE(fs::exists(staging_path_of(stem.string() + ".parquet")));
   gtopt::test::remove_test_path(root);
@@ -769,7 +769,7 @@ TEST_CASE(
 TEST_CASE(
     "OutputSceneSink: a failed write leaves no file under any name")  // NOLINT
 {
-  //: phase 1 is written, phase 2's table has another schema
+  // phase 1 is written, phase 2's table has another schema
   // (the write fails).  The stream must leave neither a final file (it
   // would look complete) nor its staging file; the other stream of the
   // scene is written in full.
@@ -1192,7 +1192,7 @@ TEST_CASE(
     "OutputSceneSink: the last-phase probe sees streams the first "
     "lacks")  // NOLINT
 {
-  //: the stream count is the max over the probes, so a
+  // the stream count is the max over the probes, so a
   // stream written only from a later phase is budgeted.
   const auto root = gtopt::test::unique_test_dir("scene_sink_probe");
   const std::vector<Uid> phases {1, 2, 3};
@@ -1654,7 +1654,7 @@ TEST_CASE(
 
 TEST_CASE("output_partition per_scene: skipped probe cell, cap 1")  // NOLINT
 {
-  //: the first cell has no output (an infeasible scene of
+  // the first cell has no output (an infeasible scene of
   // the simulation), so the probes are phases 2 and 3 of scene 1; with
   // output_buffer_cells = 1 the dispatcher must still make progress (the
   // last-phase probe stays pending until phase 2 is written).  The rows
@@ -1912,7 +1912,7 @@ TEST_CASE(
     "output_partition: a rerun in the other layout leaves one layout "
     "per stream")  // NOLINT
 {
-  //: per_phase, then per_scene, then per_phase again into
+  // per_phase, then per_scene, then per_phase again into
   // ONE output directory, Parquet and CSV.  After each run every stream
   // holds only the leaves of the layout just written.
   for (const auto format : {DataFormat::parquet, DataFormat::csv}) {

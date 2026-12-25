@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <gtopt/planning.hpp>
@@ -115,6 +116,43 @@ using PlanningCheckRegistry = CheckRegistry<Planning>;
     int threads,
     CheckRunReport* report = nullptr,
     std::size_t min_parallel_size = kValidateMinParallelSize);
+
+/// Per-phase wetness indices of `sddp_options.aperture_order = auto`.
+struct ApertureWetOrders
+{
+  /// (phase uid, index over its `Phase.apertures`): rank r — wettest
+  /// first — is the entry `apertures[index[r]]`.  Only phases whose
+  /// ranking differs from the list order are named.
+  std::vector<std::pair<Uid, std::vector<std::size_t>>> orders {};
+  /// (phase uid, inflow energy of each entry of its `Phase.apertures`,
+  /// parallel to the list): every ranked phase with a wetness spread,
+  /// for `aperture_selection_mode = strata`.
+  std::vector<std::pair<Uid, std::vector<double>>> energies {};
+  /// Phases (with a list of 2+ entries) whose apertures could be scored.
+  std::size_t ranked {0};
+  /// Why a phase (or every phase) could not be ranked; it keeps its list
+  /// order.
+  std::vector<std::string> unverifiable {};
+};
+
+/**
+ * @brief The `aperture_order = auto` wetness index of every phase
+ *
+ * Under `method = sddp | cascade` and `sddp_options.aperture_order =
+ * auto` (default), each active phase with its own `Phase.apertures`
+ * (2+ entries) is ranked wettest → driest by the per-phase inflow energy
+ * of each aperture — the measure of the `aperture_order_check` safeguard
+ * (Σ duration × `Flow.discharge` of the aperture's source scenario over
+ * the phase's blocks; inline arrays, `scenario`-column tables and the
+ * `aperture_directory` data).  Equal energies go by ascending aperture
+ * uid (`aperture_wet_order`).  A phase without wetness spread, or one
+ * that cannot be scored, keeps its list order.  Nothing is reordered:
+ * the result is an index the caller installs on the `PhaseLP`s
+ * (`SimulationLP::set_aperture_wet_orders`).  Empty for `given`, for
+ * other methods, and when nothing changes.
+ */
+[[nodiscard]] ApertureWetOrders compute_aperture_wet_orders(
+    const Planning& planning);
 
 /**
  * @brief Data-quality (sanity) warnings — never errors

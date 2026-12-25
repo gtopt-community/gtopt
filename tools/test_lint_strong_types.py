@@ -273,3 +273,48 @@ def test_size_t_cast_subscript_in_comment_clean():
         "// vec[static_cast<size_t>(index)] is the bad pattern\n"
     )
     assert not hits
+
+
+# ─── Rule 1: redundant static_cast<Uid>(UidOf<Tag>) ─────────────────────────
+
+
+def _scan_uid_cast(src: str) -> list[lint_strong_types.Hit]:
+    """Run `scan_redundant_uid_cast` on a synthetic snippet."""
+    rule = lint_strong_types.Rule(name="r1", description="", fix="")
+    with tempfile.NamedTemporaryFile(suffix=".cpp", mode="w", delete=False) as f:
+        f.write(src)
+        tmp = pathlib.Path(f.name)
+    saved_root = lint_strong_types.REPO_ROOT
+    try:
+        lint_strong_types.REPO_ROOT = tmp.parent  # the rule reads rel paths
+        lint_strong_types.scan_redundant_uid_cast(rule, [tmp])
+    finally:
+        lint_strong_types.REPO_ROOT = saved_root
+        tmp.unlink()
+    return rule.hits
+
+
+def test_uid_cast_of_uid_call_fires():
+    """`.uid()` returns a strong UidOf<Tag>: the cast is noise."""
+    assert len(_scan_uid_cast("x = static_cast<Uid>(stage.uid());\n")) == 1
+
+
+def test_uid_cast_of_uid_of_fires():
+    """`sim.uid_of(si)` returns a strong SceneUid / PhaseUid."""
+    assert len(_scan_uid_cast("x = static_cast<Uid>(sim.uid_of(si));\n")) == 1
+
+
+def test_uid_cast_of_uid_variable_fires():
+    """A `*_uid` / `buid` variable holds a UidOf<Tag>."""
+    assert len(_scan_uid_cast("x = static_cast<Uid>(buid);\n")) == 1
+
+
+def test_uid_cast_of_number_clean():
+    """double / size_t → Uid is a real conversion (Uid is int32)."""
+    src = (
+        "a = static_cast<Uid>(raw);\n"
+        "b = static_cast<Uid>(to_size(si));\n"
+        "c = static_cast<Uid>(service + 1);\n"
+        "d = static_cast<Uid>(static_cast<std::uint32_t>(key >> 32U));\n"
+    )
+    assert not _scan_uid_cast(src)

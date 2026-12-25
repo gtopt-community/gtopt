@@ -1,4 +1,5 @@
 """Unit tests for ``ManqecoParser`` (``plpmanqeco.dat``)."""
+
 from pathlib import Path
 
 import numpy as np

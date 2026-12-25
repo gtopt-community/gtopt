@@ -21,8 +21,9 @@ import logging
 import sys
 from pathlib import Path
 from typing import Any
+from gtopt_shared.check_options import parse_args_checked
 
-from . import capex_trajectory, fuel_trajectory
+from . import capex_trajectory, fuel_trajectory, price_taker
 from .case_data import load_system
 from .evaluate import EvalReport, ProjectEvaluation, evaluate
 from .markets import MARKETS
@@ -306,7 +307,8 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "Private-investor (pre-tax EBIT) evaluation of the projects of a "
             "solved gtopt expansion plan under a market model. "
-            "Sub-commands: 'capex-trajectory', 'fuel-trajectory' (see "
+            "Sub-commands: 'capex-trajectory', 'fuel-trajectory', "
+            "'price-taker' (see "
             "'<sub-command> --help')."
         ),
         epilog=(
@@ -405,7 +407,9 @@ def main(argv: list[str] | None = None) -> int:
         return capex_trajectory.main(argv[1:])
     if argv and argv[0] == "fuel-trajectory":
         return fuel_trajectory.main(argv[1:])
-    args = build_parser().parse_args(argv)
+    if argv and argv[0] == "price-taker":
+        return price_taker.main(argv[1:])
+    args = parse_args_checked(build_parser(), argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s: %(message)s")
     try:
         cfg = load_config(args.config)

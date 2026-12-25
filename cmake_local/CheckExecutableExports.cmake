@@ -53,13 +53,22 @@ string(REPLACE "\n" ";" _lines "${_out}")
 # second copy of the executable's -- and no version script can hide it.
 set(_copy_addrs "")
 if(READELF)
+  # A PIE carries one R_*_RELATIVE per pointer (millions in the unity
+  # test binary of a coverage build): never walk `readelf -r` line by
+  # line in CMake (it hit the 60 s test timeout).  Write it to a file and
+  # let file(STRINGS ... REGEX) keep only the copy relocations.
+  get_filename_component(_bin_name "${BINARY}" NAME)
+  set(_rel_file "${CMAKE_CURRENT_BINARY_DIR}/${_bin_name}.dynamic_exports.rel")
   execute_process(COMMAND "${READELF}" -rW "${BINARY}"
-                  OUTPUT_VARIABLE _rel ERROR_VARIABLE _err RESULT_VARIABLE _rc)
+                  OUTPUT_FILE "${_rel_file}" ERROR_VARIABLE _err
+                  RESULT_VARIABLE _rc)
   if(NOT _rc EQUAL 0)
+    file(REMOVE "${_rel_file}")
     message(FATAL_ERROR "CheckExecutableExports: ${READELF} failed (${_rc}): "
                         "${_err}")
   endif()
-  string(REPLACE "\n" ";" _rel "${_rel}")
+  file(STRINGS "${_rel_file}" _rel REGEX "R_[A-Z0-9_]+_COPY ")
+  file(REMOVE "${_rel_file}")
   foreach(_r IN LISTS _rel)
     if(_r MATCHES "^ *0*([0-9a-fA-F]+) +[0-9a-fA-F]+ +R_[A-Z0-9_]+_COPY ")
       string(TOLOWER "${CMAKE_MATCH_1}" _a)

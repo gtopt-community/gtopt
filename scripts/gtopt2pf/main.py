@@ -18,6 +18,7 @@ from pathlib import Path
 
 from gtopt_config import add_common_arguments, configure_logging
 from gtopt_shared.case_reader import GtoptCase
+from gtopt_shared.check_options import parse_args_checked
 
 from gtopt2pf.dgs import to_dgs
 from gtopt2pf.dgs_writer import DEFAULT_VERSION, normalize_version
@@ -152,7 +153,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     """Entry point."""
-    args = build_parser().parse_args(argv)
+    args = parse_args_checked(build_parser(), argv)
     configure_logging(args)
     try:
         version = normalize_version(args.dgs_version)

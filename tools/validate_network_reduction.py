@@ -86,7 +86,7 @@ def solve_dc_opf(case_dict: dict) -> pp.pandapowerNet | None:
         net.load["controllable"] = False
     try:
         pp.rundcopp(net)
-    except Exception:  # noqa: BLE001  # pandapower raises many unrelated types
+    except (pp.OPFNotConverged, ValueError, KeyError, RuntimeError):
         return None
     return net if net.OPF_converged else None
 

@@ -81,6 +81,9 @@ struct DedupRun
 [[nodiscard]] auto dedup_planning(const DedupCase& c) -> Planning
 {
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
+  // Dedup is about identical copies, not their order: keep the written
+  // list (no wetness index), so `num_apertures` reads "the first N".
+  planning.options.sddp_options.aperture_order = "given";
   const std::vector<double> wet(4, 14.0);
   const std::vector<double> dry(4, 3.0);
   planning.system.flow_array = {
@@ -150,6 +153,9 @@ struct DedupRun
   sddp_opts.aperture_chunk_mode = c.chunk;
   sddp_opts.aperture_solve_order = c.order;
   sddp_opts.num_apertures = c.num_apertures;
+  // `num_apertures` here means the first N of the list (`head`); the 1.5.0
+  // default `stride` keeps the wettest and the driest instead.
+  sddp_opts.aperture_selection_mode = ApertureSelectionMode::head;
   sddp_opts.enable_api = false;
   sddp_opts.aperture_dedup = c.dedup;
   // Pinned to the pre-1.4 `aperture_failure_value` (the default is now
@@ -654,6 +660,13 @@ struct HardEfinRun
   sddp_opts.enable_api = false;
   sddp_opts.aperture_dedup = dedup;
   sddp_opts.aperture_failure_value = ApertureFailureValue::drop_weighting;
+  // No chain-start seed: under `backward_seed_source = auto` the first
+  // solve of each cell's chain starts from the forward basis (43aaf731ba),
+  // and dedup changes WHICH aperture is that first solve (reverse order:
+  // 5 unmerged, 4 merged), so at a degenerate trial state the two runs
+  // read another dual vertex and part.  Unseeded, a cold chain solves
+  // every aperture from scratch and only dedup itself differs.
+  sddp_opts.backward_seed_source = BackwardSeedSource::none;
   SDDPMethod sddp(planning_lp, sddp_opts);
   const gtopt::test::LogCapture logs(16384);
   auto results = sddp.solve();
@@ -782,17 +795,30 @@ TEST_CASE(  // NOLINT
     "aperture_dedup - warm solves stay valid bounds on the feasibility-cut "
     "path")
 {
-  // Warm chains may pick another dual vertex at a degenerate trial state
-  // (see above): the bounds need not be equal, but both runs must stay
-  // valid (LB <= UB) and solve the same cells.
+  // No LB <= UB check here: LB may legitimately exceed UB on this
+  // fixture (owner rule: LB > UB is a warning, never a stop).  The
+  // forward pass samples scenarios 1 and 2 only (the two scenes), while
+  // the backward expectation runs over apertures 1-5 with the dry
+  // scenario 3 listed twice (uids 3 and 5: 40 % dry mass), and since
+  // e35924095c / bbb931c333 an aperture no feasibility cut can recover
+  // is valued at its real cost (the elastic value cut, a valid lower
+  // bound of its cost-to-go) instead of the alpha floor.  The LB thus
+  // bounds a drier distribution than the one the UB samples.
+  // Nor are the bounds of dedup on and off equal here: warm chains may
+  // pick another dual vertex at a degenerate trial state (see above;
+  // dedup off alone moves from LB 6076.02 to 7829.36 with the aperture
+  // order).  Both runs must give finite bounds and build feasibility
+  // cuts; the equality of on and off is checked on the cold path.
   const auto on = hard_efin_run(/*dedup=*/true,
                                 ApertureInfeasibilityMode::feasibility_cut,
                                 ApertureSolveMode::warm);
   const auto off = hard_efin_run(/*dedup=*/false,
                                  ApertureInfeasibilityMode::feasibility_cut,
                                  ApertureSolveMode::warm);
-  CHECK(on.lb <= on.ub * (1.0 + kDedupTol));
-  CHECK(off.lb <= off.ub * (1.0 + kDedupTol));
+  CHECK(std::isfinite(on.lb));
+  CHECK(std::isfinite(off.lb));
+  CHECK(std::isfinite(on.ub));
+  CHECK(std::isfinite(off.ub));
   CHECK(on.fcuts > 0);
   CHECK(off.fcuts > 0);
 }

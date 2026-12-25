@@ -119,7 +119,7 @@ double mono_obj(std::string_view zone, std::string_view pool = "")
   return plp.systems().front().front().linear_interface().get_obj_value();
 }
 
-struct SddpRun
+struct EmissionCapSddpRun
 {
   double lower {std::numeric_limits<double>::quiet_NaN()};
   double upper {std::numeric_limits<double>::quiet_NaN()};
@@ -128,9 +128,9 @@ struct SddpRun
   std::size_t cuts_on_cumulative {0};
 };
 
-SddpRun sddp_run(std::string_view zone,
-                 std::string_view phases,
-                 std::string_view pool = "")
+EmissionCapSddpRun sddp_run(std::string_view zone,
+                            std::string_view phases,
+                            std::string_view pool = "")
 {
   PlanningLP plp(cap_window_planning(zone, phases, pool));
   SDDPOptions opts;
@@ -142,7 +142,7 @@ SddpRun sddp_run(std::string_view zone,
   opts.enable_api = false;
   SDDPMethod sddp(plp, opts);
   const auto results = sddp.solve();
-  SddpRun run;
+  EmissionCapSddpRun run;
   if (!results.has_value() || results->empty()) {
     return run;
   }

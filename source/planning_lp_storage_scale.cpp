@@ -51,7 +51,10 @@
 #include <gtopt/allowance_pool.hpp>
 #include <gtopt/ammonia_storage.hpp>
 #include <gtopt/battery.hpp>
+#include <gtopt/coal_stockpile.hpp>
 #include <gtopt/commodity_storage.hpp>
+#include <gtopt/diesel_tank.hpp>
+#include <gtopt/fuel_oil_tank.hpp>
 #include <gtopt/hydrogen_storage.hpp>
 #include <gtopt/lng_terminal.hpp>
 #include <gtopt/logging.hpp>
@@ -351,6 +354,16 @@ std::vector<std::string> PlanningLP::check_energy_scale_band(
                 scales,
                 sys.ammonia_storage_array,
                 AmmoniaStorage::class_name.full_name());
+  check_band_of(
+      out, scales, sys.diesel_tank_array, DieselTank::class_name.full_name());
+  check_band_of(out,
+                scales,
+                sys.fuel_oil_tank_array,
+                FuelOilTank::class_name.full_name());
+  check_band_of(out,
+                scales,
+                sys.coal_stockpile_array,
+                CoalStockpile::class_name.full_name());
   check_band_of(out,
                 scales,
                 sys.commodity_storage_array,
@@ -485,6 +498,24 @@ void PlanningLP::auto_scale_storage(Planning& planning, double solver_infinity)
                                        solver_infinity,
                                        band,
                                        mode);
+    storage_count += add_energy_scales(scales,
+                                       sys.diesel_tank_array,
+                                       DieselTank::class_name.full_name(),
+                                       size_of,
+                                       solver_infinity,
+                                       band);
+    storage_count += add_energy_scales(scales,
+                                       sys.fuel_oil_tank_array,
+                                       FuelOilTank::class_name.full_name(),
+                                       size_of,
+                                       solver_infinity,
+                                       band);
+    storage_count += add_energy_scales(scales,
+                                       sys.coal_stockpile_array,
+                                       CoalStockpile::class_name.full_name(),
+                                       size_of,
+                                       solver_infinity,
+                                       band);
     storage_count += add_energy_scales(scales,
                                        sys.commodity_storage_array,
                                        CommodityStorage::class_name.full_name(),

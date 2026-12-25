@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from plp2gtopt.central_parser import CentralParser
-from plp2gtopt.gtopt_writer import GTOptWriter
+from plp2gtopt.gtopt_writer import GTOptWriter, default_cascade_options
 from plp2gtopt.tests._falla_case import falla_case_parser
 from plp2gtopt.idsim_parser import IdSimParser
 from plp2gtopt.plp_parser import PLPParser
@@ -257,6 +257,19 @@ class TestGTOptWriterProcessMethods:
         writer.process_options({"output_dir": "out", "method": "mono"})
         assert writer.planning["options"]["method"] == "monolithic"
 
+    def test_process_options_leaves_aperture_order_to_gtopt(self):
+        """gtopt ranks Phase.apertures itself (aperture_order = auto, every case).
+
+        plp2gtopt keeps writing its wettest-first lists but never the
+        ``sddp_options.aperture_order`` key, so its output still loads in
+        gtopt 1.4.0 (which rejects unknown sddp_options keys).
+        """
+        for method in ("sddp", "cascade"):
+            writer = GTOptWriter(falla_case_parser())
+            writer.process_options({"output_dir": "out", "method": method})
+            sddp = writer.planning["options"].get("sddp_options", {})
+            assert "aperture_order" not in sddp
+
     def test_cascade_algorithm_switch_user_value_wins(self):
         """A user algorithm_switch_iteration applies cascade-wide, no per-level."""
         writer = GTOptWriter(MagicMock())
@@ -269,7 +282,7 @@ class TestGTOptWriterProcessMethods:
             assert "algorithm_after_switch" not in lvl["sddp_options"]
 
     def test_process_options_cascade_method(self):
-        """process_options emits cascade_options with 4-level default config."""
+        """process_options emits cascade_options with 5-level default config."""
         writer = GTOptWriter(falla_case_parser())
         writer.process_options({"output_dir": "out", "method": "cascade"})
         opts = writer.planning["options"]
@@ -278,29 +291,29 @@ class TestGTOptWriterProcessMethods:
         cascade = opts["cascade_options"]
         assert "level_array" in cascade
         levels = cascade["level_array"]
-        assert len(levels) == 4
+        assert len(levels) == 5
         # 2026-06-02 (final): cascade FLAT 1 % ladder.
         # ``stationary_tol`` = [1 %, 1 %, 1 %, 1 %] on L0..L3;
         # ``stationary_window`` = 2 on every level;
-        # ``stationary_gap_ceiling`` NOT emitted on any level (the gtopt
-        # default 2 % applies; the former flat 85 % let large cascade
-        # levels stop with a gap of several percent).
+        # No gap ceiling on any level: the UB-LB gap is not a stop
+        # criterion in gtopt (``stationary_gap_ceiling`` removed).
         # Rationale: the realised Δgap on production full-CEN PLP runs plateaus once
         # cuts saturate, and heterogeneous-aperture transitions
         # re-tighten the bound regardless of the within-level exit
         # criterion — so any sub-1 % per-iter floor only burned
         # iters on noise.  Flat 1 % across every level exits at the
         # same noise regime as the terminal L3 stationarity bar.
-        expected_stationary_tol = [0.01, 0.01, 0.01, 0.01]
+        expected_stationary_tol = [0.01, 0.01, 0.01, 0.01, 0.01]
         for lvl, expected_tol in zip(levels, expected_stationary_tol):
             so = lvl["sddp_options"]
             assert "stationary_gap_ceiling" not in so
             assert so["stationary_window"] == 2
             assert so["stationary_tol"] == expected_tol
-        # Mixed LP algorithm schedule: barrier for 10 iterations on the
-        # warm-up level, 2 on the later ones, then dual simplex.
+        # Mixed LP algorithm schedule: barrier for 2 iterations on every
+        # level (the warm-up level used 10 until 2026-12-18), then dual
+        # simplex.
         switches = [lvl["sddp_options"]["algorithm_switch_iteration"] for lvl in levels]
-        assert switches == [10, 2, 2, 2]
+        assert switches == [2, 2, 2, 2, 2]
         for lvl in levels:
             assert lvl["sddp_options"]["algorithm_after_switch"] == "dual"
         # Level 0: warmup (single-bus, 1 head aperture → THE wettest hydrology).
@@ -309,40 +322,60 @@ class TestGTOptWriterProcessMethods:
         assert levels[0]["sddp_options"]["num_apertures"] == 1
         assert levels[0]["sddp_options"]["aperture_selection_mode"] == "head"
         assert levels[0]["sddp_options"]["stationary_tol"] == 0.01  # 1 %
-        # Level 1: uninodal (single-bus, 4 stride apertures).
+        # Level 1: uninodal (single-bus, 5 strata apertures).
         assert levels[1]["name"] == "uninodal"
         assert levels[1]["model_options"]["use_single_bus"] is True
-        assert levels[1]["sddp_options"]["num_apertures"] == 4
-        assert levels[1]["sddp_options"]["aperture_selection_mode"] == "stride"
+        assert levels[1]["sddp_options"]["num_apertures"] == 5
+        assert levels[1]["sddp_options"]["aperture_selection_mode"] == "strata"
         assert levels[1]["sddp_options"]["stationary_tol"] == 0.01  # 1 %
-        # Level 2: transport (8 stride apertures, no kirchhoff, no losses).
+        # Level 2: transport (9 strata apertures, no kirchhoff, no losses).
         assert levels[2]["name"] == "transport"
         assert levels[2]["model_options"]["use_single_bus"] is False
         assert levels[2]["model_options"]["use_kirchhoff"] is False
         assert levels[2]["model_options"]["use_line_losses"] is False
-        assert levels[2]["sddp_options"]["num_apertures"] == 8
-        assert levels[2]["sddp_options"]["aperture_selection_mode"] == "stride"
+        assert levels[2]["model_options"]["line_losses_override"] is True
+        assert levels[2]["sddp_options"]["num_apertures"] == 9
+        assert levels[2]["sddp_options"]["aperture_selection_mode"] == "strata"
         assert levels[2]["sddp_options"]["stationary_tol"] == 0.01  # 1 %
         # Every level now inherits the base warm + per_scene fast-path — no
         # per-level aperture_solve_mode / aperture_chunk_* override (the
         # former reduced_cost/-1 splits on the big levels were dropped so all
         # levels run the same warm + parallel-aperture config).
-        for _lv in range(4):
+        for _lv in range(5):
             assert "aperture_solve_mode" not in levels[_lv]["sddp_options"]
             assert "aperture_chunk_size" not in levels[_lv]["sddp_options"]
             assert "aperture_chunk_mode" not in levels[_lv]["sddp_options"]
-        # Level 3: full network — full per-phase aperture list (every
-        # scenario).  ``num_apertures`` and ``aperture_selection_mode``
-        # must be ABSENT so the C++ side iterates the full
-        # ``Phase.apertures`` list (vs hardcoding a fixed count that
-        # only matches one production case).
-        assert levels[3]["name"] == "full_network"
+        # Level 3: full network WITHOUT line losses — Kirchhoff on,
+        # losses off, full per-phase aperture list (every scenario).
+        # ``num_apertures`` and ``aperture_selection_mode`` must be
+        # ABSENT so the C++ side iterates the full ``Phase.apertures``
+        # list (vs hardcoding a fixed count that only matches one
+        # production case).
+        assert levels[3]["name"] == "full_network_lossless"
+        assert levels[3]["model_options"]["use_single_bus"] is False
+        assert levels[3]["model_options"]["use_kirchhoff"] is True
+        assert levels[3]["model_options"]["use_line_losses"] is False
+        assert levels[3]["model_options"]["line_losses_override"] is True
         assert "num_apertures" not in levels[3]["sddp_options"]
         assert "aperture_selection_mode" not in levels[3]["sddp_options"]
         assert levels[3]["sddp_options"]["stationary_tol"] == 0.01  # 1 %
-        # levels inherit the transport level's explicit false (which wins
-        # over line_losses_mode): the full network re-enables losses
-        assert levels[3]["model_options"]["use_line_losses"] is True
+        # Level 4: full network WITH line losses (internal #1125): same
+        # full aperture list, losses re-enabled.
+        assert levels[4]["name"] == "full_network"
+        assert "num_apertures" not in levels[4]["sddp_options"]
+        assert "aperture_selection_mode" not in levels[4]["sddp_options"]
+        assert levels[4]["sddp_options"]["stationary_tol"] == 0.01  # 1 %
+        assert levels[4]["model_options"]["use_line_losses"] is True
+        assert levels[4]["model_options"]["line_losses_override"] is False
+        # Every level states ``lossless`` (levels inherit model_options
+        # cumulatively): the relaxations are lossless, the final level not.
+        assert [lvl["model_options"]["lossless"] for lvl in levels] == [
+            True,
+            True,
+            True,
+            True,
+            False,
+        ]
 
     def test_process_options_iterative_fast_path_emitted(self):
         """sddp + cascade emit the iterative fast-path onto top-level options.
@@ -360,7 +393,7 @@ class TestGTOptWriterProcessMethods:
             assert so["aperture_solve_mode"] == "warm", method
             assert so["aperture_chunk_mode"] == "per_scene", method
             assert "aperture_chunk_size" not in so, method
-            #: no per-pass algorithm is emitted.
+            # no per-pass algorithm is emitted.
             assert "forward_solver_options" not in so, method
             assert "backward_solver_options" not in so, method
         # cascade base options carry lp_reduction for every level to inherit.
@@ -462,15 +495,16 @@ class TestGTOptWriterProcessMethods:
         levels = cascade["level_array"]
         per_level_sum = sum(level["sddp_options"]["max_iterations"] for level in levels)
         assert cascade["sddp_options"]["max_iterations"] == per_level_sum
-        # 240 (warmup, 2·PDMaxIte) + 120 (uninodal) + 120 (transport) + 120.
-        assert cascade["sddp_options"]["max_iterations"] == 600
+        # 240 (warmup, 2·PDMaxIte) + 120 × 4 (uninodal, transport,
+        # full_network_lossless, full_network — internal #1125).
+        assert cascade["sddp_options"]["max_iterations"] == 720
 
     def test_process_options_cascade_small_budget_still_runs_all_levels(self):
         """With max_iterations=5 the cascade still allots ≥1 iter per level.
 
         Regression: previously with PDMaxIte=5 from plpmat.dat, level 0
         consumed all 5 iters and the rest never ran.  The cascade global
-        budget must now leave room for all four levels.  Each level's
+        budget must now leave room for all five levels.  Each level's
         per-level budget floors at 1.
         """
         writer = GTOptWriter(falla_case_parser())
@@ -487,8 +521,9 @@ class TestGTOptWriterProcessMethods:
         assert levels[1]["sddp_options"]["max_iterations"] == 5  # PDMaxIte
         assert levels[2]["sddp_options"]["max_iterations"] == 5  # PDMaxIte
         assert levels[3]["sddp_options"]["max_iterations"] == 5  # PDMaxIte
-        # 10 + 5 + 5 + 5.
-        assert cascade["sddp_options"]["max_iterations"] == 25
+        assert levels[4]["sddp_options"]["max_iterations"] == 5  # PDMaxIte
+        # 10 + 5 × 4.
+        assert cascade["sddp_options"]["max_iterations"] == 30
 
     def test_process_options_cascade_inherits_all_cuts(self):
         """Each cascade transition inherits ALL cuts from previous levels.
@@ -644,11 +679,10 @@ class TestGTOptWriterProcessMethods:
         sddp = writer.planning["options"]["sddp_options"]
         # convergence_tol stays — comes from plpmat.dat PDError.
         assert sddp["convergence_tol"] == pytest.approx(0.001)
-        # All five secondary knobs absent unless user opts in.
+        # All four secondary knobs absent unless user opts in.
         for key in (
             "stationary_tol",
             "stationary_window",
-            "stationary_gap_ceiling",
             "convergence_confidence",
             "min_iterations",
         ):
@@ -677,13 +711,6 @@ class TestGTOptWriterProcessMethods:
         writer.process_options({"output_dir": "out", "stationary_tol": 0.005})
         sddp = writer.planning["options"]["sddp_options"]
         assert sddp["stationary_tol"] == pytest.approx(0.005)
-
-    def test_process_options_stationary_gap_ceiling_explicit_overrides(self):
-        """Explicit stationary_gap_ceiling is forwarded into the JSON."""
-        writer = GTOptWriter(falla_case_parser())
-        writer.process_options({"output_dir": "out", "stationary_gap_ceiling": 0.10})
-        sddp = writer.planning["options"]["sddp_options"]
-        assert sddp["stationary_gap_ceiling"] == pytest.approx(0.10)
 
     @staticmethod
     def _voll(centrals, costs=None, stages=(1, 2, 3), **model):
@@ -1173,8 +1200,11 @@ class TestKirchhoffMode:
         )
         levels = writer.planning["options"]["cascade_options"]["level_array"]
         l3 = levels[3]
-        assert l3["name"] == "full_network"
+        assert l3["name"] == "full_network_lossless"
         assert l3["model_options"]["kirchhoff_mode"] == "cycle_basis"
+        l4 = levels[4]
+        assert l4["name"] == "full_network"
+        assert l4["model_options"]["kirchhoff_mode"] == "cycle_basis"
 
     def test_l3_full_network_propagates_node_angle(self):
         """cascade L3 full_network model_options includes kirchhoff_mode=node_angle."""
@@ -1188,8 +1218,93 @@ class TestKirchhoffMode:
         )
         levels = writer.planning["options"]["cascade_options"]["level_array"]
         l3 = levels[3]
-        assert l3["name"] == "full_network"
+        assert l3["name"] == "full_network_lossless"
         assert l3["model_options"]["kirchhoff_mode"] == "node_angle"
+        l4 = levels[4]
+        assert l4["name"] == "full_network"
+        assert l4["model_options"]["kirchhoff_mode"] == "node_angle"
+
+    def test_l3_lossless_follows_kirchhoff_off(self):
+        """With Kirchhoff off, L3 must not be tighter than L4 (#1107 class)."""
+        cascade = default_cascade_options(
+            {"use_kirchhoff": False, "kirchhoff_mode": "node_angle"},
+            {"max_iterations": 10},
+        )
+        levels = cascade["level_array"]
+        assert [lvl["name"] for lvl in levels][3:] == [
+            "full_network_lossless",
+            "full_network",
+        ]
+        l3_mo = levels[3]["model_options"]
+        assert l3_mo["use_kirchhoff"] is False
+        assert l3_mo["kirchhoff_mode"] == "node_angle"
+        assert l3_mo["use_line_losses"] is False
+        assert levels[4]["model_options"]["use_kirchhoff"] is False
+        assert levels[4]["model_options"]["use_line_losses"] is True
+
+    @pytest.mark.parametrize(
+        "model_opts",
+        [
+            {},
+            {"use_line_losses": False},
+            {"line_losses_mode": "none"},
+            {"line_losses_mode": "tangent_signed_flow"},
+        ],
+    )
+    def test_every_level_states_lossless(self, model_opts):
+        """``lossless`` explicit on every level; only the final one false.
+
+        Cascade levels inherit ``model_options`` cumulatively, so a
+        ``lossless = true`` left unstated on the final level would carry
+        over from the relaxation levels.  A lossless case drops L3, so
+        the level count differs.
+        """
+        levels = default_cascade_options(model_opts, {"max_iterations": 10})[
+            "level_array"
+        ]
+        flags = [lvl["model_options"].get("lossless") for lvl in levels]
+        assert flags == [True] * (len(levels) - 1) + [False]
+        assert levels[-1]["name"] == "full_network"
+        # the single-bus relaxations are lossless too
+        assert levels[0]["model_options"] == {
+            "use_single_bus": True,
+            "lossless": True,
+        }
+        assert levels[1]["model_options"] == levels[0]["model_options"]
+
+    def test_final_level_follows_a_lossless_case(self):
+        """A case that asks for a lossless run keeps it on the final level."""
+        levels = default_cascade_options({"lossless": True}, {"max_iterations": 10})[
+            "level_array"
+        ]
+        assert all(lvl["model_options"]["lossless"] is True for lvl in levels)
+
+    def test_l3_lossless_kirchhoff_on_by_default(self):
+        """Without use_kirchhoff in the case, L3 and L4 state gtopt's default."""
+        levels = default_cascade_options({}, {"max_iterations": 10})["level_array"]
+        assert levels[3]["model_options"]["use_kirchhoff"] is True
+        assert levels[4]["model_options"]["use_kirchhoff"] is True
+
+    @pytest.mark.parametrize(
+        "model_opts",
+        [{"use_line_losses": False}, {"line_losses_mode": "none"}],
+    )
+    def test_lossless_case_drops_l3(self, model_opts):
+        """A lossless case gets 4 levels: L3 would duplicate L4."""
+        cascade = default_cascade_options(model_opts, {"max_iterations": 10})
+        levels = cascade["level_array"]
+        assert [lvl["name"] for lvl in levels] == [
+            "warmup",
+            "uninodal",
+            "transport",
+            "full_network",
+        ]
+        assert [lvl["uid"] for lvl in levels] == [1, 2, 3, 4]
+        # Global budget: warmup 2x + 3 levels x total_iter.
+        assert cascade["sddp_options"]["max_iterations"] == 50
+        l4_mo = levels[3]["model_options"]
+        assert l4_mo["use_kirchhoff"] is True
+        assert l4_mo.get("use_line_losses") is not True
 
     def test_l0_l1_l2_do_not_inherit_kirchhoff_mode(self):
         """L0/L1/L2 model_options do NOT include kirchhoff_mode (single-bus levels).
@@ -1898,3 +2013,24 @@ class TestValidatePiecewiseSegments:
             ],
         )
         assert not _validate_piecewise_segments(planning)
+
+
+def test_to_json_flow_ramp_option(tmp_path):
+    """``--flow-ramp`` attaches a ``flow_ramp`` object to the named turbine
+    in the written system; other turbines are untouched."""
+    parser = PLPParser({"input_dir": _CASES_DIR / "plp_min_hydro"})
+    parser.parse_all()
+    base = GTOptWriter(parser).to_json(_make_opts(tmp_path, "base"))
+    turbines = base["system"].get("turbine_array", [])
+    assert turbines, "plp_min_hydro must carry a turbine"
+    assert all("flow_ramp" not in t for t in turbines)
+    name = turbines[0]["name"]
+
+    parser = PLPParser({"input_dir": _CASES_DIR / "plp_min_hydro"})
+    parser.parse_all()
+    opts = _make_opts(tmp_path, "ramp")
+    opts["flow_ramp"] = [f"{name}:ramp_up=40,daily_band=100"]
+    result = GTOptWriter(parser).to_json(opts)
+    by_name = {t["name"]: t for t in result["system"]["turbine_array"]}
+    assert by_name[name]["flow_ramp"] == {"ramp_up": 40.0, "daily_band": 100.0}
+    assert all("flow_ramp" not in t for n, t in by_name.items() if n != name)

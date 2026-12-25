@@ -79,7 +79,7 @@ struct BoundKnobs
 [[nodiscard]] std::string bound_json(const BoundKnobs& k)
 {
   const std::string eps =
-      k.eps >= 0.0 ? std::format(R"(, "loss_cost_eps": {})", k.eps) : "";
+      k.eps >= 0.0 ? std::format(R"(, "loss_thermal_cost": {})", k.eps) : "";
   return std::format(
       R"({{"options": {{"annual_discount_rate": 0.0,
            "model_options": {{"use_single_bus": false,

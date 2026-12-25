@@ -1,0 +1,66 @@
+/**
+ * @file      diesel_generator_link.hpp
+ * @brief     A generator burning diesel drawn from a diesel node
+ * @date      Thu Dec 03 2026
+ * @author    marcelo
+ * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
+ *            see LICENSING.md
+ *
+ * A ``DieselGeneratorLink`` makes ``generator`` draw its fuel from
+ * ``diesel_node`` in every block:
+ *
+ *   * ``heat_rate`` set [m³/MWh]: draw = heat_rate · P;
+ *   * ``heat_rate`` unset: draw along the generator's **own fuel
+ *     curve** — scalar ``Generator.heat_rate``, piecewise
+ *     ``heat_rate_segments`` and committed ``Commitment.noload_fuel`` —
+ *     which must then be in m³/MWh (the same legs as ``Fuel`` offtake).
+ *
+ * The diesel price is paid on the supplies and routes and reaches the
+ * generator through the node dual; the generator's ``gcost`` should
+ * carry non-fuel VOM only.
+ *
+ * ``fuel`` names a ``Fuel`` whose ``emission_factors`` [t / m³] apply
+ * to the diesel drawn (one synthesized ``EmissionSource`` per covering
+ * zone and pollutant).  With a ``Generator.fuel_schedule`` the link
+ * draws only in the periods whose declared fuel is diesel.
+ *
+ * ### JSON example
+ * ```json
+ * {"uid": 1, "name": "coy1_burn", "generator": "coy1",
+ *  "diesel_node": "coyhaique", "heat_rate": 0.26}
+ * ```
+ */
+
+#pragma once
+
+#include <gtopt/carrier.hpp>
+#include <gtopt/lp_class_name.hpp>
+#include <gtopt/object.hpp>
+#include <gtopt/single_id.hpp>
+
+namespace gtopt
+{
+
+/**
+ * @struct DieselGeneratorLink
+ * @brief Fuel draw of a generator from a ``DieselNode``.
+ */
+struct DieselGeneratorLink
+{
+  static constexpr LPClassName class_name {"DieselGeneratorLink"};
+  static constexpr Carrier carrier = Carrier::Diesel;
+
+  Uid uid {unknown_uid};  ///< Unique identifier
+  Name name {};  ///< Human-readable name
+  OptActive active {};  ///< Activation status (default: active)
+  OptName type {};  ///< Optional tag
+
+  SingleId generator {unknown_uid};  ///< The burning ``Generator``
+  SingleId diesel_node {unknown_uid};  ///< The ``DieselNode`` it draws from
+  /// Diesel per MWh [m³/MWh].  Unset = the generator's own fuel curve.
+  OptReal heat_rate {};
+  /// ``Fuel`` whose emission factors [t / m³] apply to the draw.
+  OptSingleId fuel {};
+};
+
+}  // namespace gtopt

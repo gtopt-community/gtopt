@@ -719,7 +719,7 @@ where $\eta^\text{in}_e$ and $\eta^\text{out}_e$ are charge and discharge
 efficiencies, $p^\text{in}, p^\text{out}$ are charge and discharge
 power [MW], and $\mu_e^h = \mu_e / 8760$ is the hourly self-discharge
 rate derived from the annual standing-loss rate~$\mu_e$
-(\texttt{annual\_standing\_loss}, default 0.48~p.u./year, about 4\% per
+(\texttt{annual\_standing\_loss}, default 0.24~p.u./year, about 2\% per
 month).
 Initial SoC $e_{e,\cdot,\cdot,0} = e^\text{ini}_e$ is an
 equality constraint in the first stage; the final SoC of stage~$t$
@@ -985,14 +985,15 @@ line.
 Installed capacity evolves as:
 \begin{equation}
 \label{eq:capacity}
-\bar{C}_{g,t} = \bar{C}_{g,t-1}(1-\xi_{g,t}) + M_g \cdot m_{g,t}
-  + \Delta C_{g,t}
+\bar{C}_{g,t} - C_{g,t} = (1-\xi_{g,t})
+  \bigl(\bar{C}_{g,t-1} - C_{g,t-1}\bigr) + M_g \cdot m_{g,t}
 \end{equation}
-where $\xi_{g,t}$ is the stage derating factor, $M_g$ is the capacity
-per expansion module (\texttt{expcap}), $m_{g,t}$ is the number of
-modules built, and $\Delta C_{g,t} = C_{g,t} - C_{g,t-1}$ is the
-exogenous change of the existing capacity schedule~$C$, which is also
-carried across SDDP phase boundaries.  At the first expandable stage
+where $C_{g,t}$ is the existing capacity schedule, whose changes are
+also carried across SDDP phase boundaries, $\xi_{g,t}$ is the share of
+the built capacity lost since the previous stage at the yearly derating
+rate~$r_g$, so that a build keeps $(1-r_g)^a$ of its size at age $a$~years,
+$M_g$ is the capacity per expansion module (\texttt{expcap}), and
+$m_{g,t}$ is the number of modules built.  At the first expandable stage
 the existing capacity enters whole, $\bar{C}_{g,t} = C_{g,t} + M_g
 m_{g,t}$, so that it is never charged as a build.  The
 generator output is bounded by the installed capacity:
@@ -1152,6 +1153,54 @@ bidder share up to the requirement and then minimises
 $\sum b_{i,s,B}\, r_{i,h}$, reporting awards, payments and the highest
 accepted price per service.
 
+\subsubsection{N-1 Security and Corrective Reserves}
+\label{sec:contingency}
+
+A list of contingencies, each the outage of a set $K_c$ of branches
+(one branch, or a group such as a double circuit) and, where the mode
+allows it, of a set $\mathcal{G}_c$ of generators, can be checked or
+enforced on the monolithic DC dispatch.  The post-contingency flow of a
+monitored line~$m$ is estimated with the line outage distribution
+factors $\Gamma_{m,K}$, computed from one sparse solve per outaged
+branch on the bus susceptance matrix of each distinct topology.  In the
+\emph{report} mode the dispatch is only checked; in the
+\emph{preventive} mode the violated pairs become rows
+\begin{equation}
+\label{eq:ctg_preventive}
+-\overline{F}^{c,ba}_{m,t,b} \leq
+  f_{m,s,t,b} + \sum_{k \in K_c} \Gamma_{m,k}\, f_{k,s,t,b}
+  \leq \overline{F}^{c,ab}_{m,t,b},
+\end{equation}
+added lazily (a screening of every pair after each solve, the worst
+violations per block added as rows, and a dual-simplex re-solve) with
+the short-term emergency rating as the default post-contingency limit.
+In the \emph{corrective} mode one sparse post-outage DC copy of the
+network (its own angles, Kirchhoff and balance rows) is built per
+contingency and block, and the surviving units and the dispatchable
+demands may redispatch within their scheduled reserves,
+\begin{equation}
+\label{eq:ctg_corrective}
+-r^{\mathrm{dn}}_{g} \leq \Delta p_{g,c} \leq r^{\mathrm{up}}_{g},
+\qquad
+p_{h,c} = 0,\; h \in \mathcal{G}_c ,
+\end{equation}
+so that the reserve and the post-outage recourse are co-optimised; the
+recourse columns carry no cost, and the reserve is paid on its
+provision columns.  The duals of the post-outage balance rows give a
+nodal security price $\mathit{ps}_n = \sum_c \pi_{n,c}$ and an energy
+price $\mathit{pe}_n = \pi_{n,0} + \mathit{ps}_n$.  An optional
+post-outage window of $\tau$ minutes (15 minutes in the Chilean
+technical standard) checks the immediate flows, before any recourse,
+against the short-term rating, and limits the recourse to the ramp of
+each committed unit over~$\tau$ while the flows return to the long-term
+rating.  Demand-side spinning reserve enters the same rows: the up
+reserve of a dispatchable demand is bounded by its served load and its
+down reserve by its headroom.  The factors do not cover a
+series-compensated branch (negative reactance); in the report mode the
+blocks in which one is in service are skipped and counted, while the
+preventive mode, which cannot secure an unscreened block, stops with an
+error.
+
 \subsection{Hydro Pump}
 \label{sec:pump}
 
@@ -1189,15 +1238,17 @@ An \texttt{LngTerminal} element $\tau \in \setLNG$ models an LNG tank
 whose inventory is drawn by the gas-fired generators
 $\mathcal{G}_\tau$ linked to it through their heat rates.  It reuses
 the storage template of Section~\ref{sec:battery}, with the deliveries
-as inflow, venting as drain and boil-off as standing loss:
+as inflow, boil-off as standing loss and, when the terminal is attached
+to a gas node, a send-out (vaporizer) column
+$r_{\tau,s,t,b} \geq 0$ [m\textsuperscript{3}/h of LNG] as outflow:
 \begin{multline}
 \label{eq:lng_balance}
 v_{\tau,s,t,b}^{\text{lng}}
   = v_{\tau,s,t,b-1}^{\text{lng}} \bigl(1 - \lambda_\tau^h \Delta_b\bigr)
   + \rho_\tau \Delta_b \, d_{\tau,s,t,b}^{\text{lng}} \\
-  - \rho_\tau \Delta_b \, \text{vent}_{\tau,s,t,b}
+  - \rho_\tau \Delta_b \, r_{\tau,s,t,b}
   - \rho_\tau \Delta_b
-      \sum_{g \in \mathcal{G}_\tau} \kappa_g^{hr} \, p_{g,s,t,b},
+      \sum_{g \in \mathcal{G}_\tau} \frac{\kappa_g^{hr}}{1-\alpha_\tau} \, p_{g,s,t,b},
 \end{multline}
 where $v_{\tau,s,t,b}^{\text{lng}}$ [m\textsuperscript{3}] is the tank
 volume at the end of block~$b$ (for $b = 1$, the last block of the
@@ -1205,10 +1256,15 @@ previous stage, or the initial volume $V^{\text{ini}}_\tau$ in the
 first stage), $\lambda_\tau^h = \lambda_\tau / 8760$ is the hourly
 boil-off rate, $\rho_\tau$ a unit-conversion factor (default~1, flows
 in m\textsuperscript{3}/h), and $\kappa_g^{hr}$
-[m\textsuperscript{3}/MWh] the heat rate of the linked generator~$g$.
-The last term is a coefficient $\rho_\tau \kappa_g^{hr} \Delta_b$ on
-the generation column in the tank row; there is no separate send-out
-column.  The deliveries are data, a column fixed at a constant rate
+[m\textsuperscript{3}/MWh] the heat rate of the linked generator~$g$,
+raised by the share $\alpha_\tau$ of the regasified gas that the
+vaporizers burn themselves (default~0).  The last term is a coefficient
+$\rho_\tau \kappa_g^{hr} \Delta_b/(1-\alpha_\tau)$ on the generation
+column in the tank row, and the send-out injects
+$(1-\alpha_\tau)\rho^g_\tau r_{\tau,s,t,b}$ [km\textsuperscript{3}/h]
+into the balance of the gas node, with $\rho^g_\tau$ the regasification
+factor (default 0.6~km\textsuperscript{3} of gas per
+m\textsuperscript{3} of LNG).  The deliveries are data, a column fixed at a constant rate
 over the stage,
 \begin{equation}
 \label{eq:lng_delivery}
@@ -1218,15 +1274,23 @@ with $D_{\tau,t}$ the volume delivered in stage~$t$, or, in the arrival
 delivery mode, a single cargo that lands in the first block of the
 stage, preceded by a hard room bound that requires enough free tank
 capacity before the ship berths (the gas is burnt beforehand, never
-vented, and the dual of the room row is the endogenous forced-use value
+flared, and the dual of the room row is the endogenous forced-use value
 of the cargo); the column carries
 no cost, so the purchase cost of a scheduled cargo is a constant outside
 the objective.  A share of a scheduled cargo may also be released,
 diverted or cancelled up to a maximum, at the avoidable cost of doing
-so, so that must-take gas is burnt only while that is cheaper.  The vent column exists only when a vent penalty
-$c^{\text{vent}}_\tau$ is given, and then
-$0 \leq \text{vent}_{\tau,s,t,b} \leq \overline{\text{vent}}_\tau$
-(default 1000~m\textsuperscript{3}/h).  The volume stays within the
+so, so that must-take gas is burnt only while that is cheaper.  Gas that
+the units and the network cannot take before the next ship leaves by the
+outlet that the contract names (\texttt{surplus\_mode}), never by a
+penalty-priced slack: none (take-or-pay, the default: more gas than can
+be used is an infeasible LP), a reroute of the cargo before it lands at
+its net-back value, or a flare at the gas node, a column
+$0 \leq \text{fl}_{\tau,s,t,b} \leq \overline{F}_\tau$
+[km\textsuperscript{3}/h of gas] (default 12~km\textsuperscript{3}/h,
+the boil-off and upset scale) downstream of the vaporizers, charged its
+operating cost $c^{\text{fl}}_\tau$ (default
+1.1~\$/m\textsuperscript{3} of LNG); its emissions are reported, and
+counted when the objective is the emissions.  The volume stays within the
 per-block bounds
 $\underline{V}_{\tau,t,b} \leq v^{\text{lng}}_{\tau,s,t,b} \leq
 \overline{V}_{\tau,t,b}$.  The terminal adds to the objective
@@ -1234,12 +1298,16 @@ $\underline{V}_{\tau,t,b} \leq v^{\text{lng}}_{\tau,s,t,b} \leq
 \label{eq:lng_cost}
 \pi_s \delta_t \sum_{b \in \setB_t} \bigl(
   c^{e}_{\tau,t,b}\, v^{\text{lng}}_{\tau,s,t,b}
-  + \Delta_b\, c^{\text{vent}}_\tau\, \text{vent}_{\tau,s,t,b} \bigr) \\
+  + c^{\text{bo}}_\tau \lambda_\tau^h \Delta_b\, v^{\text{lng}}_{\tau,s,t,b-1}
+  + \Delta_b\, c^{\text{fl}}_\tau\, \text{fl}_{\tau,s,t,b} \bigr) \\
 + \pi_s \delta_t \bigl( c^{\text{sm}}_{\tau,t}\, s^{\text{sm}}_{\tau,s,t}
   + c^{\text{fin}}_\tau\, s^{\text{fin}}_{\tau,s} \bigr),
 \end{multline}
 divided by $\sigma$ as every cost, where $c^{e}$ [\$/m\textsuperscript{3}]
-is a holding cost charged once per block, and the slacks belong to a
+is a holding cost charged once per block, $c^{\text{bo}}_\tau$
+[\$/m\textsuperscript{3}] the cost of handling the boil-off gas (default
+the flare cost per m\textsuperscript{3} of LNG, so that boil-off is not
+free), and the slacks belong to a
 soft floor at the end of each stage and to the final target at the end
 of the horizon:
 \begin{align}
@@ -1249,9 +1317,10 @@ v^{\text{lng}}_{\tau,s,|\setT|,|\setB_{|\setT|}|} + s^{\text{fin}}_{\tau,s}
   &\geq V^{\text{fin}}_\tau . \label{eq:lng_efin}
 \end{align}
 Each slack exists only when its cost is positive; otherwise the row is
-hard (or, for~\eqref{eq:lng_soft_emin}, absent).  Regasification
-limits bound the send-out $\sum_g \kappa_g^{hr} p_g$ per block, with
-their own dual.  Optionally, a linked unit draws gas along its
+hard (or, for~\eqref{eq:lng_soft_emin}, absent).  The vaporizer
+capacity bounds the regasified volume
+$\sum_g \kappa_g^{hr} p_g/(1-\alpha_\tau) + r_\tau$ per block; its dual
+is the regasification rent.  Optionally, a linked unit draws gas along its
 heat-rate curve (the slopes of its piecewise heat rate and the no-load
 fuel of a committed unit) instead of a single average rate, so that
 holding reserve at part load costs gas.  Up reserve of the linked
@@ -1568,9 +1637,24 @@ $x_{c,s,t,b}$ from the source node and injects $\eta_c x_{c,s,t,b}$ at
 the destination node, which models electrolysers, fuel cells,
 Haber--Bosch synthesis, ammonia cracking, electric boilers and
 concentrated-solar power blocks.  Hydrogen, ammonia and thermal storage
-reuse the storage balance of Section~\ref{sec:battery}.  Together with
-the LNG terminal of Section~\ref{sec:lng}, the same LP therefore
-co-optimizes the power system and its fuel and power-to-X chains.
+reuse the storage balance of Section~\ref{sec:battery}.
+
+\paragraph{Fuel supply chains.}
+Diesel, fuel oil, coal and the thermal fuels (firewood, liquefied
+petroleum gas, kerosene) share one carrier template: nodes, tanks or
+stockpiles that reuse the storage balance, routes with a transport
+efficiency in $(0, 1]$, supplies with scheduled cargo arrivals (berth
+queue, delay and cancellation), demands with a failure cost, a
+useful-heat demand, and generator links that turn a unit's output into
+fuel burnt through its heat rate.  Coal grades are blended at a node
+with their sulfur content and heating value, and a generator may
+switch fuels by period (\texttt{fuel\_schedule}).  A link carries the
+fuel cost and the emissions of the burn once: a unit fed by a link is
+not also charged a priced fuel, and a link or node out of service pins
+the unit's burn to zero instead of letting it run on free fuel.
+Together with the LNG terminal of Section~\ref{sec:lng}, the same LP
+therefore co-optimizes the power system and its fuel and power-to-X
+chains.
 
 \paragraph{Generic commodities.}
 Any other energy or material carrier is modelled by the same

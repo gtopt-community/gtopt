@@ -25,6 +25,7 @@
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/reserve_provision_lp.hpp>
 #include <gtopt/system_lp.hpp>
+#include <gtopt/validate_planning.hpp>
 
 using namespace gtopt;
 
@@ -119,14 +120,23 @@ struct Solved
   /// polish fixes and relaxes them).
   Index n_integer {0};
 
+  /// Column bounds of the LP as built: the MIP polish fixes the integer
+  /// columns at their solution values, which carry solver noise, so LP
+  /// comparisons use these and not the post-solve bounds.
+  std::vector<double> col_low0;
+  std::vector<double> col_upp0;
+
   explicit Solved(const Case& c)
       : plp(parse_planning_json(make_json(c)))
   {
     const auto& lp = plp.systems().front().front().linear_interface();
     for (Index col = 0; col < lp.get_numcols(); ++col) {
-      if (lp.is_integer(ColIndex {col})) {
+      const ColIndex ci {col};
+      if (lp.is_integer(ci)) {
         ++n_integer;
       }
+      col_low0.push_back(lp.get_col_low()[ci]);
+      col_upp0.push_back(lp.get_col_upp()[ci]);
     }
     const auto res = plp.resolve();
     REQUIRE(res.has_value());
@@ -204,8 +214,9 @@ void check_same_lp(Solved& a, Solved& b)
   const auto ob = lb.get_obj_coeff();
   for (Index c = 0; c < ncols; ++c) {
     const ColIndex ci {c};
-    CHECK(la.get_col_low()[ci] == lb.get_col_low()[ci]);
-    CHECK(la.get_col_upp()[ci] == lb.get_col_upp()[ci]);
+    const auto cu = static_cast<std::size_t>(c);
+    CHECK(a.col_low0[cu] == b.col_low0[cu]);
+    CHECK(a.col_upp0[cu] == b.col_upp0[cu]);
     CHECK(oa[static_cast<std::size_t>(c)] == ob[static_cast<std::size_t>(c)]);
     CHECK(la.is_integer(ci) == lb.is_integer(ci));
   }
@@ -454,10 +465,71 @@ TEST_CASE("power_based - ramps scale with the block duration")  // NOLINT
   CHECK(eb_su.gen(0)[1] == doctest::Approx(70.0));
 }
 
+TEST_CASE(  // NOLINT
+    "power_based - a ramp-limited unit starts and stops within its ramp")
+{
+  using namespace power_based_uc_test;
+  // Without startup_ramp / shutdown_ramp a unit with ramp limits gets
+  // SU = P + RU·Δ_b and SD = P + RD·Δ_b (§4.6), not P̄: a start or a
+  // stop cannot jump past the unit's own ramp.
+  //
+  // Start-up: off, P = 10, RU = 10 MW/h, blocks of 2 h and 3 h, the unit
+  // runs flat out against a 1000 $/MWh peak.  SU = 10 + 10·2 = 30:
+  //   P̂_0 ≤ 30, P̂_1 ≤ 30 + 20 = 50, P̂_2 ≤ 50 + 30 = 80 → g = (40, 65)
+  // (with the old default SU = P̄ = 100: P̂_0 = 100 and g = (100, 100)).
+  Case c {
+      .dur = {2, 3},
+      .load = {200, 200},
+      .model_extra = std::string {kPowerBased},
+      .uc_extra = R"(, "pmin": 10, "ramp_up": 10, "ramp_down": 10,
+                     "initial_status": 0)",
+  };
+  Solved su(c);
+  const auto ps = su.power(0);
+  REQUIRE(ps.size() == 2);
+  CHECK(su.status(0)[0] == doctest::Approx(1.0));
+  CHECK(ps[0] == doctest::Approx(50.0));
+  CHECK(ps[1] == doctest::Approx(80.0));
+  CHECK(su.gen(0)[0] == doctest::Approx(40.0));
+  CHECK(su.gen(0)[1] == doctest::Approx(65.0));
+
+  // Shut-down: on at 60 MW, P = 30, RD = 25 MW/h, load 60, 30, 0.  The
+  // unit must be off in hour 3 (any up state leaves ≥ 15 MWh there), so
+  // it stops at τ_1 with SD = 30 + 25 = 55:
+  //   P̂_1 = 55 → g = ((60 + 55)/2, 55/2, 0) = (57.5, 27.5, 0)
+  // and the peak serves 2.5 MWh in hours 1 and 2.  With SD = P̄ the unit
+  // would stop from 60 MW and serve the whole load.
+  c = Case {
+      .dur = {1, 1, 1},
+      .load = {60, 30, 0},
+      .model_extra = std::string {kPowerBased},
+      .uc_extra = R"(, "pmin": 30, "ramp_up": 25, "ramp_down": 25,
+                     "initial_status": 1, "initial_power": 60)",
+  };
+  Solved sd(c);
+  const auto g = sd.gen(0);
+  const auto peak = sd.gen(1);
+  CHECK(sd.status(0)[1] == doctest::Approx(0.0));
+  CHECK(sd.power(0)[0] == doctest::Approx(55.0));
+  CHECK(g[0] == doctest::Approx(57.5));
+  CHECK(g[1] == doctest::Approx(27.5));
+  CHECK(g[2] == doctest::Approx(0.0));
+  CHECK(peak[0] == doctest::Approx(2.5));
+  CHECK(peak[1] == doctest::Approx(2.5));
+
+  // An explicit shutdown_ramp still wins over the default.
+  c.uc_extra += R"(, "shutdown_ramp": 60)";
+  Solved sd60(c);
+  CHECK(sd60.power(0)[0] == doctest::Approx(60.0));
+  CHECK(sd60.gen(1)[0] == doctest::Approx(0.0));
+  CHECK(sd60.gen(1)[1] == doctest::Approx(0.0));
+}
+
 TEST_CASE("power_based - a one-block outage passes through pmin")  // NOLINT
 {
   using namespace power_based_uc_test;
-  // A quick unit (SU = SD = P̄ by default) with a high no-load cost.
+  // A quick unit (no ramp limit: SU = SD = P̄ by default) with a high
+  // no-load cost.
   // Without PB7 an "off" block would run from SD to SU and still
   // deliver 60 MW, so cycling off every other hour would save the
   // no-load cost for free.  With PB7 an outage block averages P = 30 MW
@@ -760,4 +832,190 @@ TEST_CASE("power_based - cyclic stage wraps the first boundary")  // NOLINT
     CHECK(std::abs(p[b] - p[b - 1]) <= 30.0 + 1e-6);
   }
   CHECK(std::abs(p[0] - p[5]) <= 30.0 + 1e-6);
+}
+
+namespace power_based_uc_test
+{
+namespace
+{
+
+/// A full battery (100 MWh, 100 MW, lossless) on the bus.
+constexpr std::string_view kFullBattery = R"(,
+    "battery_array": [{"uid": 1, "name": "bat", "bus": "b1", "emin": 0,
+                       "emax": 100, "eini": 100, "capacity": 100,
+                       "pmax_charge": 100, "pmax_discharge": 100,
+                       "input_efficiency": 1, "output_efficiency": 1,
+                       "annual_standing_loss": 0, "commitment": true,
+                       "use_state_variable": false,
+                       "daily_cycle": false}])";
+
+[[nodiscard]] std::string validation_messages(const Case& c)
+{
+  Planning p;
+  p.merge(parse_planning_json(make_json(c)));
+  const auto r = validate_planning(p);
+  std::string all;
+  for (const auto& e : r.errors) {
+    all += "E:" + e + "\n";
+  }
+  for (const auto& w : r.warnings) {
+    all += "W:" + w + "\n";
+  }
+  return all;
+}
+
+}  // namespace
+}  // namespace power_based_uc_test
+
+TEST_CASE(  // NOLINT
+    "power_based - battery discharge steps 0 -> full in one block")
+{
+  using namespace power_based_uc_test;
+  // Global power_based; g1_uc is energy-block per unit, so only the
+  // battery could see the global option.  g1 is unavailable in block 2:
+  // the full battery serves its 100 MW alone (a 0 -> 100 MW step after
+  // an idle block 1) and is refilled by g1 in block 3 (the stage closes
+  // the battery cycle): 100 MWh at 10 $/MWh.  Under the power trajectory
+  // the step would deliver only ½(0 + 100) = 50 MW (the CEN
+  // GEN_BAT_ELENA_FV conflict; 34000 $ with the old build).
+  Case c {
+      .dur = hours(3),
+      .load = {0, 100, 0},
+      .model_extra = std::string {kPowerBased} + R"(, "lp_reduction": false)",
+      .gen_extra = R"(, "pmax": [[100, 0, 100]])",
+      .uc_extra = R"(, "uc_formulation": "energy_block")",
+      .system_extra = std::string {kFullBattery},
+  };
+  Solved pb(c);
+  CHECK(pb.obj() == doctest::Approx(1000.0));
+  const auto bat = pb.gen(2);  // bat_gen
+  CHECK(bat[0] == doctest::Approx(0.0));
+  CHECK(bat[1] == doctest::Approx(100.0));
+  CHECK(pb.gen(1)[1] == doctest::Approx(0.0));  // no peak energy
+  // neither g1_uc nor uc_bat_gen has boundary powers
+  CHECK(pb.power(0).empty());
+  CHECK(pb.power(1).empty());
+
+  // the global option then changes nothing: bit-identical LP
+  auto eb_case = c;
+  eb_case.model_extra = R"(, "lp_reduction": false)";
+  Solved eb(eb_case);
+  check_same_lp(pb, eb);
+
+  // An explicit discharge-mode Commitment inherits the same rule.
+  c.more_ucs = R"(,
+      {"uid": 2, "name": "bat_dis", "battery": "bat", "mode": "discharge"})";
+  CHECK(validation_messages(c).find("E:") == std::string::npos);
+  Solved e(c);
+  CHECK(e.obj() == doctest::Approx(1000.0));
+  CHECK(e.power(1).empty());
+
+  // ... and an explicit power_based on it is rejected.
+  c.more_ucs = R"(,
+      {"uid": 2, "name": "bat_dis", "battery": "bat", "mode": "discharge",
+       "uc_formulation": "power_based"})";
+  CHECK(validation_messages(c).find(
+            "power_based does not apply to battery commitments")
+        != std::string::npos);
+}
+
+TEST_CASE(  // NOLINT
+    "power_based - energy_block battery LP is unchanged by the battery rule")
+{
+  using namespace power_based_uc_test;
+  // The battery's discharge commitment now carries an explicit per-unit
+  // "energy_block": the default (energy_block) LP is bit-identical to the
+  // one with the global option spelled out.
+  Case c {
+      .dur = {1, 1, 1},
+      .load = {40, 120, 60},
+      .uc_extra = R"(, "pmin": 20, "startup_cost": 50)",
+      .system_extra = std::string {kFullBattery},
+  };
+  Solved dflt(c);
+  c.model_extra = R"(, "uc_formulation": "energy_block")";
+  Solved global(c);
+  check_same_lp(dflt, global);
+  CHECK(dflt.obj() == doctest::Approx(global.obj()));
+}
+
+TEST_CASE(  // NOLINT
+    "power_based - a start-up reaches the starting block's pmin")
+{
+  using namespace power_based_uc_test;
+  // fixed status [0, 1, 1, 1], initially off at 0 MW, no ramps (SU = SD
+  // = P̄), loads [15 | 60, 60, 60], peak 1000 $/MWh.
+  Case c {
+      .dur = hours(4),
+      .load = {60, 60, 60, 60},
+      .model_extra = std::string {kPowerBased} + R"(, "lp_reduction": false)",
+      .uc_extra = R"(, "pmin": [[50, 30, 30, 30]],
+                     "fixed_status": [[0, 1, 1, 1]],
+                     "initial_status": 0, "initial_power": 0)",
+  };
+
+  SUBCASE("off block available: start at P of the starting block")
+  {
+    // The start-up boundary P̂_0 >= P_1 = 30, not P_0 = 50 (with 50 the
+    // off block would deliver >= 25 MW > its 15 MW load: infeasible).
+    //   g_0 = ½ P̂_0 = 15 → P̂_0 = 30; then P̂ = (30, 90, 30, 90) gives
+    //   g = (15, 60, 60, 60): every load from g1, no peak energy.
+    c.load = {15, 60, 60, 60};
+    Solved s(c);
+    const auto p = s.power(0);
+    REQUIRE(p.size() == 4);
+    CHECK(p[0] == doctest::Approx(30.0));
+    CHECK(s.gen(1)[0] == doctest::Approx(0.0));
+    CHECK(s.obj() == doctest::Approx(10.0 * 195.0));
+  }
+
+  SUBCASE("off block unavailable: start from 0 at the block boundary")
+  {
+    // P̄_0 = 0 (unavailable): β_0 = min(P_1, P̄_0) = 0, so P̂_0 = 0 and
+    // the unit starts at τ_1 (the old P_0 v term forced P̂_0 >= 50 >
+    // P̄_0: infeasible, the CEN uc_EL_PASO conflict).  With
+    // x, y, z = P̂_1..3 in [30, 100], g = (x/2, (x+y)/2, (y+z)/2) <= 60:
+    // max x + y + z/2 = 165 at (90, 30, 90).
+    c.gen_extra = R"(, "pmax": [[0, 100, 100, 100]])";
+    Solved s(c);
+    const auto p = s.power(0);
+    REQUIRE(p.size() == 4);
+    CHECK(p[0] == doctest::Approx(0.0));
+    CHECK(s.gen(0)[0] == doctest::Approx(0.0));
+    CHECK(s.obj() == doctest::Approx((10.0 * 165.0) + (1000.0 * 75.0)));
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "power_based - a shut-down before an unavailable block stops from 0")
+{
+  using namespace power_based_uc_test;
+  // fixed status [1, 1, 0, 0], P̄ = (100, 100, 0, 0), P = 30, initially
+  // on at 60 MW, loads 60.  The shut-down level before the unavailable
+  // block 2 is δ_1 = min(P_1, P̄_2) = 0: P̂_1 = 0 (the old P_1 floor gave
+  // g_2 >= 15 > P̄_2 = 0: infeasible).  g_0 = ½(60 + P̂_0) <= 60 →
+  // P̂_0 <= 60, g_1 = ½ P̂_0 <= 30: 90 MWh from g1, 150 MWh from peak.
+  Case c {
+      .dur = hours(4),
+      .load = {60, 60, 60, 60},
+      .model_extra = std::string {kPowerBased} + R"(, "lp_reduction": false)",
+      .gen_extra = R"(, "pmax": [[100, 100, 0, 0]])",
+      .uc_extra = R"(, "pmin": 30, "fixed_status": [[1, 1, 0, 0]],
+                     "initial_status": 1, "initial_power": 60)",
+  };
+  Solved s(c);
+  const auto p = s.power(0);
+  REQUIRE(p.size() == 4);
+  CHECK(p[0] == doctest::Approx(60.0));
+  CHECK(p[1] == doctest::Approx(0.0));
+  CHECK(s.gen(0)[2] == doctest::Approx(0.0));
+  CHECK(s.obj() == doctest::Approx((10.0 * 90.0) + (1000.0 * 150.0)));
+
+  // Constant limits (P̄_2 = 100 available): δ_1 = P_1 = 30 again, the
+  // literature form.  Stop at τ_2 from P̂_1 >= 30: g = (60, 60, ½P̂_1, 0)
+  // with P̂_0 = 60, P̂_1 = 60 → g_2 = 30.
+  c.gen_extra.clear();
+  Solved k(c);
+  CHECK(k.power(0)[1] >= 30.0 - 1e-6);
+  CHECK(k.obj() == doctest::Approx((10.0 * 150.0) + (1000.0 * 90.0)));
 }

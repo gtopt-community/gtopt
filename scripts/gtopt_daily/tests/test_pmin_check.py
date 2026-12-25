@@ -12,6 +12,8 @@ import pyarrow.parquet as pq
 import pytest
 
 from gtopt_daily.pmin_check import (
+    _charge_sources,
+    carry_on_first_hour,
     reconcile_battery_close,
     reconcile_initial_states,
     reconcile_pmin,
@@ -515,3 +517,120 @@ def test_commitment_by_generator_name_is_reconciled(tmp_path: Path) -> None:
     assert np.allclose(cp[cp.stage <= 2].value, 20.5)
     assert np.allclose(cp[cp.stage == 3].value, 19.0)
     assert system["commitment_array"][0]["pmin"] == "pmin"
+
+
+def test_charge_sources_native_and_plp() -> None:
+    """``Battery.charge_source`` (name / uid) and PLP ``*_charge_source`` rows."""
+
+    system = {
+        "generator_array": [{"uid": 7, "name": "PV7"}],
+        "battery_array": [
+            {"name": "B1", "charge_source": "PV1"},
+            {"name": "B2", "charge_source": 7},
+            {"name": "B3", "charge_source": 99},
+            {"name": "B4"},
+        ],
+        "user_constraint_array": [
+            {
+                "name": "B5_charge_source",
+                "expression": "battery('B5').charge - generator('PV5').generation <= 0",
+            },
+            {"name": "OTHER", "expression": "generator('X').generation <= 1"},
+        ],
+    }
+    assert _charge_sources(system) == {"B5": "PV5", "B1": "PV1", "B2": "PV7"}
+
+
+def test_free_status_sentinel_is_not_a_pin(tmp_path: Path) -> None:
+    """``fixed_status = -1`` pins nothing (gtopt: only [0, 1] pins u).
+
+    A must-run unit whose schedule is -1 (free) is still forced on by
+    ``must_run``, so its P = 0 hours are released; a -1 is never read as
+    "fixed off" (the Generator.pmin of a hydro unit stays).
+    """
+    system = {
+        "generator_array": [
+            {"uid": 1, "name": "OUT", "pmax": "pmax"},
+            {"uid": 2, "name": "HYD", "pmax": 80.0, "pmin": 5.0, "type": "hydro_ror"},
+        ],
+        "commitment_array": [
+            {
+                "uid": 1,
+                "name": "uc_OUT",
+                "generator": 1,
+                "must_run": True,
+                "fixed_status": "fixed_status",
+            },
+            {
+                "uid": 2,
+                "name": "uc_HYD",
+                "generator": 2,
+                "fixed_status": "fixed_status",
+            },
+        ],
+    }
+    _write(
+        tmp_path / "Generator" / "pmax.parquet",
+        [(st, b, 1, 0.0 if b <= 3 else 40.0) for st, b, _, _ in _hours(1, 0)],
+    )
+    _write(
+        tmp_path / "Commitment" / "fixed_status.parquet",
+        _hours(1, -1.0) + _hours(2, -1.0),
+    )
+    rep = reconcile_pmin(system, tmp_path, N, KEYS)
+    released = rep["commitment_forced_on_released"]
+    assert len(released) == 1
+    rel = released[0]
+    assert (rel["name"], rel["blocks"], rel["first_block"]) == ("uc_OUT", 3, 1)
+    fs = pd.read_parquet(tmp_path / "Commitment" / "fixed_status.parquet")
+    o = fs[fs.uid == 1].sort_values("block").value.to_numpy()
+    assert (o[:3] == 0.0).all() and (o[3:N] == -1.0).all()  # released, rest free
+    assert rep["generator_pmin_fixed_off_rows"] == 0
+
+
+def test_carry_on_first_hour_rule() -> None:
+    """Min up carry-over: on, hours set and below min_up_time."""
+    on = {"initial_status": 1.0, "initial_hours": 2.0, "min_up_time": 6.0}
+    assert carry_on_first_hour(on)
+    assert not carry_on_first_hour({**on, "initial_hours": 6.0})  # served
+    assert not carry_on_first_hour({**on, "initial_status": 0.0})  # off
+    unset = {k: v for k, v in on.items() if k != "initial_hours"}
+    assert not carry_on_first_hour(unset)  # no carry-over without hours
+    assert not carry_on_first_hour({**on, "min_up_time": None})
+    assert carry_on_first_hour({**on, "initial_hours": -2.0})  # magnitude
+
+
+def test_min_up_carry_over_raises_initial_power(tmp_path: Path) -> None:
+    """A unit kept on by its min up carry-over gets the ramp fix too."""
+    system = {
+        "generator_array": [{"uid": 1, "name": "CARRY", "pmax": 100.0}],
+        "commitment_array": [
+            {
+                "uid": 1,
+                "name": "uc_CARRY",
+                "generator": 1,
+                "pmin": 80.0,
+                "initial_status": 1.0,
+                "initial_hours": 2.0,
+                "min_up_time": 8.0,
+                "initial_power": 10.0,
+                "ramp_up": 30.0,
+            },
+            {
+                "uid": 2,
+                "name": "uc_FREE",
+                "generator": 1,
+                "pmin": 80.0,
+                "initial_status": 1.0,
+                "initial_hours": 12.0,
+                "min_up_time": 8.0,
+                "initial_power": 10.0,
+                "ramp_up": 30.0,
+            },
+        ],
+    }
+    rep = reconcile_pmin(system, tmp_path, N)
+    carry, free = system["commitment_array"]
+    assert carry["initial_power"] == pytest.approx(50.0)  # 80 - ramp_up 30
+    assert free["initial_power"] == pytest.approx(10.0)  # may shut down
+    assert [r["name"] for r in rep["commitment_initial_ramp_adjusted"]] == ["uc_CARRY"]

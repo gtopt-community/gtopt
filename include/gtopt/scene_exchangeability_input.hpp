@@ -113,6 +113,15 @@ struct SceneExchangeInputOptions
 [[nodiscard]] std::vector<int> intersect_exchange_groups(
     std::span<const int> a, std::span<const int> b);
 
+/// Elements whose LP coefficients `update_lp` re-linearises at the
+/// reservoir volume of each scene's own trial state: a volume-dependent
+/// production factor curve (`production_factor_mode` not `fixed`) and
+/// seepage / discharge-limit curves of two or more segments.  Scenes with
+/// such elements never stay exchangeable during an SDDP run, whatever
+/// their input.  One "Class 'name'" label per active element.
+[[nodiscard]] std::vector<std::string> exch_state_dependent_elements(
+    const Planning& planning);
+
 /// Uids of the phases of @p planning with a dependent-hydrology stage
 /// (`Stage.dependent_hydrology`, or `Phase.hydro_dependent` on its last
 /// active stage), when `dependent_hydrology_mode` is not `off`.
@@ -132,7 +141,13 @@ struct SceneExchangeInputOptions
  *     one group that the data separate → error naming the field, scene and
  *     phase); without declared groups the computed ones are written to
  *     `Scene.exchange_group`, where the SDDP method reads them.
- *     `one_phi` with more than one group → error.
+ *     `one_phi` with more than one group → warning (kept: the cuts are
+ *     shared across all scenes, an approximation, PLP-like).
+ *   - the same runs with a volume-dependent coefficient that `update_lp`
+ *     re-linearises at each scene's trial state (production factor curve,
+ *     multi-segment seepage / discharge limit, #1006): `one_phi` →
+ *     warning (kept, approximation), `exchangeable` → one group per scene
+ *     with a warning.
  *
  * Reads `options.input_directory`, so it runs once that path is final
  * (`gtopt_main`, after `check_bound_consistency`).

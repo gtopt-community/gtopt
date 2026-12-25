@@ -25,6 +25,7 @@
 #include <gtopt/json/json_stage.hpp>
 #include <gtopt/phase_lp.hpp>
 #include <gtopt/planning_lp.hpp>
+#include <gtopt/sddp_cut_sharing.hpp>
 #include <gtopt/sddp_enums.hpp>
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/sddp_options.hpp>
@@ -882,4 +883,81 @@ TEST_CASE(  // NOLINT
   CHECK_FALSE(phase_has_dependent_hydrology(phases[PhaseIndex {0}]));
   CHECK(phase_has_dependent_hydrology(phases[PhaseIndex {1}]));
   CHECK(phase_has_dependent_hydrology(phases[PhaseIndex {2}]));
+}
+
+// PLP (`FSeparaCortes`, plp-agrespd.f): under one phi the cuts installed on
+// a snowmelt stage stay in their own simulation; the other stages share.
+TEST_CASE(  // NOLINT
+    "one_phi keeps each scene's cuts on a dependent-hydrology phase")
+{
+  constexpr unsigned kFlagPhase1 = 0b010U;
+  struct Expect
+  {
+    DependentHydrologyMode mode;
+    CutSharingMode sharing;
+    PhaseIndex phase;
+    Index added;
+  };
+  const std::vector<Expect> cases {
+      {
+          .mode = DependentHydrologyMode::persistent,
+          .sharing = CutSharingMode::one_phi,
+          .phase = PhaseIndex {0},
+          .added = 1,
+      },
+      {
+          .mode = DependentHydrologyMode::persistent,
+          .sharing = CutSharingMode::one_phi,
+          .phase = PhaseIndex {1},
+          .added = 0,
+      },
+      {
+          .mode = DependentHydrologyMode::apertures,
+          .sharing = CutSharingMode::one_phi,
+          .phase = PhaseIndex {1},
+          .added = 1,
+      },
+      // `exchangeable` groups are proven, the rule is not needed there.
+      {
+          .mode = DependentHydrologyMode::persistent,
+          .sharing = CutSharingMode::exchangeable,
+          .phase = PhaseIndex {1},
+          .added = 1,
+      },
+  };
+  for (const auto& c : cases) {
+    CAPTURE(enum_name(c.mode));
+    CAPTURE(enum_name(c.sharing));
+    CAPTURE(c.phase);
+    auto planning = dh_make_planning(DepHydroCase {
+        .dependent_mask = kFlagPhase1,
+    });
+    planning.options.sddp_options.dependent_hydrology_mode =
+        std::string {enum_name(c.mode)};
+    PlanningLP plp(std::move(planning));
+
+    SDDPOptions sddp_opts;
+    sddp_opts.max_iterations = 0;
+    sddp_opts.enable_api = false;
+    SDDPMethod sddp(plp, sddp_opts);
+    REQUIRE(sddp.ensure_initialized().has_value());
+
+    const auto src = SceneIndex {0};
+    const auto dst = SceneIndex {1};
+    const auto* alpha = find_alpha_state_var(plp.simulation(), src, c.phase);
+    REQUIRE(alpha != nullptr);
+    StrongIndexVector<SceneIndex, std::vector<SparseRow>> scene_cuts;
+    scene_cuts.resize(plp.simulation().scene_count());
+    SparseRow cut;
+    cut[alpha->col()] = 1.0;
+    cut[ColIndex {0}] = 0.5;
+    cut.lowb = 10.0;
+    cut.uppb = LinearProblem::DblMax;
+    scene_cuts[src].push_back(cut);
+
+    auto& li = plp.system(dst, c.phase).linear_interface();
+    const auto before = li.get_numrows();
+    share_cuts_for_phase(c.phase, scene_cuts, c.sharing, plp);
+    CHECK(li.get_numrows() == before + c.added);
+  }
 }

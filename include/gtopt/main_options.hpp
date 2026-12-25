@@ -67,9 +67,9 @@ template<typename T>
 /**
  * @brief Parse an LP algorithm value from a string (name or integer).
  *
- * Accepts either a numeric string ("0"–"3") or a case-sensitive algorithm
- * name ("default", "primal", "dual", "barrier").  The name lookup is
- * driven by @c lp_algo_entries – the same compile-time table used for
+ * Accepts either a numeric string ("0"–"4") or a case-sensitive algorithm
+ * name ("default", "primal", "dual", "barrier", "automatic").  The name lookup
+ * is driven by @c lp_algo_entries – the same compile-time table used for
  * logging – so the two are always in sync.  With C++26 P2996 static
  * reflection that table would itself be generated automatically from the
  * @c LPAlgo enum, making this function fully reflection-driven.
@@ -84,7 +84,7 @@ template<typename T>
   if (const auto algo = enum_from_name<LPAlgo>(s)) {
     return *algo;
   }
-  // Numeric fallback: exactly one digit, "0"–"3"
+  // Numeric fallback: exactly one digit, "0"–"4"
   if (s.size() == 1 && std::isdigit(static_cast<unsigned char>(s.front())) != 0)
   {
     const int v = s.front() - '0';
@@ -94,7 +94,7 @@ template<typename T>
   }
   throw cli::parse_error(
       std::format("invalid lp-algorithm value: '{}' "
-                  "(expected 0-3 or default/primal/dual/barrier)",
+                  "(expected 0-4 or default/primal/dual/barrier/automatic)",
                   s));
 }
 
@@ -235,7 +235,7 @@ inline void check_cli_string_numbers(const po::variables_map& vm)
     } catch (const cli::parse_error&) {
       throw cli::parse_error(
           std::format("invalid value '{}' for option '--algorithm' (expected "
-                      "0-3 or default/primal/dual/barrier)",
+                      "0-4 or default/primal/dual/barrier/automatic)",
                       *s));
     }
   }
@@ -259,6 +259,12 @@ inline void check_cli_string_numbers(const po::variables_map& vm)
        po::value<std::string>().implicit_value(""),
        "run the LinearInterface test suite against all solvers, or a specific "
        "solver if a name is given (e.g. --check-solvers clp), then exit")  //
+      ("solve-mps",
+       po::value<std::string>(),
+       "read an MPS file (.mps, .mps.gz or .mps.zst), solve it once with "
+       "the --solver plugin (default: the priority default) and print the "
+       "status and objective, then exit; honours --algorithm, --threads, "
+       "--mip-gap and --time-limit (docs/solver-corpus.md)")  //
       ("list-dialects",
        po::value<std::string>().implicit_value(""),
        "list the entries in share/gtopt/naming_dialects.json (and the "
@@ -270,6 +276,11 @@ inline void check_cli_string_numbers(const po::variables_map& vm)
        "print the built-in option defaults file this binary reads "
        "(<prefix>/share/gtopt/gtopt-defaults.conf: path, SHA-256, schema "
        "version) and every validated default, then exit")  //
+      ("options-registry-json",
+       "print the option registry as JSON (every option with a built-in "
+       "default: section, key, JSON path, type, class cosmetic | "
+       "numerical | model | security, default, range, enum choices, "
+       "unit, doc), then exit")  //
       ("json-schema",
        po::value<std::string>().implicit_value(""),
        "dump the JSON Schema of the gtopt input model to stdout and "
@@ -414,6 +425,18 @@ inline void check_cli_string_numbers(const po::variables_map& vm)
        po::value<bool>().implicit_value(/*v=*/true),
        "build all LP matrices then exit without solving (combine with -l to "
        "save them)")  //
+      ("check-options",
+       po::value<bool>().implicit_value(/*v=*/true),
+       "resolve the options from every source (.gtopt.conf, planning JSON, "
+       "--set, CLI flags), validate them and the planning, print the "
+       "effective merged `options` block as JSON on stdout and exit "
+       "(0 = valid, 2 = invalid) without building or solving any LP")  //
+      ("list-ampl-options",
+       po::value<bool>().implicit_value(/*v=*/true),
+       "load the case (its PAMPL files included) and print every declared "
+       "run-time option ampl.<module>.<param> (default, effective value "
+       "after options.ampl and --set, domain, source, doc) and exit "
+       "without building or solving any LP")  //
       // ---- debug / output helpers ----
       ("json-file,j",
        po::value<std::string>(),
@@ -584,7 +607,8 @@ inline void check_cli_string_numbers(const po::variables_map& vm)
        "<log_directory>/aperture_failures/ (zstd + JSON sidecar): none, "
        "no_cut (default; apertures that left no valid cut: timed out, "
        "abandoned, non-optimal, infeasible without a feasibility cut), all "
-       "(also proven-infeasible apertures); shorthand for --set "
+       "(also proven-infeasible apertures) or timed_out (only apertures "
+       "that hit the aperture timeout, rescued or not); shorthand for --set "
        "sddp_options.aperture_failure_dump=<name>")  //
       ("aperture-failure-dump-max",
        po::value<int>(),
@@ -596,6 +620,14 @@ inline void check_cli_string_numbers(const po::variables_map& vm)
        "(default; presolve off, numerical emphasis, other algorithm, "
        "within half the aperture timeout) or none (legacy cold barrier "
        "retry); shorthand for --set sddp_options.aperture_rescue=<name>")  //
+      ("aperture-timeout-retry",
+       po::value<std::string>(),
+       "handling of an aperture solve that hit the aperture timeout: "
+       "elastic (default; its elastic clone solved with barrier + "
+       "crossover in a fresh aperture-timeout window: zero slack = value "
+       "cut, positive slack = under-estimating value cut) or none "
+       "(dropped); "
+       "shorthand for --set sddp_options.aperture_timeout_retry=<name>")  //
       ("infeasibility-dump-after",
        po::value<int>(),
        "dump the LP, trial state and installed feasibility cuts of a "
@@ -828,17 +860,48 @@ inline void check_cli_string_numbers(const po::variables_map& vm)
        "relax.on_infeasible=stop|warn|feasopt, relax.report_saturated, "
        "round.threshold, dive.enabled, dive.propagate, dive.verify, "
        "dive.repair_rounds, dive.sub_mip, dive.sub_mip_time_limit, "
-       "dive.penalty, domain_rules.min_up_down, "
+       "dive.penalty, dive.elastic_algorithm=barrier|primal|dual|default, "
+       "dive.verify_crossover (fixed-integer verify LP: false = barrier "
+       "without crossover, the default; true = barrier + primal crossover), "
+       "dive.verify_accept_tol (verify LP neither optimal nor proven "
+       "infeasible but its point primal infeasibility <= this: a feasible "
+       "start; relative, default 1e-8, <= 0 off), "
+       "dive.verify_unclear_retry (verify LP neither optimal nor proven "
+       "infeasible: false = repair, the default; true = one re-solve with "
+       "crossover), "
+       "dive.repair_by_unit (elastic repair moves rounded per commitment "
+       "unit, startup/shutdown derived from the status: true, the default; "
+       "false = per cell), "
+       "dive.repair_move_tol (smallest elastic-LP move of an integer cell "
+       "that is rounded; default 1e-4, 1e-6 = the old threshold), "
+       "dive.elastic_crossover (elastic repair LP under "
+       "elastic_algorithm=barrier: false = no crossover, the default; true = "
+       "barrier + primal crossover), "
+       "dive.polish_vertex (true = re-solve a verified start once by a warm "
+       "dual simplex from the relaxation basis and inject the vertex with "
+       "check_feasibility; default false), "
+       "dive.polish_algorithm=dual|primal|barrier|default (LP of that "
+       "polish: dual / primal = warm simplex from the relaxation basis, "
+       "dual the default; barrier = cold parallel barrier + forced "
+       "crossover), "
+       "dive.elastic_time_limit, "
+       "domain_rules.min_up_down, "
        "domain_rules.commitment_logic, domain_rules.peak_injection.enabled, "
        "domain_rules.peak_injection.peak_window.{start,end}, "
        "domain_rules.peak_injection.solar_window.{start,end}, "
        "scip_repair.enabled, unserved_guard.enabled, "
        "unserved_guard.drop_on_fail, unserved_guard.tolerance, "
-       "unserved_guard.repair_rounds, unserved_check.enabled, "
+       "unserved_guard.repair_rounds, unserved_guard.rerun_unguarded, "
+       "unserved_check.enabled, "
        "unserved_check.tighten, unserved_check.max_rounds, "
        "unserved_check.gap_fraction, unserved_check.min_gap, "
        "unserved_check.min_unserved, unserved_check.tolerance (post-MIP "
-       "check, runs without a start too), inject.effort, from_file=<path> to "
+       "check, runs without a start too), inject.effort, inject.root_basis, "
+       "skip_proven.enabled, skip_proven.gap_factor (skip the MIP when the "
+       "relaxation bound proves the verified start within the gap), "
+       "reuse_verify_basis (warm fixed-integer LP from the verify basis), "
+       "reuse_verify_solution (publish the verify LP's solution instead), "
+       "from_file=<path> to "
        "replay a "
        "dumped start, dump_file=<path> to persist this solve's integers for a "
        "later cross-solver replay.")
@@ -855,7 +918,7 @@ inline void check_cli_string_numbers(const po::variables_map& vm)
        "heuristic), so the cached basis is exact.  Shorthand for --set "
        "monolithic_options.mip_start.root_basis_cache_file=<path>.")
       //
-      // ---- deprecated options (hidden from `--help`, still parsed) ----
+      // ---- deprecated options (still parsed; `--help` marks them) ----
       //
       // Each flag below emits a deprecation warning via `warn_deprecated_cli`
       // and points the user at the canonical `--set <path>=<value>` form.
@@ -898,94 +961,103 @@ inline void check_cli_string_numbers(const po::variables_map& vm)
       ("input-directory,D",
        po::value<std::string>(),
        "directory holding input time-series files (default: 'input'); "
-       "shorthand for --set input_directory=<dir>")  //
+       "deprecated shorthand for --set input_directory=<dir>")  //
       ("input-format,F",
        po::value<std::string>(),
        "preferred input file format: parquet | csv (default: parquet); "
-       "shorthand for --set input_format=<fmt>")  //
+       "deprecated shorthand for --set input_format=<fmt>")  //
       ("output-directory,d",
        po::value<std::string>(),
-       "directory for solution output files (default: 'output'); "
-       "shorthand for --set output_directory=<dir>")  //
+       "directory for solution output files (default: 'output' next to the "
+       "planning JSON, 'results' inside a case directory); "
+       "deprecated shorthand for --set output_directory=<dir>")  //
       ("output-format,f",
        po::value<std::string>(),
        "output file format: parquet | csv (default: parquet); "
-       "shorthand for --set output_format=<fmt>")  //
+       "deprecated shorthand for --set output_format=<fmt>")  //
       ("output-compression,C",
        po::value<std::string>(),
        "Parquet output compression codec: lz4 | snappy | zstd | gzip | none "
-       "(default: zstd); shorthand for --set output_compression=<codec>")  //
+       "(default: zstd); deprecated shorthand for --set "
+       "output_compression=<codec>")  //
       ("use-single-bus,b",
        po::value<bool>().implicit_value(/*v=*/true),
        "copper-plate (single-bus) mode: ignore network topology and line "
-       "limits; shorthand for --set model_options.use_single_bus=<bool> "
+       "limits; deprecated shorthand for --set "
+       "model_options.use_single_bus=<bool> "
        "(default when flag is given without value: true)")  //
       ("use-kirchhoff,k",
        po::value<bool>().implicit_value(/*v=*/true),
        "apply DC-OPF Kirchhoff voltage-angle constraints (default: true); "
-       "shorthand for --set model_options.use_kirchhoff=<bool>")  //
+       "deprecated shorthand for --set model_options.use_kirchhoff=<bool>")  //
       ("lp-debug",
        po::value<bool>().implicit_value(/*v=*/true),
        "save LP debug files to log_directory: a single monolithic.lp for "
        "the monolithic solver, or one per-(scene, phase) LP file for every "
-       "SDDP pass selected by sddp_options.lp_debug_passes; shorthand for "
+       "SDDP pass selected by sddp_options.lp_debug_passes; deprecated "
+       "shorthand for "
        "--set lp_debug=<bool> (default when flag is given without "
        "value: true)")  //
       ("lp-error",
        po::value<bool>().implicit_value(/*v=*/true),
        "write an error LP file to log_directory when a cell is infeasible, and "
        "keep the col/row name metadata needed to write it (independent of "
-       "lp-debug); shorthand for --set lp_error=<bool> (default when flag is "
+       "lp-debug); deprecated shorthand for --set lp_error=<bool> (default "
+       "when flag is "
        "given without value: true)")  //
       ("lp-compression",
        po::value<std::string>(),
        "compression codec for LP debug files (default: zstd) and, when "
-       "given, for the --lp-file dump: gzip | zstd | none; shorthand for "
+       "given, for the --lp-file dump: gzip | zstd | none; deprecated "
+       "shorthand for "
        "--set lp_compression=<codec>")  //
       ("lp-coeff-ratio",
        po::value<double>(),
        "warn when the LP max/min |coefficient| ratio exceeds this threshold "
-       "(default: 1e7); shorthand for --set "
+       "(default: 1e7); deprecated shorthand for --set "
        "lp_matrix_options.lp_coeff_ratio_threshold=<ratio>")  //
       ("algorithm,a",
        po::value<std::string>(),
-       "LP algorithm: default | primal | dual | barrier (or 0..3); "
-       "shorthand for --set solver_options.algorithm=<algo>")  //
+       "LP algorithm: default | primal | dual | barrier | automatic "
+       "(or 0..4); "
+       "deprecated shorthand for --set solver_options.algorithm=<algo>")  //
       ("threads,t",
        po::value<int>(),
-       "solver thread count (default: solver-specific); shorthand for "
+       "solver thread count (default: solver-specific); deprecated shorthand "
+       "for "
        "--set solver_options.threads=<n>")  //
       ("cut-directory",
        po::value<std::string>(),
        "directory under output_directory for SDDP Benders cut files "
-       "(default: 'cuts'); shorthand for --set "
+       "(default: 'cuts'); deprecated shorthand for --set "
        "sddp_options.cut_directory=<dir>")  //
       ("log-directory",
        po::value<std::string>(),
        "directory for solver log + LP-debug files (default: 'logs'); "
-       "shorthand for --set log_directory=<dir>")  //
+       "deprecated shorthand for --set log_directory=<dir>")  //
       ("sddp-max-iterations",
        po::value<int>(),
        "maximum SDDP forward/backward iterations (default: 100); "
-       "shorthand for --set sddp_options.max_iterations=<n>")  //
+       "deprecated shorthand for --set sddp_options.max_iterations=<n>")  //
       ("sddp-min-iterations",
        po::value<int>(),
        "minimum SDDP iterations before convergence is considered "
-       "(default: 1); shorthand for --set "
+       "(default: 1); deprecated shorthand for --set "
        "sddp_options.min_iterations=<n>")  //
       ("sddp-convergence-tol",
        po::value<double>(),
        "relative gap tolerance for SDDP convergence (default: 0.01); "
-       "shorthand for --set sddp_options.convergence_tol=<eps>")  //
+       "deprecated shorthand for --set sddp_options.convergence_tol=<eps>")  //
       ("sddp-elastic-penalty",
        po::value<double>(),
        "penalty coefficient for elastic slack variables in the SDDP "
-       "feasibility filter; shorthand for --set "
+       "feasibility filter; deprecated shorthand for --set "
        "sddp_options.elastic_penalty=<val>")  //
       ("sddp-elastic-mode",
        po::value<std::string>(),
        "elastic-filter mode: chinneck | iis | single_cut | cut | multi_cut "
-       "| state_repair (alias plp) | elastic_recursive (default: chinneck). "
+       "| state_repair (alias plp) | elastic_recursive (default: "
+       "elastic_recursive). "
        "chinneck/iis: IIS-filtered per-bound cuts; single_cut/cut: one "
        "aggregated Benders fcut from the elastic clone's fixing-row duals; "
        "multi_cut: one signed bound cut per activated slack; state_repair "
@@ -994,7 +1066,7 @@ inline void check_cli_string_numbers(const po::variables_map& vm)
        "SIAM-Rev-2023 recursive aggregated cut that also relaxes installed "
        "fcut rows (+z) and folds their intercepts.  state_repair/"
        "elastic_recursive tune via --set sddp_options.fact_eps=<eps> and "
-       "--set sddp_options.fact_max_cycles=<n>; shorthand for --set "
+       "--set sddp_options.fact_max_cycles=<n>; deprecated shorthand for --set "
        "sddp_options.elastic_mode=<mode>")  //
       ("constraint-mode",
        po::value<std::string>(),
@@ -1309,6 +1381,11 @@ inline void apply_cli_options(Planning& planning, const MainOptions& opts)
     planning.options.sddp_options.aperture_rescue =
         require_enum<ApertureRescueMode>("aperture-rescue",
                                          *opts.sddp_aperture_rescue);
+  }
+  if (opts.sddp_aperture_timeout_retry) {
+    planning.options.sddp_options.aperture_timeout_retry =
+        require_enum<ApertureTimeoutRetry>("aperture-timeout-retry",
+                                           *opts.sddp_aperture_timeout_retry);
   }
   if (opts.sddp_infeasibility_dump_after) {
     planning.options.sddp_options.infeasibility_dump_after =
@@ -1756,6 +1833,8 @@ inline void apply_cli_options(Planning& planning, const MainOptions& opts)
       .lp_format = get_opt<std::string>(vm, "lp-format"),
       .matrix_eps = get_opt<double>(vm, "matrix-eps"),
       .lp_only = get_opt<bool>(vm, "lp-only"),
+      .check_options = get_opt<bool>(vm, "check-options"),
+      .list_ampl_options = get_opt<bool>(vm, "list-ampl-options"),
       .lp_scales = get_opt<std::string>(vm, "lp-scales"),
       .lp_debug = get_opt<bool>(vm, "lp-debug"),
       .lp_error = get_opt<bool>(vm, "lp-error"),
@@ -1805,6 +1884,8 @@ inline void apply_cli_options(Planning& planning, const MainOptions& opts)
       .sddp_aperture_failure_dump_max =
           get_opt<int>(vm, "aperture-failure-dump-max"),
       .sddp_aperture_rescue = get_opt<std::string>(vm, "aperture-rescue"),
+      .sddp_aperture_timeout_retry =
+          get_opt<std::string>(vm, "aperture-timeout-retry"),
       .sddp_infeasibility_dump_after =
           get_opt<int>(vm, "infeasibility-dump-after"),
       .sddp_hot_start = get_opt<bool>(vm, "hot-start"),
@@ -2041,6 +2122,7 @@ template<typename T>
   opts.sddp_aperture_failure_dump = get_str("aperture-failure-dump");
   opts.sddp_aperture_failure_dump_max = get_int("aperture-failure-dump-max");
   opts.sddp_aperture_rescue = get_str("aperture-rescue");
+  opts.sddp_aperture_timeout_retry = get_str("aperture-timeout-retry");
   opts.sddp_infeasibility_dump_after = get_int("infeasibility-dump-after");
   // Prefer the new key; fall back to the deprecated `low-memory` alias.
   opts.memory_saving = get_str("memory-saving");
@@ -2162,7 +2244,10 @@ template<typename T>
     }
     sopts.time_limit = sv_dbl("time-limit");
     if (const auto raw = sv_str("scaling")) {
-      sopts.scaling = require_enum<SolverScaling>("scaling", *raw);
+      sopts.scaling = enum_from_name<SolverScaling>(*raw);
+      if (!sopts.scaling) {
+        bad_value(sec_name, "scaling", *raw, "solver scaling");
+      }
     }
     if (const auto v = sv_int("max-fallbacks")) {
       sopts.max_fallbacks = *v;
@@ -2251,6 +2336,7 @@ inline void merge_config_defaults(MainOptions& opts,
   merge(opts.sddp_aperture_failure_dump_max,
         defaults.sddp_aperture_failure_dump_max);
   merge(opts.sddp_aperture_rescue, defaults.sddp_aperture_rescue);
+  merge(opts.sddp_aperture_timeout_retry, defaults.sddp_aperture_timeout_retry);
   merge(opts.sddp_infeasibility_dump_after,
         defaults.sddp_infeasibility_dump_after);
   merge(opts.memory_saving, defaults.memory_saving);
@@ -2403,6 +2489,7 @@ inline void apply_config_file_defaults(Planning& planning,
   drop_if_set(c.sddp_aperture_failure_dump, so.aperture_failure_dump);
   drop_if_set(c.sddp_aperture_failure_dump_max, so.aperture_failure_dump_max);
   drop_if_set(c.sddp_aperture_rescue, so.aperture_rescue);
+  drop_if_set(c.sddp_aperture_timeout_retry, so.aperture_timeout_retry);
   drop_if_set(c.sddp_infeasibility_dump_after, so.infeasibility_dump_after);
   drop_if_set(c.memory_saving, so.low_memory_mode);
   drop_if_set(c.memory_checksum, so.memory_checksum);

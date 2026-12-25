@@ -1,0 +1,7485 @@
+{
+  "options": {
+    "output_format": "csv",
+    "output_compression": "uncompressed",
+    "model_options": {
+      "use_single_bus": false,
+      "use_kirchhoff": true,
+      "line_losses_mode": "none",
+      "demand_fail_cost": 1000.0,
+      "scale_objective": 1000.0,
+      "ac_check": "report",
+      "ac_check_blocks": "all",
+      "ac_check_base_mva": 100.0
+    }
+  },
+  "simulation": {
+    "block_array": [
+      {
+        "uid": 1,
+        "duration": 1
+      }
+    ],
+    "stage_array": [
+      {
+        "uid": 1,
+        "first_block": 0,
+        "count_block": 1
+      }
+    ],
+    "scenario_array": [
+      {
+        "uid": 1,
+        "probability_factor": 1
+      }
+    ]
+  },
+  "system": {
+    "name": "iberian_217b",
+    "bus_array": [
+      {
+        "uid": 1,
+        "name": "b1",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 2,
+        "name": "b2",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 3,
+        "name": "b3",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 4,
+        "name": "b4",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 5,
+        "name": "b5",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 6,
+        "name": "b6",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 7,
+        "name": "b7",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 8,
+        "name": "b8",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 9,
+        "name": "b9",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 10,
+        "name": "b10",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 40.0
+      },
+      {
+        "uid": 11,
+        "name": "b11",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 12,
+        "name": "b12",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 30.0
+      },
+      {
+        "uid": 13,
+        "name": "b13",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 14,
+        "name": "b14",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 15,
+        "name": "b15",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 16,
+        "name": "b16",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 30.0
+      },
+      {
+        "uid": 17,
+        "name": "b17",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 180.0
+      },
+      {
+        "uid": 18,
+        "name": "b18",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 19,
+        "name": "b19",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 20,
+        "name": "b20",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 350.0
+      },
+      {
+        "uid": 21,
+        "name": "b21",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 420.0
+      },
+      {
+        "uid": 22,
+        "name": "b22",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 50.0
+      },
+      {
+        "uid": 23,
+        "name": "b23",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 24,
+        "name": "b24",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 25,
+        "name": "b25",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 26,
+        "name": "b26",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 27,
+        "name": "b27",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 28,
+        "name": "b28",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 29,
+        "name": "b29",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 30,
+        "name": "b30",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 31,
+        "name": "b31",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 32,
+        "name": "b32",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 33,
+        "name": "b33",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 34,
+        "name": "b34",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 35,
+        "name": "b35",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 36,
+        "name": "b36",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 37,
+        "name": "b37",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 38,
+        "name": "b38",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 39,
+        "name": "b39",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 40,
+        "name": "b40",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 41,
+        "name": "b41",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 42,
+        "name": "b42",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 43,
+        "name": "b43",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 44,
+        "name": "b44",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 45,
+        "name": "b45",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 46,
+        "name": "b46",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 47,
+        "name": "b47",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 48,
+        "name": "b48",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 49,
+        "name": "b49",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 50,
+        "name": "b50",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 51,
+        "name": "b51",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 52,
+        "name": "b52",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 53,
+        "name": "b53",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 54,
+        "name": "b54",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 55,
+        "name": "b55",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 56,
+        "name": "b56",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 57,
+        "name": "b57",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 58,
+        "name": "b58",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 59,
+        "name": "b59",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 60,
+        "name": "b60",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 61,
+        "name": "b61",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 62,
+        "name": "b62",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 63,
+        "name": "b63",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 64,
+        "name": "b64",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 65,
+        "name": "b65",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 66,
+        "name": "b66",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 60.0
+      },
+      {
+        "uid": 67,
+        "name": "b67",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 68,
+        "name": "b68",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 69,
+        "name": "b69",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 70,
+        "name": "b70",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 71,
+        "name": "b71",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 72,
+        "name": "b72",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 73,
+        "name": "b73",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 74,
+        "name": "b74",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 75,
+        "name": "b75",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 76,
+        "name": "b76",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 77,
+        "name": "b77",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 120.0
+      },
+      {
+        "uid": 78,
+        "name": "b78",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 79,
+        "name": "b79",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 80,
+        "name": "b80",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 81,
+        "name": "b81",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 82,
+        "name": "b82",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 83,
+        "name": "b83",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 84,
+        "name": "b84",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 85,
+        "name": "b85",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 86,
+        "name": "b86",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 87,
+        "name": "b87",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 88,
+        "name": "b88",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 89,
+        "name": "b89",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 90,
+        "name": "b90",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 91,
+        "name": "b91",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 92,
+        "name": "b92",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 93,
+        "name": "b93",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 94,
+        "name": "b94",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 95,
+        "name": "b95",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 96,
+        "name": "b96",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 97,
+        "name": "b97",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 98,
+        "name": "b98",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 99,
+        "name": "b99",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 100,
+        "name": "b100",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 101,
+        "name": "b101",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 102,
+        "name": "b102",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 20.0
+      },
+      {
+        "uid": 103,
+        "name": "b103",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 104,
+        "name": "b104",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 105,
+        "name": "b105",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 106,
+        "name": "b106",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 107,
+        "name": "b107",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 108,
+        "name": "b108",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 180.0
+      },
+      {
+        "uid": 109,
+        "name": "b109",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 110,
+        "name": "b110",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 111,
+        "name": "b111",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 112,
+        "name": "b112",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 113,
+        "name": "b113",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 114,
+        "name": "b114",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 115,
+        "name": "b115",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 116,
+        "name": "b116",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 117,
+        "name": "b117",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 118,
+        "name": "b118",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 119,
+        "name": "b119",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 120.0
+      },
+      {
+        "uid": 120,
+        "name": "b120",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 121,
+        "name": "b121",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 150.0
+      },
+      {
+        "uid": 122,
+        "name": "b122",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 123,
+        "name": "b123",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 425.0
+      },
+      {
+        "uid": 124,
+        "name": "b124",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 80.0
+      },
+      {
+        "uid": 125,
+        "name": "b125",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 126,
+        "name": "b126",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 127,
+        "name": "b127",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 128,
+        "name": "b128",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 129,
+        "name": "b129",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 130,
+        "name": "b130",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 131,
+        "name": "b131",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 132,
+        "name": "b132",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 133,
+        "name": "b133",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 134,
+        "name": "b134",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 135,
+        "name": "b135",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 136,
+        "name": "b136",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 137,
+        "name": "b137",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 138,
+        "name": "b138",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 139,
+        "name": "b139",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 140,
+        "name": "b140",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 141,
+        "name": "b141",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 142,
+        "name": "b142",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 60.0
+      },
+      {
+        "uid": 143,
+        "name": "b143",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 144,
+        "name": "b144",
+        "voltage": 380.0,
+        "reference_theta": 0.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 145,
+        "name": "b145",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 180.0
+      },
+      {
+        "uid": 146,
+        "name": "b146",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 147,
+        "name": "b147",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 148,
+        "name": "b148",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 120.0
+      },
+      {
+        "uid": 149,
+        "name": "b149",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 150.0
+      },
+      {
+        "uid": 150,
+        "name": "b150",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 151,
+        "name": "b151",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 152,
+        "name": "b152",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 153,
+        "name": "b153",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 154,
+        "name": "b154",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 155,
+        "name": "b155",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 156,
+        "name": "b156",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 220.0
+      },
+      {
+        "uid": 157,
+        "name": "b157",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 158,
+        "name": "b158",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 100.0
+      },
+      {
+        "uid": 159,
+        "name": "b159",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 160,
+        "name": "b160",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 161,
+        "name": "b161",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 162,
+        "name": "b162",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 163,
+        "name": "b163",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 164,
+        "name": "b164",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 165,
+        "name": "b165",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 166,
+        "name": "b166",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 167,
+        "name": "b167",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 168,
+        "name": "b168",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 169,
+        "name": "b169",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 170,
+        "name": "b170",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 171,
+        "name": "b171",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 172,
+        "name": "b172",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 173,
+        "name": "b173",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 174,
+        "name": "b174",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 175,
+        "name": "b175",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 176,
+        "name": "b176",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 177,
+        "name": "b177",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 120.0
+      },
+      {
+        "uid": 178,
+        "name": "b178",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 179,
+        "name": "b179",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 20.0
+      },
+      {
+        "uid": 180,
+        "name": "b180",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 181,
+        "name": "b181",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 182,
+        "name": "b182",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 80.0
+      },
+      {
+        "uid": 183,
+        "name": "b183",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 184,
+        "name": "b184",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 185,
+        "name": "b185",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 50.0
+      },
+      {
+        "uid": 186,
+        "name": "b186",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 80.0
+      },
+      {
+        "uid": 187,
+        "name": "b187",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 188,
+        "name": "b188",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 189,
+        "name": "b189",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 100.0
+      },
+      {
+        "uid": 190,
+        "name": "b190",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 180.0
+      },
+      {
+        "uid": 191,
+        "name": "b191",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 192,
+        "name": "b192",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 120.0
+      },
+      {
+        "uid": 193,
+        "name": "b193",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 194,
+        "name": "b194",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 195,
+        "name": "b195",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 50.0
+      },
+      {
+        "uid": 196,
+        "name": "b196",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 197,
+        "name": "b197",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 225.0
+      },
+      {
+        "uid": 198,
+        "name": "b198",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 199,
+        "name": "b199",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 200,
+        "name": "b200",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 201,
+        "name": "b201",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 202,
+        "name": "b202",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 203,
+        "name": "b203",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 204,
+        "name": "b204",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 30.0
+      },
+      {
+        "uid": 205,
+        "name": "b205",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 350.0
+      },
+      {
+        "uid": 206,
+        "name": "b206",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 40.0
+      },
+      {
+        "uid": 207,
+        "name": "b207",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 208,
+        "name": "b208",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 210,
+        "name": "b210",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 40.0
+      },
+      {
+        "uid": 212,
+        "name": "b212",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 213,
+        "name": "b213",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 214,
+        "name": "b214",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05,
+        "shunt_q": 120.0
+      },
+      {
+        "uid": 215,
+        "name": "b215",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 216,
+        "name": "b216",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 531,
+        "name": "b531",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      },
+      {
+        "uid": 1251,
+        "name": "b1251",
+        "voltage": 380.0,
+        "vmin_pu": 0.9,
+        "vmax_pu": 1.05
+      }
+    ],
+    "generator_array": [
+      {
+        "uid": 1,
+        "name": "g61_1",
+        "bus": "b61",
+        "pmin": 0.0,
+        "pmax": 180.0,
+        "capacity": 180.0,
+        "gcost": 69.0,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 2,
+        "name": "g133_1",
+        "bus": "b133",
+        "pmin": 0.0,
+        "pmax": 420.0,
+        "capacity": 420.0,
+        "gcost": 33.0,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 3,
+        "name": "g141_1",
+        "bus": "b141",
+        "pmin": 0.0,
+        "pmax": 1600.0,
+        "capacity": 1600.0,
+        "gcost": 69.1,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 4,
+        "name": "g98_1",
+        "bus": "b98",
+        "pmin": 0.0,
+        "pmax": 171.0,
+        "capacity": 171.0,
+        "gcost": 36.0,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 5,
+        "name": "g138_1",
+        "bus": "b138",
+        "pmin": 0.0,
+        "pmax": 2000.0,
+        "capacity": 2000.0,
+        "gcost": 65.0,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 6,
+        "name": "g128_1",
+        "bus": "b128",
+        "pmin": 0.0,
+        "pmax": 1600.0,
+        "capacity": 1600.0,
+        "gcost": 75.9,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 7,
+        "name": "g52_1",
+        "bus": "b52",
+        "pmin": 0.0,
+        "pmax": 250.0,
+        "capacity": 250.0,
+        "gcost": 71.5,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 8,
+        "name": "g163_1",
+        "bus": "b163",
+        "pmin": 0.0,
+        "pmax": 240.0,
+        "capacity": 240.0,
+        "gcost": 48.0,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 9,
+        "name": "g164_1",
+        "bus": "b164",
+        "pmin": 0.0,
+        "pmax": 2000.0,
+        "capacity": 2000.0,
+        "gcost": 36.1,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 10,
+        "name": "g72_1",
+        "bus": "b72",
+        "pmin": 0.0,
+        "pmax": 1050.0,
+        "capacity": 1050.0,
+        "gcost": 96.0,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 11,
+        "name": "g126_1",
+        "bus": "b126",
+        "pmin": 0.0,
+        "pmax": 800.0,
+        "capacity": 800.0,
+        "gcost": 165.6,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 12,
+        "name": "g114_1",
+        "bus": "b114",
+        "pmin": 205.0,
+        "pmax": 205.0,
+        "capacity": 205.0,
+        "gcost": 0.1,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 13,
+        "name": "g127_1",
+        "bus": "b127",
+        "pmin": 500.0,
+        "pmax": 500.0,
+        "capacity": 500.0,
+        "gcost": 0.11000000000000001,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 14,
+        "name": "g50_1",
+        "bus": "b50",
+        "pmin": 0.0,
+        "pmax": 1000.0,
+        "capacity": 1000.0,
+        "gcost": 78.65,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 15,
+        "name": "g101_1",
+        "bus": "b101",
+        "pmin": 0.0,
+        "pmax": 1550.0,
+        "capacity": 1550.0,
+        "gcost": 53.1,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 16,
+        "name": "g51_1",
+        "bus": "b51",
+        "pmin": 0.0,
+        "pmax": 700.0,
+        "capacity": 700.0,
+        "gcost": 84.5,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 17,
+        "name": "g53_1",
+        "bus": "b53",
+        "pmin": 0.0,
+        "pmax": 1200.0,
+        "capacity": 1200.0,
+        "gcost": 91.0,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 18,
+        "name": "g46_1",
+        "bus": "b46",
+        "pmin": 0.0,
+        "pmax": 600.0,
+        "capacity": 600.0,
+        "gcost": 97.5,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 19,
+        "name": "g144_1",
+        "bus": "b144",
+        "pmin": 0.0,
+        "pmax": 1070.0,
+        "capacity": 1070.0,
+        "gcost": 39.71,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 20,
+        "name": "g132_1",
+        "bus": "b132",
+        "pmin": 0.0,
+        "pmax": 1087.0,
+        "capacity": 1087.0,
+        "gcost": 43.32,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 21,
+        "name": "g97_1",
+        "bus": "b97",
+        "pmin": 0.0,
+        "pmax": 1750.0,
+        "capacity": 1750.0,
+        "gcost": 46.93,
+        "vset": 1.0,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 22,
+        "name": "g42_1",
+        "bus": "b42",
+        "pmin": 0.0,
+        "pmax": 151.8,
+        "capacity": 151.8,
+        "gcost": 63.0,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 23,
+        "name": "g91_1",
+        "bus": "b91",
+        "pmin": 0.0,
+        "pmax": 90.0,
+        "capacity": 90.0,
+        "gcost": 54.0,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 24,
+        "name": "g90_1",
+        "bus": "b90",
+        "pmin": 437.5,
+        "pmax": 437.5,
+        "capacity": 437.5,
+        "gcost": 0.12000000000000001,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 25,
+        "name": "g39_1",
+        "bus": "b39",
+        "pmin": 0.0,
+        "pmax": 1350.0,
+        "capacity": 1350.0,
+        "gcost": 96.6,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 26,
+        "name": "g87_1",
+        "bus": "b87",
+        "pmin": 0.0,
+        "pmax": 75.0,
+        "capacity": 75.0,
+        "gcost": 51.0,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 27,
+        "name": "g33_1",
+        "bus": "b33",
+        "pmin": 0.0,
+        "pmax": 180.0,
+        "capacity": 180.0,
+        "gcost": 39.0,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 28,
+        "name": "g84_1",
+        "bus": "b84",
+        "pmin": 0.0,
+        "pmax": 123.0,
+        "capacity": 123.0,
+        "gcost": 196.47,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 29,
+        "name": "g83_1",
+        "bus": "b83",
+        "pmin": 0.0,
+        "pmax": 160.0,
+        "capacity": 160.0,
+        "gcost": 104.0,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 30,
+        "name": "g216_1",
+        "bus": "b216",
+        "pmin": 0.0,
+        "pmax": 1600.0,
+        "capacity": 1600.0,
+        "gcost": 110.4,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 31,
+        "name": "g32_1",
+        "bus": "b32",
+        "pmin": 0.0,
+        "pmax": 600.0,
+        "capacity": 600.0,
+        "gcost": 110.5,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 32,
+        "name": "g215_1",
+        "bus": "b215",
+        "pmin": 0.0,
+        "pmax": 1800.0,
+        "capacity": 1800.0,
+        "gcost": 117.3,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 33,
+        "name": "g208_1",
+        "bus": "b208",
+        "pmin": 115.0,
+        "pmax": 115.0,
+        "capacity": 115.0,
+        "gcost": 0.13,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 34,
+        "name": "g81_1",
+        "bus": "b81",
+        "pmin": 0.0,
+        "pmax": 120.0,
+        "capacity": 120.0,
+        "gcost": 57.0,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 35,
+        "name": "g207_1",
+        "bus": "b207",
+        "pmin": 0.0,
+        "pmax": 1160.0,
+        "capacity": 1160.0,
+        "gcost": 117.0,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 36,
+        "name": "g80_1",
+        "bus": "b80",
+        "pmin": 500.0,
+        "pmax": 500.0,
+        "capacity": 500.0,
+        "gcost": 0.14,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 37,
+        "name": "g201_1",
+        "bus": "b201",
+        "pmin": 0.0,
+        "pmax": 2653.0,
+        "capacity": 2653.0,
+        "gcost": 124.2,
+        "vset": 1.0,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 38,
+        "name": "g199_1",
+        "bus": "b199",
+        "pmin": 0.0,
+        "pmax": 3600.0,
+        "capacity": 3600.0,
+        "gcost": 131.1,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 39,
+        "name": "g79_1",
+        "bus": "b79",
+        "pmin": 0.0,
+        "pmax": 120.0,
+        "capacity": 120.0,
+        "gcost": 60.0,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 40,
+        "name": "g193_1",
+        "bus": "b193",
+        "pmin": 0.0,
+        "pmax": 378.0,
+        "capacity": 378.0,
+        "gcost": 45.0,
+        "vset": 1.0,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 41,
+        "name": "g184_1",
+        "bus": "b184",
+        "pmin": 250.0,
+        "pmax": 250.0,
+        "capacity": 250.0,
+        "gcost": 0.15000000000000002,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 42,
+        "name": "g78_1",
+        "bus": "b78",
+        "pmin": 87.5,
+        "pmax": 87.5,
+        "capacity": 87.5,
+        "gcost": 0.16,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 43,
+        "name": "g76_1",
+        "bus": "b76",
+        "pmin": 250.0,
+        "pmax": 250.0,
+        "capacity": 250.0,
+        "gcost": 0.16999999999999998,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 44,
+        "name": "g31_1",
+        "bus": "b31",
+        "pmin": 0.0,
+        "pmax": 815.0,
+        "capacity": 815.0,
+        "gcost": 130.0,
+        "vset": 1.0,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 45,
+        "name": "g176_1",
+        "bus": "b176",
+        "pmin": 0.0,
+        "pmax": 2000.0,
+        "capacity": 2000.0,
+        "gcost": 50.540000000000006,
+        "vset": 1.0,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 46,
+        "name": "g174_1",
+        "bus": "b174",
+        "pmin": 0.0,
+        "pmax": 250.0,
+        "capacity": 250.0,
+        "gcost": 136.5,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 47,
+        "name": "g28_1",
+        "bus": "b28",
+        "pmin": 0.0,
+        "pmax": 1550.0,
+        "capacity": 1550.0,
+        "gcost": 143.0,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 48,
+        "name": "g166_1",
+        "bus": "b166",
+        "pmin": 0.0,
+        "pmax": 225.0,
+        "capacity": 225.0,
+        "gcost": 30.0,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 49,
+        "name": "g75_1",
+        "bus": "b75",
+        "pmin": 0.0,
+        "pmax": 2200.0,
+        "capacity": 2200.0,
+        "gcost": 138.0,
+        "vset": 1.0,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 50,
+        "name": "g165_1",
+        "bus": "b165",
+        "pmin": 0.0,
+        "pmax": 150.0,
+        "capacity": 150.0,
+        "gcost": 72.0,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 51,
+        "name": "g29_1",
+        "bus": "b29",
+        "pmin": 0.0,
+        "pmax": 1500.0,
+        "capacity": 1500.0,
+        "gcost": 149.5,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 52,
+        "name": "g54_1",
+        "bus": "b54",
+        "pmin": 0.0,
+        "pmax": 1000.0,
+        "capacity": 1000.0,
+        "gcost": 156.0,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 53,
+        "name": "g27_1",
+        "bus": "b27",
+        "pmin": 0.0,
+        "pmax": 270.0,
+        "capacity": 270.0,
+        "gcost": 75.0,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 54,
+        "name": "g153_1",
+        "bus": "b153",
+        "pmin": 0.0,
+        "pmax": 210.0,
+        "capacity": 210.0,
+        "gcost": 105.0,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 55,
+        "name": "g143_1",
+        "bus": "b143",
+        "pmin": 0.0,
+        "pmax": 1102.0,
+        "capacity": 1102.0,
+        "gcost": 162.5,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 56,
+        "name": "g161_1",
+        "bus": "b161",
+        "pmin": 0.0,
+        "pmax": 330.0,
+        "capacity": 330.0,
+        "gcost": 81.0,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 57,
+        "name": "g64_1",
+        "bus": "b64",
+        "pmin": 0.0,
+        "pmax": 515.0,
+        "capacity": 515.0,
+        "gcost": 169.0,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 58,
+        "name": "g71_1",
+        "bus": "b71",
+        "pmin": 0.0,
+        "pmax": 460.0,
+        "capacity": 460.0,
+        "gcost": 58.410000000000004,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 59,
+        "name": "g160_1",
+        "bus": "b160",
+        "pmin": 0.0,
+        "pmax": 160.0,
+        "capacity": 160.0,
+        "gcost": 175.5,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 60,
+        "name": "g162_1",
+        "bus": "b162",
+        "pmin": 0.0,
+        "pmax": 3200.0,
+        "capacity": 3200.0,
+        "gcost": 178.75,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 61,
+        "name": "g68_1",
+        "bus": "b68",
+        "pmin": 0.0,
+        "pmax": 111.0,
+        "capacity": 111.0,
+        "gcost": 84.0,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 62,
+        "name": "g159_1",
+        "bus": "b159",
+        "pmin": 0.0,
+        "pmax": 1200.0,
+        "capacity": 1200.0,
+        "gcost": 144.9,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 63,
+        "name": "g136_1",
+        "bus": "b136",
+        "pmin": 0.0,
+        "pmax": 2000.0,
+        "capacity": 2000.0,
+        "gcost": 54.150000000000006,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 64,
+        "name": "g152_1",
+        "bus": "b152",
+        "pmin": 0.0,
+        "pmax": 800.0,
+        "capacity": 800.0,
+        "gcost": 151.8,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 65,
+        "name": "g24_1",
+        "bus": "b24",
+        "pmin": 0.0,
+        "pmax": 2264.0,
+        "capacity": 2264.0,
+        "gcost": 111.8,
+        "vset": 1.0,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 66,
+        "name": "g14_1",
+        "bus": "b14",
+        "pmin": 0.0,
+        "pmax": 768.0,
+        "capacity": 768.0,
+        "gcost": 87.0,
+        "vset": 1.0,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 67,
+        "name": "g5_1",
+        "bus": "b5",
+        "pmin": 0.0,
+        "pmax": 1140.0,
+        "capacity": 1140.0,
+        "gcost": 158.7,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 68,
+        "name": "g4_1",
+        "bus": "b4",
+        "pmin": 0.0,
+        "pmax": 300.0,
+        "capacity": 300.0,
+        "gcost": 90.0,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 69,
+        "name": "g23_1",
+        "bus": "b23",
+        "pmin": 0.0,
+        "pmax": 2581.0,
+        "capacity": 2581.0,
+        "gcost": 82.8,
+        "vset": 1.0,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 70,
+        "name": "g8_1",
+        "bus": "b8",
+        "pmin": 0.0,
+        "pmax": 315.0,
+        "capacity": 315.0,
+        "gcost": 42.0,
+        "vset": 1.04,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 71,
+        "name": "g19_1",
+        "bus": "b19",
+        "pmin": 0.0,
+        "pmax": 1234.0,
+        "capacity": 1234.0,
+        "gcost": 118.3,
+        "vset": 1.0,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 72,
+        "name": "g7_1",
+        "bus": "b7",
+        "pmin": 0.0,
+        "pmax": 225.0,
+        "capacity": 225.0,
+        "gcost": 102.0,
+        "vset": 1.0,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      },
+      {
+        "uid": 73,
+        "name": "g2_1",
+        "bus": "b2",
+        "pmin": 0.0,
+        "pmax": 225.0,
+        "capacity": 225.0,
+        "gcost": 78.0,
+        "vset": 1.0,
+        "qmin": -3000.0,
+        "qmax": 3000.0
+      }
+    ],
+    "demand_array": [
+      {
+        "uid": 1,
+        "name": "d2",
+        "bus": "b2",
+        "lmax": 1630.0,
+        "qload": 535.755091
+      },
+      {
+        "uid": 2,
+        "name": "d3",
+        "bus": "b3",
+        "lmax": 72.74,
+        "qload": 23.908482
+      },
+      {
+        "uid": 3,
+        "name": "d6",
+        "bus": "b6",
+        "lmax": 1697.75,
+        "qload": 558.02344
+      },
+      {
+        "uid": 4,
+        "name": "d9",
+        "bus": "b9",
+        "lmax": 146.86,
+        "qload": 48.270548
+      },
+      {
+        "uid": 5,
+        "name": "d10",
+        "bus": "b10",
+        "lmax": 359.58,
+        "qload": 118.188231
+      },
+      {
+        "uid": 6,
+        "name": "d11",
+        "bus": "b11",
+        "lmax": 116.66,
+        "qload": 38.344288
+      },
+      {
+        "uid": 7,
+        "name": "d12",
+        "bus": "b12",
+        "lmax": 146.86,
+        "qload": 48.270548
+      },
+      {
+        "uid": 8,
+        "name": "d13",
+        "bus": "b13",
+        "lmax": 219.59,
+        "qload": 72.175743
+      },
+      {
+        "uid": 9,
+        "name": "d15",
+        "bus": "b15",
+        "lmax": 639.57,
+        "qload": 210.216493
+      },
+      {
+        "uid": 10,
+        "name": "d16",
+        "bus": "b16",
+        "lmax": 146.86,
+        "qload": 48.270548
+      },
+      {
+        "uid": 11,
+        "name": "d17",
+        "bus": "b17",
+        "lmax": 426.84,
+        "qload": 140.295523
+      },
+      {
+        "uid": 12,
+        "name": "d18",
+        "bus": "b18",
+        "lmax": 400.0,
+        "qload": 131.473642
+      },
+      {
+        "uid": 13,
+        "name": "d20",
+        "bus": "b20",
+        "lmax": 1342.27,
+        "qload": 441.182814
+      },
+      {
+        "uid": 14,
+        "name": "d21",
+        "bus": "b21",
+        "lmax": 764.46,
+        "qload": 251.265851
+      },
+      {
+        "uid": 15,
+        "name": "d22",
+        "bus": "b22",
+        "lmax": 214.0,
+        "qload": 70.338399
+      },
+      {
+        "uid": 16,
+        "name": "d25",
+        "bus": "b25",
+        "lmax": 497.97,
+        "qload": 163.674824
+      },
+      {
+        "uid": 17,
+        "name": "d26",
+        "bus": "b26",
+        "lmax": 688.55,
+        "qload": 226.315441
+      },
+      {
+        "uid": 18,
+        "name": "d30",
+        "bus": "b30",
+        "lmax": 689.56,
+        "qload": 226.647412
+      },
+      {
+        "uid": 19,
+        "name": "d34",
+        "bus": "b34",
+        "lmax": 497.97,
+        "qload": 163.674824
+      },
+      {
+        "uid": 20,
+        "name": "d35",
+        "bus": "b35",
+        "lmax": 203.0,
+        "qload": 66.722873
+      },
+      {
+        "uid": 21,
+        "name": "d37",
+        "bus": "b37",
+        "lmax": 321.24,
+        "qload": 105.586482
+      },
+      {
+        "uid": 22,
+        "name": "d38",
+        "bus": "b38",
+        "lmax": 223.47,
+        "qload": 73.451037
+      },
+      {
+        "uid": 23,
+        "name": "d40",
+        "bus": "b40",
+        "lmax": 497.97,
+        "qload": 163.674824
+      },
+      {
+        "uid": 24,
+        "name": "d41",
+        "bus": "b41",
+        "lmax": 321.24,
+        "qload": 105.586482
+      },
+      {
+        "uid": 25,
+        "name": "d43",
+        "bus": "b43",
+        "lmax": 123.0,
+        "qload": 40.428145
+      },
+      {
+        "uid": 26,
+        "name": "d45",
+        "bus": "b45",
+        "lmax": 123.65,
+        "qload": 40.64179
+      },
+      {
+        "uid": 27,
+        "name": "d47",
+        "bus": "b47",
+        "lmax": 132.26,
+        "qload": 43.47176
+      },
+      {
+        "uid": 28,
+        "name": "d48",
+        "bus": "b48",
+        "lmax": 321.59,
+        "qload": 105.701521
+      },
+      {
+        "uid": 29,
+        "name": "d49",
+        "bus": "b49",
+        "lmax": 232.0,
+        "qload": 76.254712
+      },
+      {
+        "uid": 30,
+        "name": "d55",
+        "bus": "b55",
+        "lmax": 497.97,
+        "qload": 163.674824
+      },
+      {
+        "uid": 31,
+        "name": "d56",
+        "bus": "b56",
+        "lmax": 132.24,
+        "qload": 43.465186
+      },
+      {
+        "uid": 32,
+        "name": "d57",
+        "bus": "b57",
+        "lmax": 222.46,
+        "qload": 73.119066
+      },
+      {
+        "uid": 33,
+        "name": "d58",
+        "bus": "b58",
+        "lmax": 321.59,
+        "qload": 105.701521
+      },
+      {
+        "uid": 34,
+        "name": "d59",
+        "bus": "b59",
+        "lmax": 322.25,
+        "qload": 105.918453
+      },
+      {
+        "uid": 35,
+        "name": "d60",
+        "bus": "b60",
+        "lmax": 121.63,
+        "qload": 39.977848
+      },
+      {
+        "uid": 36,
+        "name": "d62",
+        "bus": "b62",
+        "lmax": 322.25,
+        "qload": 105.918453
+      },
+      {
+        "uid": 37,
+        "name": "d63",
+        "bus": "b63",
+        "lmax": 132.24,
+        "qload": 43.465186
+      },
+      {
+        "uid": 38,
+        "name": "d65",
+        "bus": "b65",
+        "lmax": 220.63,
+        "qload": 72.517574
+      },
+      {
+        "uid": 39,
+        "name": "d66",
+        "bus": "b66",
+        "lmax": 223.47,
+        "qload": 73.451037
+      },
+      {
+        "uid": 40,
+        "name": "d67",
+        "bus": "b67",
+        "lmax": 85.83,
+        "qload": 28.210957
+      },
+      {
+        "uid": 41,
+        "name": "d69",
+        "bus": "b69",
+        "lmax": 132.24,
+        "qload": 43.465186
+      },
+      {
+        "uid": 42,
+        "name": "d70",
+        "bus": "b70",
+        "lmax": 132.26,
+        "qload": 43.47176
+      },
+      {
+        "uid": 43,
+        "name": "d73",
+        "bus": "b73",
+        "lmax": 132.24,
+        "qload": 43.465186
+      },
+      {
+        "uid": 44,
+        "name": "d74",
+        "bus": "b74",
+        "lmax": 498.0,
+        "qload": 163.684684
+      },
+      {
+        "uid": 45,
+        "name": "d77",
+        "bus": "b77",
+        "lmax": 221.64,
+        "qload": 72.849545
+      },
+      {
+        "uid": 46,
+        "name": "d79",
+        "bus": "b79",
+        "lmax": 400.0,
+        "qload": 131.473642
+      },
+      {
+        "uid": 47,
+        "name": "d82",
+        "bus": "b82",
+        "lmax": 220.63,
+        "qload": 72.517574
+      },
+      {
+        "uid": 48,
+        "name": "d85",
+        "bus": "b85",
+        "lmax": 85.83,
+        "qload": 28.210957
+      },
+      {
+        "uid": 49,
+        "name": "d86",
+        "bus": "b86",
+        "lmax": 222.46,
+        "qload": 73.119066
+      },
+      {
+        "uid": 50,
+        "name": "d88",
+        "bus": "b88",
+        "lmax": 132.26,
+        "qload": 43.47176
+      },
+      {
+        "uid": 51,
+        "name": "d89",
+        "bus": "b89",
+        "lmax": 85.83,
+        "qload": 28.210957
+      },
+      {
+        "uid": 52,
+        "name": "d92",
+        "bus": "b92",
+        "lmax": 132.24,
+        "qload": 43.465186
+      },
+      {
+        "uid": 53,
+        "name": "d93",
+        "bus": "b93",
+        "lmax": 223.47,
+        "qload": 73.451037
+      },
+      {
+        "uid": 54,
+        "name": "d94",
+        "bus": "b94",
+        "lmax": 85.83,
+        "qload": 28.210957
+      },
+      {
+        "uid": 55,
+        "name": "d95",
+        "bus": "b95",
+        "lmax": 132.24,
+        "qload": 43.465186
+      },
+      {
+        "uid": 56,
+        "name": "d96",
+        "bus": "b96",
+        "lmax": 255.79,
+        "qload": 84.074107
+      },
+      {
+        "uid": 57,
+        "name": "d99",
+        "bus": "b99",
+        "lmax": 132.24,
+        "qload": 43.465186
+      },
+      {
+        "uid": 58,
+        "name": "d102",
+        "bus": "b102",
+        "lmax": 142.0,
+        "qload": 46.673143
+      },
+      {
+        "uid": 59,
+        "name": "d103",
+        "bus": "b103",
+        "lmax": 188.91,
+        "qload": 62.091714
+      },
+      {
+        "uid": 60,
+        "name": "d104",
+        "bus": "b104",
+        "lmax": 187.9,
+        "qload": 61.759743
+      },
+      {
+        "uid": 61,
+        "name": "d105",
+        "bus": "b105",
+        "lmax": 132.24,
+        "qload": 43.465186
+      },
+      {
+        "uid": 62,
+        "name": "d106",
+        "bus": "b106",
+        "lmax": 224.48,
+        "qload": 73.783008
+      },
+      {
+        "uid": 63,
+        "name": "d107",
+        "bus": "b107",
+        "lmax": 187.9,
+        "qload": 61.759743
+      },
+      {
+        "uid": 64,
+        "name": "d108",
+        "bus": "b108",
+        "lmax": 187.9,
+        "qload": 61.759743
+      },
+      {
+        "uid": 65,
+        "name": "d109",
+        "bus": "b109",
+        "lmax": 132.26,
+        "qload": 43.47176
+      },
+      {
+        "uid": 66,
+        "name": "d110",
+        "bus": "b110",
+        "lmax": 142.0,
+        "qload": 46.673143
+      },
+      {
+        "uid": 67,
+        "name": "d111",
+        "bus": "b111",
+        "lmax": 233.5,
+        "qload": 76.747739
+      },
+      {
+        "uid": 68,
+        "name": "d112",
+        "bus": "b112",
+        "lmax": 132.26,
+        "qload": 43.47176
+      },
+      {
+        "uid": 69,
+        "name": "d113",
+        "bus": "b113",
+        "lmax": 132.24,
+        "qload": 43.465186
+      },
+      {
+        "uid": 70,
+        "name": "d115",
+        "bus": "b115",
+        "lmax": 244.7,
+        "qload": 80.429001
+      },
+      {
+        "uid": 71,
+        "name": "d116",
+        "bus": "b116",
+        "lmax": 132.26,
+        "qload": 43.47176
+      },
+      {
+        "uid": 72,
+        "name": "d117",
+        "bus": "b117",
+        "lmax": 223.47,
+        "qload": 73.451037
+      },
+      {
+        "uid": 73,
+        "name": "d118",
+        "bus": "b118",
+        "lmax": 222.46,
+        "qload": 73.119066
+      },
+      {
+        "uid": 74,
+        "name": "d119",
+        "bus": "b119",
+        "lmax": 188.91,
+        "qload": 62.091714
+      },
+      {
+        "uid": 75,
+        "name": "d120",
+        "bus": "b120",
+        "lmax": 198.0,
+        "qload": 65.079453
+      },
+      {
+        "uid": 76,
+        "name": "d121",
+        "bus": "b121",
+        "lmax": 187.9,
+        "qload": 61.759743
+      },
+      {
+        "uid": 77,
+        "name": "d122",
+        "bus": "b122",
+        "lmax": 224.48,
+        "qload": 73.783008
+      },
+      {
+        "uid": 78,
+        "name": "d123",
+        "bus": "b123",
+        "lmax": 142.0,
+        "qload": 46.673143
+      },
+      {
+        "uid": 79,
+        "name": "d124",
+        "bus": "b124",
+        "lmax": 223.47,
+        "qload": 73.451037
+      },
+      {
+        "uid": 80,
+        "name": "d125",
+        "bus": "b125",
+        "lmax": 132.26,
+        "qload": 43.47176
+      },
+      {
+        "uid": 81,
+        "name": "d129",
+        "bus": "b129",
+        "lmax": 222.46,
+        "qload": 73.119066
+      },
+      {
+        "uid": 82,
+        "name": "d130",
+        "bus": "b130",
+        "lmax": 223.47,
+        "qload": 73.451037
+      },
+      {
+        "uid": 83,
+        "name": "d131",
+        "bus": "b131",
+        "lmax": 188.91,
+        "qload": 62.091714
+      },
+      {
+        "uid": 84,
+        "name": "d134",
+        "bus": "b134",
+        "lmax": 223.47,
+        "qload": 73.451037
+      },
+      {
+        "uid": 85,
+        "name": "d135",
+        "bus": "b135",
+        "lmax": 132.26,
+        "qload": 43.47176
+      },
+      {
+        "uid": 86,
+        "name": "d137",
+        "bus": "b137",
+        "lmax": 223.47,
+        "qload": 73.451037
+      },
+      {
+        "uid": 87,
+        "name": "d139",
+        "bus": "b139",
+        "lmax": 223.47,
+        "qload": 73.451037
+      },
+      {
+        "uid": 88,
+        "name": "d140",
+        "bus": "b140",
+        "lmax": 132.24,
+        "qload": 43.465186
+      },
+      {
+        "uid": 89,
+        "name": "d142",
+        "bus": "b142",
+        "lmax": 132.24,
+        "qload": 43.465186
+      },
+      {
+        "uid": 90,
+        "name": "d146",
+        "bus": "b146",
+        "lmax": 908.89,
+        "qload": 298.737696
+      },
+      {
+        "uid": 91,
+        "name": "d148",
+        "bus": "b148",
+        "lmax": 158.0,
+        "qload": 51.932089
+      },
+      {
+        "uid": 92,
+        "name": "d149",
+        "bus": "b149",
+        "lmax": 907.88,
+        "qload": 298.405725
+      },
+      {
+        "uid": 93,
+        "name": "d150",
+        "bus": "b150",
+        "lmax": 564.0,
+        "qload": 185.377835
+      },
+      {
+        "uid": 94,
+        "name": "d151",
+        "bus": "b151",
+        "lmax": 887.88,
+        "qload": 291.832043
+      },
+      {
+        "uid": 95,
+        "name": "d154",
+        "bus": "b154",
+        "lmax": 908.89,
+        "qload": 298.737696
+      },
+      {
+        "uid": 96,
+        "name": "d155",
+        "bus": "b155",
+        "lmax": 167.69,
+        "qload": 55.117038
+      },
+      {
+        "uid": 97,
+        "name": "d156",
+        "bus": "b156",
+        "lmax": 908.89,
+        "qload": 298.737696
+      },
+      {
+        "uid": 98,
+        "name": "d157",
+        "bus": "b157",
+        "lmax": 271.85,
+        "qload": 89.352774
+      },
+      {
+        "uid": 99,
+        "name": "d158",
+        "bus": "b158",
+        "lmax": 166.68,
+        "qload": 54.785067
+      },
+      {
+        "uid": 100,
+        "name": "d167",
+        "bus": "b167",
+        "lmax": 167.69,
+        "qload": 55.117038
+      },
+      {
+        "uid": 101,
+        "name": "d168",
+        "bus": "b168",
+        "lmax": 167.69,
+        "qload": 55.117038
+      },
+      {
+        "uid": 102,
+        "name": "d169",
+        "bus": "b169",
+        "lmax": 242.0,
+        "qload": 79.541553
+      },
+      {
+        "uid": 103,
+        "name": "d170",
+        "bus": "b170",
+        "lmax": 564.69,
+        "qload": 185.604627
+      },
+      {
+        "uid": 104,
+        "name": "d171",
+        "bus": "b171",
+        "lmax": 166.68,
+        "qload": 54.785067
+      },
+      {
+        "uid": 105,
+        "name": "d172",
+        "bus": "b172",
+        "lmax": 564.69,
+        "qload": 185.604627
+      },
+      {
+        "uid": 106,
+        "name": "d173",
+        "bus": "b173",
+        "lmax": 166.68,
+        "qload": 54.785067
+      },
+      {
+        "uid": 107,
+        "name": "d175",
+        "bus": "b175",
+        "lmax": 564.69,
+        "qload": 185.604627
+      },
+      {
+        "uid": 108,
+        "name": "d177",
+        "bus": "b177",
+        "lmax": 565.7,
+        "qload": 185.936598
+      },
+      {
+        "uid": 109,
+        "name": "d178",
+        "bus": "b178",
+        "lmax": 271.85,
+        "qload": 89.352774
+      },
+      {
+        "uid": 110,
+        "name": "d179",
+        "bus": "b179",
+        "lmax": 167.69,
+        "qload": 55.117038
+      },
+      {
+        "uid": 111,
+        "name": "d180",
+        "bus": "b180",
+        "lmax": 148.0,
+        "qload": 48.645248
+      },
+      {
+        "uid": 112,
+        "name": "d181",
+        "bus": "b181",
+        "lmax": 167.69,
+        "qload": 55.117038
+      },
+      {
+        "uid": 113,
+        "name": "d182",
+        "bus": "b182",
+        "lmax": 167.69,
+        "qload": 55.117038
+      },
+      {
+        "uid": 114,
+        "name": "d183",
+        "bus": "b183",
+        "lmax": 564.69,
+        "qload": 185.604627
+      },
+      {
+        "uid": 115,
+        "name": "d185",
+        "bus": "b185",
+        "lmax": 147.0,
+        "qload": 48.316563
+      },
+      {
+        "uid": 116,
+        "name": "d186",
+        "bus": "b186",
+        "lmax": 564.69,
+        "qload": 185.604627
+      },
+      {
+        "uid": 117,
+        "name": "d187",
+        "bus": "b187",
+        "lmax": 166.68,
+        "qload": 54.785067
+      },
+      {
+        "uid": 118,
+        "name": "d188",
+        "bus": "b188",
+        "lmax": 71.0,
+        "qload": 23.336571
+      },
+      {
+        "uid": 119,
+        "name": "d189",
+        "bus": "b189",
+        "lmax": 565.7,
+        "qload": 185.936598
+      },
+      {
+        "uid": 120,
+        "name": "d190",
+        "bus": "b190",
+        "lmax": 50.0,
+        "qload": 16.434205
+      },
+      {
+        "uid": 121,
+        "name": "d191",
+        "bus": "b191",
+        "lmax": 609.77,
+        "qload": 200.421707
+      },
+      {
+        "uid": 122,
+        "name": "d192",
+        "bus": "b192",
+        "lmax": 349.1,
+        "qload": 114.743621
+      },
+      {
+        "uid": 123,
+        "name": "d193",
+        "bus": "b193",
+        "lmax": 609.77,
+        "qload": 200.421707
+      },
+      {
+        "uid": 124,
+        "name": "d194",
+        "bus": "b194",
+        "lmax": 580.19,
+        "qload": 190.699231
+      },
+      {
+        "uid": 125,
+        "name": "d195",
+        "bus": "b195",
+        "lmax": 609.77,
+        "qload": 200.421707
+      },
+      {
+        "uid": 126,
+        "name": "d196",
+        "bus": "b196",
+        "lmax": 348.09,
+        "qload": 114.41165
+      },
+      {
+        "uid": 127,
+        "name": "d197",
+        "bus": "b197",
+        "lmax": 564.69,
+        "qload": 185.604627
+      },
+      {
+        "uid": 128,
+        "name": "d198",
+        "bus": "b198",
+        "lmax": 348.09,
+        "qload": 114.41165
+      },
+      {
+        "uid": 129,
+        "name": "d200",
+        "bus": "b200",
+        "lmax": 347.08,
+        "qload": 114.079679
+      },
+      {
+        "uid": 130,
+        "name": "d202",
+        "bus": "b202",
+        "lmax": 608.76,
+        "qload": 200.089736
+      },
+      {
+        "uid": 131,
+        "name": "d203",
+        "bus": "b203",
+        "lmax": 608.76,
+        "qload": 200.089736
+      },
+      {
+        "uid": 132,
+        "name": "d205",
+        "bus": "b205",
+        "lmax": 609.77,
+        "qload": 200.421707
+      },
+      {
+        "uid": 133,
+        "name": "d210",
+        "bus": "b210",
+        "lmax": 609.77,
+        "qload": 200.421707
+      },
+      {
+        "uid": 134,
+        "name": "d212",
+        "bus": "b212",
+        "lmax": 607.75,
+        "qload": 199.757765
+      },
+      {
+        "uid": 135,
+        "name": "d213",
+        "bus": "b213",
+        "lmax": 609.77,
+        "qload": 200.421707
+      },
+      {
+        "uid": 136,
+        "name": "d214",
+        "bus": "b214",
+        "lmax": 609.77,
+        "qload": 200.421707
+      },
+      {
+        "uid": 137,
+        "name": "x531_1",
+        "bus": "b531",
+        "lmax": 700.0
+      },
+      {
+        "uid": 138,
+        "name": "x1251_1",
+        "bus": "b1251",
+        "lmax": 497.0
+      }
+    ],
+    "line_array": [
+      {
+        "uid": 1,
+        "name": "l1_2_1",
+        "bus_a": "b1",
+        "bus_b": "b2",
+        "reactance": 33.90512,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 2,
+        "name": "l1_2_2",
+        "bus_a": "b1",
+        "bus_b": "b2",
+        "reactance": 33.8618,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 3,
+        "name": "l1_79_1",
+        "bus_a": "b1",
+        "bus_b": "b79",
+        "reactance": 29.93412,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 4,
+        "name": "l6_2_1",
+        "bus_a": "b6",
+        "bus_b": "b2",
+        "reactance": 22.13652,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 5,
+        "name": "l6_2_2",
+        "bus_a": "b6",
+        "bus_b": "b2",
+        "reactance": 23.14732,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 6,
+        "name": "l4_3_1",
+        "bus_a": "b4",
+        "bus_b": "b3",
+        "reactance": 78.10596,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 7,
+        "name": "l5_3_1",
+        "bus_a": "b5",
+        "bus_b": "b3",
+        "reactance": 125.64244,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 8,
+        "name": "l4_8_1",
+        "bus_a": "b4",
+        "bus_b": "b8",
+        "reactance": 149.5262,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 9,
+        "name": "l8_4_2",
+        "bus_a": "b8",
+        "bus_b": "b4",
+        "reactance": 147.17248,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 10,
+        "name": "l5_7_1",
+        "bus_a": "b5",
+        "bus_b": "b7",
+        "reactance": 44.56184,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 11,
+        "name": "l6_7_1",
+        "bus_a": "b6",
+        "bus_b": "b7",
+        "reactance": 47.47872,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 12,
+        "name": "l6_7_2",
+        "bus_a": "b6",
+        "bus_b": "b7",
+        "reactance": 100.04032,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 13,
+        "name": "l6_7_3",
+        "bus_a": "b6",
+        "bus_b": "b7",
+        "reactance": 111.73672,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 14,
+        "name": "l7_6_4",
+        "bus_a": "b7",
+        "bus_b": "b6",
+        "reactance": 49.3848,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 15,
+        "name": "l10_6_1",
+        "bus_a": "b10",
+        "bus_b": "b6",
+        "reactance": 97.29672,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 16,
+        "name": "l20_6_1",
+        "bus_a": "b20",
+        "bus_b": "b6",
+        "reactance": 118.13364,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 17,
+        "name": "l20_6_2",
+        "bus_a": "b20",
+        "bus_b": "b6",
+        "reactance": 122.53784,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 18,
+        "name": "l7_8_1",
+        "bus_a": "b7",
+        "bus_b": "b8",
+        "reactance": 49.41368,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 19,
+        "name": "l8_7_2",
+        "bus_a": "b8",
+        "bus_b": "b7",
+        "reactance": 145.30972,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 20,
+        "name": "l9_8_1",
+        "bus_a": "b9",
+        "bus_b": "b8",
+        "reactance": 100.358,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 21,
+        "name": "l9_8_2",
+        "bus_a": "b9",
+        "bus_b": "b8",
+        "reactance": 102.19188,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 22,
+        "name": "l8_127_1",
+        "bus_a": "b8",
+        "bus_b": "b127",
+        "reactance": 86.0624,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 23,
+        "name": "l8_133_1",
+        "bus_a": "b8",
+        "bus_b": "b133",
+        "reactance": 64.51792,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 24,
+        "name": "l11_9_1",
+        "bus_a": "b11",
+        "bus_b": "b9",
+        "reactance": 82.79896,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 25,
+        "name": "l13_9_1",
+        "bus_a": "b13",
+        "bus_b": "b9",
+        "reactance": 94.40872,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 26,
+        "name": "l12_10_1",
+        "bus_a": "b12",
+        "bus_b": "b10",
+        "reactance": 59.94044,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 27,
+        "name": "l13_11_1",
+        "bus_a": "b13",
+        "bus_b": "b11",
+        "reactance": 56.47484,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 28,
+        "name": "l12_15_1",
+        "bus_a": "b12",
+        "bus_b": "b15",
+        "reactance": 66.3518,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 29,
+        "name": "l15_13_1",
+        "bus_a": "b15",
+        "bus_b": "b13",
+        "reactance": 151.74996,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 30,
+        "name": "l15_13_2",
+        "bus_a": "b15",
+        "bus_b": "b13",
+        "reactance": 145.36748,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 31,
+        "name": "l15_14_1",
+        "bus_a": "b15",
+        "bus_b": "b14",
+        "reactance": 34.5116,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 32,
+        "name": "l15_16_1",
+        "bus_a": "b15",
+        "bus_b": "b16",
+        "reactance": 76.90744,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 33,
+        "name": "l15_17_1",
+        "bus_a": "b15",
+        "bus_b": "b17",
+        "reactance": 111.92444,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 34,
+        "name": "l17_16_1",
+        "bus_a": "b17",
+        "bus_b": "b16",
+        "reactance": 76.19988,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 35,
+        "name": "l20_17_1",
+        "bus_a": "b20",
+        "bus_b": "b17",
+        "reactance": 84.53176,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 36,
+        "name": "l20_17_2",
+        "bus_a": "b20",
+        "bus_b": "b17",
+        "reactance": 70.07732,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 37,
+        "name": "l19_18_1",
+        "bus_a": "b19",
+        "bus_b": "b18",
+        "reactance": 41.68828,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 38,
+        "name": "l18_165_1",
+        "bus_a": "b18",
+        "bus_b": "b165",
+        "reactance": 8.303,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 39,
+        "name": "l20_19_1",
+        "bus_a": "b20",
+        "bus_b": "b19",
+        "reactance": 54.42436,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 40,
+        "name": "l20_21_1",
+        "bus_a": "b20",
+        "bus_b": "b21",
+        "reactance": 91.49184,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 41,
+        "name": "l20_21_2",
+        "bus_a": "b20",
+        "bus_b": "b21",
+        "reactance": 52.02732,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 42,
+        "name": "l21_20_3",
+        "bus_a": "b21",
+        "bus_b": "b20",
+        "reactance": 32.851,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 43,
+        "name": "l22_20_1",
+        "bus_a": "b22",
+        "bus_b": "b20",
+        "reactance": 147.8656,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 44,
+        "name": "l20_23_1",
+        "bus_a": "b20",
+        "bus_b": "b23",
+        "reactance": 52.706,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 45,
+        "name": "l22_21_1",
+        "bus_a": "b22",
+        "bus_b": "b21",
+        "reactance": 64.79228,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 46,
+        "name": "l23_21_1",
+        "bus_a": "b23",
+        "bus_b": "b21",
+        "reactance": 39.4934,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 47,
+        "name": "l24_23_1",
+        "bus_a": "b24",
+        "bus_b": "b23",
+        "reactance": 75.70892,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 48,
+        "name": "l24_23_2",
+        "bus_a": "b24",
+        "bus_b": "b23",
+        "reactance": 65.74532,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 49,
+        "name": "l24_190_1",
+        "bus_a": "b24",
+        "bus_b": "b190",
+        "reactance": 124.2562,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 50,
+        "name": "l27_25_1",
+        "bus_a": "b27",
+        "bus_b": "b25",
+        "reactance": 30.20848,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 51,
+        "name": "l27_25_2",
+        "bus_a": "b27",
+        "bus_b": "b25",
+        "reactance": 27.26272,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 52,
+        "name": "l26_28_1",
+        "bus_a": "b26",
+        "bus_b": "b28",
+        "reactance": 22.29536,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 53,
+        "name": "l31_26_1",
+        "bus_a": "b31",
+        "bus_b": "b26",
+        "reactance": 60.25812,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 54,
+        "name": "l29_27_1",
+        "bus_a": "b29",
+        "bus_b": "b27",
+        "reactance": 33.76072,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 55,
+        "name": "l69_27_1",
+        "bus_a": "b69",
+        "bus_b": "b27",
+        "reactance": 51.6952,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 56,
+        "name": "l28_31_1",
+        "bus_a": "b28",
+        "bus_b": "b31",
+        "reactance": 44.53296,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 57,
+        "name": "l29_34_1",
+        "bus_a": "b29",
+        "bus_b": "b34",
+        "reactance": 74.61148,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 58,
+        "name": "l29_36_1",
+        "bus_a": "b29",
+        "bus_b": "b36",
+        "reactance": 143.05708,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 59,
+        "name": "l29_40_1",
+        "bus_a": "b29",
+        "bus_b": "b40",
+        "reactance": 76.35872,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 60,
+        "name": "l29_46_1",
+        "bus_a": "b29",
+        "bus_b": "b46",
+        "reactance": 86.29344,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 61,
+        "name": "l29_61_1",
+        "bus_a": "b29",
+        "bus_b": "b61",
+        "reactance": 172.90456,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 62,
+        "name": "l29_79_1",
+        "bus_a": "b29",
+        "bus_b": "b79",
+        "reactance": 179.50364,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 63,
+        "name": "l31_30_1",
+        "bus_a": "b31",
+        "bus_b": "b30",
+        "reactance": 39.349,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 64,
+        "name": "l35_30_1",
+        "bus_a": "b35",
+        "bus_b": "b30",
+        "reactance": 267.26996,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 65,
+        "name": "l35_30_2",
+        "bus_a": "b35",
+        "bus_b": "b30",
+        "reactance": 266.08588,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 66,
+        "name": "l31_32_1",
+        "bus_a": "b31",
+        "bus_b": "b32",
+        "reactance": 16.08616,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 67,
+        "name": "l33_31_1",
+        "bus_a": "b33",
+        "bus_b": "b31",
+        "reactance": 27.75368,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 68,
+        "name": "l31_47_1",
+        "bus_a": "b31",
+        "bus_b": "b47",
+        "reactance": 193.87144,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 69,
+        "name": "l31_51_1",
+        "bus_a": "b31",
+        "bus_b": "b51",
+        "reactance": 31.58028,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 70,
+        "name": "l32_51_1",
+        "bus_a": "b32",
+        "bus_b": "b51",
+        "reactance": 46.91556,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 71,
+        "name": "l38_35_1",
+        "bus_a": "b38",
+        "bus_b": "b35",
+        "reactance": 51.3342,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 72,
+        "name": "l42_35_1",
+        "bus_a": "b42",
+        "bus_b": "b35",
+        "reactance": 37.86168,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 73,
+        "name": "l43_37_1",
+        "bus_a": "b43",
+        "bus_b": "b37",
+        "reactance": 26.55516,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 74,
+        "name": "l37_45_1",
+        "bus_a": "b37",
+        "bus_b": "b45",
+        "reactance": 44.86508,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 75,
+        "name": "l37_45_2",
+        "bus_a": "b37",
+        "bus_b": "b45",
+        "reactance": 51.79628,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 76,
+        "name": "l37_49_1",
+        "bus_a": "b37",
+        "bus_b": "b49",
+        "reactance": 33.97732,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 77,
+        "name": "l42_38_1",
+        "bus_a": "b42",
+        "bus_b": "b38",
+        "reactance": 38.28044,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 78,
+        "name": "l38_64_1",
+        "bus_a": "b38",
+        "bus_b": "b64",
+        "reactance": 151.08572,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 79,
+        "name": "l43_39_1",
+        "bus_a": "b43",
+        "bus_b": "b39",
+        "reactance": 30.51172,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 80,
+        "name": "l49_39_1",
+        "bus_a": "b49",
+        "bus_b": "b39",
+        "reactance": 47.03108,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 81,
+        "name": "l49_39_2",
+        "bus_a": "b49",
+        "bus_b": "b39",
+        "reactance": 30.1796,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 82,
+        "name": "l39_531_1",
+        "bus_a": "b39",
+        "bus_b": "b531",
+        "reactance": 117.22392,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 83,
+        "name": "l44_40_1",
+        "bus_a": "b44",
+        "bus_b": "b40",
+        "reactance": 58.42424,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 84,
+        "name": "l45_41_1",
+        "bus_a": "b45",
+        "bus_b": "b41",
+        "reactance": 30.00632,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 85,
+        "name": "l41_48_1",
+        "bus_a": "b41",
+        "bus_b": "b48",
+        "reactance": 63.76704,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 86,
+        "name": "l54_42_1",
+        "bus_a": "b54",
+        "bus_b": "b42",
+        "reactance": 54.77092,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 87,
+        "name": "l57_42_1",
+        "bus_a": "b57",
+        "bus_b": "b42",
+        "reactance": 61.009,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 88,
+        "name": "l45_60_1",
+        "bus_a": "b45",
+        "bus_b": "b60",
+        "reactance": 109.44076,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 89,
+        "name": "l45_64_1",
+        "bus_a": "b45",
+        "bus_b": "b64",
+        "reactance": 23.45056,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 90,
+        "name": "l70_45_1",
+        "bus_a": "b70",
+        "bus_b": "b45",
+        "reactance": 80.142,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 91,
+        "name": "l45_88_1",
+        "bus_a": "b45",
+        "bus_b": "b88",
+        "reactance": 185.4096,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 92,
+        "name": "l55_46_1",
+        "bus_a": "b55",
+        "bus_b": "b46",
+        "reactance": 96.43032,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 93,
+        "name": "l47_63_1",
+        "bus_a": "b47",
+        "bus_b": "b63",
+        "reactance": 77.65832,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 94,
+        "name": "l48_49_1",
+        "bus_a": "b48",
+        "bus_b": "b49",
+        "reactance": 47.04552,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 95,
+        "name": "l48_59_1",
+        "bus_a": "b48",
+        "bus_b": "b59",
+        "reactance": 56.35932,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 96,
+        "name": "l58_49_1",
+        "bus_a": "b58",
+        "bus_b": "b49",
+        "reactance": 68.33008,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 97,
+        "name": "l59_49_1",
+        "bus_a": "b59",
+        "bus_b": "b49",
+        "reactance": 26.7862,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 98,
+        "name": "l64_49_1",
+        "bus_a": "b64",
+        "bus_b": "b49",
+        "reactance": 62.61184,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 99,
+        "name": "l49_65_1",
+        "bus_a": "b49",
+        "bus_b": "b65",
+        "reactance": 163.90844,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 100,
+        "name": "l49_65_2",
+        "bus_a": "b49",
+        "bus_b": "b65",
+        "reactance": 156.3852,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 101,
+        "name": "l63_50_1",
+        "bus_a": "b63",
+        "bus_b": "b50",
+        "reactance": 87.08764,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 102,
+        "name": "l51_54_1",
+        "bus_a": "b51",
+        "bus_b": "b54",
+        "reactance": 56.51816,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 103,
+        "name": "l63_51_1",
+        "bus_a": "b63",
+        "bus_b": "b51",
+        "reactance": 65.1966,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 104,
+        "name": "l105_51_1",
+        "bus_a": "b105",
+        "bus_b": "b51",
+        "reactance": 39.72444,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 105,
+        "name": "l56_52_1",
+        "bus_a": "b56",
+        "bus_b": "b52",
+        "reactance": 43.27668,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 106,
+        "name": "l69_53_1",
+        "bus_a": "b69",
+        "bus_b": "b53",
+        "reactance": 23.08956,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 107,
+        "name": "l54_70_1",
+        "bus_a": "b54",
+        "bus_b": "b70",
+        "reactance": 33.09648,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 108,
+        "name": "l55_74_1",
+        "bus_a": "b55",
+        "bus_b": "b74",
+        "reactance": 65.28324,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 109,
+        "name": "l57_56_1",
+        "bus_a": "b57",
+        "bus_b": "b56",
+        "reactance": 136.64572,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 110,
+        "name": "l56_88_1",
+        "bus_a": "b56",
+        "bus_b": "b88",
+        "reactance": 112.38652,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 111,
+        "name": "l59_58_1",
+        "bus_a": "b59",
+        "bus_b": "b58",
+        "reactance": 50.49668,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 112,
+        "name": "l59_95_1",
+        "bus_a": "b59",
+        "bus_b": "b95",
+        "reactance": 139.18716,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 113,
+        "name": "l88_60_1",
+        "bus_a": "b88",
+        "bus_b": "b60",
+        "reactance": 120.41516,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 114,
+        "name": "l61_63_1",
+        "bus_a": "b61",
+        "bus_b": "b63",
+        "reactance": 181.583,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 115,
+        "name": "l79_61_1",
+        "bus_a": "b79",
+        "bus_b": "b61",
+        "reactance": 92.89252,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 116,
+        "name": "l61_80_1",
+        "bus_a": "b61",
+        "bus_b": "b80",
+        "reactance": 87.08764,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 117,
+        "name": "l67_62_1",
+        "bus_a": "b67",
+        "bus_b": "b62",
+        "reactance": 42.6702,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 118,
+        "name": "l63_69_1",
+        "bus_a": "b63",
+        "bus_b": "b69",
+        "reactance": 8.7362,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 119,
+        "name": "l63_73_1",
+        "bus_a": "b63",
+        "bus_b": "b73",
+        "reactance": 62.814,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 120,
+        "name": "l76_63_1",
+        "bus_a": "b76",
+        "bus_b": "b63",
+        "reactance": 39.81108,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 121,
+        "name": "l80_63_1",
+        "bus_a": "b80",
+        "bus_b": "b63",
+        "reactance": 41.31284,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 122,
+        "name": "l63_105_1",
+        "bus_a": "b63",
+        "bus_b": "b105",
+        "reactance": 335.0802,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 123,
+        "name": "l64_67_1",
+        "bus_a": "b64",
+        "bus_b": "b67",
+        "reactance": 56.3882,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 124,
+        "name": "l70_64_1",
+        "bus_a": "b70",
+        "bus_b": "b64",
+        "reactance": 69.1676,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 125,
+        "name": "l64_95_1",
+        "bus_a": "b64",
+        "bus_b": "b95",
+        "reactance": 102.69728,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 126,
+        "name": "l97_64_1",
+        "bus_a": "b97",
+        "bus_b": "b64",
+        "reactance": 106.55276,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 127,
+        "name": "l65_77_1",
+        "bus_a": "b65",
+        "bus_b": "b77",
+        "reactance": 74.16384,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 128,
+        "name": "l82_65_1",
+        "bus_a": "b82",
+        "bus_b": "b65",
+        "reactance": 65.00888,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 129,
+        "name": "l66_86_1",
+        "bus_a": "b66",
+        "bus_b": "b86",
+        "reactance": 27.78256,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 130,
+        "name": "l67_85_1",
+        "bus_a": "b67",
+        "bus_b": "b85",
+        "reactance": 102.78392,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 131,
+        "name": "l88_67_1",
+        "bus_a": "b88",
+        "bus_b": "b67",
+        "reactance": 166.16108,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 132,
+        "name": "l68_69_1",
+        "bus_a": "b68",
+        "bus_b": "b69",
+        "reactance": 69.84628,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 133,
+        "name": "l69_73_1",
+        "bus_a": "b69",
+        "bus_b": "b73",
+        "reactance": 57.3268,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 134,
+        "name": "l69_105_1",
+        "bus_a": "b69",
+        "bus_b": "b105",
+        "reactance": 299.11016,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 135,
+        "name": "l69_105_2",
+        "bus_a": "b69",
+        "bus_b": "b105",
+        "reactance": 95.31844,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 136,
+        "name": "l105_69_3",
+        "bus_a": "b105",
+        "bus_b": "b69",
+        "reactance": 46.88668,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 137,
+        "name": "l73_70_1",
+        "bus_a": "b73",
+        "bus_b": "b70",
+        "reactance": 84.64728,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 138,
+        "name": "l73_70_2",
+        "bus_a": "b73",
+        "bus_b": "b70",
+        "reactance": 86.53892,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 139,
+        "name": "l70_95_1",
+        "bus_a": "b70",
+        "bus_b": "b95",
+        "reactance": 39.26236,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 140,
+        "name": "l79_71_1",
+        "bus_a": "b79",
+        "bus_b": "b71",
+        "reactance": 79.2756,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 141,
+        "name": "l80_71_1",
+        "bus_a": "b80",
+        "bus_b": "b71",
+        "reactance": 73.7162,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 142,
+        "name": "l80_71_2",
+        "bus_a": "b80",
+        "bus_b": "b71",
+        "reactance": 73.48516,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 143,
+        "name": "l72_83_1",
+        "bus_a": "b72",
+        "bus_b": "b83",
+        "reactance": 41.68828,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 144,
+        "name": "l74_79_1",
+        "bus_a": "b74",
+        "bus_b": "b79",
+        "reactance": 91.39076,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 145,
+        "name": "l74_79_2",
+        "bus_a": "b74",
+        "bus_b": "b79",
+        "reactance": 42.35252,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 146,
+        "name": "l77_75_1",
+        "bus_a": "b77",
+        "bus_b": "b75",
+        "reactance": 183.85008,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 147,
+        "name": "l75_84_1",
+        "bus_a": "b75",
+        "bus_b": "b84",
+        "reactance": 110.79812,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 148,
+        "name": "l75_107_1",
+        "bus_a": "b75",
+        "bus_b": "b107",
+        "reactance": 111.46236,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 149,
+        "name": "l75_531_1",
+        "bus_a": "b75",
+        "bus_b": "b531",
+        "reactance": 71.86788,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 150,
+        "name": "l80_76_1",
+        "bus_a": "b80",
+        "bus_b": "b76",
+        "reactance": 22.80076,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 151,
+        "name": "l78_115_1",
+        "bus_a": "b78",
+        "bus_b": "b115",
+        "reactance": 62.78512,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 152,
+        "name": "l79_80_1",
+        "bus_a": "b79",
+        "bus_b": "b80",
+        "reactance": 25.50104,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 153,
+        "name": "l80_87_1",
+        "bus_a": "b80",
+        "bus_b": "b87",
+        "reactance": 75.57896,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 154,
+        "name": "l80_91_1",
+        "bus_a": "b80",
+        "bus_b": "b91",
+        "reactance": 69.44196,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 155,
+        "name": "l80_98_1",
+        "bus_a": "b80",
+        "bus_b": "b98",
+        "reactance": 206.93964,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 156,
+        "name": "l84_81_1",
+        "bus_a": "b84",
+        "bus_b": "b81",
+        "reactance": 64.619,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 157,
+        "name": "l97_82_1",
+        "bus_a": "b97",
+        "bus_b": "b82",
+        "reactance": 94.33652,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 158,
+        "name": "l83_93_1",
+        "bus_a": "b83",
+        "bus_b": "b93",
+        "reactance": 72.45992,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 159,
+        "name": "l83_96_1",
+        "bus_a": "b83",
+        "bus_b": "b96",
+        "reactance": 147.33132,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 160,
+        "name": "l93_84_1",
+        "bus_a": "b93",
+        "bus_b": "b84",
+        "reactance": 154.73904,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 161,
+        "name": "l85_89_1",
+        "bus_a": "b85",
+        "bus_b": "b89",
+        "reactance": 66.43844,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 162,
+        "name": "l90_86_1",
+        "bus_a": "b90",
+        "bus_b": "b86",
+        "reactance": 105.9896,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 163,
+        "name": "l93_86_1",
+        "bus_a": "b93",
+        "bus_b": "b86",
+        "reactance": 43.50772,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 164,
+        "name": "l87_92_1",
+        "bus_a": "b87",
+        "bus_b": "b92",
+        "reactance": 69.25424,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 165,
+        "name": "l88_99_1",
+        "bus_a": "b88",
+        "bus_b": "b99",
+        "reactance": 170.78188,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 166,
+        "name": "l99_88_2",
+        "bus_a": "b99",
+        "bus_b": "b88",
+        "reactance": 175.98028,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 167,
+        "name": "l89_94_1",
+        "bus_a": "b89",
+        "bus_b": "b94",
+        "reactance": 46.98776,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 168,
+        "name": "l90_103_1",
+        "bus_a": "b90",
+        "bus_b": "b103",
+        "reactance": 93.6434,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 169,
+        "name": "l92_105_1",
+        "bus_a": "b92",
+        "bus_b": "b105",
+        "reactance": 312.56824,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 170,
+        "name": "l93_118_1",
+        "bus_a": "b93",
+        "bus_b": "b118",
+        "reactance": 202.10224,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 171,
+        "name": "l122_93_1",
+        "bus_a": "b122",
+        "bus_b": "b93",
+        "reactance": 122.91328,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 172,
+        "name": "l94_97_1",
+        "bus_a": "b94",
+        "bus_b": "b97",
+        "reactance": 42.8146,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 173,
+        "name": "l95_105_1",
+        "bus_a": "b95",
+        "bus_b": "b105",
+        "reactance": 28.75004,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 174,
+        "name": "l127_95_1",
+        "bus_a": "b127",
+        "bus_b": "b95",
+        "reactance": 138.72508,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 175,
+        "name": "l127_95_2",
+        "bus_a": "b127",
+        "bus_b": "b95",
+        "reactance": 130.27768,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 176,
+        "name": "l95_146_1",
+        "bus_a": "b95",
+        "bus_b": "b146",
+        "reactance": 117.52716,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 177,
+        "name": "l106_96_1",
+        "bus_a": "b106",
+        "bus_b": "b96",
+        "reactance": 88.90708,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 178,
+        "name": "l97_104_1",
+        "bus_a": "b97",
+        "bus_b": "b104",
+        "reactance": 50.33784,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 179,
+        "name": "l107_97_1",
+        "bus_a": "b107",
+        "bus_b": "b97",
+        "reactance": 55.69508,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 180,
+        "name": "l116_98_1",
+        "bus_a": "b116",
+        "bus_b": "b98",
+        "reactance": 238.20224,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 181,
+        "name": "l99_105_1",
+        "bus_a": "b99",
+        "bus_b": "b105",
+        "reactance": 84.1852,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 182,
+        "name": "l105_99_2",
+        "bus_a": "b105",
+        "bus_b": "b99",
+        "reactance": 95.57836,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 183,
+        "name": "l101_100_1",
+        "bus_a": "b101",
+        "bus_b": "b100",
+        "reactance": 122.63892,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 184,
+        "name": "l101_111_1",
+        "bus_a": "b101",
+        "bus_b": "b111",
+        "reactance": 74.09164,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 185,
+        "name": "l122_101_1",
+        "bus_a": "b122",
+        "bus_b": "b101",
+        "reactance": 42.598,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 186,
+        "name": "l101_531_1",
+        "bus_a": "b101",
+        "bus_b": "b531",
+        "reactance": 61.2256,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 187,
+        "name": "l102_110_1",
+        "bus_a": "b102",
+        "bus_b": "b110",
+        "reactance": 77.09516,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 188,
+        "name": "l103_128_1",
+        "bus_a": "b103",
+        "bus_b": "b128",
+        "reactance": 52.66268,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 189,
+        "name": "l104_108_1",
+        "bus_a": "b104",
+        "bus_b": "b108",
+        "reactance": 64.34464,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 190,
+        "name": "l104_110_1",
+        "bus_a": "b104",
+        "bus_b": "b110",
+        "reactance": 45.09612,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 191,
+        "name": "l104_120_1",
+        "bus_a": "b104",
+        "bus_b": "b120",
+        "reactance": 61.39888,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 192,
+        "name": "l144_104_1",
+        "bus_a": "b144",
+        "bus_b": "b104",
+        "reactance": 37.80392,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 193,
+        "name": "l105_109_1",
+        "bus_a": "b105",
+        "bus_b": "b109",
+        "reactance": 63.50712,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 194,
+        "name": "l114_105_1",
+        "bus_a": "b114",
+        "bus_b": "b105",
+        "reactance": 101.2244,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 195,
+        "name": "l105_116_1",
+        "bus_a": "b105",
+        "bus_b": "b116",
+        "reactance": 19.855,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 196,
+        "name": "l123_105_1",
+        "bus_a": "b123",
+        "bus_b": "b105",
+        "reactance": 156.91948,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 197,
+        "name": "l105_140_1",
+        "bus_a": "b105",
+        "bus_b": "b140",
+        "reactance": 62.07756,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 198,
+        "name": "l105_146_1",
+        "bus_a": "b105",
+        "bus_b": "b146",
+        "reactance": 119.01448,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 199,
+        "name": "l106_115_1",
+        "bus_a": "b106",
+        "bus_b": "b115",
+        "reactance": 46.0636,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 200,
+        "name": "l107_119_1",
+        "bus_a": "b107",
+        "bus_b": "b119",
+        "reactance": 43.43552,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 201,
+        "name": "l107_119_2",
+        "bus_a": "b107",
+        "bus_b": "b119",
+        "reactance": 35.11808,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 202,
+        "name": "l107_131_1",
+        "bus_a": "b107",
+        "bus_b": "b131",
+        "reactance": 59.30508,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 203,
+        "name": "l136_107_1",
+        "bus_a": "b136",
+        "bus_b": "b107",
+        "reactance": 56.54704,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 204,
+        "name": "l108_119_1",
+        "bus_a": "b108",
+        "bus_b": "b119",
+        "reactance": 109.65736,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 205,
+        "name": "l116_109_1",
+        "bus_a": "b116",
+        "bus_b": "b109",
+        "reactance": 45.06724,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 206,
+        "name": "l142_109_1",
+        "bus_a": "b142",
+        "bus_b": "b109",
+        "reactance": 173.98756,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 207,
+        "name": "l111_115_1",
+        "bus_a": "b111",
+        "bus_b": "b115",
+        "reactance": 78.35144,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 208,
+        "name": "l113_112_1",
+        "bus_a": "b113",
+        "bus_b": "b112",
+        "reactance": 114.45144,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 209,
+        "name": "l113_112_2",
+        "bus_a": "b113",
+        "bus_b": "b112",
+        "reactance": 123.49088,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 210,
+        "name": "l114_113_1",
+        "bus_a": "b114",
+        "bus_b": "b113",
+        "reactance": 40.24428,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 211,
+        "name": "l114_127_1",
+        "bus_a": "b114",
+        "bus_b": "b127",
+        "reactance": 108.64656,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 212,
+        "name": "l114_127_2",
+        "bus_a": "b114",
+        "bus_b": "b127",
+        "reactance": 54.88644,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 213,
+        "name": "l114_135_1",
+        "bus_a": "b114",
+        "bus_b": "b135",
+        "reactance": 101.57096,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 214,
+        "name": "l118_115_1",
+        "bus_a": "b118",
+        "bus_b": "b115",
+        "reactance": 24.70684,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 215,
+        "name": "l122_115_1",
+        "bus_a": "b122",
+        "bus_b": "b115",
+        "reactance": 75.43456,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 216,
+        "name": "l132_115_1",
+        "bus_a": "b132",
+        "bus_b": "b115",
+        "reactance": 77.5428,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 217,
+        "name": "l138_115_1",
+        "bus_a": "b138",
+        "bus_b": "b115",
+        "reactance": 51.0454,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 218,
+        "name": "l116_125_1",
+        "bus_a": "b116",
+        "bus_b": "b125",
+        "reactance": 20.938,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 219,
+        "name": "l127_116_1",
+        "bus_a": "b127",
+        "bus_b": "b116",
+        "reactance": 87.56416,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 220,
+        "name": "l116_147_1",
+        "bus_a": "b116",
+        "bus_b": "b147",
+        "reactance": 97.55664,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 221,
+        "name": "l117_124_1",
+        "bus_a": "b117",
+        "bus_b": "b124",
+        "reactance": 123.3898,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 222,
+        "name": "l128_117_1",
+        "bus_a": "b128",
+        "bus_b": "b117",
+        "reactance": 95.31844,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 223,
+        "name": "l118_122_1",
+        "bus_a": "b118",
+        "bus_b": "b122",
+        "reactance": 101.25328,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 224,
+        "name": "l118_129_1",
+        "bus_a": "b118",
+        "bus_b": "b129",
+        "reactance": 7.42216,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 225,
+        "name": "l141_118_1",
+        "bus_a": "b141",
+        "bus_b": "b118",
+        "reactance": 34.295,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 226,
+        "name": "l119_121_1",
+        "bus_a": "b119",
+        "bus_b": "b121",
+        "reactance": 40.9374,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 227,
+        "name": "l121_131_1",
+        "bus_a": "b121",
+        "bus_b": "b131",
+        "reactance": 74.77032,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 228,
+        "name": "l122_126_1",
+        "bus_a": "b122",
+        "bus_b": "b126",
+        "reactance": 38.49704,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 229,
+        "name": "l128_122_1",
+        "bus_a": "b128",
+        "bus_b": "b122",
+        "reactance": 100.58904,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 230,
+        "name": "l129_122_1",
+        "bus_a": "b129",
+        "bus_b": "b122",
+        "reactance": 16.28832,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 231,
+        "name": "l122_130_1",
+        "bus_a": "b122",
+        "bus_b": "b130",
+        "reactance": 27.95584,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 232,
+        "name": "l132_122_1",
+        "bus_a": "b132",
+        "bus_b": "b122",
+        "reactance": 98.35084,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 233,
+        "name": "l131_123_1",
+        "bus_a": "b131",
+        "bus_b": "b123",
+        "reactance": 130.42208,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 234,
+        "name": "l124_137_1",
+        "bus_a": "b124",
+        "bus_b": "b137",
+        "reactance": 71.73792,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 235,
+        "name": "l133_127_1",
+        "bus_a": "b133",
+        "bus_b": "b127",
+        "reactance": 57.38456,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 236,
+        "name": "l133_127_2",
+        "bus_a": "b133",
+        "bus_b": "b127",
+        "reactance": 8.04308,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 237,
+        "name": "l127_135_1",
+        "bus_a": "b127",
+        "bus_b": "b135",
+        "reactance": 161.59804,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 238,
+        "name": "l128_131_1",
+        "bus_a": "b128",
+        "bus_b": "b131",
+        "reactance": 157.85808,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 239,
+        "name": "l131_128_2",
+        "bus_a": "b131",
+        "bus_b": "b128",
+        "reactance": 43.56548,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 240,
+        "name": "l128_138_1",
+        "bus_a": "b128",
+        "bus_b": "b138",
+        "reactance": 37.08192,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 241,
+        "name": "l134_129_1",
+        "bus_a": "b134",
+        "bus_b": "b129",
+        "reactance": 30.324,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 242,
+        "name": "l138_129_1",
+        "bus_a": "b138",
+        "bus_b": "b129",
+        "reactance": 36.48988,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 243,
+        "name": "l130_137_1",
+        "bus_a": "b130",
+        "bus_b": "b137",
+        "reactance": 147.99556,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 244,
+        "name": "l139_131_1",
+        "bus_a": "b139",
+        "bus_b": "b131",
+        "reactance": 315.96164,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 245,
+        "name": "l131_143_1",
+        "bus_a": "b131",
+        "bus_b": "b143",
+        "reactance": 119.69316,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 246,
+        "name": "l139_132_1",
+        "bus_a": "b139",
+        "bus_b": "b132",
+        "reactance": 69.99068,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 247,
+        "name": "l133_164_1",
+        "bus_a": "b133",
+        "bus_b": "b164",
+        "reactance": 51.03096,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 248,
+        "name": "l141_134_1",
+        "bus_a": "b141",
+        "bus_b": "b134",
+        "reactance": 40.95184,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 249,
+        "name": "l136_138_1",
+        "bus_a": "b136",
+        "bus_b": "b138",
+        "reactance": 26.10752,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 250,
+        "name": "l136_159_1",
+        "bus_a": "b136",
+        "bus_b": "b159",
+        "reactance": 69.4564,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 251,
+        "name": "l138_141_1",
+        "bus_a": "b138",
+        "bus_b": "b141",
+        "reactance": 72.04116,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 252,
+        "name": "l141_138_2",
+        "bus_a": "b141",
+        "bus_b": "b138",
+        "reactance": 9.51596,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 253,
+        "name": "l147_140_1",
+        "bus_a": "b147",
+        "bus_b": "b140",
+        "reactance": 48.56172,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 254,
+        "name": "l150_141_1",
+        "bus_a": "b150",
+        "bus_b": "b141",
+        "reactance": 50.55444,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 255,
+        "name": "l149_142_1",
+        "bus_a": "b149",
+        "bus_b": "b142",
+        "reactance": 143.0282,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 256,
+        "name": "l154_144_1",
+        "bus_a": "b154",
+        "bus_b": "b144",
+        "reactance": 31.6236,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 257,
+        "name": "l168_144_1",
+        "bus_a": "b168",
+        "bus_b": "b144",
+        "reactance": 37.93388,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 258,
+        "name": "l145_146_1",
+        "bus_a": "b145",
+        "bus_b": "b146",
+        "reactance": 15.55188,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 259,
+        "name": "l145_147_1",
+        "bus_a": "b145",
+        "bus_b": "b147",
+        "reactance": 26.6418,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 260,
+        "name": "l146_148_1",
+        "bus_a": "b146",
+        "bus_b": "b148",
+        "reactance": 57.2546,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 261,
+        "name": "l148_146_2",
+        "bus_a": "b148",
+        "bus_b": "b146",
+        "reactance": 54.42436,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 262,
+        "name": "l149_146_1",
+        "bus_a": "b149",
+        "bus_b": "b146",
+        "reactance": 59.8538,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 263,
+        "name": "l149_146_2",
+        "bus_a": "b149",
+        "bus_b": "b146",
+        "reactance": 53.76012,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 264,
+        "name": "l151_146_1",
+        "bus_a": "b151",
+        "bus_b": "b146",
+        "reactance": 24.548,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 265,
+        "name": "l146_154_1",
+        "bus_a": "b146",
+        "bus_b": "b154",
+        "reactance": 66.07744,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 266,
+        "name": "l146_154_2",
+        "bus_a": "b146",
+        "bus_b": "b154",
+        "reactance": 12.75052,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 267,
+        "name": "l147_149_1",
+        "bus_a": "b147",
+        "bus_b": "b149",
+        "reactance": 29.41428,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 268,
+        "name": "l149_151_1",
+        "bus_a": "b149",
+        "bus_b": "b151",
+        "reactance": 25.93424,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 269,
+        "name": "l149_154_1",
+        "bus_a": "b149",
+        "bus_b": "b154",
+        "reactance": 17.38576,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 270,
+        "name": "l149_155_1",
+        "bus_a": "b149",
+        "bus_b": "b155",
+        "reactance": 256.56992,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 271,
+        "name": "l164_149_1",
+        "bus_a": "b164",
+        "bus_b": "b149",
+        "reactance": 74.81364,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 272,
+        "name": "l150_159_1",
+        "bus_a": "b150",
+        "bus_b": "b159",
+        "reactance": 43.69544,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 273,
+        "name": "l151_154_1",
+        "bus_a": "b151",
+        "bus_b": "b154",
+        "reactance": 10.12244,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 274,
+        "name": "l151_158_1",
+        "bus_a": "b151",
+        "bus_b": "b158",
+        "reactance": 166.46432,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 275,
+        "name": "l160_151_1",
+        "bus_a": "b160",
+        "bus_b": "b151",
+        "reactance": 46.7134,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 276,
+        "name": "l162_151_1",
+        "bus_a": "b162",
+        "bus_b": "b151",
+        "reactance": 338.50248,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 277,
+        "name": "l166_151_1",
+        "bus_a": "b166",
+        "bus_b": "b151",
+        "reactance": 469.05452,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 278,
+        "name": "l154_152_1",
+        "bus_a": "b154",
+        "bus_b": "b152",
+        "reactance": 48.35956,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 279,
+        "name": "l166_153_1",
+        "bus_a": "b166",
+        "bus_b": "b153",
+        "reactance": 116.15536,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 280,
+        "name": "l154_156_1",
+        "bus_a": "b154",
+        "bus_b": "b156",
+        "reactance": 62.49632,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 281,
+        "name": "l157_154_1",
+        "bus_a": "b157",
+        "bus_b": "b154",
+        "reactance": 80.25752,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 282,
+        "name": "l164_154_1",
+        "bus_a": "b164",
+        "bus_b": "b154",
+        "reactance": 87.66524,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 283,
+        "name": "l168_154_1",
+        "bus_a": "b168",
+        "bus_b": "b154",
+        "reactance": 100.80564,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 284,
+        "name": "l172_154_1",
+        "bus_a": "b172",
+        "bus_b": "b154",
+        "reactance": 191.56104,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 285,
+        "name": "l155_166_1",
+        "bus_a": "b155",
+        "bus_b": "b166",
+        "reactance": 187.9366,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 286,
+        "name": "l160_156_1",
+        "bus_a": "b160",
+        "bus_b": "b156",
+        "reactance": 64.1858,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 287,
+        "name": "l163_157_1",
+        "bus_a": "b163",
+        "bus_b": "b157",
+        "reactance": 36.50432,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 288,
+        "name": "l157_174_1",
+        "bus_a": "b157",
+        "bus_b": "b174",
+        "reactance": 31.14708,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 289,
+        "name": "l158_168_1",
+        "bus_a": "b158",
+        "bus_b": "b168",
+        "reactance": 162.89764,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 290,
+        "name": "l159_170_1",
+        "bus_a": "b159",
+        "bus_b": "b170",
+        "reactance": 101.35436,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 291,
+        "name": "l159_172_1",
+        "bus_a": "b159",
+        "bus_b": "b172",
+        "reactance": 42.00596,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 292,
+        "name": "l159_172_2",
+        "bus_a": "b159",
+        "bus_b": "b172",
+        "reactance": 43.7532,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 293,
+        "name": "l160_167_1",
+        "bus_a": "b160",
+        "bus_b": "b167",
+        "reactance": 30.56948,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 294,
+        "name": "l171_160_1",
+        "bus_a": "b171",
+        "bus_b": "b160",
+        "reactance": 100.8634,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 295,
+        "name": "l166_161_1",
+        "bus_a": "b166",
+        "bus_b": "b161",
+        "reactance": 65.73088,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 296,
+        "name": "l169_161_1",
+        "bus_a": "b169",
+        "bus_b": "b161",
+        "reactance": 115.33228,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 297,
+        "name": "l163_165_1",
+        "bus_a": "b163",
+        "bus_b": "b165",
+        "reactance": 37.58732,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 298,
+        "name": "l169_163_1",
+        "bus_a": "b169",
+        "bus_b": "b163",
+        "reactance": 90.25,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 299,
+        "name": "l188_164_1",
+        "bus_a": "b188",
+        "bus_b": "b164",
+        "reactance": 101.68648,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 300,
+        "name": "l164_193_1",
+        "bus_a": "b164",
+        "bus_b": "b193",
+        "reactance": 152.00988,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 301,
+        "name": "l178_166_1",
+        "bus_a": "b178",
+        "bus_b": "b166",
+        "reactance": 188.13876,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 302,
+        "name": "l173_167_1",
+        "bus_a": "b173",
+        "bus_b": "b167",
+        "reactance": 51.52192,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 303,
+        "name": "l175_168_1",
+        "bus_a": "b175",
+        "bus_b": "b168",
+        "reactance": 98.71184,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 304,
+        "name": "l168_180_1",
+        "bus_a": "b168",
+        "bus_b": "b180",
+        "reactance": 39.88328,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 305,
+        "name": "l172_170_1",
+        "bus_a": "b172",
+        "bus_b": "b170",
+        "reactance": 60.98012,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 306,
+        "name": "l171_179_1",
+        "bus_a": "b171",
+        "bus_b": "b179",
+        "reactance": 125.0504,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 307,
+        "name": "l172_175_1",
+        "bus_a": "b172",
+        "bus_b": "b175",
+        "reactance": 60.15704,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 308,
+        "name": "l172_175_2",
+        "bus_a": "b172",
+        "bus_b": "b175",
+        "reactance": 19.17632,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 309,
+        "name": "l172_175_3",
+        "bus_a": "b172",
+        "bus_b": "b175",
+        "reactance": 86.64,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 310,
+        "name": "l176_172_1",
+        "bus_a": "b176",
+        "bus_b": "b172",
+        "reactance": 22.25204,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 311,
+        "name": "l181_173_1",
+        "bus_a": "b181",
+        "bus_b": "b173",
+        "reactance": 53.19696,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 312,
+        "name": "l193_174_1",
+        "bus_a": "b193",
+        "bus_b": "b174",
+        "reactance": 101.32548,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 313,
+        "name": "l174_199_1",
+        "bus_a": "b174",
+        "bus_b": "b199",
+        "reactance": 61.03788,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 314,
+        "name": "l176_175_1",
+        "bus_a": "b176",
+        "bus_b": "b175",
+        "reactance": 18.20884,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 315,
+        "name": "l175_177_1",
+        "bus_a": "b175",
+        "bus_b": "b177",
+        "reactance": 44.01312,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 316,
+        "name": "l183_175_1",
+        "bus_a": "b183",
+        "bus_b": "b175",
+        "reactance": 39.40676,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 317,
+        "name": "l175_189_1",
+        "bus_a": "b175",
+        "bus_b": "b189",
+        "reactance": 190.5358,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 318,
+        "name": "l183_176_1",
+        "bus_a": "b183",
+        "bus_b": "b176",
+        "reactance": 38.78584,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 319,
+        "name": "l190_178_1",
+        "bus_a": "b190",
+        "bus_b": "b178",
+        "reactance": 194.218,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 320,
+        "name": "l199_178_1",
+        "bus_a": "b199",
+        "bus_b": "b178",
+        "reactance": 276.07836,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 321,
+        "name": "l182_179_1",
+        "bus_a": "b182",
+        "bus_b": "b179",
+        "reactance": 130.95636,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 322,
+        "name": "l180_185_1",
+        "bus_a": "b180",
+        "bus_b": "b185",
+        "reactance": 22.56972,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 323,
+        "name": "l181_182_1",
+        "bus_a": "b181",
+        "bus_b": "b182",
+        "reactance": 44.74956,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 324,
+        "name": "l181_184_1",
+        "bus_a": "b181",
+        "bus_b": "b184",
+        "reactance": 42.51136,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 325,
+        "name": "l183_186_1",
+        "bus_a": "b183",
+        "bus_b": "b186",
+        "reactance": 21.8044,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 326,
+        "name": "l183_189_1",
+        "bus_a": "b183",
+        "bus_b": "b189",
+        "reactance": 28.5912,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 327,
+        "name": "l201_183_1",
+        "bus_a": "b201",
+        "bus_b": "b183",
+        "reactance": 81.02284,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 328,
+        "name": "l187_184_1",
+        "bus_a": "b187",
+        "bus_b": "b184",
+        "reactance": 35.42132,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 329,
+        "name": "l194_184_1",
+        "bus_a": "b194",
+        "bus_b": "b184",
+        "reactance": 117.35388,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 330,
+        "name": "l185_192_1",
+        "bus_a": "b185",
+        "bus_b": "b192",
+        "reactance": 21.11128,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 331,
+        "name": "l191_187_1",
+        "bus_a": "b191",
+        "bus_b": "b187",
+        "reactance": 29.00996,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 332,
+        "name": "l188_190_1",
+        "bus_a": "b188",
+        "bus_b": "b190",
+        "reactance": 25.27,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 333,
+        "name": "l188_199_1",
+        "bus_a": "b188",
+        "bus_b": "b199",
+        "reactance": 57.4712,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 334,
+        "name": "l189_197_1",
+        "bus_a": "b189",
+        "bus_b": "b197",
+        "reactance": 134.49416,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 335,
+        "name": "l191_193_1",
+        "bus_a": "b191",
+        "bus_b": "b193",
+        "reactance": 38.85804,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 336,
+        "name": "l195_191_1",
+        "bus_a": "b195",
+        "bus_b": "b191",
+        "reactance": 47.98412,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 337,
+        "name": "l207_192_1",
+        "bus_a": "b207",
+        "bus_b": "b192",
+        "reactance": 105.51308,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 338,
+        "name": "l194_193_1",
+        "bus_a": "b194",
+        "bus_b": "b193",
+        "reactance": 40.25872,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 339,
+        "name": "l193_208_1",
+        "bus_a": "b193",
+        "bus_b": "b208",
+        "reactance": 82.87116,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 340,
+        "name": "l204_194_1",
+        "bus_a": "b204",
+        "bus_b": "b194",
+        "reactance": 180.47112,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 341,
+        "name": "l199_195_1",
+        "bus_a": "b199",
+        "bus_b": "b195",
+        "reactance": 294.3594,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 342,
+        "name": "l196_201_1",
+        "bus_a": "b196",
+        "bus_b": "b201",
+        "reactance": 98.192,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 343,
+        "name": "l197_198_1",
+        "bus_a": "b197",
+        "bus_b": "b198",
+        "reactance": 41.42836,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 344,
+        "name": "l198_201_1",
+        "bus_a": "b198",
+        "bus_b": "b201",
+        "reactance": 46.59788,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 345,
+        "name": "l202_199_1",
+        "bus_a": "b202",
+        "bus_b": "b199",
+        "reactance": 197.78468,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 346,
+        "name": "l202_199_2",
+        "bus_a": "b202",
+        "bus_b": "b199",
+        "reactance": 204.58592,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 347,
+        "name": "l199_203_1",
+        "bus_a": "b199",
+        "bus_b": "b203",
+        "reactance": 61.49996,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 348,
+        "name": "l199_203_2",
+        "bus_a": "b199",
+        "bus_b": "b203",
+        "reactance": 27.1472,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 349,
+        "name": "l199_203_3",
+        "bus_a": "b199",
+        "bus_b": "b203",
+        "reactance": 30.42508,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 350,
+        "name": "l200_201_1",
+        "bus_a": "b200",
+        "bus_b": "b201",
+        "reactance": 16.77928,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 351,
+        "name": "l207_200_1",
+        "bus_a": "b207",
+        "bus_b": "b200",
+        "reactance": 79.8532,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 352,
+        "name": "l203_212_1",
+        "bus_a": "b203",
+        "bus_b": "b212",
+        "reactance": 79.54996,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 353,
+        "name": "l203_214_1",
+        "bus_a": "b203",
+        "bus_b": "b214",
+        "reactance": 158.75336,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 354,
+        "name": "l203_215_1",
+        "bus_a": "b203",
+        "bus_b": "b215",
+        "reactance": 34.20836,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 355,
+        "name": "l205_204_1",
+        "bus_a": "b205",
+        "bus_b": "b204",
+        "reactance": 47.34876,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 356,
+        "name": "l204_206_1",
+        "bus_a": "b204",
+        "bus_b": "b206",
+        "reactance": 60.2148,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 357,
+        "name": "l205_207_1",
+        "bus_a": "b205",
+        "bus_b": "b207",
+        "reactance": 141.75748,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 358,
+        "name": "l208_205_1",
+        "bus_a": "b208",
+        "bus_b": "b205",
+        "reactance": 76.0988,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 359,
+        "name": "l208_205_2",
+        "bus_a": "b208",
+        "bus_b": "b205",
+        "reactance": 55.29076,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 360,
+        "name": "l208_210_1",
+        "bus_a": "b208",
+        "bus_b": "b210",
+        "reactance": 23.04624,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 361,
+        "name": "l215_208_1",
+        "bus_a": "b215",
+        "bus_b": "b208",
+        "reactance": 36.35992,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 362,
+        "name": "l215_208_2",
+        "bus_a": "b215",
+        "bus_b": "b208",
+        "reactance": 99.83816,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 363,
+        "name": "l213_210_1",
+        "bus_a": "b213",
+        "bus_b": "b210",
+        "reactance": 89.12368,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 364,
+        "name": "l212_215_1",
+        "bus_a": "b212",
+        "bus_b": "b215",
+        "reactance": 75.82444,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 365,
+        "name": "l215_213_1",
+        "bus_a": "b215",
+        "bus_b": "b213",
+        "reactance": 160.37064,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 366,
+        "name": "l214_215_1",
+        "bus_a": "b214",
+        "bus_b": "b215",
+        "reactance": 147.83672,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 367,
+        "name": "l215_216_1",
+        "bus_a": "b215",
+        "bus_b": "b216",
+        "reactance": 21.47228,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      },
+      {
+        "uid": 368,
+        "name": "l216_1251_1",
+        "bus_a": "b216",
+        "bus_b": "b1251",
+        "reactance": 0.01444,
+        "voltage": 380.0,
+        "tmax_ab": 2500.0,
+        "tmax_ba": 2500.0,
+        "smax": 2500.0
+      }
+    ]
+  }
+}

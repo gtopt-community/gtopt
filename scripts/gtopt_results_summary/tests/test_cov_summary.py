@@ -104,7 +104,7 @@ def test_read_output_dir_mixed_files(tmp_path):
     s = summarize_results(tmp_path)
     assert s["total_generation"] == pytest.approx(7.0)
     assert s["total_load"] == pytest.approx(6.0)
-    assert s["total_cost_generation"] == 0.0
+    assert s["total_cost_generation"] is None
     assert s["obj_value"] == pytest.approx(3.0)
 
 

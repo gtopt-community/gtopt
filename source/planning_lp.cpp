@@ -9,6 +9,7 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -39,8 +40,10 @@
 #include <variant>
 #include <vector>
 
-#include <arrow/api.h>
-#include <arrow/compute/api.h>
+#if GTOPT_USE_ARROW
+#  include <arrow/api.h>
+#  include <arrow/compute/api.h>
+#endif
 #include <gtopt/ac_check.hpp>
 #include <gtopt/ac_opf_system.hpp>
 #include <gtopt/array_index_traits.hpp>
@@ -90,6 +93,7 @@
 #include <gtopt/system_file_loader.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/user_constraint_lp.hpp>
+#include <gtopt/validate_planning.hpp>
 #include <gtopt/warn_once.hpp>
 #include <gtopt/work_pool.hpp>
 
@@ -705,7 +709,7 @@ void PlanningLP::ldf_tie_level_floors(Planning& planning)
     return;
   }
   // |Z|/V² of every LinDistFlow line with static R, X, V, by the voltage
-  // level its rows use (line voltage, else the receiving bus's).
+  // level its rows use (`PlanningOptionsLP::ldf_class_voltage`).
   std::map<double, std::vector<double>> by_level;
   for (const auto& line : planning.system.line_array) {
     const Bus* b = ldf.branch_bus_b(line);
@@ -721,7 +725,7 @@ void PlanningLP::ldf_tie_level_floors(Planning& planning)
     {
       continue;
     }
-    const double vkv = v.value_or(b->voltage.value_or(1.0));
+    const double vkv = opts.ldf_class_voltage(v, b->voltage.value_or(1.0));
     const double key = vkv > 0.0 ? vkv : 1.0;
     const double z = std::hypot(r.value_or(0.0), x.value_or(0.0)) / (key * key);
     if (z > 0.0 && std::isfinite(z)) {
@@ -790,7 +794,7 @@ void PlanningLP::report_ldf_ties(const Planning& planning)
       ++unknown;
       continue;
     }
-    const double vkv = v.value_or(b->voltage.value_or(1.0));
+    const double vkv = opts.ldf_class_voltage(v, b->voltage.value_or(1.0));
     const double v2 = vkv > 0.0 ? vkv * vkv : 1.0;
     const double z = std::hypot(r.value_or(0.0), x.value_or(0.0)) / v2;
     z_min = std::min(z_min, z);
@@ -1715,11 +1719,12 @@ private:
   using UidMax = std::unordered_map<Uid, double>;
 
   [[nodiscard]] static std::optional<std::vector<double>> doubles(
-      const std::shared_ptr<arrow::ChunkedArray>& col)
+      const ArrowChunkedArray& col)
   {
     if (!col) {
       return std::nullopt;
     }
+#if GTOPT_USE_ARROW
     arrow::compute::CastOptions cast_opts;
     cast_opts.to_type = arrow::float64();
     auto cast = arrow::compute::Cast(col, cast_opts);
@@ -1727,13 +1732,27 @@ private:
       return std::nullopt;
     }
     const auto chunked = cast->chunked_array();
+#else
+    auto casted = cast_chunked(col, ColumnType::float64);
+    if (!casted) {
+      return std::nullopt;
+    }
+    const auto& chunked = *casted;
+#endif
     std::vector<double> out;
     out.reserve(static_cast<std::size_t>(chunked->length()));
     for (const auto& chunk : chunked->chunks()) {
+#if GTOPT_USE_ARROW
       const arrow::DoubleArray arr(chunk->data());  // float64 after the cast
       for (int64_t i = 0; i < arr.length(); ++i) {
         out.push_back(arr.IsNull(i) ? std::nan("") : arr.Value(i));
       }
+#else
+      const auto& arr = column_as<DoubleArray>(*chunk);
+      for (std::int64_t i = 0; i < arr.length(); ++i) {
+        out.push_back(arr.is_null(i) ? std::nan("") : arr.value(i));
+      }
+#endif
     }
     return out;
   }
@@ -1745,11 +1764,11 @@ private:
     }
     const auto path = build_table_path(
         m_opts_->input_directory(), ref.class_name, ref.field_name);
-    const auto table = try_read_table(
-        path,
-        m_opts_->input_format(),
-        m_opts_->resource_limits().effective_max_input_file_size(),
-        m_opts_->input_options());
+    const auto table =
+        try_read_table(path,
+                       m_opts_->input_format(),
+                       m_opts_->resource_limits().input_file_cap(),
+                       m_opts_->input_options());
     if (!table) {
       SPDLOG_WARN(
           "  Auto theta_max: line rating table {}/{} not read ({}): its "
@@ -1768,8 +1787,13 @@ private:
           ref.field_name);
       return std::nullopt;
     }
+#if GTOPT_USE_ARROW
     const auto uids = doubles(tab->GetColumnByName("uid"));
     const auto values = doubles(tab->GetColumnByName("value"));
+#else
+    const auto uids = doubles(tab->get_column("uid"));
+    const auto values = doubles(tab->get_column("value"));
+#endif
     if (!uids || !values || uids->size() != values->size()) {
       return std::nullopt;
     }
@@ -1927,7 +1951,7 @@ void PlanningLP::auto_scale_theta(Planning& planning)
   // resulting `theta_max` covers the worst-case line capacity
   // realisation (capacity-expansion bumps, peak-stage tmax, etc.).
   // Line ratings given as file schedules are read here (max |value| over
-  // the table rows of the line): before 1.4.0 they counted as
+  // the table rows of the line): before internal #1040 they counted as
   // unrated and added the per-line ceiling to theta_max (6005 rad on the
   // CEN PO2026 10-year case instead of 6.28).
   const PlanningOptionsLP theta_opts_lp {planning.options};
@@ -2007,7 +2031,7 @@ void PlanningLP::auto_scale_theta(Planning& planning)
   std::size_t pu_like_lines = 0;
   std::size_t physical_lines = 0;
   std::size_t sys_base_lines = 0;
-  // Impedance base [MVA] of a line without voltage:
+  // Impedance base [MVA] of a line without voltage (internal #968):
   // the system base when `line_impedance_units = "pu"` is declared, else
   // 1 (V = 1, the historical convention).
   const bool pu_on_system_base =
@@ -2028,8 +2052,11 @@ void PlanningLP::auto_scale_theta(Planning& planning)
     if (!line.reactance.has_value()) {
       continue;
     }
-    const double x = sched_to_scalar(*line.reactance);
-    if (x <= 0.0) {
+    // Magnitude: a series-compensated line (x < 0) turns the angle by
+    // |x_τ|·f, so it counts in theta_max (the θ bounds and the
+    // global_theta big-M) and in the median like any other line.
+    const double x = std::abs(sched_to_scalar(*line.reactance));
+    if (x == 0.0) {
       continue;
     }
     if (ldf.branch(line)) {
@@ -2076,7 +2103,7 @@ void PlanningLP::auto_scale_theta(Planning& planning)
       }
       // Voltage classes.  Under `line_impedance_units = "pu"` a line
       // without voltage is per-unit on the system base (x_τ = X/S_base,
-      //), consistent with kV/Ω lines. Otherwise it is
+      // internal #968), consistent with kV/Ω lines.  Otherwise it is
       // stamped with V = 1 (a 1 MVA base) and is per-unit-like, as an
       // explicit V <= 2.  A voltage given as a file schedule (not a
       // scalar) is unknown here: leave it unclassified.
@@ -2127,7 +2154,7 @@ void PlanningLP::auto_scale_theta(Planning& planning)
         // unrated (no flow limit at all, or a placeholder cap >= 9999
         // MW such as PLP's 9999 / 99999 or a hand-written 1e30): its
         // angle drop is bounded by the physical range of the system
-        //, never by the ±2π floor (a fictitious cap of
+        // (internal #970), never by the ±2π floor (a fictitious cap of
         // 2π / x_τ MW) nor by the placeholder (which inflated theta_max
         // to the per-line ceiling, a θ bound unrelated to the network)
         unrated_x_taus.push_back(x_tau);
@@ -2278,7 +2305,7 @@ void PlanningLP::auto_scale_theta(Planning& planning)
           kThetaMaxCeiling,
           theta_max_accum);
     } else {
-      SPDLOG_INFO("  Auto theta_max = {:.6g}  (Σ_l tmax_l · x_τ_l = {:.6g})",
+      SPDLOG_INFO("  Auto theta_max = {:.6g}  (Σ_l tmax_l · |x_τ_l| = {:.6g})",
                   theta_max,
                   theta_max_accum);
     }
@@ -2655,6 +2682,30 @@ void PlanningLP::tighten_scene_phase_links(phase_systems_t& phase_systems,
   }
 }
 
+void PlanningLP::install_aperture_wet_orders()
+{
+  auto wet = compute_aperture_wet_orders(m_planning_);
+  if (!wet.unverifiable.empty()) {
+    SPDLOG_DEBUG(
+        "aperture_order=auto: {} phase(s) keep their Phase.apertures order "
+        "(not rankable): {}",
+        wet.unverifiable.size(),
+        wet.unverifiable.front());
+  }
+  m_simulation_.set_aperture_wet_energies(std::move(wet.energies));
+  if (wet.orders.empty()) {
+    return;
+  }
+  SPDLOG_INFO(
+      "  aperture_order=auto: {} of {} phase(s) re-ranked wettest -> driest "
+      "by inflow energy (an index over Phase.apertures; the lists are "
+      "unchanged); set sddp_options.aperture_order=\"given\" to keep the "
+      "written order",
+      wet.orders.size(),
+      wet.ranked);
+  m_simulation_.set_aperture_wet_orders(std::move(wet.orders));
+}
+
 void PlanningLP::build_aperture_systems(const LpMatrixOptions& flat_opts)
 {
   // Aperture systems are a SDDP backward-pass construct only; nothing to do
@@ -2743,8 +2794,10 @@ void PlanningLP::build_aperture_systems(const LpMatrixOptions& flat_opts)
                          m_options_.battery_commitment_synthetic());
     sys.expand_reservoir_constraints();
     sys.expand_datacenters();
+    sys.expand_operating_maps(m_options_.operating_map_mode());
     sys.fold_legacy_fuel_emission_factors();
     sys.expand_fuel_emission_sources();
+    sys.expand_link_emission_sources();
     sys.expand_emission_sources();
     sys.fold_legacy_emission_rate();
     sys.expand_lng_plant_emission_sources();
@@ -2863,8 +2916,10 @@ auto PlanningLP::create_systems(System& system,
                           options.battery_commitment_synthetic());
   system.expand_reservoir_constraints();
   system.expand_datacenters();
+  system.expand_operating_maps(options.operating_map_mode());
   system.fold_legacy_fuel_emission_factors();
   system.expand_fuel_emission_sources();
+  system.expand_link_emission_sources();
   system.expand_emission_sources();
   system.fold_legacy_emission_rate();
   system.expand_lng_plant_emission_sources();
@@ -2882,8 +2937,10 @@ auto PlanningLP::create_systems(System& system,
   // user constraints, the map stays empty and add_ampl_variable is a
   // no-op — saving allocation/hashing overhead.  UserModel bundles
   // (piece 3) carry their own vars + constraints that reference / register
-  // AMPL columns, so they enable the registry too.
-  if (!system.user_constraint_array.empty() || !system.user_model_array.empty())
+  // AMPL columns, so they enable the registry too; so do the operation
+  // tables that read the previous stage's solution (`prev_sol`).
+  if (!system.user_constraint_array.empty() || !system.user_model_array.empty()
+      || reads_previous_solution(system.operation_table_array))
   {
     simulation.set_need_ampl_variables(/*v=*/true);
   }
@@ -2994,8 +3051,12 @@ auto PlanningLP::create_systems(System& system,
     }
     // `lp_matrix_options.output_plan` (default capture): only cells whose
     // collections are dropped record a plan (`SystemLP` checks).
+    // Unset under `low_memory = compress`: `rebuild`, since the
+    // capture keeps every type its plan cannot replay resident (see
+    // `PlanningOptionsLP::output_plan(LowMemoryMode)`).
     resolved_opts.output_plan =
-        resolved_opts.output_plan.value_or(options.output_plan());
+        resolved_opts.output_plan.value_or(options.output_plan(
+            resolved_opts.low_memory_mode, resolved_opts.memory_codec));
     // `lp_matrix_options.output_plan_max_cells` (default 1024, 0 = no
     // cap): a captured cell keeps the types its plan cannot replay
     // resident until write-out, tens of MB per cell on a large system
@@ -3019,12 +3080,17 @@ auto PlanningLP::create_systems(System& system,
     resolved_opts.output_plan_storage =
         resolved_opts.output_plan_storage.value_or(
             options.output_plan_storage());
+    // Unset per-cell resident storages follow the RESOLVED low_memory
+    // mode: packed (`compressed`) under `compress`, `memory` otherwise.
+    // An explicit setting (planning JSON or caller) always wins.
     resolved_opts.aperture_resident_storage =
         resolved_opts.aperture_resident_storage.value_or(
-            options.aperture_resident_storage());
+            options.aperture_resident_storage(resolved_opts.low_memory_mode,
+                                              resolved_opts.memory_codec));
     resolved_opts.solution_cache_storage =
         resolved_opts.solution_cache_storage.value_or(
-            options.solution_cache_storage());
+            options.solution_cache_storage(resolved_opts.low_memory_mode,
+                                           resolved_opts.memory_codec));
   }
 
   PlanningLP::scene_phase_systems_t all_systems(scenes.size());
@@ -3350,7 +3416,8 @@ auto PlanningLP::create_systems(System& system,
           futures.size());
       // Join ALL scene tasks before letting the first failure propagate:
       // a mid-loop rethrow would unwind while sibling tasks still run.
-      get_all_futures(futures);
+      // Logs progress while the pool's gates hold tasks back (#1196).
+      get_all_futures_logged(futures, *pool, "PlanningLP initial build pool");
     } else {
       // ── Full-parallel path (post-00c605d7, opt-in) ────────────────
       // One pool task per (scene, phase) cell.  Each task builds into a
@@ -3399,7 +3466,8 @@ auto PlanningLP::create_systems(System& system,
       // Join ALL cell tasks before letting the first failure propagate —
       // an early rethrow would destroy `build_buf` (and the merge
       // invariants) while sibling tasks are still writing into it.
-      get_all_futures(futures);
+      // Logs progress while the pool's gates hold tasks back (#1196).
+      get_all_futures_logged(futures, *pool, "PlanningLP initial build pool");
 
       // Sequentially merge cells into per-scene phase_systems_t and
       // resolve deferred cross-phase state-variable links.
@@ -3432,10 +3500,11 @@ auto PlanningLP::create_systems(System& system,
   // (e.g. volume-dependent production factors, discharge limits, flow
   // rights) using a previous solve's solution.  We therefore skip the
   // historical "initial update_lp pass" here: invoking it before any
-  // solve only re-evaluates the curves at ``eini`` (a stale fallback
-  // that pessimistically pins coefficients to low-volume values),
-  // overwriting the correct ``mean_production_factor`` rates that
-  // ``TurbineLP::add_to_lp`` already wrote.  The first real
+  // solve would evaluate the curves of EVERY stage at the case ``eini``,
+  // which is right only for the first stage of the horizon.  That stage
+  // already gets its factor at ``eini`` at build time
+  // (``ReservoirProductionFactorLP::add_to_lp``); the later ones keep the
+  // ``mean_production_factor`` rates of ``TurbineLP::add_to_lp``.  The first
   // ``update_lp`` happens in the SDDP forward pass after the first
   // solve produces an optimal solution.
 
@@ -3708,55 +3777,151 @@ void PlanningLP::build_all_lps_eagerly()
 
 PlanningLP::~PlanningLP() noexcept = default;
 
-void PlanningLP::log_lp_memory_breakdown(std::string_view label) const
+bool PlanningLP::lp_memory_logging_enabled() noexcept
 {
-  // Opt-in only — keep normal runs silent and allocation-free.
-  if (std::getenv("GTOPT_LOG_LP_MEMORY") == nullptr) {
-    return;
-  }
-  std::size_t cells = 0;
-  std::size_t cells_collections_resident = 0;
-  std::size_t cells_flat_resident = 0;
-  std::uint64_t compressed_bytes = 0;
-  std::uint64_t cache_bytes = 0;
-  std::uint64_t active_cuts = 0;
+  return std::getenv("GTOPT_LOG_LP_MEMORY") != nullptr;
+}
+
+auto PlanningLP::lp_memory_breakdown(const LpMemoryExtras& extras) const
+    -> LpMemoryBreakdown
+{
+  LpMemoryBreakdown b;
+  std::vector<SystemLP::CollectionBytes> by_type;
+  const auto& sim = simulation();
   for (const auto& phase_systems : m_systems_) {
     for (const auto& sys : phase_systems) {
-      ++cells;
+      ++b.cells;
+      b.fingerprint += sys.fingerprint_bytes();
+      for (const auto& item : sys.resident_collection_bytes()) {
+        b.collections += item.bytes;
+        const auto it = std::ranges::find(
+            by_type, item.name, &SystemLP::CollectionBytes::name);
+        if (it == by_type.end()) {
+          by_type.push_back(item);
+        } else {
+          it->count += item.count;
+          it->bytes += item.bytes;
+        }
+      }
+      // Each cell's own state-variable map (the forward registry).
+      const auto& svars = sim.state_variables(
+          sys.scene().index(), sys.phase().index(), sys.kind());
+      for (const auto& [key, svar] : svars) {
+        b.state_vars += sizeof(key) + sizeof(svar)
+            + (svar.dependent_variables().size()
+               * sizeof(StateVariable::DependentVariable));
+      }
       if (sys.collections_resident()) {
-        ++cells_collections_resident;
+        ++b.cells_collections_resident;
       }
       const auto d = sys.linear_interface().diag_resident_bytes();
-      compressed_bytes += d.compressed_bytes;
-      cache_bytes += d.cache_bytes;
-      active_cuts += d.active_cuts;
-      cells_flat_resident += d.flat_resident ? 1U : 0U;
+      b.compressed_lp += d.compressed_bytes;
+      b.solution_cache += d.cache_bytes;
+      b.cache_bounds += d.cache_bounds_bytes;
+      b.scales += d.scale_bytes;
+      b.labels += d.label_bytes;
+      b.flat_lp += d.flat_bytes;
+      b.replay += d.replay_bytes;
+      b.active_cuts += d.active_cuts;
+      b.cells_flat_resident += d.flat_resident ? 1U : 0U;
+      b.cells_backend_live += d.backend_live ? 1U : 0U;
+      if (sys.aperture_state_freed()) {
+        ++b.cells_aperture_packed;
+        b.aperture_state += sys.aperture_state().ram_bytes;
+      } else if (sys.collections_resident()) {
+        b.aperture_state += sys.aperture_resident_bytes();
+      }
     }
   }
+  std::ranges::sort(
+      by_type, std::ranges::greater {}, &SystemLP::CollectionBytes::bytes);
+  b.collection_types = std::move(by_type);
+  b.bases = extras.bases;
+  b.bases_raw = extras.bases_raw;
+  b.aperture_data = extras.aperture_data;
+  return b;
+}
+
+void PlanningLP::log_lp_memory_breakdown(std::string_view label,
+                                         const LpMemoryExtras& extras) const
+{
+  // Opt-in only — keep normal runs silent and allocation-free.
+  if (!lp_memory_logging_enabled()) {
+    return;
+  }
+  const auto b = lp_memory_breakdown(extras);
   const double rss_mb =
       MemoryMonitor::get_system_memory_snapshot().process_rss_mb;
   constexpr double kMiB = 1024.0 * 1024.0;
-  const double accounted_mb =
-      (static_cast<double>(compressed_bytes) + static_cast<double>(cache_bytes))
-      / kMiB;
+  const auto mb = [](std::uint64_t bytes)
+  { return static_cast<double>(bytes) / kMiB; };
+  const auto per_cell_kb = [&b](std::uint64_t bytes)
+  {
+    return b.cells > 0
+        ? static_cast<double>(bytes) / 1024.0 / static_cast<double>(b.cells)
+        : 0.0;
+  };
+  const double accounted_mb = mb(b.accounted());
+  const double unaccounted_mb = rss_mb - accounted_mb;
   SPDLOG_INFO(
-      "LP-MEM [{}]: cells={} (collections_resident={}, flat_resident={}); "
-      "compressed_lp={:.0f} MB, solution_cache={:.0f} MB, active_cuts={}; "
-      "accounted={:.0f} MB vs process RSS={:.0f} MB → unaccounted (XLP "
-      "collections + heap/allocator)={:.0f} MB ({:.0f} MB/collections-cell)",
+      "LP-MEM [{}]: cells={} (collections_resident={}, flat_resident={}, "
+      "aperture_packed={}, backend_live={}); accounted={:.0f} MB vs process "
+      "RSS={:.0f} MB → unaccounted (solver backends, input, allocator)="
+      "{:.0f} MB ({:.0f} KB/cell)",
       label,
-      cells,
-      cells_collections_resident,
-      cells_flat_resident,
-      static_cast<double>(compressed_bytes) / kMiB,
-      static_cast<double>(cache_bytes) / kMiB,
-      active_cuts,
+      b.cells,
+      b.cells_collections_resident,
+      b.cells_flat_resident,
+      b.cells_aperture_packed,
+      b.cells_backend_live,
       accounted_mb,
       rss_mb,
-      rss_mb - accounted_mb,
-      cells_collections_resident > 0 ? (rss_mb - accounted_mb)
-              / static_cast<double>(cells_collections_resident)
-                                     : 0.0);
+      unaccounted_mb,
+      b.cells > 0 ? unaccounted_mb * 1024.0 / static_cast<double>(b.cells)
+                  : 0.0);
+  std::array<std::pair<std::string_view, std::uint64_t>, 13> items {{
+      {"compressed_lp", b.compressed_lp},
+      {"solution_cache", b.solution_cache},
+      {"cache_bounds", b.cache_bounds},
+      {"scales", b.scales},
+      {"labels", b.labels},
+      {"aperture_state", b.aperture_state},
+      {"flat_lp", b.flat_lp},
+      {"replay", b.replay},
+      {"collections", b.collections},
+      {"state_vars", b.state_vars},
+      {"fingerprint", b.fingerprint},
+      {"bases", b.bases},
+      {"aperture_data", b.aperture_data},
+  }};
+  // Largest first: the top items are what to look at.
+  std::ranges::stable_sort(items,
+                           std::ranges::greater {},
+                           &std::pair<std::string_view, std::uint64_t>::second);
+  for (const auto& [name, bytes] : items) {
+    SPDLOG_INFO("LP-MEM [{}]:   {:<15} {:>9.1f} MB  {:>8.1f} KB/cell",
+                label,
+                name,
+                mb(bytes),
+                per_cell_kb(bytes));
+  }
+  SPDLOG_INFO(
+      "LP-MEM [{}]:   active_cuts={}  bases as plain Basis would be "
+      "{:.1f} MB",
+      label,
+      b.active_cuts,
+      mb(b.bases_raw));
+  constexpr std::size_t kTopTypes = 8;
+  for (const auto& t : b.collection_types | std::views::take(kTopTypes)) {
+    SPDLOG_INFO(
+        "LP-MEM [{}]:     collection {:<24} {:>9.1f} MB  {:>8.1f} KB/cell  "
+        "({} elements)",
+        label,
+        t.name,
+        mb(t.bytes),
+        per_cell_kb(t.bytes),
+        t.count);
+  }
 }
 
 void PlanningLP::retire_cell(SystemLP& system)
@@ -3840,7 +4005,7 @@ void PlanningLP::write_out_cell(SystemLP& system,
     // the cell's parquet output is written.  `PlanningLP::resolve()`
     // is the last LP-touching step in the run, so no future caller
     // will reconstruct this cell.  At ~3-5 MB compressed × 816 cells
-    // on CEN-scale this frees ~3-4 GB of RSS just before the writer
+    // on Juan-scale this frees ~3-4 GB of RSS just before the writer
     // thread exits.  Safe because the only remaining consumers
     // (status JSON, post-resolve aggregations) read cached scalars
     // from `m_cache_`, not the flat-LP snapshot.
@@ -4020,7 +4185,7 @@ bool PlanningLP::write_out_cells_per_scene(std::atomic<bool>& interrupted)
             expansion | std::views::values
             | std::views::transform([](const auto& v) { return v.size(); }));
 
-  // Probe: the first and the last phase of the first
+  // Probe (#831): the first and the last phase of the first
   // scene with output are written into a HELD sink (queued, no file
   // opened) to learn how many streams one scene writes -- the last phase
   // often adds streams (terminal / future-cost fields).  With the
@@ -4408,8 +4573,8 @@ void PlanningLP::write_out()
   // cpu_factor=1.0 (NOT the SDDP pool's 4.0) is deliberate.  Arrow's
   // default memory pool and parquet encoders are not lock-free; more
   // threads in flight cause pathological contention (observed on
-  // the large hydrothermal case: 80 threads → oc.write 60 s per cell; 40
-  // threads was better, but 20 threads should reduce contention further while
+  // a large hydrothermal case: 80 threads → oc.write 60 s per cell; 40 threads was
+  // better, but 20 threads should reduce contention further while
   // still using every physical core).
   // Forward `--memory-limit` through the same path as every other
   // pool so the 60 GB RSS cap is honoured during write_out.
@@ -4421,8 +4586,8 @@ void PlanningLP::write_out()
   //     SLOWER per cell despite avg per-task CPU climbing from 55 %
   //     → 95 %).  The extra concurrency hits the Arrow memory-pool /
   //     parquet encoder contention noted in the 2026-05-12 comment
-  //     above on the large hydrothermal case and dominates the marginal
-  //     parallelism gain.  Confirmed that 1.0 is the sweet spot for this code
+  //     above on a large hydrothermal case and dominates the marginal parallelism
+  //     gain.  Confirmed that 1.0 is the sweet spot for this code
   //     path: the per-task CPU "headroom" at 1.0 is I/O wait that
   //     the parquet encoder uses internally — adding more pool
   //     threads on top just queues them on Arrow's locks.
@@ -4462,6 +4627,23 @@ void PlanningLP::write_out()
         removed);
   }
 
+  // Hydro generation against its head curve at the final volumes: one
+  // line, a warning above `sanity_options.hydro_factor_tolerance`.
+  if (const auto& sanity = m_options_.sanity_options();
+      sanity.effective_enable())
+  {
+    const auto report = summarize_hydro_factor_gaps(
+        m_simulation_.hydro_factor_gaps(),
+        sanity.effective_hydro_factor_tolerance(),
+        static_cast<std::size_t>(
+            std::max(Int {0}, sanity.effective_max_offenders())));
+    if (report.exceeds) {
+      SPDLOG_WARN("  {}", report.message);
+    } else if (!report.message.empty()) {
+      SPDLOG_INFO("  {}", report.message);
+    }
+  }
+
   // ── Write consolidated solution.csv ─────────────────────────────────────
   // All parallel write tasks have completed; now collect solution values
   // from every (scene, phase) system and write solution.csv in scene/phase
@@ -4496,7 +4678,7 @@ void PlanningLP::write_out()
       // to optimality, but the MIP did not.
       //
       // A non-optimal cell proven primal (dual) infeasible is reported as
-      // `infeasible` (`unbounded`), not `unknown`.  The
+      // `infeasible` (`unbounded`), not `unknown` (#1046).  The
       // live backend answers when it is still loaded; a released backend
       // (low_memory) falls back to the solve's own classification in
       // `SolverStats`.  The objective of a non-optimal cell is
@@ -4512,15 +4694,29 @@ void PlanningLP::write_out()
           status = solution_status_unbounded;
         }
       }
-      if (polish.polished && !polish.mip_optimal) {
+      // So is a MIP plan the gas SLP did not confirm within its passes.
+      if ((polish.polished && !polish.mip_optimal)
+          || (optimal && system.mip_unsettled()))
+      {
         status = solution_status_limit_polished;
+      }
+      // An unpolished incumbent kept after a limit stop (#1131): its primal
+      // is written, so the row says so instead of `unknown`.  The objective
+      // is the one the polish recorded before its fixed LP failed; without
+      // a polish it is not reliably cached in every low_memory mode (NaN).
+      double obj_value = optimal ? li.get_obj_value()
+                                 : std::numeric_limits<double>::quiet_NaN();
+      if (!optimal && li.has_usable_solution()) {
+        status = solution_status_limit_incumbent;
+        if (polish.bailed) {
+          obj_value = polish.incumbent_obj;
+        }
       }
       rows.push_back({
           .scene_uid = system.scene().uid(),
           .phase_uid = system.phase().uid(),
           .status = status,
-          .obj_value = optimal ? li.get_obj_value()
-                               : std::numeric_limits<double>::quiet_NaN(),
+          .obj_value = obj_value,
           // Backend returns std::nullopt when kappa is unavailable; we
           // store -1 in the CSV to mirror the "unset" convention used
           // elsewhere in the stats pipeline.  Downstream readers treat
@@ -4565,7 +4761,7 @@ void PlanningLP::write_out()
                   sol_path, /*confidential=*/false, fio::FileClass::critical);
       !written) [[unlikely]]
   {
-    // Never left truncated (staged), and counted: a run
+    // Never left truncated (staged, #876), and counted: a run
     // whose solution.csv is missing exits 7 (it used to exit 0).
     SPDLOG_CRITICAL("Cannot write solution file '{}': {}",
                     sol_path.string(),
@@ -4692,6 +4888,13 @@ std::expected<void, Error> PlanningLP::resolve_scene_phases(
   const auto log_mode = lp_opts.log_mode.value_or(SolverLogMode::nolog);
   const auto log_dir = m_options_.log_directory();
 
+  // First cell of this scene that stopped at a limit (time / node /
+  // solution) holding a feasible MIP incumbent (#1131).  Such a cell is
+  // not a failure: its incumbent is kept, the output checks run on it and
+  // its primal is written; the scene reports the stop at the end, so the
+  // run is classified Partial ("feasible, not proven optimal").
+  std::optional<Error> incumbent_stop;
+
   for (auto&& [phase_index, system_sp] : enumerate<PhaseIndex>(phase_systems)) {
     SPDLOG_TRACE("    Solving scene {} phase {} ({} cols, {} rows)",
                  scene_index,
@@ -4715,7 +4918,42 @@ std::expected<void, Error> PlanningLP::resolve_scene_phases(
     system_sp.linear_interface().set_log_tag(
         std::format("Monolithic [s{} p{}]", scene_index, phase_index));
 
-    if (auto result = system_sp.resolve(lp_opts); !result) {
+    auto result = system_sp.resolve(lp_opts);
+    // A non-optimal stop that still holds a usable solution (a MIP
+    // incumbent, polished or not): keep going with it (#1131).  Any other
+    // error, and every hard failure, ends the scene as before.
+    bool kept_incumbent = !result
+        && result.error().code == ErrorCode::SolverError
+        && system_sp.linear_interface().has_usable_solution();
+    // This cell set `incumbent_stop` (a later optimal re-solve clears it).
+    const bool first_stop_here = kept_incumbent && !incumbent_stop.has_value();
+    if (kept_incumbent) {
+      auto& li = system_sp.linear_interface();
+      // Unpolished incumbent (`mip_polish = false`, or the fixed LP
+      // failed): a MIP has no LP duals, so the dual / reduced-cost getters
+      // must not serve the backend's MIP scratch.
+      if (!li.is_optimal()) {
+        li.mark_duals_unavailable();
+      }
+      SPDLOG_WARN(
+          "  Scene {} phase {}: {} — keeping the feasible incumbent (not "
+          "proven optimal{}): its primal is written and the output checks "
+          "run on it; gas SLP, reserve-market settlement and the "
+          "re-solving AC refinements (ldf_ac_check = slp, ac_check = "
+          "derate) are skipped",
+          scene_index,
+          phase_index,
+          result.error().message,
+          li.duals_unavailable() ? ", duals unavailable" : "");
+      if (!incumbent_stop.has_value()) {
+        auto error = std::move(result.error());
+        error.message += std::format(
+            ", stopped at scene {} phase {} with a feasible incumbent",
+            scene_index,
+            phase_index);
+        incumbent_stop = std::move(error);
+      }
+    } else if (!result) {
       // Log the solver error with scene/phase context before writing the LP
       SPDLOG_WARN("  Scene {} phase {}: {}",
                   scene_index,
@@ -4752,22 +4990,46 @@ std::expected<void, Error> PlanningLP::resolve_scene_phases(
       return std::unexpected(std::move(error));
     }
 
-    SPDLOG_DEBUG("    Scene {} phase {} solved ok", scene_index, phase_index);
+    SPDLOG_DEBUG("    Scene {} phase {} solved {}",
+                 scene_index,
+                 phase_index,
+                 kept_incumbent ? "to a feasible incumbent" : "ok");
 
     // Gas SLP: re-linearise `weymouth_mode: linearized` pipes at the
     // solution through the standard `update_lp` dispatch and re-solve
-    // (no-op unless `gas_options.slp_iterations` > 0).
-    if (auto slp = gas_slp_refine(system_sp, lp_opts); !slp) {
+    // (no-op unless `gas_options.slp_iterations` > 0).  Not on a kept
+    // incumbent: its re-solve would run the stopped MIP again.
+    auto slp = kept_incumbent ? std::expected<GasSlpStats, Error> {}
+                              : gas_slp_refine(system_sp, lp_opts);
+    if (!slp) {
       auto error = std::move(slp.error());
       error.message += std::format(
           ", gas SLP at scene {} phase {}", scene_index, phase_index);
       return std::unexpected(std::move(error));
     }
+    if (!slp->incumbent_stop.empty()) {
+      kept_incumbent = true;
+      // Not `first_stop_here`: an optimal N-1 re-solve settles no gas flow.
+      if (!incumbent_stop.has_value()) {
+        incumbent_stop = Error {
+            .code = ErrorCode::SolverError,
+            .message = std::format(
+                "{}, stopped at scene {} phase {} with a feasible dispatch",
+                slp->incumbent_stop,
+                scene_index,
+                phase_index),
+        };
+      }
+    }
 
     // Reserve market stage-2 pay-as-bid settlement on a clone of the
     // solved LP (default on; `reserve_market_options.settlement = false`
-    // turns it off).
-    if (auto rm = reserve_market_settle(system_sp, lp_opts); !rm) {
+    // turns it off).  Not on a kept incumbent: the settlement prices with
+    // the stage-1 duals, which a stopped MIP does not have.
+    if (auto rm = kept_incumbent ? std::expected<void, Error> {}
+                                 : reserve_market_settle(system_sp, lp_opts);
+        !rm)
+    {
       auto error = std::move(rm.error());
       error.message +=
           std::format(", reserve market settlement at scene {} phase {}",
@@ -4776,9 +5038,47 @@ std::expected<void, Error> PlanningLP::resolve_scene_phases(
       return std::unexpected(std::move(error));
     }
 
+    // A kept incumbent (#1131, #1214): the AC refinements that
+    // RE-SOLVE the cell — the LinDistFlow SLP (`ldf_ac_check = slp`) and
+    // the AC derate loop (`ac_check = derate`) — would run the stopped
+    // MIP again (another limit stop, now a hard error, or a different
+    // incumbent than the one reported).  They are skipped; the report
+    // modes (and the AC-OPF post-check, which reads the primal only) run
+    // on the incumbent like the other output checks.
+    const auto resolving_hook = [&](auto config_of, auto is_resolving)
+    {
+      if (!kept_incumbent) {
+        return false;
+      }
+      try {
+        return is_resolving(config_of(system_sp.options().model_options()));
+      } catch (const std::invalid_argument&) {
+        return false;  // the hook itself reports the bad option
+      }
+    };
+    const bool skip_ldf_slp = system_sp.options().use_lindistflow()
+        && resolving_hook([](const auto& mo) { return LdfAcConfig::from(mo); },
+                          [](const LdfAcConfig& c)
+                          { return c.mode == LdfAcMode::slp; });
+    const auto warn_skipped = [&](std::string_view hook)
+    {
+      SPDLOG_WARN(
+          "  Scene {} phase {}: {} re-solves the cell; skipped on the kept "
+          "incumbent (not proven optimal)",
+          scene_index,
+          phase_index,
+          hook);
+    };
+    if (skip_ldf_slp) {
+      warn_skipped("ldf_ac_check = slp");
+    }
+
     // LinDistFlow AC check / SLP (`model_options.ldf_ac_check`; no-op
     // when off or when the network model is not lindistflow).
-    if (auto ac = ldf_ac_refine(system_sp, lp_opts); !ac) {
+    if (auto ac = skip_ldf_slp ? std::expected<LdfAcStats, Error> {}
+                               : ldf_ac_refine(system_sp, lp_opts);
+        !ac)
+    {
       auto error = std::move(ac.error());
       error.message +=
           std::format(", LinDistFlow AC check at scene {} phase {}",
@@ -4790,15 +5090,45 @@ std::expected<void, Error> PlanningLP::resolve_scene_phases(
     // Preventive N-1 / N-k screening (`model_options.contingency_mode`;
     // no-op when off).  Before the AC check, so it sees the secure
     // dispatch.
-    if (auto ctg = contingency_refine(system_sp, lp_opts); !ctg) {
+    auto ctg = contingency_refine(system_sp, lp_opts);
+    if (!ctg) {
       auto error = std::move(ctg.error());
       error.message += std::format(
           ", contingency check at scene {} phase {}", scene_index, phase_index);
       return std::unexpected(std::move(error));
     }
+    // `preventive` re-solved the MIP: the status of the cell is the one of
+    // its last MIP solve, not of the unsecured one.
+    if (ctg->mip_resolves > 0) {
+      kept_incumbent = !ctg->incumbent_stop.empty();
+      if (kept_incumbent && !incumbent_stop.has_value()) {
+        incumbent_stop = Error {
+            .code = ErrorCode::SolverError,
+            .message = std::format(
+                "{}, N-1 MIP re-solve stopped at scene {} phase {} with a "
+                "feasible incumbent",
+                ctg->incumbent_stop,
+                scene_index,
+                phase_index),
+        };
+      } else if (!kept_incumbent && first_stop_here) {
+        incumbent_stop.reset();
+      }
+    }
+    const bool skip_ac_derate = !system_sp.options().use_lindistflow()
+        && resolving_hook([](const auto& mo)
+                          { return AcCheckConfig::from(mo); },
+                          [](const AcCheckConfig& c)
+                          { return c.mode == AcCheckMode::derate; });
+    if (skip_ac_derate) {
+      warn_skipped("ac_check = derate");
+    }
 
     // Transmission AC check (`model_options.ac_check`; no-op when off).
-    if (auto ac = ac_check_refine(system_sp, lp_opts); !ac) {
+    if (auto ac = skip_ac_derate ? std::expected<AcCheckStats, Error> {}
+                                 : ac_check_refine(system_sp, lp_opts);
+        !ac)
+    {
       auto error = std::move(ac.error());
       error.message += std::format(
           ", AC check at scene {} phase {}", scene_index, phase_index);
@@ -4821,13 +5151,29 @@ std::expected<void, Error> PlanningLP::resolve_scene_phases(
     // infeasible.  The physical value is descaled once inside each
     // target `set_col` call (target's col_scale), so no extra raw-
     // space arithmetic re-introduces noise.
-    const auto solution_vector = system_sp.linear_interface().get_col_sol();
+    //
+    // That clamp is optimal-only: a kept incumbent (#1131) is served
+    // unclamped, so its state values are clamped here to the source
+    // column's own bounds (#1214) — an `efin` a MIP tolerance
+    // above `emax` would pin the next phase's `sini` outside
+    // [emin, emax].
+    const auto& src_li = system_sp.linear_interface();
+    const auto solution_vector = src_li.get_col_sol();
+    const auto col_low = src_li.get_col_low();
+    const auto col_upp = src_li.get_col_upp();
 
     for (auto&& state_var :
          simulation().state_variables(scene_index, phase_index)
              | std::views::values)
     {
-      const double solution_value_phys = solution_vector[state_var.col()];
+      double solution_value_phys = solution_vector[state_var.col()];
+      if (kept_incumbent) {
+        const double lo = col_low[state_var.col()];
+        const double hi = col_upp[state_var.col()];
+        if (lo <= hi) {
+          solution_value_phys = std::clamp(solution_value_phys, lo, hi);
+        }
+      }
 
       for (auto&& dep_var : state_var.dependent_variables()) {
         auto& target_system =
@@ -4838,6 +5184,9 @@ std::expected<void, Error> PlanningLP::resolve_scene_phases(
     }
   }
 
+  if (incumbent_stop.has_value()) {
+    return std::unexpected(std::move(*incumbent_stop));
+  }
   return {};
 }
 

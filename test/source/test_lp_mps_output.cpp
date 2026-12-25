@@ -669,35 +669,46 @@ TEST_CASE("write_lp mps on a pure LP has no integer columns"
   const test::PlainLpFiles plain_lp_files;
   for (const auto& solver : available_solvers()) {
     CAPTURE(solver);
-    const auto dir = scratch_dir("pure_" + solver);
-    const auto stem = (dir / "model").string();
-    LinearProblem lp("pure");
-    const auto ctx = make_block_context(
-        make_uid<Scenario>(0), make_uid<Stage>(0), make_uid<Block>(0));
-    const auto c = lp.add_col(SparseCol {
-        .cost = 1.0,
-        .class_name = "Generator",
-        .variable_name = "gen",
-        .variable_uid = Uid {1},
-        .context = ctx,
-    });
-    const auto r = lp.add_row(SparseRow {
-        .lowb = 1.0,
-        .class_name = "Bus",
-        .constraint_name = "balance",
-        .variable_uid = Uid {1},
-        .context = ctx,
-    });
-    lp.set_coeff(r, c, 1.0);
-    auto li = make_interface(lp, solver);
+    // A licensed backend can lose its license after validation passed
+    // (MindOpt rc=-10 under parallel load, nightly 2026-12-18): skip it.
+    if (!gtopt::solver_test::run_or_skip_license(
+            [&]
+            {
+              const auto dir = scratch_dir("pure_" + solver);
+              const auto stem = (dir / "model").string();
+              LinearProblem lp("pure");
+              const auto ctx = make_block_context(make_uid<Scenario>(0),
+                                                  make_uid<Stage>(0),
+                                                  make_uid<Block>(0));
+              const auto c = lp.add_col(SparseCol {
+                  .cost = 1.0,
+                  .class_name = "Generator",
+                  .variable_name = "gen",
+                  .variable_uid = Uid {1},
+                  .context = ctx,
+              });
+              const auto r = lp.add_row(SparseRow {
+                  .lowb = 1.0,
+                  .class_name = "Bus",
+                  .constraint_name = "balance",
+                  .variable_uid = Uid {1},
+                  .context = ctx,
+              });
+              lp.set_coeff(r, c, 1.0);
+              auto li = make_interface(lp, solver);
 
-    REQUIRE(li.write_lp(stem, LpFileFormat::mps, LpFormatFallback::strict)
-                .has_value());
-    const auto text = read_all(stem + ".mps");
-    CHECK(text.find("ROWS") != std::string::npos);
-    CHECK(text.find("MARKER") == std::string::npos);
-    CHECK(text.find(" BV ") == std::string::npos);
-    std::filesystem::remove_all(dir);
+              REQUIRE(
+                  li.write_lp(stem, LpFileFormat::mps, LpFormatFallback::strict)
+                      .has_value());
+              const auto text = read_all(stem + ".mps");
+              CHECK(text.find("ROWS") != std::string::npos);
+              CHECK(text.find("MARKER") == std::string::npos);
+              CHECK(text.find(" BV ") == std::string::npos);
+              std::filesystem::remove_all(dir);
+            }))
+    {
+      MESSAGE("skipped " << solver << " (license)");
+    }
   }
 }
 
@@ -747,27 +758,37 @@ TEST_CASE("write_lp: .lp and .mps carry the same gtopt names"
   const test::PlainLpFiles plain_lp_files;
   for (const auto& solver : available_solvers()) {
     CAPTURE(solver);
-    const auto dir = scratch_dir("names_" + solver);
+    // A licensed backend can lose its license after validation passed
+    // (MindOpt rc=-10 under parallel load, nightly 2026-12-18): skip it.
+    if (!gtopt::solver_test::run_or_skip_license(
+            [&]
+            {
+              const auto dir = scratch_dir("names_" + solver);
 
-    if (SolverRegistry::instance().supports_mip(solver)) {
-      INFO("unit-commitment LinearProblem");
-      auto lp = make_uc_lp();
-      const auto li = make_interface(lp, solver);
-      check_lp_mps_names(li, dir, solver);
-    }
+              if (SolverRegistry::instance().supports_mip(solver)) {
+                INFO("unit-commitment LinearProblem");
+                auto lp = make_uc_lp();
+                const auto li = make_interface(lp, solver);
+                check_lp_mps_names(li, dir, solver);
+              }
+              {
+                INFO("PlanningLP built with names, as --lp-file does");
+                auto planning = make_single_phase_planning();
+                const PlanningLP planning_lp(
+                    std::move(planning),
+                    make_lp_matrix_options(/*enable_names=*/true,
+                                           std::nullopt,
+                                           /*compute_stats=*/false,
+                                           solver));
+                const auto& li =
+                    planning_lp.systems().front().front().linear_interface();
+                check_lp_mps_names(li, dir, solver);
+              }
+              std::filesystem::remove_all(dir);
+            }))
     {
-      INFO("PlanningLP built with names, as --lp-file does");
-      auto planning = make_single_phase_planning();
-      const PlanningLP planning_lp(
-          std::move(planning),
-          make_lp_matrix_options(/*enable_names=*/true,
-                                 std::nullopt,
-                                 /*compute_stats=*/false,
-                                 solver));
-      const auto& li = planning_lp.systems().front().front().linear_interface();
-      check_lp_mps_names(li, dir, solver);
+      MESSAGE("skipped " << solver << " (license)");
     }
-    std::filesystem::remove_all(dir);
   }
 }
 
@@ -777,47 +798,59 @@ TEST_CASE("write_lp keeps the objective constant in .lp and .mps"
   const test::PlainLpFiles plain_lp_files;
   for (const auto& solver : available_solvers()) {
     CAPTURE(solver);
-    const auto dir = scratch_dir("objconst_" + solver);
-    const auto stem = (dir / "model").string();
+    // A licensed backend can lose its license after validation passed
+    // (MindOpt rc=-10 under parallel load, nightly 2026-12-18): skip it.
+    if (!gtopt::solver_test::run_or_skip_license(
+            [&]
+            {
+              const auto dir = scratch_dir("objconst_" + solver);
+              const auto stem = (dir / "model").string();
 
-    LinearProblem lp("objconst");
-    const auto ctx = make_block_context(
-        make_uid<Scenario>(0), make_uid<Stage>(0), make_uid<Block>(0));
-    const auto c = lp.add_col(SparseCol {
-        .uppb = 10.0,
-        .cost = 2.0,
-        .class_name = "Generator",
-        .variable_name = "gen",
-        .variable_uid = Uid {1},
-        .context = ctx,
-    });
-    const auto r = lp.add_row(SparseRow {
-        .lowb = 1.0,
-        .class_name = "Bus",
-        .constraint_name = "balance",
-        .variable_uid = Uid {1},
-        .context = ctx,
-    });
-    lp.set_coeff(r, c, 1.0);
-    lp.add_obj_constant(1234.5);
-    const auto flat =
-        lp.flatten(make_lp_matrix_options(/*enable_names=*/true, std::nullopt));
-    const auto expected = flat.obj_constant_raw;
-    REQUIRE(expected != 0.0);
-    LinearInterface li(solver);
-    li.load_flat(flat);
+              LinearProblem lp("objconst");
+              const auto ctx = make_block_context(make_uid<Scenario>(0),
+                                                  make_uid<Stage>(0),
+                                                  make_uid<Block>(0));
+              const auto c = lp.add_col(SparseCol {
+                  .uppb = 10.0,
+                  .cost = 2.0,
+                  .class_name = "Generator",
+                  .variable_name = "gen",
+                  .variable_uid = Uid {1},
+                  .context = ctx,
+              });
+              const auto r = lp.add_row(SparseRow {
+                  .lowb = 1.0,
+                  .class_name = "Bus",
+                  .constraint_name = "balance",
+                  .variable_uid = Uid {1},
+                  .context = ctx,
+              });
+              lp.set_coeff(r, c, 1.0);
+              lp.add_obj_constant(1234.5);
+              const auto flat = lp.flatten(
+                  make_lp_matrix_options(/*enable_names=*/true, std::nullopt));
+              const auto expected = flat.obj_constant_raw;
+              REQUIRE(expected != 0.0);
+              LinearInterface li(solver);
+              li.load_flat(flat);
 
-    const auto mps =
-        li.write_lp(stem, LpFileFormat::mps, LpFormatFallback::strict);
-    REQUIRE(mps.has_value());
-    CHECK(mps_objective_constant(read_all(*mps)) == doctest::Approx(expected));
+              const auto mps = li.write_lp(
+                  stem, LpFileFormat::mps, LpFormatFallback::strict);
+              REQUIRE(mps.has_value());
+              CHECK(mps_objective_constant(read_all(*mps))
+                    == doctest::Approx(expected));
 
-    if (!lacks_format(solver, LpFileFormat::lp)) {
-      const auto lpf =
-          li.write_lp(stem, LpFileFormat::lp, LpFormatFallback::strict);
-      REQUIRE(lpf.has_value());
-      CHECK(lp_objective_constant(read_all(*lpf)) == doctest::Approx(expected));
+              if (!lacks_format(solver, LpFileFormat::lp)) {
+                const auto lpf = li.write_lp(
+                    stem, LpFileFormat::lp, LpFormatFallback::strict);
+                REQUIRE(lpf.has_value());
+                CHECK(lp_objective_constant(read_all(*lpf))
+                      == doctest::Approx(expected));
+              }
+              std::filesystem::remove_all(dir);
+            }))
+    {
+      MESSAGE("skipped " << solver << " (license)");
     }
-    std::filesystem::remove_all(dir);
   }
 }

@@ -1,7 +1,7 @@
 /**
  * @file      closed_runtime.hpp
  * @brief     Closed by default: plugins only from gtopt's own tree, and a
- * check of the dynamic-loader environment 
+ *            check of the dynamic-loader environment (#798)
  * @date      2026-12-04
  * @author    marcelo
  * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
@@ -177,6 +177,16 @@ struct LoaderEnvVerdict
 /// Pure: the verdict for @p vars in a tree of @p kind under @p strict.
 [[nodiscard]] LoaderEnvVerdict loader_env_verdict(
     const std::vector<std::string>& vars, OwnTreeKind kind, bool strict);
+
+/// Pure: is the strict loader implied without `--strict-loader`?  Yes for
+/// an INSTALLED sealed gtopt (#1214): its plugins and their
+/// run-time companions are loaded from verified descriptors, and
+/// `LD_LIBRARY_PATH` / `LD_PRELOAD` / `LD_AUDIT` would let the dynamic
+/// loader take an unverified library instead (HiPO's
+/// `dlopen("libhighs_extras.so")`).  A build-tree sealed binary keeps the
+/// warning (developer and sanitizer runs set them on purpose).
+[[nodiscard]] bool strict_loader_implied(OwnTreeKind kind,
+                                         bool sealed) noexcept;
 
 /// The verdict on the running process's loader environment
 /// (`$GTOPT_STRICT_LOADER`, the own tree of the running executable).  The

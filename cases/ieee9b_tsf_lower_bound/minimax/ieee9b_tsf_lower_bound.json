@@ -12,7 +12,7 @@
       "line_losses_mode": "tangent_signed_flow",
       "loss_segments": 8,
       "line_thermal_limit_mode": "flow",
-      "loss_cost_eps": 0.0,
+      "loss_thermal_cost": 0.0,
       "line_losses_tangent_points": "minimax"
     }
   },

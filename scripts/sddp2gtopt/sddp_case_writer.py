@@ -357,7 +357,15 @@ def build_sddp_planning(  # pylint: disable=too-many-arguments
         "scenario_array": scenario_array,
     }
     phase_array: list[dict[str, Any]] = []
-    if ns > 1:
+    if ns > 1 and method == "monolithic":
+        # One phase over the whole horizon: gtopt's monolithic method solves
+        # a multi-phase case phase by phase (myopic, no future value), so a
+        # phase per stage would not be the single full-horizon LP asked for.
+        simulation["scene_array"] = [
+            {"uid": i + 1, "first_scenario": i, "count_scenario": 1}
+            for i in range(nscn)
+        ]
+    elif ns > 1:
         phase_array = [
             {"uid": s + 1, "first_stage": s, "count_stage": 1} for s in range(ns)
         ]
@@ -1214,6 +1222,26 @@ def _build_water_network(
     seepages: list[dict[str, Any]] = []
     spillways: list[str] = []
     to_sink: list[str] = []  # reservoirs whose PSR spill target was dropped
+    branch: list[str] = []  # diversion reservoirs that keep the PSR spill
+
+    def _reaches(start: int | None, target: int) -> bool:
+        """``target`` is on the river below ``start`` (turbined or spilled)."""
+        seen: set[int] = set()
+        todo = [start] if start is not None else []
+        while todo:
+            c = todo.pop()
+            if c == target:
+                return True
+            if c in seen:
+                continue
+            seen.add(c)
+            hc = by_code[c]
+            for nxt in (hc.downstream, hc.spill_to):
+                d = _resolve_downstream(nxt, case.hydro_bypass, active)
+                if d is not None and d != c:
+                    todo.append(d)
+        return False
+
     defaulted: list[str] = []  # spillways at the default capacity
     floods: list[str] = []  # inflow > turbine + spillway capacity
     station_owner: dict[int, int] = {}
@@ -1259,7 +1287,18 @@ def _build_water_network(
         )  # [scenario][stage] m3/s
         is_reservoir = spillway and h.vmax - h.vmin >= pond_hm3
         vt_to: str | None = None  # spillway target (None = the sink)
-        if is_reservoir and spill_destination == "sink":
+        if (
+            is_reservoir
+            and spill_destination == "sink"
+            and spill is not None
+            and not _reaches(down, spill)
+        ):
+            # A diversion: the turbined water leaves for another river and
+            # the VAA plant gets this river only through the spill (PSR's
+            # Jordao -> Jordao Fic01).  Sending it to the sink would cut
+            # that plant off and make its minimum outflow infeasible.
+            branch.append(f"{h.name} (VAA {by_code[spill].name})")
+        elif is_reservoir and spill_destination == "sink":
             if spill is not None:
                 to_sink.append(f"{h.name} (VAA {by_code[spill].name})")
             spill = None
@@ -1503,6 +1542,13 @@ def _build_water_network(
         len(waterways),
         len(flows),
     )
+    if branch:
+        logger.info(
+            "reservoir spill kept on its PSR river (VAA not reachable through "
+            "the turbined water, a diversion): %d reservoir(s): %s",
+            len(branch),
+            ", ".join(branch),
+        )
     if to_sink:
         logger.info(
             "reservoir spill to the sink (never enters the basin; "

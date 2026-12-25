@@ -1,0 +1,674 @@
+{
+ "options": {
+  "output_format": "csv",
+  "output_compression": "uncompressed",
+  "model_options": {
+   "use_single_bus": true,
+   "use_kirchhoff": false,
+   "scale_objective": 1,
+   "demand_fail_cost": 1000
+  }
+ },
+ "simulation": {
+  "annual_discount_rate": 0.0,
+  "block_array": [
+   {
+    "uid": 1,
+    "name": "h01",
+    "duration": 365.0
+   },
+   {
+    "uid": 2,
+    "name": "h02",
+    "duration": 365.0
+   },
+   {
+    "uid": 3,
+    "name": "h03",
+    "duration": 365.0
+   },
+   {
+    "uid": 4,
+    "name": "h04",
+    "duration": 365.0
+   },
+   {
+    "uid": 5,
+    "name": "h05",
+    "duration": 365.0
+   },
+   {
+    "uid": 6,
+    "name": "h06",
+    "duration": 365.0
+   },
+   {
+    "uid": 7,
+    "name": "h07",
+    "duration": 365.0
+   },
+   {
+    "uid": 8,
+    "name": "h08",
+    "duration": 365.0
+   },
+   {
+    "uid": 9,
+    "name": "h09",
+    "duration": 365.0
+   },
+   {
+    "uid": 10,
+    "name": "h10",
+    "duration": 365.0
+   },
+   {
+    "uid": 11,
+    "name": "h11",
+    "duration": 365.0
+   },
+   {
+    "uid": 12,
+    "name": "h12",
+    "duration": 365.0
+   },
+   {
+    "uid": 13,
+    "name": "h13",
+    "duration": 365.0
+   },
+   {
+    "uid": 14,
+    "name": "h14",
+    "duration": 365.0
+   },
+   {
+    "uid": 15,
+    "name": "h15",
+    "duration": 365.0
+   },
+   {
+    "uid": 16,
+    "name": "h16",
+    "duration": 365.0
+   },
+   {
+    "uid": 17,
+    "name": "h17",
+    "duration": 365.0
+   },
+   {
+    "uid": 18,
+    "name": "h18",
+    "duration": 365.0
+   },
+   {
+    "uid": 19,
+    "name": "h19",
+    "duration": 365.0
+   },
+   {
+    "uid": 20,
+    "name": "h20",
+    "duration": 365.0
+   },
+   {
+    "uid": 21,
+    "name": "h21",
+    "duration": 365.0
+   },
+   {
+    "uid": 22,
+    "name": "h22",
+    "duration": 365.0
+   },
+   {
+    "uid": 23,
+    "name": "h23",
+    "duration": 365.0
+   },
+   {
+    "uid": 24,
+    "name": "h24",
+    "duration": 365.0
+   }
+  ],
+  "stage_array": [
+   {
+    "uid": 1,
+    "first_block": 0,
+    "count_block": 24,
+    "period_hours": 24.0
+   }
+  ],
+  "scenario_array": [
+   {
+    "uid": 1,
+    "probability_factor": 1
+   }
+  ]
+ },
+ "system": {
+  "name": "datacenter_planning_vsk7_map_indexed",
+  "bus_array": [
+   {
+    "uid": 1,
+    "name": "dc_bus"
+   }
+  ],
+  "generator_array": [
+   {
+    "uid": 1,
+    "name": "grid",
+    "bus": "dc_bus",
+    "capacity": 100.0,
+    "gcost": [
+     [
+      59.0,
+      57.0,
+      60.6,
+      71.4,
+      78.5,
+      65.4,
+      47.3,
+      68.4,
+      54.7,
+      56.3,
+      52.5,
+      52.8,
+      54.2,
+      48.9,
+      56.2,
+      70.7,
+      66.0,
+      53.1,
+      63.8,
+      72.7,
+      64.8,
+      66.6,
+      56.3,
+      57.1
+     ]
+    ]
+   }
+  ],
+  "emission_array": [
+   {
+    "uid": 1,
+    "name": "co2"
+   }
+  ],
+  "emission_zone_array": [
+   {
+    "uid": 1,
+    "name": "grid_zone",
+    "emission": "co2",
+    "price": 29.0
+   }
+  ],
+  "emission_source_array": [
+   {
+    "uid": 1,
+    "name": "grid_co2",
+    "generator": "grid",
+    "zone": "grid_zone",
+    "emission": "co2",
+    "rate": 0.392
+   }
+  ],
+  "thermal_node_array": [
+   {
+    "uid": 1,
+    "name": "liquid_loop"
+   },
+   {
+    "uid": 2,
+    "name": "air_room"
+   }
+  ],
+  "commodity_node_array": [
+   {
+    "uid": 1,
+    "name": "compute",
+    "type": "service"
+   },
+   {
+    "uid": 2,
+    "name": "batch",
+    "type": "service"
+   }
+  ],
+  "commodity_demand_array": [
+   {
+    "uid": 1,
+    "name": "interactive",
+    "commodity_node": "compute",
+    "lmin": [
+     [
+      75.18,
+      75.6,
+      75.39,
+      74.13,
+      75.39,
+      82.11,
+      90.51,
+      99.12,
+      107.1,
+      113.82,
+      118.44,
+      120.75,
+      122.85,
+      125.37,
+      126.0,
+      124.95,
+      124.53,
+      126.21,
+      129.99,
+      132.09,
+      121.8,
+      105.84,
+      90.09,
+      81.06
+     ]
+    ],
+    "lmax": [
+     [
+      75.18,
+      75.6,
+      75.39,
+      74.13,
+      75.39,
+      82.11,
+      90.51,
+      99.12,
+      107.1,
+      113.82,
+      118.44,
+      120.75,
+      122.85,
+      125.37,
+      126.0,
+      124.95,
+      124.53,
+      126.21,
+      129.99,
+      132.09,
+      121.8,
+      105.84,
+      90.09,
+      81.06
+     ]
+    ]
+   },
+   {
+    "uid": 2,
+    "name": "batch_arrivals",
+    "commodity_node": "batch",
+    "lmin": [
+     [
+      32.22,
+      32.4,
+      32.31,
+      31.77,
+      32.31,
+      35.19,
+      38.79,
+      42.48,
+      45.9,
+      48.78,
+      50.76,
+      51.75,
+      52.65,
+      53.73,
+      54.0,
+      53.55,
+      53.37,
+      54.09,
+      55.71,
+      56.61,
+      52.2,
+      45.36,
+      38.61,
+      34.74
+     ]
+    ],
+    "lmax": [
+     [
+      32.22,
+      32.4,
+      32.31,
+      31.77,
+      32.31,
+      35.19,
+      38.79,
+      42.48,
+      45.9,
+      48.78,
+      50.76,
+      51.75,
+      52.65,
+      53.73,
+      54.0,
+      53.55,
+      53.37,
+      54.09,
+      55.71,
+      56.61,
+      52.2,
+      45.36,
+      38.61,
+      34.74
+     ]
+    ]
+   }
+  ],
+  "commodity_storage_array": [
+   {
+    "uid": 1,
+    "name": "batch_queue",
+    "type": "queue",
+    "commodity_node": "batch",
+    "emin": 0.0,
+    "emax": 1079.28,
+    "eini": 1079.28,
+    "efin": 1079.28,
+    "daily_cycle": true
+   }
+  ],
+  "carrier_process_array": [
+   {
+    "uid": 1,
+    "name": "servers",
+    "type": "it",
+    "inputs": [
+     {
+      "node_carrier": "electric",
+      "node": "dc_bus",
+      "ratio": 0.24374,
+      "mode": 1
+     },
+     {
+      "node_carrier": "electric",
+      "node": "dc_bus",
+      "ratio": 0.2694575,
+      "mode": 2
+     },
+     {
+      "node_carrier": "electric",
+      "node": "dc_bus",
+      "ratio": 0.30367999999999995,
+      "mode": 3
+     },
+     {
+      "node_carrier": "electric",
+      "node": "dc_bus",
+      "ratio": 0.3476225,
+      "mode": 4
+     },
+     {
+      "node_carrier": "electric",
+      "node": "dc_bus",
+      "ratio": 0.40249999999999997,
+      "mode": 5
+     }
+    ],
+    "outputs": [
+     {
+      "node_carrier": "commodity",
+      "node": "compute",
+      "ratio": 30.0,
+      "mode": 1
+     },
+     {
+      "node_carrier": "thermal",
+      "node": "liquid_loop",
+      "ratio": 0.170618,
+      "mode": 1
+     },
+     {
+      "node_carrier": "thermal",
+      "node": "air_room",
+      "ratio": 0.073122,
+      "mode": 1
+     },
+     {
+      "node_carrier": "commodity",
+      "node": "compute",
+      "ratio": 35.0,
+      "mode": 2
+     },
+     {
+      "node_carrier": "thermal",
+      "node": "liquid_loop",
+      "ratio": 0.18862025,
+      "mode": 2
+     },
+     {
+      "node_carrier": "thermal",
+      "node": "air_room",
+      "ratio": 0.08083725,
+      "mode": 2
+     },
+     {
+      "node_carrier": "commodity",
+      "node": "compute",
+      "ratio": 40.0,
+      "mode": 3
+     },
+     {
+      "node_carrier": "thermal",
+      "node": "liquid_loop",
+      "ratio": 0.21257599999999996,
+      "mode": 3
+     },
+     {
+      "node_carrier": "thermal",
+      "node": "air_room",
+      "ratio": 0.09110399999999998,
+      "mode": 3
+     },
+     {
+      "node_carrier": "commodity",
+      "node": "compute",
+      "ratio": 45.0,
+      "mode": 4
+     },
+     {
+      "node_carrier": "thermal",
+      "node": "liquid_loop",
+      "ratio": 0.24333575,
+      "mode": 4
+     },
+     {
+      "node_carrier": "thermal",
+      "node": "air_room",
+      "ratio": 0.10428675,
+      "mode": 4
+     },
+     {
+      "node_carrier": "commodity",
+      "node": "compute",
+      "ratio": 50.0,
+      "mode": 5
+     },
+     {
+      "node_carrier": "thermal",
+      "node": "liquid_loop",
+      "ratio": 0.28174999999999994,
+      "mode": 5
+     },
+     {
+      "node_carrier": "thermal",
+      "node": "air_room",
+      "ratio": 0.12074999999999998,
+      "mode": 5
+     }
+    ],
+    "capacity": 5.5
+   },
+   {
+    "uid": 2,
+    "name": "batch_dispatch",
+    "inputs": [
+     {
+      "node_carrier": "commodity",
+      "node": "compute",
+      "ratio": 1
+     }
+    ],
+    "outputs": [
+     {
+      "node_carrier": "commodity",
+      "node": "batch",
+      "ratio": 1
+     }
+    ],
+    "capacity": 1000.0
+   },
+   {
+    "uid": 3,
+    "name": "liquid_cooler",
+    "type": "cooling_tower",
+    "inputs": [
+     {
+      "node_carrier": "thermal",
+      "node": "liquid_loop",
+      "ratio": 1
+     },
+     {
+      "node_carrier": "electric",
+      "node": "dc_bus",
+      "ratio": 0.05714285714285714
+     }
+    ],
+    "capacity": 100.0
+   },
+   {
+    "uid": 4,
+    "name": "vcr",
+    "type": "chiller",
+    "inputs": [
+     {
+      "node_carrier": "thermal",
+      "node": "air_room",
+      "ratio": 1
+     },
+     {
+      "node_carrier": "electric",
+      "node": "dc_bus",
+      "ratio": 0.25
+     }
+    ],
+    "capacity": 0.0,
+    "expcap": 0.001,
+    "expmod": 100000,
+    "overnight_capcost": 358700.0,
+    "economic_life": 35.0,
+    "wacc": 0.03
+   },
+   {
+    "uid": 5,
+    "name": "ads",
+    "type": "adsorption_chiller",
+    "inputs": [
+     {
+      "node_carrier": "thermal",
+      "node": "liquid_loop",
+      "ratio": 1
+     },
+     {
+      "node_carrier": "thermal",
+      "node": "air_room",
+      "ratio": 1
+     },
+     {
+      "node_carrier": "electric",
+      "node": "dc_bus",
+      "ratio": 0.002685
+     }
+    ],
+    "capacity": 0.0,
+    "expcap": 1.0,
+    "expmod": 100,
+    "integer_expmod": true,
+    "overnight_capcost": 127550.0,
+    "economic_life": 35.0,
+    "wacc": 0.03
+   }
+  ],
+  "operating_map_array": [
+   {
+    "uid": 1,
+    "name": "ads_map",
+    "host": "ads",
+    "formulation": "indexed",
+    "axes": [
+     {
+      "name": "t_gen",
+      "unit": "degC",
+      "value": 51.0,
+      "grid": "set:TGEN"
+     },
+     {
+      "name": "t_cond",
+      "unit": "degC",
+      "value": [
+       [
+        23.55,
+        23.41,
+        23.31,
+        23.2,
+        23.08,
+        22.96,
+        22.87,
+        23.0,
+        23.41,
+        23.81,
+        24.02,
+        24.22,
+        24.42,
+        24.55,
+        24.6,
+        24.53,
+        24.4,
+        24.25,
+        24.05,
+        23.89,
+        23.79,
+        23.79,
+        23.72,
+        23.65
+       ]
+      ],
+      "grid": "set:TCOND"
+     }
+    ],
+    "values": [
+     {
+      "name": "heat_in",
+      "unit": "kW/unit",
+      "param": "param:heat_in"
+     },
+     {
+      "name": "q_cap",
+      "unit": "kW/unit",
+      "param": "param:q_cap"
+     }
+    ],
+    "flows": [
+     {
+      "flow": "inputs[0]",
+      "value": "heat_in",
+      "factor": 0.001
+     },
+     {
+      "flow": "inputs[1]",
+      "value": "q_cap",
+      "factor": 0.001
+     }
+    ]
+   }
+  ],
+  "user_constraint_file": "datacenter_planning_vsk7_map_indexed.pampl"
+ }
+}

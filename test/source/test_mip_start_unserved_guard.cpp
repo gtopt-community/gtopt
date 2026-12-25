@@ -19,10 +19,12 @@
  * produce the start with B on, which serves all 100 MW.
  */
 
+#include <initializer_list>
 #include <optional>
 #include <span>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -31,6 +33,7 @@
 #include <gtopt/generator.hpp>
 #include <gtopt/json/json_monolithic_options.hpp>
 #include <gtopt/linear_interface.hpp>
+#include <gtopt/linear_problem.hpp>
 #include <gtopt/mip_start.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/simulation_lp.hpp>
@@ -129,6 +132,63 @@ struct GuardLp
   return g;
 }
 
+/// The `make_guard_lp(true, b_pmax)` fixture as a flat LP (for the
+/// propagation dive, which needs the matrix).  @return {flat, load col}.
+[[nodiscard]] std::pair<FlatLinearProblem, int> guard_flat_lp(double b_pmax)
+{
+  LinearProblem lp;
+  const auto u_a = lp.add_col(SparseCol {
+      .lowb = 0.0,
+      .uppb = 1.0,
+      .cost = 0.0,
+      .is_integer = true,
+  });
+  const auto u_b = lp.add_col(SparseCol {
+      .lowb = 0.0,
+      .uppb = 1.0,
+      .cost = 500.0,
+      .is_integer = true,
+  });
+  const auto p_a = lp.add_col(SparseCol {
+      .lowb = 0.0,
+      .uppb = 60.0,
+      .cost = 10.0,
+  });
+  const auto p_b = lp.add_col(SparseCol {
+      .lowb = 0.0,
+      .uppb = b_pmax,
+      .cost = 20.0,
+  });
+  const auto load = lp.add_col(SparseCol {
+      .lowb = 0.0,
+      .uppb = 100.0,
+      .cost = -1000.0,
+  });
+  int uid = 0;
+  const auto row = [&](std::initializer_list<std::pair<ColIndex, double>> terms,
+                       double lo,
+                       double up)
+  {
+    SparseRow r {
+        .lowb = lo,
+        .uppb = up,
+        .class_name = "Test",
+        .constraint_name = "row",
+        .variable_uid = Uid {uid++},
+    };
+    for (const auto& [c, a] : terms) {
+      r[c] = a;
+    }
+    (void)lp.add_row(std::move(r));
+  };
+  constexpr double inf = SparseRow::DblMax;
+  row({{p_a, 1.0}, {p_b, 1.0}, {load, -1.0}}, 0.0, 0.0);
+  row({{p_a, 1.0}, {u_a, -60.0}}, -inf, 0.0);
+  row({{p_b, 1.0}, {u_b, -b_pmax}}, -inf, 0.0);
+  row({{u_a, 1.0}, {u_b, 1.0}}, -inf, 1.7);
+  return {lp.flatten({}), static_cast<int>(load)};
+}
+
 [[nodiscard]] bool have_mip_solver()
 {
   return SolverRegistry::instance().has_mip_solver();
@@ -158,8 +218,10 @@ TEST_CASE("unserved_guard options: JSON round-trip and merge")  // NOLINT
     opts.unserved_guard.drop_on_fail = true;
     opts.unserved_guard.tolerance = 0.25;
     opts.unserved_guard.repair_rounds = 5;
+    opts.unserved_guard.rerun_unguarded = true;
     const auto back =
         daw::json::from_json<MipStartOptions>(daw::json::to_json(opts));
+    CHECK(back.unserved_guard.rerun_unguarded.value_or(false));
     CHECK(back.unserved_guard.enabled.value_or(true) == false);
     CHECK(back.unserved_guard.drop_on_fail.value_or(false) == true);
     CHECK(back.unserved_guard.tolerance.value_or(-1.0)
@@ -200,6 +262,7 @@ TEST_CASE("unserved_guard options: JSON round-trip and merge")  // NOLINT
     const MipStartOptions opts;
     CHECK_FALSE(opts.unserved_guard.enabled.has_value());
     CHECK_FALSE(opts.unserved_guard.drop_on_fail.has_value());
+    CHECK_FALSE(opts.unserved_guard.rerun_unguarded.has_value());
   }
 }
 
@@ -303,8 +366,32 @@ TEST_CASE(  // NOLINT
     CHECK_FALSE(rep->unserved_guard_ok.has_value());
   }
 
-  SUBCASE("zero repair rounds: guard fails and falls back")
+  SUBCASE("zero repair rounds, rerun_unguarded: legacy unguarded fallback")
   {
+    // rerun_unguarded = true keeps the earlier path: the guard fails and
+    // the whole pipeline re-runs without the floors, which (dive off)
+    // yields the unverified rounded warmstart candidate.
+    auto g = make_guard_lp();
+    const std::vector<int> served {static_cast<int>(g.load)};
+    MipStartOptions opts;
+    opts.enabled = true;
+    opts.dive.enabled = false;
+    opts.unserved_guard.repair_rounds = 0;
+    opts.unserved_guard.rerun_unguarded = true;
+    const auto rep =
+        apply_mip_start(g.li, sopts, opts, {}, {}, nullptr, served);
+    REQUIRE(rep.has_value());
+    CHECK(rep->source == "warmstart");
+    CHECK(rep->guard_rerun);
+    CHECK_FALSE(rep->start_verified);
+    CHECK_FALSE(rep->unserved_guard_ok.value_or(true));
+  }
+
+  SUBCASE("zero repair rounds, default: candidate verified without floors")
+  {
+    // Default (rerun_unguarded unset = false): the guarded rounded
+    // candidate (A on, B off) is feasible once the floors are lifted, so
+    // it is injected as a verified start that sheds 40 MW, with no rerun.
     auto g = make_guard_lp();
     const std::vector<int> served {static_cast<int>(g.load)};
     MipStartOptions opts;
@@ -314,8 +401,16 @@ TEST_CASE(  // NOLINT
     const auto rep =
         apply_mip_start(g.li, sopts, opts, {}, {}, nullptr, served);
     REQUIRE(rep.has_value());
-    CHECK_FALSE(rep->start_verified);
+    CHECK(rep->source == "warmstart");
+    CHECK_FALSE(rep->guard_rerun);
+    CHECK(rep->injected);
+    CHECK(rep->start_verified);
+    CHECK(rep->start_obj.value_or(0.0) == doctest::Approx(shed_start_obj));
     CHECK_FALSE(rep->unserved_guard_ok.value_or(true));
+    // Floors lifted, integrality back.
+    CHECK(g.li.get_col_low_raw()[static_cast<std::size_t>(g.load)]
+          == doctest::Approx(0.0));
+    CHECK(g.li.is_integer(g.u_b));
   }
 }
 
@@ -367,6 +462,102 @@ TEST_CASE(  // NOLINT
   run(/*dive=*/true, /*drop=*/true);
   run(/*dive=*/false, /*drop=*/false);
   run(/*dive=*/false, /*drop=*/true);
+}
+
+TEST_CASE(  // NOLINT
+    "unserved_guard: a guard-independent failure is not re-run unguarded")
+{
+  if (!have_mip_solver()) {
+    MESSAGE("Skipping — no MIP solver available");
+    return;
+  }
+  const SolverOptions sopts {.log_level = 0};
+  // u_A + u_B <= 1.7, B 60 MW: the relaxation (u_A = 1, u_B = 0.67) serves
+  // 100 MW, no integer commitment does, so the guard always fails.
+
+  SUBCASE("candidate infeasible without the floors: no rerun")
+  {
+    // No propagation, no repair: the dive candidate is the rounding
+    // (1, 1), which breaks the pure-integer row u_A + u_B <= 1.7 with or
+    // without the floors (CEN PCP 2026-11-09: the rerun repeated the same
+    // dive, repair rounds and sub-MIP, failing on the same rows).
+    const auto run = [&](bool rerun)
+    {
+      CAPTURE(rerun);
+      auto g = make_guard_lp(/*exclusive=*/true, 60.0);
+      const std::vector<int> served {static_cast<int>(g.load)};
+      MipStartOptions opts;
+      opts.enabled = true;
+      opts.dive.propagate = false;
+      opts.dive.repair_rounds = 0;
+      opts.dive.sub_mip = false;
+      if (rerun) {
+        opts.unserved_guard.rerun_unguarded = true;
+      }
+      const auto rep =
+          apply_mip_start(g.li, sopts, opts, {}, {}, nullptr, served);
+      REQUIRE(rep.has_value());
+      CHECK_FALSE(rep->unserved_guard_ok.value_or(true));
+      CHECK(rep->guard_rerun == rerun);
+      CHECK_FALSE(rep->start_verified);
+      CHECK(rep->injected);
+      // Floors lifted, integrality back: the MIP finds the shedding optimum.
+      CHECK(g.li.get_col_low_raw()[static_cast<std::size_t>(g.load)]
+            == doctest::Approx(0.0));
+      CHECK(g.li.is_integer(g.u_a));
+      CHECK(g.li.is_integer(g.u_b));
+      REQUIRE(g.li.resolve(sopts).has_value());
+      CHECK(g.li.get_col_sol_raw()[static_cast<std::size_t>(g.load)]
+            == doctest::Approx(60.0).epsilon(1e-6));
+    };
+    run(/*rerun=*/false);
+    run(/*rerun=*/true);
+  }
+
+  SUBCASE("the floors changed the dive: unguarded rerun")
+  {
+    // With the matrix, the floors (load = 100) propagate u_A = u_B = 1 at
+    // the root, which breaks u_A + u_B <= 1.7; without them the dive fixes
+    // u_A = 1 and propagates u_B = 0.  The dives differ, so the pipeline is
+    // re-run without the floors and verifies the shedding start.
+    const auto solver = pick_mip_solver();
+    const auto [flat, load_col] = guard_flat_lp(60.0);
+    LinearInterface li(solver, flat);
+    const std::vector<int> served {load_col};
+    MipStartOptions opts;
+    opts.enabled = true;
+    opts.dive.repair_rounds = 0;
+    opts.dive.sub_mip = false;
+    const auto rep = apply_mip_start(li, sopts, opts, {}, {}, &flat, served);
+    REQUIRE(rep.has_value());
+    CHECK_FALSE(rep->unserved_guard_ok.value_or(true));
+    CHECK(rep->guard_rerun);
+    CHECK(rep->start_verified);
+    CHECK(rep->injected);
+    CHECK(rep->start_obj.value_or(0.0) == doctest::Approx(shed_start_obj));
+  }
+
+  SUBCASE("candidate feasible without the floors: verified, no rerun")
+  {
+    // Two-unit fixture (no exclusivity), no repair: the guarded candidate
+    // is the rounding (A on, B off), which only fails the floors.  It is
+    // verified without them (60 MW served, 40 MW shed) instead of re-running
+    // the pipeline.
+    auto g = make_guard_lp();
+    const std::vector<int> served {static_cast<int>(g.load)};
+    MipStartOptions opts;
+    opts.enabled = true;
+    opts.dive.repair_rounds = 0;
+    opts.dive.sub_mip = false;
+    const auto rep =
+        apply_mip_start(g.li, sopts, opts, {}, {}, nullptr, served);
+    REQUIRE(rep.has_value());
+    CHECK_FALSE(rep->unserved_guard_ok.value_or(true));
+    CHECK_FALSE(rep->guard_rerun);
+    CHECK(rep->start_verified);
+    CHECK(rep->injected);
+    CHECK(rep->start_obj.value_or(0.0) == doctest::Approx(shed_start_obj));
+  }
 }
 
 TEST_CASE(  // NOLINT
@@ -803,11 +994,14 @@ TEST_CASE(  // NOLINT
                                               durations,
                                               ms.relax_served_load);
     REQUIRE(rep.has_value());
-    CHECK(rep->initial_unserved_mwh == doctest::Approx(40.0));
+    // The 5 % gap lets the first MIP stop at the optimum (40 MWh shed) or
+    // at the start (100 MWh): the solver decides.  Either way the check
+    // ends at the unavoidable 40 MWh.
+    CHECK(rep->initial_unserved_mwh >= doctest::Approx(40.0));
     CHECK(rep->final_unserved_mwh == doctest::Approx(40.0));
-    // One tightened round proves the shedding is within C/2 of the
+    // A tightened round proves the shedding is within C/2 of the
     // optimum; it is then kept (economic), not flagged.
-    CHECK(rep->rounds <= 1);
+    CHECK(rep->rounds <= 2);
     CHECK(load_value(g) == doctest::Approx(60.0));
   }
 

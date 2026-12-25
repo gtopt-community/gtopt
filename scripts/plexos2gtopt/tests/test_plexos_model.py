@@ -671,10 +671,10 @@ def test_convexify_segments_merges_equal_and_decreasing_slopes() -> None:
 def test_pumped_storage_battery_no_lithium_self_discharge(materialised) -> None:
     """Pumped storage rewritten as a Battery pins ``annual_standing_loss = 0``.
 
-    gtopt defaults every Battery without ``annual_standing_loss`` to 4 %/month
-    (lithium); no PLEXOS battery inherits it: the pumped-hydro Battery is
-    pinned at parse time, and a real BESS without a PLEXOS
-    ``Self Discharge Rate`` is written with the PLEXOS default 0.
+    gtopt defaults every Battery without ``annual_standing_loss`` to 2 %/month
+    (lithium): the pumped-hydro Battery is pinned to 0 at parse time in both
+    ``--battery-self-discharge`` modes; a real BESS without a PLEXOS ``Self
+    Discharge Rate`` takes the default, or the PLEXOS 0 with ``plexos``.
     """
     # pylint: disable=import-outside-toplevel
     from plexos2gtopt.gtopt_writer import build_battery_array
@@ -693,8 +693,10 @@ def test_pumped_storage_battery_no_lithium_self_discharge(materialised) -> None:
     assert entries["HEAD pumped storage"]["type"] == "pumped_hydro"
     for name, entry in entries.items():
         if name != "HEAD pumped storage":
-            assert entry["annual_standing_loss"] == 0.0
+            assert "annual_standing_loss" not in entry
             assert specs[name].annual_standing_loss is None
+    lossless = build_battery_array(tuple(specs.values()), self_discharge="plexos")
+    assert all(e["annual_standing_loss"] == 0.0 for e in lossless)
 
 
 def test_battery_self_discharge_rate_maps_to_annual_loss(
@@ -727,6 +729,6 @@ def test_battery_self_discharge_rate_maps_to_annual_loss(
     assert specs["HEAD pumped storage"].annual_standing_loss == 0.0
     entries = build_battery_array(tuple(bess))
     assert all(e["annual_standing_loss"] == pytest.approx(0.876) for e in entries)
-    # The opt-in synthetic loss never overrides a shipped rate.
-    entries = build_battery_array(tuple(bess), apply_default_loss=True)
+    # Neither mode overrides a shipped rate.
+    entries = build_battery_array(tuple(bess), self_discharge="plexos")
     assert all(e["annual_standing_loss"] == pytest.approx(0.876) for e in entries)

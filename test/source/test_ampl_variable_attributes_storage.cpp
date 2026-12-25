@@ -57,8 +57,13 @@ TEST_CASE(  // NOLINT
 
   const auto& all = sim.ampl_variable_attributes();
   // the rows of the table, no duplicates (160 since the LNG work added a
-  // row for the gas_node attachment, bfb873797)
-  CHECK(all.size() == 160);
+  // row for the gas_node attachment, bfb873797; 161 with the rerouted
+  // cargo share `lng_terminal.diversion`; 164 with the reliability
+  // indices `reliability_zone.eens/saidi/saifi`; the gas-side
+  // `lng_terminal.flare` replaced the liquid `drain`)
+  CHECK(all.size() == 164);
+  CHECK(sim.is_ampl_variable_attribute("lng_terminal", "diversion"));
+  CHECK(sim.is_ampl_variable_attribute("reliability_zone", "saidi"));
   CHECK(std::ranges::none_of(
       all, [](const auto& key) { return key.attribute.empty(); }));
 }

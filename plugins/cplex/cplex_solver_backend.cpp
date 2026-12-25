@@ -367,7 +367,7 @@ void apply_options_to_env(cpxenv* env, const SolverOptions& opts)
   // settings of an earlier bundle (warm-start LPMethod / ADVIND, a
   // previous .prm's cuts, ...) that the typed path below does not touch.
   // Without a param_file it runs too unless `reset_native_params = false`
-  //: the typed path writes only the fields a bundle
+  // (#1007): the typed path writes only the fields a bundle
   // sets, so a MIP gap, time limit, BarEpComp, scaling, memory emphasis
   // or MIP StartAlg of an earlier bundle on this env would otherwise
   // reach every later solve of the same backend.
@@ -439,6 +439,10 @@ void apply_options_to_env(cpxenv* env, const SolverOptions& opts)
         scaind = -1;
         break;
       case SolverScaling::automatic:
+      // Resolved by LinearInterface before it reaches a backend; as a
+      // value it means the solver default.
+      case SolverScaling::auto_equilibrated:
+      case SolverScaling::auto_equilibrated_with_cuts:
         scaind = 0;
         break;
       case SolverScaling::aggressive:
@@ -456,11 +460,11 @@ void apply_options_to_env(cpxenv* env, const SolverOptions& opts)
   }
   // Target relative MIP optimality gap (CPLEX `CPX_PARAM_EPGAP`).
   // Continuous LPs ignore the parameter so we can apply it
-  // unconditionally — `*gap > 0` guards against a misconfigured zero
-  // that would mean "no gap tolerance" and could starve CPLEX of an
-  // exit condition on poorly-scaled MIPs.  Apply BEFORE the algorithm
+  // unconditionally.  An explicit zero is applied too: it turns the
+  // relative test off for a run that stops on `mip_gap_abs`; ignored, it
+  // left the 1 % of a bundled `cplex.prm` in force.  Apply BEFORE the algorithm
   // switch so a barrier override does not silently drop it.
-  if (const auto gap = opts.mip_gap; gap && *gap > 0) {
+  if (const auto gap = opts.mip_gap; gap && *gap >= 0.0) {
     CPXsetdblparam(env, CPX_PARAM_EPGAP, *gap);
   }
   // Target ABSOLUTE MIP optimality gap (CPLEX `CPX_PARAM_EPAGAP`).
@@ -472,8 +476,15 @@ void apply_options_to_env(cpxenv* env, const SolverOptions& opts)
   // by `scale_objective` before `apply_options`.  The bundled
   // `cplex.prm` may also set
   // `CPXPARAM_MIP_Tolerances_AbsMIPGap`, which overrides this.
-  if (const auto gap_abs = opts.mip_gap_abs; gap_abs && *gap_abs > 0.0) {
+  if (const auto gap_abs = opts.mip_gap_abs; gap_abs && *gap_abs >= 0.0) {
     CPXsetdblparam(env, CPX_PARAM_EPAGAP, *gap_abs);
+  }
+  // MIP integrality tolerance (`CPX_PARAM_EPINT`, default 1e-5, range
+  // [0, 0.5]): a big-M row leaks `M · EPINT` (#1167).
+  if (const auto eps_int = opts.integrality_tolerance;
+      eps_int && *eps_int >= 0.0)
+  {
+    CPXsetdblparam(env, CPX_PARAM_EPINT, std::min(*eps_int, 0.5));
   }
   if (const auto sols = opts.mip_solution_limit; sols && *sols > 0) {
     CPXsetlongparam(env, CPX_PARAM_INTSOLLIM, *sols);
@@ -491,13 +502,16 @@ void apply_options_to_env(cpxenv* env, const SolverOptions& opts)
   {
     switch (opts.algorithm) {
       case LPAlgo::default_algo:
-        // No explicit algorithm preference.  A ``.prm`` read above may have
-        // pinned LPMethod (e.g. the bundled cplex.prm's barrier) — leave that
-        // in place.  But with NO ``.prm`` we must still set CPLEX's automatic
-        // explicitly: this env is frequently REUSED / cloned across solves, so
-        // an unconditional skip would let it inherit a residual LPMethod from a
-        // prior solve (a dual/barrier leftover), which shifted the large case's
-        // otherwise deterministic ticks and is non-reproducible.
+        // No explicit algorithm preference.  Reached only by solves that
+        // bypass LinearInterface: LinearInterface lays the user options on
+        // top of optimal_options(), whose algorithm is barrier, so a
+        // monolithic or SDDP LP never arrives here with default_algo.  A
+        // ``.prm`` read above may have pinned LPMethod — leave that in place.
+        // But with NO ``.prm`` we must still set CPLEX's automatic explicitly:
+        // this env is frequently REUSED / cloned across solves, so an
+        // unconditional skip would let it inherit a residual LPMethod from a
+        // prior solve (a dual/barrier leftover), which shifted a large case's otherwise
+        // deterministic ticks and is non-reproducible.
         if (!opts.param_file.has_value() || opts.param_file->empty()) {
           CPXsetintparam(env, CPX_PARAM_LPMETHOD, CPX_ALG_AUTOMATIC);
         }
@@ -510,6 +524,15 @@ void apply_options_to_env(cpxenv* env, const SolverOptions& opts)
         break;
       case LPAlgo::barrier:
         CPXsetintparam(env, CPX_PARAM_LPMETHOD, CPX_ALG_BARRIER);
+        if (const auto beps = opts.barrier_eps; beps && *beps > 0) {
+          CPXsetdblparam(env, CPX_PARAM_BAREPCOMP, *beps);
+        }
+        break;
+      case LPAlgo::automatic:
+        // Explicit request for CPLEX's own automatic choice (LPMethod 0):
+        // written after the .prm like every typed algorithm, so it wins
+        // over a .prm LPMethod and over the backend-optimal barrier.
+        CPXsetintparam(env, CPX_PARAM_LPMETHOD, CPX_ALG_AUTOMATIC);
         if (const auto beps = opts.barrier_eps; beps && *beps > 0) {
           CPXsetdblparam(env, CPX_PARAM_BAREPCOMP, *beps);
         }
@@ -533,6 +556,7 @@ void apply_options_to_env(cpxenv* env, const SolverOptions& opts)
           start_alg = CPX_ALG_BARRIER;
           break;
         case LPAlgo::default_algo:
+        case LPAlgo::automatic:
         case LPAlgo::last_algo:
           break;
       }
@@ -613,6 +637,12 @@ void apply_options_to_env(cpxenv* env, const SolverOptions& opts)
     // basis fast — the SDDP coordinated-seed scheme's first-aperture solve.
     CPXsetintparam(env, CPX_PARAM_LPMETHOD, CPX_ALG_BARRIER);
     CPXsetintparam(env, CPX_PARAM_BARCROSSALG, CPX_ALG_PRIMAL);
+    // A FORCED crossover crosses over whatever `crossover` says: an
+    // inherited `crossover = none` (e.g. a case's
+    // `mip_start.relax.solver_options.crossover`, copied into the verify
+    // LP's options) wrote SolutionType NONBASIC above, which silently
+    // skipped the crossover (`dive.verify_crossover` without effect).
+    CPXsetintparam(env, CPX_PARAM_SOLUTIONTYPE, CPX_AUTO_SOLN);
   }
 }
 
@@ -1688,6 +1718,41 @@ int CplexSolverBackend::fix_mip_and_resolve_duals(
   //    every column is continuous, so the counts must be read now.
   const int fixed = CPXgetnumint(env, lp) + CPXgetnumbin(env, lp);
 
+  // 3a. Integer incumbent values OFF the integer lattice.  CPLEX accepts
+  //     an integer column within `EPINT` (default 1e-5) of an integer, and
+  //     `CPXPROB_FIXEDMILP` fixes it at that UNROUNDED value — while the
+  //     portable pass (`SolverBackend::fix_mip_and_resolve_duals`) and
+  //     `leave_fixed_view` pin `std::round(x)`.  With a big-M row the gap
+  //     matters: a LineCommitment KVL disjunction (M = 2·theta_max) at
+  //     u = 1 − 1e-5 let a closed 110 kV line carry 2.56 MW off Kirchhoff
+  //     (#1167).  Remember the incumbent; step 9 re-solves the
+  //     fixed LP at the rounded values when any value is off-lattice.
+  constexpr double lattice_tol = 1e-9;
+  std::vector<double> incumbent;
+  int n_off_lattice = 0;
+  double max_off_lattice = 0.0;
+  if (fixed > 0) {
+    const int nc = CPXgetnumcols(env, lp);
+    incumbent.resize(static_cast<std::size_t>(std::max(nc, 0)));
+    std::vector<char> ctype(incumbent.size());
+    if (nc > 0 && CPXgetx(env, lp, incumbent.data(), 0, nc - 1) == 0
+        && CPXgetctype(env, lp, ctype.data(), 0, nc - 1) == 0)
+    {
+      for (std::size_t c = 0; c < incumbent.size(); ++c) {
+        if (ctype[c] != CPX_INTEGER && ctype[c] != CPX_BINARY) {
+          continue;
+        }
+        const double off = std::abs(incumbent[c] - std::round(incumbent[c]));
+        if (off > lattice_tol) {
+          ++n_off_lattice;
+          max_off_lattice = std::max(max_off_lattice, off);
+        }
+      }
+    } else {
+      incumbent.clear();  // unreadable: keep the plain FIXEDMILP result
+    }
+  }
+
   // 3b. Snapshot the incumbent values of every SOS-member column BEFORE
   //     the type flip.  `CPXPROB_FIXEDMILP` fixes the incumbent's
   //     DISCRETE decisions — the integer/binary columns AND the SOS
@@ -1793,21 +1858,69 @@ int CplexSolverBackend::fix_mip_and_resolve_duals(
 
   apply_options(fixed_opts);
 
-  // The four requirements that make `CPXPROB_FIXEDMILP` warm: (1) same live
+  // Method of the fixed LP (`mip_polish_algorithm`).
+  //
+  // barrier: COLD barrier + crossover with presolve (ADVIND=0), the method
+  // of the MIP-start verify LP.  With every integer fixed, presolve removes
+  // most of a UC model, while a warm simplex off an advanced basis cannot
+  // presolve: on the PCP week 2025-10-05 the same fixed LP took 47 s cold
+  // (verify) vs 686 s warm primal (this pass); on 12 h / 24 h slices the
+  // warm pass wins (0.9 s vs 5.2 s, 8.4 s vs 22.6 s), hence the
+  // size-based default and the option.  `apply_options` above
+  // already set presolve, threads and crossover (the polish asks for
+  // `crossover = automatic`: vertex duals).
+  //
+  // primal / dual / default: warm simplex off the incumbent basis.  The
+  // four requirements that make `CPXPROB_FIXEDMILP` warm: (1) same live
   // object / no reconstruct between MIP solve and here [caller], (2)
-  // ADVIND=1 to USE the incumbent's advanced basis, (3) primal simplex (a
-  // few pivots off the incumbent basis), not barrier, (4) MIP solved to
-  // optimality first [checked above].  (2)+(3) are configured by the
-  // SHARED `apply_cplex_warmstart` helper — the SAME warm-start path the
+  // ADVIND=1 to USE the incumbent's advanced basis, (3) simplex (a few
+  // pivots off the incumbent basis), not barrier, (4) an incumbent
+  // [checked above].  (2)+(3) are configured by the SHARED
+  // `apply_cplex_warmstart` helper — the SAME warm-start path the
   // `advanced_basis` option uses for SDDP apertures — applied AFTER
   // `apply_options` so it wins over any loaded `.prm`.  Pass the ORIGINAL
   // `opts` (with its `param_file`) so the helper can resolve the optional
   // `cplex_warmstart.prm` sibling relative to the case's main `.prm`.
-  apply_cplex_warmstart(env, opts);
+  // Unset ⇒ automatic by size (`mip_polish_barrier_min_rows`).
+  const auto polish_algo = opts.mip_polish_algorithm.value_or(
+      CPXgetnumrows(env, lp) >= mip_polish_barrier_min_rows
+          ? LPAlgo::barrier
+          : LPAlgo::default_algo);
+  const bool polish_cold_barrier = polish_algo == LPAlgo::barrier;
+  if (polish_cold_barrier) {
+    CPXsetintparam(env, CPX_PARAM_ADVIND, 0);
+    CPXsetintparam(env, CPX_PARAM_LPMETHOD, CPX_ALG_BARRIER);
+    // Cross over by default: the published duals are vertex duals and the
+    // problem keeps a basis, also for a caller whose pass runs
+    // `crossover = none` (the SDDP forward pass).  `mip_polish_crossover`
+    // decides when set: `none` keeps the barrier's interior optimum
+    // (CPX_NONBASIC_SOLN: status CPX_STAT_OPTIMAL, duals readable, no
+    // basis), the others pick the crossover algorithm.
+    const auto polish_xo =
+        opts.mip_polish_crossover.value_or(CrossoverMode::automatic);
+    CPXsetintparam(
+        env,
+        CPX_PARAM_SOLUTIONTYPE,
+        polish_xo == CrossoverMode::none ? CPX_NONBASIC_SOLN : CPX_AUTO_SOLN);
+    int barcross = CPX_ALG_AUTOMATIC;
+    if (polish_xo == CrossoverMode::primal) {
+      barcross = CPX_ALG_PRIMAL;
+    } else if (polish_xo == CrossoverMode::dual) {
+      barcross = CPX_ALG_DUAL;
+    }
+    CPXsetintparam(env, CPX_PARAM_BARCROSSALG, barcross);
+  } else {
+    SolverOptions warm_opts = opts;
+    if (polish_algo == LPAlgo::primal || polish_algo == LPAlgo::dual) {
+      warm_opts.algorithm = polish_algo;
+    }
+    apply_cplex_warmstart(env, warm_opts);
+  }
 
-  // 6. Warm primal-simplex solve of the fixed LP off the incumbent basis.
-  //    If it does not reach a usable status, retry once with barrier on
-  //    the still-fixed problem as a safety net — TIME-BOUNDED (see below).
+  // 6. Solve the fixed LP (cold barrier, or warm simplex off the incumbent
+  //    basis).  If it does not reach a usable status, retry once with the
+  //    other family (warm → barrier, barrier → dual simplex) on the
+  //    still-fixed problem as a safety net — TIME-BOUNDED (see below).
   //
   //    Acceptable statuses for dual extraction:
   //      * CPX_STAT_OPTIMAL        — the normal case.
@@ -1821,6 +1934,42 @@ int CplexSolverBackend::fix_mip_and_resolve_duals(
   //        the production pcp SOS2 case.
   const auto usable_stat = [](int s) noexcept
   { return s == CPX_STAT_OPTIMAL || s == CPX_STAT_OPTIMAL_INFEAS; };
+  // A barrier without crossover that stalls (CPX_STAT_NUM_BEST: "numeric
+  // difficulties, best solution returned") can still hold a point that is
+  // optimal far below the solver's tolerances: on the CEN 168 h UC week the
+  // fixed LP ended NUM_BEST with a relative primal infeasibility of 3e-11,
+  // dual 2e-10 and complementarity 3e-13 (objective within 4e-9 of the
+  // vertex).  Its duals are the LMPs we publish, so the bar is strict and
+  // measured on the point itself: relative primal <= 1e-9, relative dual
+  // <= 1e-8, complementarity <= 1e-10 x max|x| x max|pi|.
+  const auto stalled_but_optimal = [&](int s) -> bool
+  {
+    if (s != CPX_STAT_NUM_BEST) {
+      return false;
+    }
+    const auto q = solution_quality();
+    if (!q || !q->comp_slack || !q->max_pi) {
+      return false;
+    }
+    // Capped: a diverging barrier inflates both and would loosen the bar.
+    const double mx = std::clamp(q->max_x, 1.0, 1e7);
+    const double mp = std::clamp(*q->max_pi, 1.0, 1e6);
+    const bool good = q->primal_infeas <= 1e-9 * mx
+        && q->dual_infeas <= 1e-8 * mp && *q->comp_slack <= 1e-10 * mx * mp;
+    SPDLOG_INFO(
+        "CplexSolverBackend::fix_mip_and_resolve_duals: fixed LP stalled "
+        "(status {}): primal infeas {:.3g}, dual {:.3g}, comp slack {:.3g}, "
+        "max|x| {:.3g}, max|pi| {:.3g} — {}",
+        s,
+        q->primal_infeas,
+        q->dual_infeas,
+        *q->comp_slack,
+        q->max_x,
+        *q->max_pi,
+        good ? "optimal within the strict residual bar, accepted"
+             : "residuals above the strict bar, not accepted");
+    return good;
+  };
 
   using Clock = std::chrono::steady_clock;
   const auto t0 = Clock::now();
@@ -1829,7 +1978,7 @@ int CplexSolverBackend::fix_mip_and_resolve_duals(
   const double warm_secs =
       std::chrono::duration<double>(Clock::now() - t0).count();
 
-  if (!usable_stat(fixed_stat)) {
+  if (!usable_stat(fixed_stat) && !stalled_but_optimal(fixed_stat)) {
     // Safety-net barrier retry, bounded by the remaining time budget so
     // a pathological fixed LP cannot silently eat the run: cap at the
     // caller's own time limit when one is set, and at a fixed ceiling
@@ -1842,21 +1991,26 @@ int CplexSolverBackend::fix_mip_and_resolve_duals(
     const double retry_limit = std::min(
         opts.time_limit.value_or(fixed_retry_cap_s), fixed_retry_cap_s);
     SPDLOG_INFO(
-        "CplexSolverBackend::fix_mip_and_resolve_duals: warm fixed-LP "
-        "solve unusable (status {}, {:.1f}s) — barrier safety-net retry "
+        "CplexSolverBackend::fix_mip_and_resolve_duals: {} fixed-LP "
+        "solve unusable (status {}, {:.1f}s) — {} safety-net retry "
         "(time limit {:.0f}s)",
+        polish_cold_barrier ? "barrier" : "warm",
         fixed_stat,
         warm_secs,
+        polish_cold_barrier ? "dual simplex" : "barrier",
         retry_limit);
-    CPXsetintparam(env, CPX_PARAM_LPMETHOD, CPX_ALG_BARRIER);
+    CPXsetintparam(env,
+                   CPX_PARAM_LPMETHOD,
+                   polish_cold_barrier ? CPX_ALG_DUAL : CPX_ALG_BARRIER);
     CPXsetdblparam(env, CPX_PARAM_TILIM, retry_limit);
     const auto t1 = Clock::now();
     m_solve_status_ = CPXlpopt(env, lp);
     fixed_stat = CPXgetstat(env, lp);
     CPXsetdblparam(env, CPX_PARAM_TILIM, saved_tilim);
     SPDLOG_INFO(
-        "CplexSolverBackend::fix_mip_and_resolve_duals: barrier retry "
+        "CplexSolverBackend::fix_mip_and_resolve_duals: {} retry "
         "finished (status {}, {:.1f}s)",
+        polish_cold_barrier ? "dual simplex" : "barrier",
         fixed_stat,
         std::chrono::duration<double>(Clock::now() - t1).count());
   } else if (fixed_stat == CPX_STAT_OPTIMAL_INFEAS) {
@@ -1876,7 +2030,7 @@ int CplexSolverBackend::fix_mip_and_resolve_duals(
 
   // 8. Bail (restoring the live MILP + incumbent) if the fixed-LP solve
   //    still produced no usable dual solution.
-  if (!usable_stat(fixed_stat)) {
+  if (!usable_stat(fixed_stat) && !stalled_but_optimal(fixed_stat)) {
     SPDLOG_WARN(
         "CplexSolverBackend::fix_mip_and_resolve_duals: fixed-LP solve "
         "failed (status {}) — restoring the MIP incumbent; duals "
@@ -1939,7 +2093,84 @@ int CplexSolverBackend::fix_mip_and_resolve_duals(
   // refreshes its solution/dual cache from the fixed-LP solve.
   m_fixed_sos_cols_.assign(sos_member_cols.begin(), sos_member_cols.end());
   m_fixed_count_ = fixed + static_cast<int>(sos_member_cols.size());
+
+  // 9. Off-lattice incumbent (step 3a): re-solve at the rounded values.
+  if (n_off_lattice > 0 && !incumbent.empty()) {
+    return snap_fixed_pass_to_lattice(
+        incumbent, n_off_lattice, max_off_lattice, saved_solve_status);
+  }
   return m_fixed_count_;
+}
+
+int CplexSolverBackend::snap_fixed_pass_to_lattice(
+    std::span<const double> incumbent,
+    int n_off_lattice,
+    double max_off_lattice,
+    int saved_solve_status)
+{
+  auto* const env = m_env_lp_.env();
+  auto* const lp = m_env_lp_.lp();
+
+  // The optimal basis of the (unrounded) fixed LP: the rounded LP differs
+  // only in the bounds of a few pinned columns, so a dual simplex from it
+  // is a handful of pivots.
+  const int ncols = CPXgetnumcols(env, lp);
+  const int nrows = CPXgetnumrows(env, lp);
+  std::vector<int> cstat(static_cast<std::size_t>(std::max(ncols, 0)));
+  std::vector<int> rstat(static_cast<std::size_t>(std::max(nrows, 0)));
+  const bool have_basis = CPXgetbase(env, lp, cstat.data(), rstat.data()) == 0;
+
+  // FIXEDMILP -> MILP, every integer pinned to round(x), every SOS member
+  // to its incumbent value, integrality relaxed: the portable post-fix
+  // state (`record_fixed_mip`), which `unfix_mip` releases.
+  leave_fixed_view();
+
+  int saved_lpmethod = CPX_ALG_AUTOMATIC;
+  int saved_advance = 1;
+  CPXgetintparam(env, CPX_PARAM_LPMETHOD, &saved_lpmethod);
+  CPXgetintparam(env, CPX_PARAM_ADVIND, &saved_advance);
+  if (have_basis) {
+    CPXsetintparam(env, CPX_PARAM_ADVIND, 1);
+    CPXcopybase(env, lp, cstat.data(), rstat.data());
+  }
+  CPXsetintparam(env, CPX_PARAM_LPMETHOD, CPX_ALG_DUAL);
+  m_solve_status_ = CPXlpopt(env, lp);
+  const int stat = CPXgetstat(env, lp);
+  CPXsetintparam(env, CPX_PARAM_LPMETHOD, saved_lpmethod);
+  CPXsetintparam(env, CPX_PARAM_ADVIND, saved_advance);
+  m_env_options_current_ = false;
+  invalidate_problem_data();
+
+  if (stat == CPX_STAT_OPTIMAL || stat == CPX_STAT_OPTIMAL_INFEAS) {
+    SPDLOG_INFO(
+        "CplexSolverBackend::fix_mip_and_resolve_duals: {} integer "
+        "column(s) of the incumbent off the integer lattice (max {:.3g}, "
+        "CPLEX integrality tolerance) — fixed LP re-solved at the rounded "
+        "values (status {})",
+        n_off_lattice,
+        max_off_lattice,
+        stat);
+    return m_fixed_count_;
+  }
+
+  // The rounded plan has no usable LP solution: the incumbent is feasible
+  // only through the integrality leak.  Bail like the portable pass:
+  // original bounds + integrality back, incumbent re-installed, duals
+  // unavailable (`LinearInterface` republishes the incumbent primal).
+  SPDLOG_WARN(
+      "CplexSolverBackend::fix_mip_and_resolve_duals: the incumbent's "
+      "integers rounded ({} off the lattice, max {:.3g}) give no usable "
+      "fixed LP (status {}) — the plan relies on the integrality "
+      "tolerance; restoring the MIP incumbent (duals unavailable).  Set "
+      "solver_options.integrality_tolerance (e.g. 1e-9) to forbid it",
+      n_off_lattice,
+      max_off_lattice,
+      stat);
+  std::ignore = unfix_mip();
+  invalidate_problem_data();
+  set_col_solution(incumbent.data());
+  m_solve_status_ = saved_solve_status;
+  return -1;
 }
 
 void CplexSolverBackend::leave_fixed_view()
@@ -2569,11 +2800,66 @@ bool CplexSolverBackend::set_basis(const Basis& basis)
     rstat[i] = to_cplex_status(basis.row_status[i]);
   }
   // Installs the advanced start; the next CPXlpopt honours it when
-  // CPX_PARAM_ADVIND=1 (SolverOptions::advanced_basis).
-  return CPXcopybase(
-             m_env_lp_.env(), m_env_lp_.lp(), cstat.data(), rstat.data())
+  // CPX_PARAM_ADVIND=1 (SolverOptions::advanced_basis).  A basis installed
+  // after `clear_basis` is meant to be used: the pending cold start ends.
+  const bool ok =
+      CPXcopybase(m_env_lp_.env(), m_env_lp_.lp(), cstat.data(), rstat.data())
       == 0;
+  if (ok) {
+    m_cold_start_pending_ = false;
+  }
+  return ok;
 }
+
+void CplexSolverBackend::clear_basis()
+{
+  // CPLEX has no call that drops the resident start, and with its default
+  // ADVIND = 1 a CPXlpopt after a barrier without crossover crosses over
+  // straight from that interior point on the UNPRESOLVED model (no new
+  // presolve, no barrier): the cold fixed-integer LP of the CEN weekly UC
+  // took 402-410 s that way vs 94-100 s with ADVIND = 0.  The next solve
+  // therefore runs with ADVIND = 0 (`CplexColdStartScope` in the solve calls).
+  m_cold_start_pending_ = true;
+}
+
+namespace
+{
+/// ADVIND = 0 for one solve when a cold start is pending; the env's
+/// previous value is restored on exit, so later (warm) solves see the
+/// parameters `apply_options` wrote.
+class CplexColdStartScope
+{
+public:
+  CplexColdStartScope(cpxenv* env, bool& pending) noexcept
+      : m_env_(env)
+  {
+    if (!pending || env == nullptr) {
+      return;
+    }
+    pending = false;
+    if (CPXgetintparam(env, CPX_PARAM_ADVIND, &m_saved_) == 0
+        && CPXsetintparam(env, CPX_PARAM_ADVIND, 0) == 0)
+    {
+      m_active_ = true;
+    }
+  }
+  ~CplexColdStartScope()
+  {
+    if (m_active_) {
+      CPXsetintparam(m_env_, CPX_PARAM_ADVIND, m_saved_);
+    }
+  }
+  CplexColdStartScope(const CplexColdStartScope&) = delete;
+  CplexColdStartScope& operator=(const CplexColdStartScope&) = delete;
+  CplexColdStartScope(CplexColdStartScope&&) = delete;
+  CplexColdStartScope& operator=(CplexColdStartScope&&) = delete;
+
+private:
+  cpxenv* m_env_ {nullptr};
+  int m_saved_ {1};
+  bool m_active_ {false};
+};
+}  // namespace
 
 std::optional<std::vector<std::string>>
 CplexSolverBackend::diagnose_infeasibility(int max_items)
@@ -2711,6 +2997,7 @@ namespace
 
 void CplexSolverBackend::initial_solve()
 {
+  const CplexColdStartScope cold {m_env_lp_.env(), m_cold_start_pending_};
   double t0 = 0.0;
   double s0 = 0.0;
   CPXgetdettime(m_env_lp_.env(), &t0);
@@ -2728,6 +3015,7 @@ void CplexSolverBackend::initial_solve()
 
 void CplexSolverBackend::resolve()
 {
+  const CplexColdStartScope cold {m_env_lp_.env(), m_cold_start_pending_};
   double t0 = 0.0;
   double s0 = 0.0;
   CPXgetdettime(m_env_lp_.env(), &t0);
@@ -2962,6 +3250,54 @@ std::pair<int, std::string> CplexSolverBackend::raw_status() const
   return {stat, std::string {buf.data()}};
 }
 
+std::optional<SolutionQuality> CplexSolverBackend::solution_quality() const
+{
+  auto* env = m_env_lp_.env();
+  auto* lp = m_env_lp_.lp();
+  if (env == nullptr || lp == nullptr) {
+    return std::nullopt;
+  }
+  int method = 0;
+  int soln_type = CPX_NO_SOLN;
+  int primal_feas = 0;
+  int dual_feas = 0;
+  if (CPXsolninfo(env, lp, &method, &soln_type, &primal_feas, &dual_feas) != 0
+      || soln_type == CPX_NO_SOLN)
+  {
+    return std::nullopt;
+  }
+  SolutionQuality q;
+  const auto [code, name] = raw_status();
+  q.status_code = code;
+  q.status_name = name;
+  const auto get = [&](int what, double& out)
+  { return CPXgetdblquality(env, lp, &out, what) == 0; };
+  // Residual-based measures cover every row and bound of the point
+  // (barrier without crossover included); a failed read leaves 0, which
+  // a caller must not mistake for "good": all six must read.
+  bool ok = true;
+  ok = get(CPX_MAX_PRIMAL_INFEAS, q.primal_infeas) && ok;
+  ok = get(CPX_MAX_SCALED_PRIMAL_INFEAS, q.scaled_primal_infeas) && ok;
+  ok = get(CPX_MAX_DUAL_INFEAS, q.dual_infeas) && ok;
+  ok = get(CPX_MAX_SCALED_DUAL_INFEAS, q.scaled_dual_infeas) && ok;
+  double cs = 0.0;
+  const bool have_cs = get(CPX_MAX_COMP_SLACK, cs);
+  ok = get(CPX_MAX_X, q.max_x) && ok;
+  double pi = 0.0;
+  const bool have_pi = get(CPX_MAX_PI, pi);
+  if (have_cs) {
+    q.comp_slack = cs;
+  }
+  if (have_pi) {
+    q.max_pi = pi;
+  }
+  if (!ok) {
+    return std::nullopt;
+  }
+  (void)CPXgetobjval(env, lp, &q.obj);
+  return q;
+}
+
 bool CplexSolverBackend::is_abandoned() const
 {
   const int stat = CPXgetstat(m_env_lp_.env(), m_env_lp_.lp());
@@ -3113,9 +3449,7 @@ std::optional<double> CplexSolverBackend::get_kappa() const
   // status; we propagate that as nullopt.  We do NOT try to sniff the
   // solution method here — the CPXgetdblquality return code is the
   // authoritative signal.
-  const auto mode = m_prep_.options.has_value()
-      ? m_prep_.options->effective_kappa_mode()
-      : KappaMode::estimate;
+  const auto mode = m_prep_.kappa_mode();
   if (mode == KappaMode::off) {
     return std::nullopt;
   }

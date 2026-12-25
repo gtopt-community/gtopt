@@ -19,22 +19,33 @@
  */
 #include <array>
 #include <bit>
+#include <charconv>
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <stdexcept>
+#include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 
-#include <arrow/api.h>
-#include <arrow/io/api.h>
-#include <gtopt/array_index_traits.hpp>  // parquet_read_table
+#if GTOPT_USE_ARROW
+#  include <arrow/api.h>
+#  include <arrow/io/api.h>
+#endif
+#include <gtopt/array_index_traits.hpp>  // parquet_read_table / csv_read_table
 #include <gtopt/file_io.hpp>
 #include <gtopt/logging.hpp>
 #include <gtopt/lp_context.hpp>  // LpContext
 #include <gtopt/lp_name_spill.hpp>
-#include <gtopt/path_sandbox_arrow.hpp>
-#include <parquet/arrow/writer.h>
+#if GTOPT_USE_ARROW
+#  include <gtopt/path_sandbox_arrow.hpp>
+#  include <parquet/arrow/writer.h>
+#else
+#  include <gtopt/csv_table_writer.hpp>  // read_csv_table_file
+#endif
+#include <gtopt/table_file_writer.hpp>
 
 namespace gtopt
 {
@@ -47,12 +58,14 @@ namespace
 /// `linear_interface_labels_codec.cpp`).
 constexpr int kContextWidth = static_cast<int>(sizeof(LpContext));
 
+#if GTOPT_USE_ARROW
 void check_status(const arrow::Status& status, const char* what)
 {
   if (!status.ok()) {
     throw std::runtime_error(std::string(what) + ": " + status.ToString());
   }
 }
+#endif
 
 /// `memcpy` through `void*` params so the (trivially-copyable but
 /// non-trivially-assignable) `LpContext` variant does not trip
@@ -97,6 +110,7 @@ void copy_bytes(void* dst, const void* src, std::size_t n) noexcept
 }
 
 /// Build the long-format Arrow table for one cell's label metadata.
+#if GTOPT_USE_ARROW
 [[nodiscard]] std::shared_ptr<arrow::Table> meta_to_table(
     const LpLabelMeta& meta)
 {
@@ -171,6 +185,93 @@ void copy_bytes(void* dst, const void* src, std::size_t n) noexcept
                                 ctx_array,
                             });
 }
+#else
+// The no-Arrow spill table (issue #1053): the same logical columns; the
+// fixed-width `context` byte block is hex text (raw bytes hold line ends
+// and quotes, which a CSV cell does not carry), lengths are int32.
+
+[[nodiscard]] std::string context_to_hex(const LpContext& context)
+{
+  constexpr std::string_view digits = "0123456789abcdef";
+  std::array<unsigned char, kContextWidth> bytes {};
+  copy_bytes(bytes.data(), &context, sizeof(context));
+  std::string out;
+  out.reserve(2 * bytes.size());
+  for (const auto b : bytes) {
+    out.push_back(digits[b >> 4U]);
+    out.push_back(digits[b & 0x0FU]);
+  }
+  return out;
+}
+
+[[nodiscard]] LpContext context_from_hex(std::string_view hex)
+{
+  std::array<unsigned char, kContextWidth> bytes {};
+  if (hex.size() != 2 * bytes.size()) {
+    throw std::runtime_error("lp_name_spill: bad context width");
+  }
+  for (auto& b : bytes) {
+    const auto pair = hex.substr(0, 2);
+    const auto res =
+        std::from_chars(pair.data(), pair.data() + pair.size(), b, 16);
+    if (res.ec != std::errc {} || res.ptr != pair.data() + pair.size()) {
+      throw std::runtime_error("lp_name_spill: bad context text");
+    }
+    hex.remove_prefix(2);
+  }
+  LpContext context {};
+  copy_bytes(&context, bytes.data(), sizeof(context));
+  return context;
+}
+
+[[nodiscard]] ArrowTable meta_to_table(const LpLabelMeta& meta)
+{
+  Int32Builder kind_builder;
+  Int64Builder class_ptr_builder;
+  Int32Builder class_len_builder;
+  Int64Builder name_ptr_builder;
+  Int32Builder name_len_builder;
+  Int32Builder uid_builder;
+  StringBuilder ctx_builder;
+
+  const auto append = [&](std::int32_t kind,
+                          std::string_view class_name,
+                          std::string_view name,
+                          std::int32_t uid,
+                          const LpContext& context)
+  {
+    kind_builder.append(kind);
+    class_ptr_builder.append(ptr_of(class_name));
+    class_len_builder.append(encode_len(class_name));
+    name_ptr_builder.append(ptr_of(name));
+    name_len_builder.append(encode_len(name));
+    uid_builder.append(uid);
+    ctx_builder.append(context_to_hex(context));
+  };
+
+  for (const auto& c : meta.col_labels) {  // kind 0 = column
+    append(0, c.class_name, c.variable_name, c.variable_uid, c.context);
+  }
+  for (const auto& r : meta.row_labels) {  // kind 1 = row
+    append(1, r.class_name, r.constraint_name, r.variable_uid, r.context);
+  }
+
+  return make_table({{.name = "kind", .type = ColumnType::int32},
+                     {.name = "class_ptr", .type = ColumnType::int64},
+                     {.name = "class_len", .type = ColumnType::int32},
+                     {.name = "name_ptr", .type = ColumnType::int64},
+                     {.name = "name_len", .type = ColumnType::int32},
+                     {.name = "uid", .type = ColumnType::int32},
+                     {.name = "context", .type = ColumnType::string}},
+                    {kind_builder.finish(),
+                     class_ptr_builder.finish(),
+                     class_len_builder.finish(),
+                     name_ptr_builder.finish(),
+                     name_len_builder.finish(),
+                     uid_builder.finish(),
+                     ctx_builder.finish()});
+}
+#endif
 
 /// Write `table` to a Parquet file at `path`, tuned for fast read/write of a
 /// throwaway temp file (same recipe as the SDDP cut writer):
@@ -180,6 +281,7 @@ void copy_bytes(void* dst, const void* src, std::size_t n) noexcept
 ///   * zstd codec — the decomposed pointer / context columns are highly
 ///     redundant (few distinct class pointers), so a fast codec shrinks the
 ///     spilled bytes for free.
+#if GTOPT_USE_ARROW
 void spill_write_table(const std::filesystem::path& path,
                        const std::shared_ptr<arrow::Table>& table)
 {
@@ -197,8 +299,24 @@ void spill_write_table(const std::filesystem::path& path,
     throw std::runtime_error("spill " + w.error().message());
   }
 }
+#else
+void spill_write_table(const std::filesystem::path& path, const Table& table)
+{
+  // Same guarantees, the CSV backend's codec + staging (atomic: a spill
+  // cut short is never read back as a valid table).
+  if (auto w = write_csv_table_file(table,
+                                    path,
+                                    TableCsvCodec::zstd,
+                                    TableWriteOptions {.compression = "zstd"});
+      !w)
+  {
+    throw std::runtime_error("spill " + w.error());
+  }
+}
+#endif
 
 /// Split a long-format label-metadata table back into col/row label vectors.
+#if GTOPT_USE_ARROW
 [[nodiscard]] LpLabelMeta table_to_meta(const arrow::Table& table)
 {
   const auto combined_result = table.CombineChunks();
@@ -269,6 +387,66 @@ void spill_write_table(const std::filesystem::path& path,
   }
   return out;
 }
+#else
+[[nodiscard]] LpLabelMeta table_to_meta(const Table& table)
+{
+  LpLabelMeta out;
+  const auto nrows = table.num_rows();
+  if (nrows == 0) {
+    return out;  // empty set
+  }
+
+  const auto col = [&](const char* name) { return table.get_column(name); };
+  const auto kind_col = col("kind");
+  const auto class_ptr_col = col("class_ptr");
+  const auto class_len_col = col("class_len");
+  const auto name_ptr_col = col("name_ptr");
+  const auto name_len_col = col("name_len");
+  const auto uid_col = col("uid");
+  const auto ctx_col = col("context");
+  if (!kind_col || !class_ptr_col || !class_len_col || !name_ptr_col
+      || !name_len_col || !uid_col || !ctx_col)
+  {
+    throw std::runtime_error("lp_name_spill: missing metadata column");
+  }
+
+  const auto kinds = std::static_pointer_cast<Int32Array>(kind_col->chunk(0));
+  const auto class_ptrs =
+      std::static_pointer_cast<Int64Array>(class_ptr_col->chunk(0));
+  const auto class_lens =
+      std::static_pointer_cast<Int32Array>(class_len_col->chunk(0));
+  const auto name_ptrs =
+      std::static_pointer_cast<Int64Array>(name_ptr_col->chunk(0));
+  const auto name_lens =
+      std::static_pointer_cast<Int32Array>(name_len_col->chunk(0));
+  const auto uids = std::static_pointer_cast<Int32Array>(uid_col->chunk(0));
+  const auto ctxs = std::static_pointer_cast<StringArray>(ctx_col->chunk(0));
+
+  for (std::int64_t i = 0; i < nrows; ++i) {
+    const auto class_sv = view_of(class_ptrs->value(i), class_lens->value(i));
+    const auto name_sv = view_of(name_ptrs->value(i), name_lens->value(i));
+    const auto uid = Uid {uids->value(i)};
+    const auto context = context_from_hex(ctxs->value(i));
+
+    if (kinds->value(i) == 0) {
+      out.col_labels.push_back(SparseColLabel {
+          .class_name = class_sv,
+          .variable_name = name_sv,
+          .variable_uid = uid,
+          .context = context,
+      });
+    } else {
+      out.row_labels.push_back(SparseRowLabel {
+          .class_name = class_sv,
+          .constraint_name = name_sv,
+          .variable_uid = uid,
+          .context = context,
+      });
+    }
+  }
+  return out;
+}
+#endif
 
 }  // namespace
 
@@ -293,8 +471,13 @@ void LpNameSpillStore::spill(std::string key, LpLabelMeta meta)
     try {
       const auto table = meta_to_table(meta);
       auto path = stem;
+#if GTOPT_USE_ARROW
       path.replace_extension(".parquet");
       spill_write_table(path, table);
+#else
+      path.replace_extension(".csv.zst");
+      spill_write_table(path, *table);
+#endif
     } catch (const std::exception& e) {
       SPDLOG_WARN("lp_name_spill: failed to write metadata for '{}': {}",
                   key,
@@ -317,7 +500,25 @@ const LpLabelMeta* LpNameSpillStore::load(const std::string& key)
 
   LpLabelMeta meta;
   try {
+#if GTOPT_USE_ARROW
     auto table_result = parquet_read_table(stem_for(key));
+#else
+    // Typed by name, never inferred: an empty table has no cell to infer
+    // from, and `context` is text (the model-input reader takes numbers
+    // only).
+    auto path = stem_for(key);
+    path.replace_extension(".csv.zst");
+    auto table_result =
+        read_csv_table_file(path,
+                            {{.name = "kind", .type = ColumnType::int32},
+                             {.name = "class_ptr", .type = ColumnType::int64},
+                             {.name = "class_len", .type = ColumnType::int32},
+                             {.name = "name_ptr", .type = ColumnType::int64},
+                             {.name = "name_len", .type = ColumnType::int32},
+                             {.name = "uid", .type = ColumnType::int32},
+                             {.name = "context", .type = ColumnType::string}},
+                            /*max_bytes=*/std::nullopt);
+#endif
     if (!table_result.has_value()) {
       throw std::runtime_error(table_result.error());
     }

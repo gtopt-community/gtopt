@@ -37,7 +37,8 @@ ExecStart=/opt/gtopt-python/bin/run_gtopt --verify-binary --no-tui /srv/gtopt/ru
 # (fixed: next to its binary), each verified against the signed install
 # manifest; $GTOPT_PLUGIN_DIR is removed (it would be ignored anyway).
 # GTOPT_SEALED_REQUIRE_SIGNATURE=1: an unsigned or untrusted manifest
-# refuses every plugin.
+# refuses every plugin (the default since 1.5.0; set here so an inherited
+# =0 opt-out cannot weaken the service).
 Environment=GTOPT_VERIFY_BINARY=1
 Environment=GTOPT_BIN=/opt/gtopt/bin/gtopt
 Environment=GTOPT_SEALED_REQUIRE_SIGNATURE=1

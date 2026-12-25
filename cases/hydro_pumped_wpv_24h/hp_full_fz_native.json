@@ -1,0 +1,1021 @@
+{
+ "options": {
+  "annual_discount_rate": 0.0,
+  "output_format": "csv",
+  "output_compression": "uncompressed",
+  "model_options": {
+   "use_single_bus": true,
+   "scale_objective": 1000,
+   "demand_fail_cost": 1000
+  }
+ },
+ "simulation": {
+  "block_array": [
+   {
+    "uid": 1,
+    "duration": 1.0
+   },
+   {
+    "uid": 2,
+    "duration": 1.0
+   },
+   {
+    "uid": 3,
+    "duration": 1.0
+   },
+   {
+    "uid": 4,
+    "duration": 1.0
+   },
+   {
+    "uid": 5,
+    "duration": 1.0
+   },
+   {
+    "uid": 6,
+    "duration": 1.0
+   },
+   {
+    "uid": 7,
+    "duration": 1.0
+   },
+   {
+    "uid": 8,
+    "duration": 1.0
+   },
+   {
+    "uid": 9,
+    "duration": 1.0
+   },
+   {
+    "uid": 10,
+    "duration": 1.0
+   },
+   {
+    "uid": 11,
+    "duration": 1.0
+   },
+   {
+    "uid": 12,
+    "duration": 1.0
+   },
+   {
+    "uid": 13,
+    "duration": 1.0
+   },
+   {
+    "uid": 14,
+    "duration": 1.0
+   },
+   {
+    "uid": 15,
+    "duration": 1.0
+   },
+   {
+    "uid": 16,
+    "duration": 1.0
+   },
+   {
+    "uid": 17,
+    "duration": 1.0
+   },
+   {
+    "uid": 18,
+    "duration": 1.0
+   },
+   {
+    "uid": 19,
+    "duration": 1.0
+   },
+   {
+    "uid": 20,
+    "duration": 1.0
+   },
+   {
+    "uid": 21,
+    "duration": 1.0
+   },
+   {
+    "uid": 22,
+    "duration": 1.0
+   },
+   {
+    "uid": 23,
+    "duration": 1.0
+   },
+   {
+    "uid": 24,
+    "duration": 1.0
+   }
+  ],
+  "stage_array": [
+   {
+    "uid": 1,
+    "first_block": 0,
+    "count_block": 24,
+    "chronological": true
+   }
+  ],
+  "scenario_array": [
+   {
+    "uid": 1,
+    "probability_factor": 1
+   }
+  ]
+ },
+ "system": {
+  "name": "hp_full_fz_native",
+  "bus_array": [
+   {
+    "uid": 1,
+    "name": "b1"
+   }
+  ],
+  "demand_array": [
+   {
+    "uid": 1,
+    "name": "load",
+    "bus": 1,
+    "lmax": [
+     [
+      7496.91,
+      7190.712,
+      6786.162,
+      6481.89,
+      6333.012,
+      5998.86,
+      6357.294,
+      6457.482,
+      7204.716,
+      7401.042,
+      8383.32,
+      8792.784,
+      8997.192,
+      8905.086,
+      8878.2336,
+      8824.41,
+      8772.246,
+      8422.74,
+      7872.534,
+      8255.34,
+      8380.008,
+      8997.192,
+      8773.344,
+      7496.91
+     ]
+    ]
+   },
+   {
+    "uid": 2,
+    "name": "pump_A4",
+    "bus": 1,
+    "lmax": 400.0,
+    "fcost": 0.0
+   }
+  ],
+  "generator_array": [
+   {
+    "uid": 1,
+    "name": "grid",
+    "bus": 1,
+    "gcost": 0.0,
+    "capacity": 20000.0
+   },
+   {
+    "uid": 2,
+    "name": "wind",
+    "bus": 1,
+    "gcost": 0.0,
+    "capacity": 309.57207,
+    "pmin": [
+     [
+      246.60607,
+      231.8874,
+      228.5738,
+      235.201,
+      232.66767,
+      237.63807,
+      217.16873,
+      266.1976,
+      307.13627,
+      248.26287,
+      200.79453,
+      187.73267,
+      204.8884,
+      187.73267,
+      214.73293,
+      266.1976,
+      289.104,
+      247.38507,
+      228.5738,
+      261.32347,
+      309.57207,
+      267.0754,
+      233.5442,
+      244.169
+     ]
+    ],
+    "pmax": [
+     [
+      246.60607,
+      231.8874,
+      228.5738,
+      235.201,
+      232.66767,
+      237.63807,
+      217.16873,
+      266.1976,
+      307.13627,
+      248.26287,
+      200.79453,
+      187.73267,
+      204.8884,
+      187.73267,
+      214.73293,
+      266.1976,
+      289.104,
+      247.38507,
+      228.5738,
+      261.32347,
+      309.57207,
+      267.0754,
+      233.5442,
+      244.169
+     ]
+    ]
+   },
+   {
+    "uid": 3,
+    "name": "pv",
+    "bus": 1,
+    "gcost": 0.0,
+    "capacity": 563.94171,
+    "pmin": [
+     [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      38.0608,
+      145.3576,
+      231.75657,
+      420.14971,
+      480.34823,
+      417.34423,
+      563.94171,
+      524.95154,
+      446.35017,
+      262.94914,
+      163.44994,
+      27.45771,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+     ]
+    ],
+    "pmax": [
+     [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      38.0608,
+      145.3576,
+      231.75657,
+      420.14971,
+      480.34823,
+      417.34423,
+      563.94171,
+      524.95154,
+      446.35017,
+      262.94914,
+      163.44994,
+      27.45771,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+     ]
+    ]
+   },
+   {
+    "uid": 11,
+    "name": "A1",
+    "bus": 1,
+    "gcost": 0.0,
+    "capacity": 300.0
+   },
+   {
+    "uid": 12,
+    "name": "A2",
+    "bus": 1,
+    "gcost": 0.0,
+    "capacity": 300.0
+   },
+   {
+    "uid": 13,
+    "name": "A3",
+    "bus": 1,
+    "gcost": 0.0,
+    "capacity": 300.0
+   },
+   {
+    "uid": 14,
+    "name": "A4",
+    "bus": 1,
+    "gcost": 0.0,
+    "capacity": 380.0
+   },
+   {
+    "uid": 15,
+    "name": "B1",
+    "bus": 1,
+    "gcost": 0.0,
+    "capacity": 500.0
+   },
+   {
+    "uid": 16,
+    "name": "B2",
+    "bus": 1,
+    "gcost": 0.0,
+    "capacity": 500.0
+   },
+   {
+    "uid": 17,
+    "name": "B3",
+    "bus": 1,
+    "gcost": 0.0,
+    "capacity": 500.0
+   },
+   {
+    "uid": 18,
+    "name": "B4",
+    "bus": 1,
+    "gcost": 0.0,
+    "capacity": 500.0
+   },
+   {
+    "uid": 19,
+    "name": "C1",
+    "bus": 1,
+    "gcost": 0.0,
+    "capacity": 500.0
+   },
+   {
+    "uid": 20,
+    "name": "C2",
+    "bus": 1,
+    "gcost": 0.0,
+    "capacity": 500.0
+   },
+   {
+    "uid": 21,
+    "name": "C3",
+    "bus": 1,
+    "gcost": 0.0,
+    "capacity": 500.0
+   },
+   {
+    "uid": 22,
+    "name": "D1",
+    "bus": 1,
+    "gcost": 0.0,
+    "capacity": 200.0
+   },
+   {
+    "uid": 23,
+    "name": "D2",
+    "bus": 1,
+    "gcost": 0.0,
+    "capacity": 200.0
+   },
+   {
+    "uid": 24,
+    "name": "D3",
+    "bus": 1,
+    "gcost": 0.0,
+    "capacity": 200.0
+   },
+   {
+    "uid": 25,
+    "name": "D4",
+    "bus": 1,
+    "gcost": 0.0,
+    "capacity": 210.0
+   },
+   {
+    "uid": 26,
+    "name": "D5",
+    "bus": 1,
+    "gcost": 0.0,
+    "capacity": 210.0
+   }
+  ],
+  "junction_array": [
+   {
+    "uid": 1,
+    "name": "jA"
+   },
+   {
+    "uid": 2,
+    "name": "jB"
+   },
+   {
+    "uid": 3,
+    "name": "jC"
+   },
+   {
+    "uid": 4,
+    "name": "jD"
+   }
+  ],
+  "waterway_array": [
+   {
+    "uid": 101,
+    "name": "ww_A1",
+    "junction_a": "jA",
+    "fmin": 0.0,
+    "fmax": 279.375,
+    "junction_b": "jB"
+   },
+   {
+    "uid": 102,
+    "name": "ww_A2",
+    "junction_a": "jA",
+    "fmin": 0.0,
+    "fmax": 279.375,
+    "junction_b": "jB"
+   },
+   {
+    "uid": 103,
+    "name": "ww_A3",
+    "junction_a": "jA",
+    "fmin": 0.0,
+    "fmax": 279.375,
+    "junction_b": "jB"
+   },
+   {
+    "uid": 104,
+    "name": "ww_A4",
+    "junction_a": "jA",
+    "fmin": 0.0,
+    "fmax": 353.875,
+    "junction_b": "jB"
+   },
+   {
+    "uid": 105,
+    "name": "ww_B1",
+    "junction_a": "jB",
+    "fmin": 0.0,
+    "fmax": 377.0,
+    "junction_b": "jC"
+   },
+   {
+    "uid": 106,
+    "name": "ww_B2",
+    "junction_a": "jB",
+    "fmin": 0.0,
+    "fmax": 377.0,
+    "junction_b": "jC"
+   },
+   {
+    "uid": 107,
+    "name": "ww_B3",
+    "junction_a": "jB",
+    "fmin": 0.0,
+    "fmax": 377.0,
+    "junction_b": "jC"
+   },
+   {
+    "uid": 108,
+    "name": "ww_B4",
+    "junction_a": "jB",
+    "fmin": 0.0,
+    "fmax": 377.0,
+    "junction_b": "jC"
+   },
+   {
+    "uid": 109,
+    "name": "ww_C1",
+    "junction_a": "jC",
+    "fmin": 0.0,
+    "fmax": 564.6666666666666,
+    "junction_b": "jD"
+   },
+   {
+    "uid": 110,
+    "name": "ww_C2",
+    "junction_a": "jC",
+    "fmin": 0.0,
+    "fmax": 564.6666666666666,
+    "junction_b": "jD"
+   },
+   {
+    "uid": 111,
+    "name": "ww_C3",
+    "junction_a": "jC",
+    "fmin": 0.0,
+    "fmax": 564.6666666666666,
+    "junction_b": "jD"
+   },
+   {
+    "uid": 112,
+    "name": "ww_D1",
+    "junction_a": "jD",
+    "fmin": 0.0,
+    "fmax": 339.01960784313724
+   },
+   {
+    "uid": 113,
+    "name": "ww_D2",
+    "junction_a": "jD",
+    "fmin": 0.0,
+    "fmax": 339.01960784313724
+   },
+   {
+    "uid": 114,
+    "name": "ww_D3",
+    "junction_a": "jD",
+    "fmin": 0.0,
+    "fmax": 339.01960784313724
+   },
+   {
+    "uid": 115,
+    "name": "ww_D4",
+    "junction_a": "jD",
+    "fmin": 0.0,
+    "fmax": 355.97058823529414
+   },
+   {
+    "uid": 116,
+    "name": "ww_D5",
+    "junction_a": "jD",
+    "fmin": 0.0,
+    "fmax": 355.97058823529414
+   },
+   {
+    "uid": 201,
+    "name": "wwp_A4",
+    "junction_a": "jB",
+    "junction_b": "jA",
+    "fmin": 0.0,
+    "fmax": 316.625
+   }
+  ],
+  "turbine_array": [
+   {
+    "uid": 1,
+    "name": "t_A1",
+    "waterway": "ww_A1",
+    "generator": "A1",
+    "production_factor": 1.0738255033557047
+   },
+   {
+    "uid": 2,
+    "name": "t_A2",
+    "waterway": "ww_A2",
+    "generator": "A2",
+    "production_factor": 1.0738255033557047
+   },
+   {
+    "uid": 3,
+    "name": "t_A3",
+    "waterway": "ww_A3",
+    "generator": "A3",
+    "production_factor": 1.0738255033557047
+   },
+   {
+    "uid": 4,
+    "name": "t_A4",
+    "waterway": "ww_A4",
+    "generator": "A4",
+    "production_factor": 1.0738255033557047
+   },
+   {
+    "uid": 5,
+    "name": "t_B1",
+    "waterway": "ww_B1",
+    "generator": "B1",
+    "production_factor": 1.3262599469496021
+   },
+   {
+    "uid": 6,
+    "name": "t_B2",
+    "waterway": "ww_B2",
+    "generator": "B2",
+    "production_factor": 1.3262599469496021
+   },
+   {
+    "uid": 7,
+    "name": "t_B3",
+    "waterway": "ww_B3",
+    "generator": "B3",
+    "production_factor": 1.3262599469496021
+   },
+   {
+    "uid": 8,
+    "name": "t_B4",
+    "waterway": "ww_B4",
+    "generator": "B4",
+    "production_factor": 1.3262599469496021
+   },
+   {
+    "uid": 9,
+    "name": "t_C1",
+    "waterway": "ww_C1",
+    "generator": "C1",
+    "production_factor": 0.885478158205431
+   },
+   {
+    "uid": 10,
+    "name": "t_C2",
+    "waterway": "ww_C2",
+    "generator": "C2",
+    "production_factor": 0.885478158205431
+   },
+   {
+    "uid": 11,
+    "name": "t_C3",
+    "waterway": "ww_C3",
+    "generator": "C3",
+    "production_factor": 0.885478158205431
+   },
+   {
+    "uid": 12,
+    "name": "t_D1",
+    "waterway": "ww_D1",
+    "generator": "D1",
+    "production_factor": 0.5899363794100636
+   },
+   {
+    "uid": 13,
+    "name": "t_D2",
+    "waterway": "ww_D2",
+    "generator": "D2",
+    "production_factor": 0.5899363794100636
+   },
+   {
+    "uid": 14,
+    "name": "t_D3",
+    "waterway": "ww_D3",
+    "generator": "D3",
+    "production_factor": 0.5899363794100636
+   },
+   {
+    "uid": 15,
+    "name": "t_D4",
+    "waterway": "ww_D4",
+    "generator": "D4",
+    "production_factor": 0.5899363794100636
+   },
+   {
+    "uid": 16,
+    "name": "t_D5",
+    "waterway": "ww_D5",
+    "generator": "D5",
+    "production_factor": 0.5899363794100636
+   }
+  ],
+  "reservoir_array": [
+   {
+    "uid": 1,
+    "name": "rA",
+    "junction": "jA",
+    "emin": 0.0,
+    "emax": 2000.0,
+    "capacity": 2000.0,
+    "eini": 1000.0,
+    "use_state_variable": false,
+    "spillway_capacity": 0.0,
+    "flow_conversion_rate": 0.0036
+   },
+   {
+    "uid": 2,
+    "name": "rB",
+    "junction": "jB",
+    "emin": 0.0,
+    "emax": 43.4304,
+    "capacity": 43.4304,
+    "eini": 21.7152,
+    "use_state_variable": false,
+    "spillway_capacity": 0.0,
+    "flow_conversion_rate": 0.0036
+   },
+   {
+    "uid": 3,
+    "name": "rC",
+    "junction": "jC",
+    "emin": 0.0,
+    "emax": 48.7872,
+    "capacity": 48.7872,
+    "eini": 24.3936,
+    "use_state_variable": false,
+    "spillway_capacity": 0.0,
+    "flow_conversion_rate": 0.0036
+   },
+   {
+    "uid": 4,
+    "name": "rD",
+    "junction": "jD",
+    "emin": 0.0,
+    "emax": 49.7952,
+    "capacity": 49.7952,
+    "eini": 24.8976,
+    "use_state_variable": false,
+    "spillway_capacity": 0.0,
+    "flow_conversion_rate": 0.0036
+   }
+  ],
+  "flow_array": [
+   {
+    "uid": 1,
+    "name": "inflow_A",
+    "direction": 1,
+    "junction": "jA",
+    "discharge": [
+     [
+      [
+       300.0,
+       300.0,
+       300.0,
+       300.0,
+       300.0,
+       300.0,
+       300.0,
+       300.0,
+       300.0,
+       300.0,
+       300.0,
+       300.0,
+       300.0,
+       300.0,
+       300.0,
+       300.0,
+       300.0,
+       300.0,
+       300.0,
+       300.0,
+       300.0,
+       300.0,
+       300.0,
+       300.0
+      ]
+     ]
+    ]
+   }
+  ],
+  "decision_variable_array": [
+   {
+    "uid": 1,
+    "name": "peak",
+    "lower_bound": 0.0,
+    "upper_bound": 20000.0,
+    "cost": 1.0,
+    "scope": "stage"
+   },
+   {
+    "uid": 2,
+    "name": "valley",
+    "lower_bound": 0.0,
+    "upper_bound": 20000.0,
+    "cost": -1.0,
+    "scope": "stage"
+   }
+  ],
+  "user_constraint_array": [
+   {
+    "uid": 1,
+    "name": "peak_def",
+    "expression": "generator('grid').generation <= decision_variable('peak').value"
+   },
+   {
+    "uid": 2,
+    "name": "valley_def",
+    "expression": "generator('grid').generation >= decision_variable('valley').value"
+   },
+   {
+    "uid": 3,
+    "name": "pump_eq_A4",
+    "expression": "demand('pump_A4').load - 1.2633241215949467 * waterway('wwp_A4').flow <= 0"
+   }
+  ],
+  "pump_array": [
+   {
+    "uid": 1,
+    "name": "p_A4",
+    "waterway": "wwp_A4",
+    "demand": "pump_A4",
+    "pump_factor": 1.0738255033557047,
+    "efficiency": 0.85,
+    "capacity": 316.625
+   }
+  ],
+  "commitment_array": [
+   {
+    "uid": 1,
+    "name": "uc_A1",
+    "generator": "A1",
+    "prohibited_zones": [
+     {
+      "lower": 60.0,
+      "upper": 130.0
+     }
+    ]
+   },
+   {
+    "uid": 2,
+    "name": "uc_A2",
+    "generator": "A2",
+    "prohibited_zones": [
+     {
+      "lower": 60.0,
+      "upper": 130.0
+     }
+    ]
+   },
+   {
+    "uid": 3,
+    "name": "uc_A3",
+    "generator": "A3",
+    "prohibited_zones": [
+     {
+      "lower": 60.0,
+      "upper": 130.0
+     }
+    ]
+   },
+   {
+    "uid": 4,
+    "name": "uc_A4",
+    "generator": "A4",
+    "prohibited_zones": [
+     {
+      "lower": 58.0,
+      "upper": 130.0
+     }
+    ]
+   },
+   {
+    "uid": 5,
+    "name": "uc_B1",
+    "generator": "B1",
+    "prohibited_zones": [
+     {
+      "lower": 100.0,
+      "upper": 250.0
+     }
+    ]
+   },
+   {
+    "uid": 6,
+    "name": "uc_B2",
+    "generator": "B2",
+    "prohibited_zones": [
+     {
+      "lower": 100.0,
+      "upper": 250.0
+     }
+    ]
+   },
+   {
+    "uid": 7,
+    "name": "uc_B3",
+    "generator": "B3",
+    "prohibited_zones": [
+     {
+      "lower": 100.0,
+      "upper": 250.0
+     }
+    ]
+   },
+   {
+    "uid": 8,
+    "name": "uc_B4",
+    "generator": "B4",
+    "prohibited_zones": [
+     {
+      "lower": 75.0,
+      "upper": 200.0
+     }
+    ]
+   },
+   {
+    "uid": 9,
+    "name": "uc_C1",
+    "generator": "C1",
+    "prohibited_zones": [
+     {
+      "lower": 200.0,
+      "upper": 350.0
+     }
+    ]
+   },
+   {
+    "uid": 10,
+    "name": "uc_C2",
+    "generator": "C2",
+    "prohibited_zones": [
+     {
+      "lower": 200.0,
+      "upper": 350.0
+     }
+    ]
+   },
+   {
+    "uid": 11,
+    "name": "uc_C3",
+    "generator": "C3",
+    "prohibited_zones": [
+     {
+      "lower": 200.0,
+      "upper": 350.0
+     }
+    ]
+   },
+   {
+    "uid": 12,
+    "name": "uc_D1",
+    "generator": "D1",
+    "prohibited_zones": [
+     {
+      "lower": 40.0,
+      "upper": 56.0
+     },
+     {
+      "lower": 64.0,
+      "upper": 72.0
+     }
+    ]
+   },
+   {
+    "uid": 13,
+    "name": "uc_D2",
+    "generator": "D2",
+    "prohibited_zones": [
+     {
+      "lower": 40.0,
+      "upper": 56.0
+     },
+     {
+      "lower": 64.0,
+      "upper": 72.0
+     }
+    ]
+   },
+   {
+    "uid": 14,
+    "name": "uc_D3",
+    "generator": "D3",
+    "prohibited_zones": [
+     {
+      "lower": 40.0,
+      "upper": 56.0
+     },
+     {
+      "lower": 64.0,
+      "upper": 72.0
+     }
+    ]
+   },
+   {
+    "uid": 15,
+    "name": "uc_D4",
+    "generator": "D4",
+    "prohibited_zones": [
+     {
+      "lower": 56.0,
+      "upper": 64.0
+     },
+     {
+      "lower": 112.0,
+      "upper": 136.0
+     }
+    ]
+   },
+   {
+    "uid": 16,
+    "name": "uc_D5",
+    "generator": "D5",
+    "prohibited_zones": [
+     {
+      "lower": 56.0,
+      "upper": 64.0
+     },
+     {
+      "lower": 112.0,
+      "upper": 136.0
+     }
+    ]
+   }
+  ]
+ }
+}

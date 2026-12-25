@@ -1,0 +1,130 @@
+{
+  "hp_full": {
+    "description": "min residual peak-valley, full day",
+    "objective": 100.56652656115239,
+    "checks": []
+  },
+  "hp_full_nopump": {
+    "description": "min residual peak-valley, full day",
+    "objective": 543.1617814194351,
+    "checks": [
+      {
+        "file": "Generator/generation_sol",
+        "uid": 1,
+        "stage": 1,
+        "sum": 150039.5370469693
+      }
+    ]
+  },
+  "hp_lack": {
+    "description": "min residual peak-valley, lack day",
+    "objective": 191.82058785579466,
+    "checks": []
+  },
+  "hp_full_fz": {
+    "description": "min residual peak-valley, full day",
+    "objective": 100.56652656112328,
+    "checks": []
+  },
+  "fz_d4_3h": {
+    "description": "D4 alone, loads 60/120/100 MW, zones (56,64) (112,136)",
+    "objective": 3280.0,
+    "checks": [
+      {
+        "file": "Generator/generation_sol",
+        "uid": 2,
+        "stage": 1,
+        "value": 56.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 2,
+        "stage": 2,
+        "value": 112.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 2,
+        "stage": 3,
+        "value": 100.0
+      }
+    ]
+  },
+  "fz_d4_3h_lp": {
+    "description": "D4 alone, loads 60/120/100 MW, zones (56,64) (112,136)",
+    "objective": 2800.0,
+    "checks": [
+      {
+        "file": "Generator/generation_sol",
+        "uid": 2,
+        "stage": 1,
+        "value": 60.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 2,
+        "stage": 2,
+        "value": 120.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 2,
+        "stage": 3,
+        "value": 100.0
+      }
+    ]
+  },
+  "fz_d4_3h_native": {
+    "description": "fz_d4_3h with the native Commitment.prohibited_zones (same optimum as the UserConstraint recipe)",
+    "objective": 3280.0,
+    "checks": [
+      {
+        "file": "Generator/generation_sol",
+        "uid": 2,
+        "stage": 1,
+        "value": 56.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 2,
+        "stage": 2,
+        "value": 112.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 2,
+        "stage": 3,
+        "value": 100.0
+      }
+    ]
+  },
+  "fz_d4_3h_native_off": {
+    "description": "fz_d4_3h_native with model_options.use_prohibited_zones = false (zones ignored: the LP optimum)",
+    "objective": 2800.0,
+    "checks": [
+      {
+        "file": "Generator/generation_sol",
+        "uid": 2,
+        "stage": 1,
+        "value": 60.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 2,
+        "stage": 2,
+        "value": 120.0
+      },
+      {
+        "file": "Generator/generation_sol",
+        "uid": 2,
+        "stage": 3,
+        "value": 100.0
+      }
+    ]
+  },
+  "hp_full_fz_native": {
+    "description": "hp_full_fz with the vibration zones as native Commitment.prohibited_zones (equivalent feasible set: same optimum as the recipe)",
+    "objective": 100.56652656112328,
+    "checks": []
+  }
+}

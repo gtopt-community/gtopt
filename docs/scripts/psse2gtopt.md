@@ -4,6 +4,10 @@ Options that name one element or a set of elements (name lists,
 `NAME=VALUE` overrides, globs, unknown-name handling) follow the
 [converter options convention](converter-options-convention.md).
 
+Options that name one element or a set of elements (name lists,
+`NAME=VALUE` overrides, globs, unknown-name handling) follow the
+[converter options convention](converter-options-convention.md).
+
 Converts a **PSS®E** (Siemens *Power System Simulator for
 Engineering*) `.raw` power-flow file into a single-snapshot
 **multi-bus DC OPF** GTOpt JSON planning, mirroring the role
@@ -19,8 +23,8 @@ utilities and system operators worldwide.  A PSS/E study exports its
 network as a `.raw` file: a fixed-order, comma-separated text file
 describing buses, loads, generators, branches and transformers.
 
-`psse2gtopt` reads the **classic RAW format (revisions 32 and 33)** and
-emits a GTOpt planning that `gtopt --lp-only` ingests directly:
+`psse2gtopt` reads the **RAW format, revisions 30 to 36,** and
+emits a gtopt planning that `gtopt --lp-only` ingests directly:
 
 - every in-service bus → a GTOpt `Bus` (referenced as `b<number>`);
 - branches and transformers → `Line` entries carrying the per-unit
@@ -35,12 +39,14 @@ emits a GTOpt planning that `gtopt --lp-only` ingests directly:
 `use_kirchhoff = true` makes this a proper DC OPF; GTOpt auto-pins one
 reference bus per electrical island, so no slack handling is required.
 
-**Format scope**: rev 32/33 use the classic positional reader; rev 34
-and 35 (a leading `@!IC,...` header, the system-wide `GENERAL` /
-`RATING` block, system switching devices, `NREG` in the generator
-record, 12 ratings per branch) go through the header-driven AC reader
+**Format scope**: rev 32/33 use the classic positional reader; rev 30
+and 31 (bus shunts in the bus record in rev 30, switched shunts without
+`ADJM, STAT`), rev 34 and 35 (a leading `@!IC,...` header, the
+system-wide `GENERAL` / `RATING` block, system switching devices, `NREG`
+in the generator record, 12 ratings per branch) go through the header-driven AC reader
 `psse2gtopt.ac_raw`, which reads the field positions from the `@!`
-column headers when present.  RAWX (JSON) is not read.
+column headers when present.  Revisions before 30 are refused: their
+record layouts differ.  RAWX (JSON) is not read.
 
 ### Who needs this tool?
 
@@ -339,8 +345,10 @@ source type column).
 
 Conversions follow PSS/E: transformer ratio `t1/t2` (CW 1/2/3), shift
 `ANG1`, impedance `z·t2²` on the system base (CZ 1/2/3), magnetising
-admittance (CM 1/2) at the winding-1 bus, 3-winding units as a star
-`Z1 = ½(Z12 + Z31 − Z23)`, switched shunts at `BINIT`.  The check of a
+admittance (CM 1/2; CM 2 at `NOMV1`) at the winding-1 bus, 3-winding
+units as a star `Z1 = ½(Z12 + Z31 − Z23)` (`STAT` 2 / 3 / 4 leaves only
+winding 2 / 3 / 1 out), a negative branch `J` as the metered-end mark,
+switched shunts at `BINIT`.  The check of a
 conversion is the bus mismatch at the RAW's solved voltages
 (`psse2gtopt.stab_case.mismatch`): below 2 MVA on ACTIVSg2000 (rev 34,
 2000 buses), WECC 179 and IEEE 118; at 1e-5 MVA on the solved
@@ -349,7 +357,8 @@ conversion is the bus mismatch at the RAW's solved voltages
 Repairs (never silent): `outside_island` (`--stab-island main`),
 `reference_demoted`, `z_floor` (`--stab-z-min*`), `not_in_planning`
 (an element the DC planning leaves out, e.g. a zero-P load),
-`not_modeled` (HVDC / FACTS sections).
+`not_modeled` (HVDC / FACTS sections, a generator's step-up transformer
+`RT, XT`).
 
 **WECC renewables and GGOV1 in the side-car.**  Each controller is
 linked to the device it drives on the same unit (bus, id); one without

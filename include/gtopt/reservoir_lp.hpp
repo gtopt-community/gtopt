@@ -123,9 +123,27 @@ public:
 
   /// Resolved travel-time model of the spill (``none`` unless the
   /// reservoir has ``spill_junction`` and ``spill_travel_time > 0`` with
-  /// ``use_water_travel_time`` on).
-  [[nodiscard]] WaterTravelMode spill_travel_mode(
-      const SystemContext& sc) const;
+  /// ``use_water_travel_time`` on)
+  /// on @p stage (``none`` on the non-periodic stages of SDDP /
+  /// cascade; see resolve_water_travel_mode).
+  [[nodiscard]] WaterTravelMode spill_travel_mode(const SystemContext& sc,
+                                                  const StageLP& stage) const;
+
+  /// True when the usable volume of @p stage (`emax` above the enforced
+  /// floor in every block) can absorb the block-to-block change of the
+  /// fixed inflows reaching the reservoir (`uniform_spill_volume`): its own
+  /// and those of the junctions upstream up to the next reservoir, in every
+  /// scenario.  All scenarios give one answer, so the LP rows are the same.
+  [[nodiscard]] bool absorbs_uniform_spill(const SystemContext& sc,
+                                           const StageLP& stage) const;
+
+  /// True when the spill works of this reservoir (its drain, the drain of
+  /// its junction, its spill waterways) carry one flow over @p stage: the
+  /// rule of `spill_is_uniform`, and under `auto` only with the volume to
+  /// absorb the inflow of each block (`absorbs_uniform_spill`): without it
+  /// one spill flow would be infeasible.
+  [[nodiscard]] bool spill_is_uniform_at(const SystemContext& sc,
+                                         const StageLP& stage) const;
 
   /// Routing of the spill to `spill_junction` (empty unless a spill
   /// travel time is active).

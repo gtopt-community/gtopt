@@ -1,0 +1,2456 @@
+{
+ "options": {
+  "annual_discount_rate": 0.0,
+  "output_format": "csv",
+  "output_compression": "uncompressed",
+  "method": "monolithic",
+  "model_options": {
+   "use_single_bus": false,
+   "use_kirchhoff": false,
+   "line_losses_mode": "none",
+   "scale_objective": 1000,
+   "demand_fail_cost": 1000
+  }
+ },
+ "simulation": {
+  "block_array": [
+   {
+    "uid": 1,
+    "duration": 0.5
+   },
+   {
+    "uid": 2,
+    "duration": 0.5
+   },
+   {
+    "uid": 3,
+    "duration": 0.5
+   },
+   {
+    "uid": 4,
+    "duration": 0.5
+   },
+   {
+    "uid": 5,
+    "duration": 0.5
+   },
+   {
+    "uid": 6,
+    "duration": 0.5
+   },
+   {
+    "uid": 7,
+    "duration": 0.5
+   },
+   {
+    "uid": 8,
+    "duration": 0.5
+   },
+   {
+    "uid": 9,
+    "duration": 0.5
+   },
+   {
+    "uid": 10,
+    "duration": 0.5
+   },
+   {
+    "uid": 11,
+    "duration": 0.5
+   },
+   {
+    "uid": 12,
+    "duration": 0.5
+   },
+   {
+    "uid": 13,
+    "duration": 0.5
+   },
+   {
+    "uid": 14,
+    "duration": 0.5
+   },
+   {
+    "uid": 15,
+    "duration": 0.5
+   },
+   {
+    "uid": 16,
+    "duration": 0.5
+   },
+   {
+    "uid": 17,
+    "duration": 0.5
+   },
+   {
+    "uid": 18,
+    "duration": 0.5
+   },
+   {
+    "uid": 19,
+    "duration": 0.5
+   },
+   {
+    "uid": 20,
+    "duration": 0.5
+   },
+   {
+    "uid": 21,
+    "duration": 0.5
+   },
+   {
+    "uid": 22,
+    "duration": 0.5
+   },
+   {
+    "uid": 23,
+    "duration": 0.5
+   },
+   {
+    "uid": 24,
+    "duration": 0.5
+   },
+   {
+    "uid": 25,
+    "duration": 0.5
+   },
+   {
+    "uid": 26,
+    "duration": 0.5
+   },
+   {
+    "uid": 27,
+    "duration": 0.5
+   },
+   {
+    "uid": 28,
+    "duration": 0.5
+   }
+  ],
+  "stage_array": [
+   {
+    "uid": 1,
+    "first_block": 0,
+    "count_block": 1
+   },
+   {
+    "uid": 2,
+    "first_block": 1,
+    "count_block": 1
+   },
+   {
+    "uid": 3,
+    "first_block": 2,
+    "count_block": 1
+   },
+   {
+    "uid": 4,
+    "first_block": 3,
+    "count_block": 1
+   },
+   {
+    "uid": 5,
+    "first_block": 4,
+    "count_block": 1
+   },
+   {
+    "uid": 6,
+    "first_block": 5,
+    "count_block": 1
+   },
+   {
+    "uid": 7,
+    "first_block": 6,
+    "count_block": 1
+   },
+   {
+    "uid": 8,
+    "first_block": 7,
+    "count_block": 1
+   },
+   {
+    "uid": 9,
+    "first_block": 8,
+    "count_block": 1
+   },
+   {
+    "uid": 10,
+    "first_block": 9,
+    "count_block": 1
+   },
+   {
+    "uid": 11,
+    "first_block": 10,
+    "count_block": 1
+   },
+   {
+    "uid": 12,
+    "first_block": 11,
+    "count_block": 1
+   },
+   {
+    "uid": 13,
+    "first_block": 12,
+    "count_block": 1
+   },
+   {
+    "uid": 14,
+    "first_block": 13,
+    "count_block": 1
+   },
+   {
+    "uid": 15,
+    "first_block": 14,
+    "count_block": 1
+   },
+   {
+    "uid": 16,
+    "first_block": 15,
+    "count_block": 1
+   },
+   {
+    "uid": 17,
+    "first_block": 16,
+    "count_block": 1
+   },
+   {
+    "uid": 18,
+    "first_block": 17,
+    "count_block": 1
+   },
+   {
+    "uid": 19,
+    "first_block": 18,
+    "count_block": 1
+   },
+   {
+    "uid": 20,
+    "first_block": 19,
+    "count_block": 1
+   },
+   {
+    "uid": 21,
+    "first_block": 20,
+    "count_block": 1
+   },
+   {
+    "uid": 22,
+    "first_block": 21,
+    "count_block": 1
+   },
+   {
+    "uid": 23,
+    "first_block": 22,
+    "count_block": 1
+   },
+   {
+    "uid": 24,
+    "first_block": 23,
+    "count_block": 1
+   },
+   {
+    "uid": 25,
+    "first_block": 24,
+    "count_block": 1
+   },
+   {
+    "uid": 26,
+    "first_block": 25,
+    "count_block": 1
+   },
+   {
+    "uid": 27,
+    "first_block": 26,
+    "count_block": 1
+   },
+   {
+    "uid": 28,
+    "first_block": 27,
+    "count_block": 1
+   }
+  ],
+  "scenario_array": [
+   {
+    "uid": 1,
+    "probability_factor": 1
+   }
+  ]
+ },
+ "system": {
+  "name": "lng_trailer_pgds33_spot",
+  "bus_array": [
+   {
+    "uid": 1,
+    "name": "b1"
+   },
+   {
+    "uid": 2,
+    "name": "b2"
+   },
+   {
+    "uid": 3,
+    "name": "b3"
+   },
+   {
+    "uid": 4,
+    "name": "b4"
+   },
+   {
+    "uid": 5,
+    "name": "b5"
+   },
+   {
+    "uid": 6,
+    "name": "b6"
+   },
+   {
+    "uid": 7,
+    "name": "b7"
+   },
+   {
+    "uid": 8,
+    "name": "b8"
+   },
+   {
+    "uid": 9,
+    "name": "b9"
+   },
+   {
+    "uid": 10,
+    "name": "b10"
+   },
+   {
+    "uid": 11,
+    "name": "b11"
+   },
+   {
+    "uid": 12,
+    "name": "b12"
+   },
+   {
+    "uid": 13,
+    "name": "b13"
+   },
+   {
+    "uid": 14,
+    "name": "b14"
+   },
+   {
+    "uid": 15,
+    "name": "b15"
+   },
+   {
+    "uid": 16,
+    "name": "b16"
+   },
+   {
+    "uid": 17,
+    "name": "b17"
+   },
+   {
+    "uid": 18,
+    "name": "b18"
+   },
+   {
+    "uid": 19,
+    "name": "b19"
+   },
+   {
+    "uid": 20,
+    "name": "b20"
+   },
+   {
+    "uid": 21,
+    "name": "b21"
+   },
+   {
+    "uid": 22,
+    "name": "b22"
+   },
+   {
+    "uid": 23,
+    "name": "b23"
+   },
+   {
+    "uid": 24,
+    "name": "b24"
+   },
+   {
+    "uid": 25,
+    "name": "b25"
+   },
+   {
+    "uid": 26,
+    "name": "b26"
+   },
+   {
+    "uid": 27,
+    "name": "b27"
+   },
+   {
+    "uid": 28,
+    "name": "b28"
+   },
+   {
+    "uid": 29,
+    "name": "b29"
+   },
+   {
+    "uid": 30,
+    "name": "b30"
+   },
+   {
+    "uid": 31,
+    "name": "b31"
+   },
+   {
+    "uid": 32,
+    "name": "b32"
+   },
+   {
+    "uid": 33,
+    "name": "b33"
+   }
+  ],
+  "demand_array": [
+   {
+    "uid": 2,
+    "name": "d2",
+    "bus": "b2",
+    "lmax": 0.1,
+    "capacity": 0.1,
+    "fcost": 2000.0
+   },
+   {
+    "uid": 3,
+    "name": "d3",
+    "bus": "b3",
+    "lmax": 0.09,
+    "capacity": 0.09,
+    "fcost": 2000.0
+   },
+   {
+    "uid": 4,
+    "name": "d4",
+    "bus": "b4",
+    "lmax": 0.12,
+    "capacity": 0.12,
+    "fcost": 8000.0
+   },
+   {
+    "uid": 5,
+    "name": "d5",
+    "bus": "b5",
+    "lmax": 0.06,
+    "capacity": 0.06,
+    "fcost": 7000.0
+   },
+   {
+    "uid": 6,
+    "name": "d6",
+    "bus": "b6",
+    "lmax": 0.06,
+    "capacity": 0.06,
+    "fcost": 5000.0
+   },
+   {
+    "uid": 7,
+    "name": "d7",
+    "bus": "b7",
+    "lmax": 0.2,
+    "capacity": 0.2,
+    "fcost": 3000.0
+   },
+   {
+    "uid": 8,
+    "name": "d8",
+    "bus": "b8",
+    "lmax": 0.2,
+    "capacity": 0.2,
+    "fcost": 2000.0
+   },
+   {
+    "uid": 9,
+    "name": "d9",
+    "bus": "b9",
+    "lmax": 0.06,
+    "capacity": 0.06,
+    "fcost": 2000.0
+   },
+   {
+    "uid": 10,
+    "name": "d10",
+    "bus": "b10",
+    "lmax": 0.06,
+    "capacity": 0.06,
+    "fcost": 4000.0
+   },
+   {
+    "uid": 11,
+    "name": "d11",
+    "bus": "b11",
+    "lmax": 0.045,
+    "capacity": 0.045,
+    "fcost": 10000.0
+   },
+   {
+    "uid": 12,
+    "name": "d12",
+    "bus": "b12",
+    "lmax": 0.06,
+    "capacity": 0.06,
+    "fcost": 3000.0
+   },
+   {
+    "uid": 13,
+    "name": "d13",
+    "bus": "b13",
+    "lmax": 0.06,
+    "capacity": 0.06,
+    "fcost": 5000.0
+   },
+   {
+    "uid": 14,
+    "name": "d14",
+    "bus": "b14",
+    "lmax": 0.12,
+    "capacity": 0.12,
+    "fcost": 6000.0
+   },
+   {
+    "uid": 15,
+    "name": "d15",
+    "bus": "b15",
+    "lmax": 0.06,
+    "capacity": 0.06,
+    "fcost": 9000.0
+   },
+   {
+    "uid": 16,
+    "name": "d16",
+    "bus": "b16",
+    "lmax": 0.06,
+    "capacity": 0.06,
+    "fcost": 9000.0
+   },
+   {
+    "uid": 17,
+    "name": "d17",
+    "bus": "b17",
+    "lmax": 0.06,
+    "capacity": 0.06,
+    "fcost": 2000.0
+   },
+   {
+    "uid": 18,
+    "name": "d18",
+    "bus": "b18",
+    "lmax": 0.09,
+    "capacity": 0.09,
+    "fcost": 8000.0
+   },
+   {
+    "uid": 19,
+    "name": "d19",
+    "bus": "b19",
+    "lmax": 0.09,
+    "capacity": 0.09,
+    "fcost": 3000.0
+   },
+   {
+    "uid": 20,
+    "name": "d20",
+    "bus": "b20",
+    "lmax": 0.09,
+    "capacity": 0.09,
+    "fcost": 4000.0
+   },
+   {
+    "uid": 21,
+    "name": "d21",
+    "bus": "b21",
+    "lmax": 0.09,
+    "capacity": 0.09,
+    "fcost": 7000.0
+   },
+   {
+    "uid": 22,
+    "name": "d22",
+    "bus": "b22",
+    "lmax": 0.09,
+    "capacity": 0.09,
+    "fcost": 8000.0
+   },
+   {
+    "uid": 23,
+    "name": "d23",
+    "bus": "b23",
+    "lmax": 0.09,
+    "capacity": 0.09,
+    "fcost": 2000.0
+   },
+   {
+    "uid": 24,
+    "name": "d24",
+    "bus": "b24",
+    "lmax": 0.42,
+    "capacity": 0.42,
+    "fcost": 5000.0
+   },
+   {
+    "uid": 25,
+    "name": "d25",
+    "bus": "b25",
+    "lmax": 0.42,
+    "capacity": 0.42,
+    "fcost": 5000.0
+   },
+   {
+    "uid": 26,
+    "name": "d26",
+    "bus": "b26",
+    "lmax": 0.06,
+    "capacity": 0.06,
+    "fcost": 2000.0
+   },
+   {
+    "uid": 27,
+    "name": "d27",
+    "bus": "b27",
+    "lmax": 0.06,
+    "capacity": 0.06,
+    "fcost": 8000.0
+   },
+   {
+    "uid": 28,
+    "name": "d28",
+    "bus": "b28",
+    "lmax": 0.06,
+    "capacity": 0.06,
+    "fcost": 4000.0
+   },
+   {
+    "uid": 29,
+    "name": "d29",
+    "bus": "b29",
+    "lmax": 0.12,
+    "capacity": 0.12,
+    "fcost": 6000.0
+   },
+   {
+    "uid": 30,
+    "name": "d30",
+    "bus": "b30",
+    "lmax": 0.2,
+    "capacity": 0.2,
+    "fcost": 6000.0
+   },
+   {
+    "uid": 31,
+    "name": "d31",
+    "bus": "b31",
+    "lmax": 0.15,
+    "capacity": 0.15,
+    "fcost": 6000.0
+   },
+   {
+    "uid": 32,
+    "name": "d32",
+    "bus": "b32",
+    "lmax": 0.21,
+    "capacity": 0.21,
+    "fcost": 9000.0
+   },
+   {
+    "uid": 33,
+    "name": "d33",
+    "bus": "b33",
+    "lmax": 0.06,
+    "capacity": 0.06,
+    "fcost": 7000.0
+   }
+  ],
+  "generator_array": [
+   {
+    "uid": 1,
+    "name": "dg1",
+    "bus": "b13",
+    "gcost": 0.0,
+    "capacity": 3.0
+   },
+   {
+    "uid": 2,
+    "name": "dg2",
+    "bus": "b21",
+    "gcost": 0.0,
+    "capacity": 3.0
+   },
+   {
+    "uid": 3,
+    "name": "dg3",
+    "bus": "b31",
+    "gcost": 0.0,
+    "capacity": 3.0
+   }
+  ],
+  "line_array": [
+   {
+    "uid": 1,
+    "name": "l1_2",
+    "bus_a": "b1",
+    "bus_b": "b2",
+    "resistance": 0.0922,
+    "reactance": 0.047,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0
+   },
+   {
+    "uid": 2,
+    "name": "l20_21",
+    "bus_a": "b20",
+    "bus_b": "b21",
+    "resistance": 0.4095,
+    "reactance": 0.4784,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0
+   },
+   {
+    "uid": 3,
+    "name": "l2_3",
+    "bus_a": "b2",
+    "bus_b": "b3",
+    "resistance": 0.493,
+    "reactance": 0.2511,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0
+   },
+   {
+    "uid": 4,
+    "name": "l21_22",
+    "bus_a": "b21",
+    "bus_b": "b22",
+    "resistance": 0.7089,
+    "reactance": 0.9373,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0
+   },
+   {
+    "uid": 5,
+    "name": "l3_4",
+    "bus_a": "b3",
+    "bus_b": "b4",
+    "resistance": 0.366,
+    "reactance": 0.1864,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0
+   },
+   {
+    "uid": 6,
+    "name": "l3_23",
+    "bus_a": "b3",
+    "bus_b": "b23",
+    "resistance": 0.4512,
+    "reactance": 0.3083,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0
+   },
+   {
+    "uid": 7,
+    "name": "l4_5",
+    "bus_a": "b4",
+    "bus_b": "b5",
+    "resistance": 0.3811,
+    "reactance": 0.1941,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0
+   },
+   {
+    "uid": 8,
+    "name": "l23_24",
+    "bus_a": "b23",
+    "bus_b": "b24",
+    "resistance": 0.898,
+    "reactance": 0.7091,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0,
+    "active": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   },
+   {
+    "uid": 9,
+    "name": "l5_6",
+    "bus_a": "b5",
+    "bus_b": "b6",
+    "resistance": 0.819,
+    "reactance": 0.707,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0
+   },
+   {
+    "uid": 10,
+    "name": "l24_25",
+    "bus_a": "b24",
+    "bus_b": "b25",
+    "resistance": 0.896,
+    "reactance": 0.7011,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0
+   },
+   {
+    "uid": 11,
+    "name": "l6_7",
+    "bus_a": "b6",
+    "bus_b": "b7",
+    "resistance": 0.1872,
+    "reactance": 0.6188,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0,
+    "active": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   },
+   {
+    "uid": 12,
+    "name": "l6_26",
+    "bus_a": "b6",
+    "bus_b": "b26",
+    "resistance": 0.203,
+    "reactance": 0.1034,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0,
+    "active": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   },
+   {
+    "uid": 13,
+    "name": "l7_8",
+    "bus_a": "b7",
+    "bus_b": "b8",
+    "resistance": 0.7114,
+    "reactance": 0.2351,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0
+   },
+   {
+    "uid": 14,
+    "name": "l26_27",
+    "bus_a": "b26",
+    "bus_b": "b27",
+    "resistance": 0.2842,
+    "reactance": 0.1447,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0
+   },
+   {
+    "uid": 15,
+    "name": "l8_9",
+    "bus_a": "b8",
+    "bus_b": "b9",
+    "resistance": 1.03,
+    "reactance": 0.74,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0
+   },
+   {
+    "uid": 16,
+    "name": "l27_28",
+    "bus_a": "b27",
+    "bus_b": "b28",
+    "resistance": 1.059,
+    "reactance": 0.9337,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0
+   },
+   {
+    "uid": 17,
+    "name": "l9_10",
+    "bus_a": "b9",
+    "bus_b": "b10",
+    "resistance": 1.044,
+    "reactance": 0.74,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0,
+    "active": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   },
+   {
+    "uid": 18,
+    "name": "l28_29",
+    "bus_a": "b28",
+    "bus_b": "b29",
+    "resistance": 0.8042,
+    "reactance": 0.7006,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0
+   },
+   {
+    "uid": 19,
+    "name": "l10_11",
+    "bus_a": "b10",
+    "bus_b": "b11",
+    "resistance": 0.1966,
+    "reactance": 0.065,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0
+   },
+   {
+    "uid": 20,
+    "name": "l29_30",
+    "bus_a": "b29",
+    "bus_b": "b30",
+    "resistance": 0.5075,
+    "reactance": 0.2585,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0,
+    "active": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   },
+   {
+    "uid": 21,
+    "name": "l11_12",
+    "bus_a": "b11",
+    "bus_b": "b12",
+    "resistance": 0.3744,
+    "reactance": 0.1238,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0
+   },
+   {
+    "uid": 22,
+    "name": "l30_31",
+    "bus_a": "b30",
+    "bus_b": "b31",
+    "resistance": 0.9744,
+    "reactance": 0.963,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0
+   },
+   {
+    "uid": 23,
+    "name": "l12_13",
+    "bus_a": "b12",
+    "bus_b": "b13",
+    "resistance": 1.468,
+    "reactance": 1.155,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0,
+    "active": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   },
+   {
+    "uid": 24,
+    "name": "l31_32",
+    "bus_a": "b31",
+    "bus_b": "b32",
+    "resistance": 0.3105,
+    "reactance": 0.3619,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0
+   },
+   {
+    "uid": 25,
+    "name": "l13_14",
+    "bus_a": "b13",
+    "bus_b": "b14",
+    "resistance": 0.5416,
+    "reactance": 0.7129,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0
+   },
+   {
+    "uid": 26,
+    "name": "l32_33",
+    "bus_a": "b32",
+    "bus_b": "b33",
+    "resistance": 0.341,
+    "reactance": 2.0,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0
+   },
+   {
+    "uid": 27,
+    "name": "l14_15",
+    "bus_a": "b14",
+    "bus_b": "b15",
+    "resistance": 0.591,
+    "reactance": 0.526,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0
+   },
+   {
+    "uid": 28,
+    "name": "l8_21",
+    "bus_a": "b8",
+    "bus_b": "b21",
+    "resistance": 2.0,
+    "reactance": 2.0,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0
+   },
+   {
+    "uid": 29,
+    "name": "l15_16",
+    "bus_a": "b15",
+    "bus_b": "b16",
+    "resistance": 0.7463,
+    "reactance": 0.545,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0
+   },
+   {
+    "uid": 30,
+    "name": "l9_15",
+    "bus_a": "b9",
+    "bus_b": "b15",
+    "resistance": 2.0,
+    "reactance": 2.0,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0,
+    "active": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   },
+   {
+    "uid": 31,
+    "name": "l16_17",
+    "bus_a": "b16",
+    "bus_b": "b17",
+    "resistance": 1.289,
+    "reactance": 1.721,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0
+   },
+   {
+    "uid": 32,
+    "name": "l12_22",
+    "bus_a": "b12",
+    "bus_b": "b22",
+    "resistance": 2.0,
+    "reactance": 2.0,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0
+   },
+   {
+    "uid": 33,
+    "name": "l17_18",
+    "bus_a": "b17",
+    "bus_b": "b18",
+    "resistance": 0.732,
+    "reactance": 0.574,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0
+   },
+   {
+    "uid": 34,
+    "name": "l18_33",
+    "bus_a": "b18",
+    "bus_b": "b33",
+    "resistance": 0.5,
+    "reactance": 0.5,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0
+   },
+   {
+    "uid": 35,
+    "name": "l2_19",
+    "bus_a": "b2",
+    "bus_b": "b19",
+    "resistance": 0.164,
+    "reactance": 0.1565,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0
+   },
+   {
+    "uid": 36,
+    "name": "l25_29",
+    "bus_a": "b25",
+    "bus_b": "b29",
+    "resistance": 0.5,
+    "reactance": 0.5,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0
+   },
+   {
+    "uid": 37,
+    "name": "l19_20",
+    "bus_a": "b19",
+    "bus_b": "b20",
+    "resistance": 1.5042,
+    "reactance": 1.3554,
+    "voltage": 12.66,
+    "tmax_ab": 10.0,
+    "tmax_ba": 10.0,
+    "active": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   }
+  ],
+  "gas_node_array": [
+   {
+    "uid": 1,
+    "name": "g1",
+    "pmin": 8.2528,
+    "pmax": 12.7343
+   },
+   {
+    "uid": 2,
+    "name": "g2",
+    "pmin": 8.2528,
+    "pmax": 12.7343
+   },
+   {
+    "uid": 3,
+    "name": "g3",
+    "pmin": 8.2528,
+    "pmax": 12.7343
+   },
+   {
+    "uid": 4,
+    "name": "g4",
+    "pmin": 8.2528,
+    "pmax": 12.7343
+   },
+   {
+    "uid": 5,
+    "name": "g5",
+    "pmin": 8.2528,
+    "pmax": 12.7343
+   },
+   {
+    "uid": 6,
+    "name": "g6",
+    "pmin": 8.2528,
+    "pmax": 12.7343
+   },
+   {
+    "uid": 7,
+    "name": "g7",
+    "pmin": 8.2528,
+    "pmax": 12.7343
+   },
+   {
+    "uid": 8,
+    "name": "g8",
+    "pmin": 8.2528,
+    "pmax": 12.7343
+   },
+   {
+    "uid": 9,
+    "name": "g9",
+    "pmin": 8.2528,
+    "pmax": 12.7343
+   },
+   {
+    "uid": 10,
+    "name": "g10",
+    "pmin": 8.2528,
+    "pmax": 12.7343
+   },
+   {
+    "uid": 11,
+    "name": "g11",
+    "pmin": 8.2528,
+    "pmax": 12.7343
+   },
+   {
+    "uid": 12,
+    "name": "g12",
+    "pmin": 8.2528,
+    "pmax": 12.7343
+   },
+   {
+    "uid": 13,
+    "name": "g13",
+    "pmin": 8.2528,
+    "pmax": 12.7343
+   },
+   {
+    "uid": 14,
+    "name": "g14",
+    "pmin": 8.2528,
+    "pmax": 12.7343
+   },
+   {
+    "uid": 15,
+    "name": "g15",
+    "pmin": 8.2528,
+    "pmax": 12.7343
+   },
+   {
+    "uid": 16,
+    "name": "g16",
+    "pmin": 8.2528,
+    "pmax": 12.7343
+   },
+   {
+    "uid": 17,
+    "name": "g17",
+    "pmin": 8.2528,
+    "pmax": 12.7343
+   },
+   {
+    "uid": 18,
+    "name": "g18",
+    "pmin": 8.2528,
+    "pmax": 12.7343
+   },
+   {
+    "uid": 19,
+    "name": "g19",
+    "pmin": 8.2528,
+    "pmax": 12.7343
+   },
+   {
+    "uid": 20,
+    "name": "g20",
+    "pmin": 8.2528,
+    "pmax": 12.7343
+   }
+  ],
+  "gas_demand_array": [
+   {
+    "uid": 2,
+    "name": "gd2",
+    "gas_node": "g2",
+    "load": 1.39885,
+    "fail_cost": 10000.0
+   },
+   {
+    "uid": 3,
+    "name": "gd3",
+    "gas_node": "g3",
+    "load": 1.546097,
+    "fail_cost": 10000.0
+   },
+   {
+    "uid": 4,
+    "name": "gd4",
+    "gas_node": "g4",
+    "load": 0.682435,
+    "fail_cost": 10000.0
+   },
+   {
+    "uid": 6,
+    "name": "gd6",
+    "gas_node": "g6",
+    "load": 1.107187,
+    "fail_cost": 10000.0
+   },
+   {
+    "uid": 7,
+    "name": "gd7",
+    "gas_node": "g7",
+    "load": 0.928791,
+    "fail_cost": 10000.0
+   },
+   {
+    "uid": 10,
+    "name": "gd10",
+    "gas_node": "g10",
+    "load": 1.594236,
+    "fail_cost": 10000.0
+   },
+   {
+    "uid": 11,
+    "name": "gd11",
+    "gas_node": "g11",
+    "load": 1.025068,
+    "fail_cost": 10000.0
+   },
+   {
+    "uid": 12,
+    "name": "gd12",
+    "gas_node": "g12",
+    "load": 0.911801,
+    "fail_cost": 10000.0
+   },
+   {
+    "uid": 13,
+    "name": "gd13",
+    "gas_node": "g13",
+    "load": 1.237444,
+    "fail_cost": 10000.0
+   },
+   {
+    "uid": 14,
+    "name": "gd14",
+    "gas_node": "g14",
+    "load": 0.829682,
+    "fail_cost": 10000.0
+   },
+   {
+    "uid": 15,
+    "name": "gd15",
+    "gas_node": "g15",
+    "load": 0.942949,
+    "fail_cost": 10000.0
+   },
+   {
+    "uid": 16,
+    "name": "gd16",
+    "gas_node": "g16",
+    "load": 1.285583,
+    "fail_cost": 10000.0
+   },
+   {
+    "uid": 17,
+    "name": "gd17",
+    "gas_node": "g17",
+    "load": 1.186474,
+    "fail_cost": 10000.0
+   },
+   {
+    "uid": 19,
+    "name": "gd19",
+    "gas_node": "g19",
+    "load": 0.928791,
+    "fail_cost": 10000.0
+   },
+   {
+    "uid": 20,
+    "name": "gd20",
+    "gas_node": "g20",
+    "load": 0.668276,
+    "fail_cost": 10000.0
+   }
+  ],
+  "gas_pipe_array": [
+   {
+    "uid": 1,
+    "name": "gp1_2",
+    "gas_node_a": "g1",
+    "gas_node_b": "g2",
+    "weymouth_mode": "none",
+    "fmax": 300.0165,
+    "active": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   },
+   {
+    "uid": 101,
+    "name": "gp2_1",
+    "gas_node_a": "g2",
+    "gas_node_b": "g1",
+    "weymouth_mode": "none",
+    "fmax": 300.0165,
+    "active": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   },
+   {
+    "uid": 2,
+    "name": "gp2_3",
+    "gas_node_a": "g2",
+    "gas_node_b": "g3",
+    "weymouth_mode": "none",
+    "fmax": 265.0452,
+    "active": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   },
+   {
+    "uid": 102,
+    "name": "gp3_2",
+    "gas_node_a": "g3",
+    "gas_node_b": "g2",
+    "weymouth_mode": "none",
+    "fmax": 265.0452,
+    "active": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   },
+   {
+    "uid": 3,
+    "name": "gp3_4",
+    "gas_node_a": "g3",
+    "gas_node_b": "g4",
+    "weymouth_mode": "none",
+    "fmax": 336.8283
+   },
+   {
+    "uid": 103,
+    "name": "gp4_3",
+    "gas_node_a": "g4",
+    "gas_node_b": "g3",
+    "weymouth_mode": "none",
+    "fmax": 336.8283
+   },
+   {
+    "uid": 4,
+    "name": "gp4_5",
+    "gas_node_a": "g4",
+    "gas_node_b": "g5",
+    "weymouth_mode": "none",
+    "fmax": 277.9294
+   },
+   {
+    "uid": 104,
+    "name": "gp5_4",
+    "gas_node_a": "g5",
+    "gas_node_b": "g4",
+    "weymouth_mode": "none",
+    "fmax": 277.9294
+   },
+   {
+    "uid": 5,
+    "name": "gp5_6",
+    "gas_node_a": "g5",
+    "gas_node_b": "g6",
+    "weymouth_mode": "none",
+    "fmax": 301.8571
+   },
+   {
+    "uid": 105,
+    "name": "gp6_5",
+    "gas_node_a": "g6",
+    "gas_node_b": "g5",
+    "weymouth_mode": "none",
+    "fmax": 301.8571
+   },
+   {
+    "uid": 6,
+    "name": "gp6_7",
+    "gas_node_a": "g6",
+    "gas_node_b": "g7",
+    "weymouth_mode": "none",
+    "fmax": 300.0165
+   },
+   {
+    "uid": 106,
+    "name": "gp7_6",
+    "gas_node_a": "g7",
+    "gas_node_b": "g6",
+    "weymouth_mode": "none",
+    "fmax": 300.0165
+   },
+   {
+    "uid": 7,
+    "name": "gp8_9",
+    "gas_node_a": "g8",
+    "gas_node_b": "g9",
+    "weymouth_mode": "none",
+    "fmax": 265.0452,
+    "active": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   },
+   {
+    "uid": 107,
+    "name": "gp9_8",
+    "gas_node_a": "g9",
+    "gas_node_b": "g8",
+    "weymouth_mode": "none",
+    "fmax": 265.0452,
+    "active": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   },
+   {
+    "uid": 8,
+    "name": "gp9_10",
+    "gas_node_a": "g9",
+    "gas_node_b": "g10",
+    "weymouth_mode": "none",
+    "fmax": 336.8283
+   },
+   {
+    "uid": 108,
+    "name": "gp10_9",
+    "gas_node_a": "g10",
+    "gas_node_b": "g9",
+    "weymouth_mode": "none",
+    "fmax": 336.8283
+   },
+   {
+    "uid": 9,
+    "name": "gp10_11",
+    "gas_node_a": "g10",
+    "gas_node_b": "g11",
+    "weymouth_mode": "none",
+    "fmax": 277.9294
+   },
+   {
+    "uid": 109,
+    "name": "gp11_10",
+    "gas_node_a": "g11",
+    "gas_node_b": "g10",
+    "weymouth_mode": "none",
+    "fmax": 277.9294
+   },
+   {
+    "uid": 10,
+    "name": "gp11_12",
+    "gas_node_a": "g11",
+    "gas_node_b": "g12",
+    "weymouth_mode": "none",
+    "fmax": 301.8571
+   },
+   {
+    "uid": 110,
+    "name": "gp12_11",
+    "gas_node_a": "g12",
+    "gas_node_b": "g11",
+    "weymouth_mode": "none",
+    "fmax": 301.8571
+   },
+   {
+    "uid": 11,
+    "name": "gp12_13",
+    "gas_node_a": "g12",
+    "gas_node_b": "g13",
+    "weymouth_mode": "none",
+    "fmax": 300.0165
+   },
+   {
+    "uid": 111,
+    "name": "gp13_12",
+    "gas_node_a": "g13",
+    "gas_node_b": "g12",
+    "weymouth_mode": "none",
+    "fmax": 300.0165
+   },
+   {
+    "uid": 12,
+    "name": "gp13_14",
+    "gas_node_a": "g13",
+    "gas_node_b": "g14",
+    "weymouth_mode": "none",
+    "fmax": 265.0452
+   },
+   {
+    "uid": 112,
+    "name": "gp14_13",
+    "gas_node_a": "g14",
+    "gas_node_b": "g13",
+    "weymouth_mode": "none",
+    "fmax": 265.0452
+   },
+   {
+    "uid": 13,
+    "name": "gp14_15",
+    "gas_node_a": "g14",
+    "gas_node_b": "g15",
+    "weymouth_mode": "none",
+    "fmax": 336.8283,
+    "active": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   },
+   {
+    "uid": 113,
+    "name": "gp15_14",
+    "gas_node_a": "g15",
+    "gas_node_b": "g14",
+    "weymouth_mode": "none",
+    "fmax": 336.8283,
+    "active": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   },
+   {
+    "uid": 14,
+    "name": "gp15_16",
+    "gas_node_a": "g15",
+    "gas_node_b": "g16",
+    "weymouth_mode": "none",
+    "fmax": 277.9294
+   },
+   {
+    "uid": 114,
+    "name": "gp16_15",
+    "gas_node_a": "g16",
+    "gas_node_b": "g15",
+    "weymouth_mode": "none",
+    "fmax": 277.9294
+   },
+   {
+    "uid": 15,
+    "name": "gp11_17",
+    "gas_node_a": "g11",
+    "gas_node_b": "g17",
+    "weymouth_mode": "none",
+    "fmax": 301.8571
+   },
+   {
+    "uid": 115,
+    "name": "gp17_11",
+    "gas_node_a": "g17",
+    "gas_node_b": "g11",
+    "weymouth_mode": "none",
+    "fmax": 301.8571
+   },
+   {
+    "uid": 16,
+    "name": "gp18_19",
+    "gas_node_a": "g18",
+    "gas_node_b": "g19",
+    "weymouth_mode": "none",
+    "fmax": 300.0165
+   },
+   {
+    "uid": 116,
+    "name": "gp19_18",
+    "gas_node_a": "g19",
+    "gas_node_b": "g18",
+    "weymouth_mode": "none",
+    "fmax": 300.0165
+   },
+   {
+    "uid": 17,
+    "name": "gp19_20",
+    "gas_node_a": "g19",
+    "gas_node_b": "g20",
+    "weymouth_mode": "none",
+    "fmax": 265.0452,
+    "active": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   },
+   {
+    "uid": 117,
+    "name": "gp20_19",
+    "gas_node_a": "g20",
+    "gas_node_b": "g19",
+    "weymouth_mode": "none",
+    "fmax": 265.0452,
+    "active": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   }
+  ],
+  "gas_compressor_array": [
+   {
+    "uid": 1,
+    "name": "gc9_5",
+    "gas_node_in": "g9",
+    "gas_node_out": "g5",
+    "max_ratio": 1.1,
+    "fuel_model": "none",
+    "fmax": 169.9008
+   },
+   {
+    "uid": 2,
+    "name": "gc17_18",
+    "gas_node_in": "g17",
+    "gas_node_out": "g18",
+    "max_ratio": 1.1,
+    "fuel_model": "none",
+    "fmax": 169.9008,
+    "active": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   }
+  ],
+  "gas_supply_array": [
+   {
+    "uid": 1,
+    "name": "src1",
+    "gas_node": "g1",
+    "fmin": 0.0,
+    "fmax": 169.9008,
+    "cost": 0.0,
+    "active": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   },
+   {
+    "uid": 2,
+    "name": "src8",
+    "gas_node": "g8",
+    "fmin": 0.0,
+    "fmax": 169.9008,
+    "cost": 0.0,
+    "active": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     1,
+     1,
+     1,
+     1
+    ]
+   }
+  ],
+  "gas_turbine_array": [
+   {
+    "uid": 1,
+    "name": "dg1_gas",
+    "generator": "dg1",
+    "gas_node": "g9",
+    "heat_rate": 0.28
+   },
+   {
+    "uid": 2,
+    "name": "dg2_gas",
+    "generator": "dg2",
+    "gas_node": "g3",
+    "heat_rate": 0.28
+   },
+   {
+    "uid": 3,
+    "name": "dg3_gas",
+    "generator": "dg3",
+    "gas_node": "g11",
+    "heat_rate": 0.28
+   }
+  ],
+  "lng_terminal_array": [
+   {
+    "uid": 1,
+    "name": "lng1",
+    "gas_node": "g3",
+    "regas_factor": 0.6,
+    "emin": 0.0,
+    "emax": 50.0,
+    "eini": 50.0,
+    "sendout_max": 333.3333,
+    "spot_cargo_volume": 33.333333,
+    "spot_cargo_max": [
+     0.0,
+     0.0,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5
+    ],
+    "spot_cost": 0.0,
+    "room_bound": false,
+    "surplus_mode": "hard",
+    "use_state_variable": true
+   },
+   {
+    "uid": 2,
+    "name": "lng2",
+    "gas_node": "g9",
+    "regas_factor": 0.6,
+    "emin": 0.0,
+    "emax": 50.0,
+    "eini": 50.0,
+    "sendout_max": 333.3333,
+    "spot_cargo_volume": 33.333333,
+    "spot_cargo_max": [
+     0.0,
+     0.0,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5
+    ],
+    "spot_cost": 0.0,
+    "room_bound": false,
+    "surplus_mode": "hard",
+    "use_state_variable": true
+   },
+   {
+    "uid": 3,
+    "name": "lng3",
+    "gas_node": "g11",
+    "regas_factor": 0.6,
+    "emin": 0.0,
+    "emax": 50.0,
+    "eini": 50.0,
+    "sendout_max": 333.3333,
+    "spot_cargo_volume": 33.333333,
+    "spot_cargo_max": [
+     0.0,
+     0.0,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5,
+     0.5
+    ],
+    "spot_cost": 0.0,
+    "room_bound": false,
+    "surplus_mode": "hard",
+    "use_state_variable": true
+   }
+  ],
+  "decision_variable_array": [
+   {
+    "uid": 1,
+    "name": "fleet",
+    "scope": "block",
+    "lower_bound": 0.0,
+    "upper_bound": 4.0,
+    "link": true,
+    "block_state": true,
+    "initial_value": 4.0
+   }
+  ],
+  "user_constraint_array": [
+   {
+    "uid": 1,
+    "name": "fleet_balance",
+    "expression": "decision_variable('fleet').value - prev(decision_variable('fleet').value) + sum(lng_terminal(all).spot) = 0"
+   }
+  ]
+ }
+}

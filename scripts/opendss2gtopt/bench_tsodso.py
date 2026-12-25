@@ -54,6 +54,7 @@ from pathlib import Path
 from typing import Any
 
 from gtopt_shared import output_reader
+from gtopt_shared.check_options import parse_args_checked
 from opendss2gtopt.tsodso_ops import add_paper_operation
 
 ARCHIVE_URL = "https://wp.kntu.ac.ir/amraee/InputTSODSO.rar"
@@ -953,7 +954,7 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="gtopt output dir of the written case: print the totals",
     )
-    args = p.parse_args(argv)
+    args = parse_args_checked(p, argv)
     root = args.data or fetch(args.output / "data")
     data = Data.load(root)
     args.output.mkdir(parents=True, exist_ok=True)

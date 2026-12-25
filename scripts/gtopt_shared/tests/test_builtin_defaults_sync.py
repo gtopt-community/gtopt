@@ -70,20 +70,26 @@ NO_BUILTIN_DEFAULT: dict[str, frozenset[str]] = {
             "contingency_min_kv",  # unset = every voltage
             "contingency_penalty",  # unset = hard N-1 rows
             "continuous_phases",  # unset = no phase relaxed
+            "skip_commitment",  # unset = commitment active (SDDP+UC as before)
             "demand_fail_segments",  # array; unset = demand_fail_cost
             "dlr_limit_mode",  # unset = per-line rule
             "emission_slack_zone",  # unset = automatic (the only zone)
             "hydro_spill_cost",  # unset = element fail_cost / 0
             "hydro_use_value",  # unset = element use_value / 0
+            "ldf_boundary_pf_cap",  # unset = ldf_boundary_pf
+            "ldf_boundary_pf_ind",  # unset = ldf_boundary_pf
             "ldf_voltage_max",  # unset = no mixed LinDistFlow zone
             "line_impedance_units",  # unset = no declared unit (per line)
+            "lossless",  # unset = follows the forced line-loss switch
             "ac_check_emit_operating_points",  # unset = off (opt-in output)
             "long_transition",  # unset = none
             "loss_allocation_mode",  # unset = follows the losses mode
+            "loss_flow_abs_cost",  # unset = no |f| proxy (opt-in)
             "loss_overflow_cost",  # unset = demand_fail_cost
             "naming_dialect",  # unset = no dialect enforced
             "f_base",  # unset = not fixed (stability keeps its default)
             "objective_mode",  # unset = cost objective
+            "operating_map_mode",  # unset = each map's own formulation
             "price_convention",  # unset = no market preset
             "reserve_shortage_cost",  # unset = per-zone cost
         }
@@ -104,6 +110,7 @@ NO_BUILTIN_DEFAULT: dict[str, frozenset[str]] = {
             "markov_states",  # array
             "markov_transition",  # array
             "num_apertures",  # unset = all apertures of the phase
+            "aperture_quantile",  # unset = aperture_selection_mode decides
             "sentinel_file",  # unset = none
         }
     ),
@@ -121,6 +128,9 @@ NO_BUILTIN_DEFAULT: dict[str, frozenset[str]] = {
             "active",
             "system_file",
             "aperture_system_file",
+            "exclude_files",  # array; unset = no file filter
+            "only_files",  # array; unset = no file filter
+            "ampl",  # map; unset = the global PAMPL option values
             "transition",
         }
     ),
@@ -144,10 +154,14 @@ NOT_YET_MIGRATED: dict[str, frozenset[str]] = {
             "contingency_max_rounds",
             "contingency_lodf_threshold",
             "contingency_islanding",
+            "contingency_corrective_minutes",
+            "contingency_post_rating",
+            "contingency_copy",
             # battery simultaneity options (defaults in the code)
             "battery_energy_envelope",
             "battery_simultaneity_check",
             "battery_simultaneity_tol",
+            "battery_mode_binary",
             # battery single-flow options (defaults in the code)
             "battery_flow_mode",
             "battery_spill_check",
@@ -189,6 +203,7 @@ NOT_YET_MIGRATED: dict[str, frozenset[str]] = {
             "ac_check_loss_update",
             "ac_check_lu_growth_limit",
             "ac_check_lu_pivot_mode",
+            "ac_check_lu_threshold_fallback",
             "ac_check_mva_update",
             "ac_check_q_limits",
             "ac_check_reactive_candidates",
@@ -231,6 +246,8 @@ NOT_YET_MIGRATED: dict[str, frozenset[str]] = {
     # inherited-cut transfer checks (defaults in the code)
     "cascade": frozenset(
         {
+            "demand_loss_estimate",
+            "demand_loss_scale",
             "inherit_cuts_key_match",
             "inherit_cuts_key_mismatch",
             "inherit_cuts_lb_failed",

@@ -192,3 +192,23 @@ TEST_CASE("utf8 - closest_names ranks Spanish names")  // NOLINT
     CHECK(closest_names("x", std::span<const std::string_view> {}, 5).empty());
   }
 }
+
+TEST_CASE("utf8 - the invalid byte is found at every offset")  // NOLINT
+{
+  // the ASCII text is scanned in words: every alignment of the bad byte
+  // and of a valid multi-byte character before it
+  for (std::size_t n = 1; n < 40; ++n) {
+    const std::string clean(n, 'a');
+    CHECK_FALSE(find_invalid_utf8(clean).has_value());
+    for (std::size_t k = 0; k < n; ++k) {
+      auto bad = clean;
+      bad[k] = '\xff';
+      CHECK(find_invalid_utf8(bad).value_or(n) == k);
+      auto after = clean;
+      after.insert(k, "\u00f1");
+      CHECK_FALSE(find_invalid_utf8(after).has_value());
+      after.push_back('\xc3');  // truncated at the end
+      CHECK(find_invalid_utf8(after).value_or(0) == n + 2);
+    }
+  }
+}

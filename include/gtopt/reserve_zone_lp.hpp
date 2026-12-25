@@ -343,6 +343,18 @@ public:
         .value_or(std::vector<GenRowRef> {});
   }
 
+  /// Record that a provision stamped `−coef` on `col` in the contingency
+  /// row `row` (`contingency_includes_reserve`), so the reported largest
+  /// contingency counts it.  Called by ReserveProvisionLP next to the
+  /// `set_coeff`; const as every cross-element access is.
+  void note_contingency_reserve(bool upward,
+                                const ScenarioLP& scenario,
+                                const StageLP& stage,
+                                BlockUid buid,
+                                RowIndex row,
+                                ColIndex col,
+                                double coef) const;
+
   /// `C ≥ a·(p + r)`: provisions add their column to contingency rows.
   [[nodiscard]] constexpr bool contingency_includes_reserve() const noexcept
   {
@@ -478,11 +490,38 @@ private:
     std::vector<std::pair<ColIndex, double>> terms;
   };
 
-  /// Output helper: per-plane duals and the binding-plane index.
+  /// One contingency row `C ≥ eval` (the lost unit at the solution).
+  struct ContingencyEval
+  {
+    RowIndex row;
+    PlaneEval eval;
+  };
+
+  /// Requirement and contingency of one direction at the solution, from
+  /// their definitions instead of their columns.  `R` and `C` are only
+  /// bounded from below: without a cost and with spare provision the
+  /// columns may sit anywhere above `max_k plane_k` / `max_g p_g`.
+  struct RequirementValues
+  {
+    STBIndexHolder<double> requirement;
+    STBIndexHolder<double> contingency;
+    STBIndexHolder<double> binding;  ///< 1-based plane, 0 = floor
+  };
+  [[nodiscard]] static RequirementValues requirement_values(
+      const OutputContext& out, const auto& rr);
+
+  /// Output helper: requirement, contingency and binding-plane values of
+  /// one planes-mode direction.
+  void add_requirement_output(OutputContext& out,
+                              const auto& rr,
+                              std::string_view req_name,
+                              std::string_view cont_name,
+                              std::string_view binding_name) const;
+
+  /// Output helper: per-plane duals.
   void add_plane_output(OutputContext& out,
                         const auto& rr,
-                        const auto& names,
-                        std::string_view binding_name) const;
+                        const auto& names) const;
 
   /// One resolved contingency candidate (see ReserveContingency).
   struct ContGroup
@@ -524,6 +563,8 @@ private:
     STBIndexHolder<double> floors;  ///< `max(0, req, min)` per block
     std::vector<ContGroup> contingencies;
     STBIndexHolder<std::vector<GenRowRef>> contingency_gen_refs;
+    /// Mutable: provisions add their terms (`note_contingency_reserve`).
+    mutable STBIndexHolder<std::vector<ContingencyEval>> contingency_evals;
   } ur, dr;
 
   OptTBRealSched system_load_;

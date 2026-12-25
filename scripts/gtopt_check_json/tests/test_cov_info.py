@@ -7,9 +7,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 import pytest
 
+from gtopt_check_json import _file_reader
 from gtopt_check_json import _info as inf
 
 # ---------------------------------------------------------------------------
@@ -158,6 +160,8 @@ def _planning() -> dict[str, Any]:
                 {"uid": 5, "discharge": ["x"]},
                 {"uid": 6},
                 {"uid": 7, "discharge": "empty"},
+                # priced slack band (#1161): a cap, not inflow
+                {"uid": 8, "discharge": 90000.0, "fcost": 800.0},
             ],
         },
     }
@@ -187,7 +191,7 @@ def test_compute_indicators_rich(
     assert ind.total_demand_by_block == [16.0, 22.0]
     assert ind.first_block_affluent_avg == 4.0 + 2.0 + 1.0
     assert ind.last_block_affluent_avg == 6.0 + 2.0 + 3.0
-    assert ind.num_flows == 3
+    assert ind.num_flows == 3  # the priced uid 8 is not counted
     assert ind.max_gcost == 7.0
     assert ind.avg_battery_efficiency == pytest.approx(0.81)
     assert ind.demand_fail_cost == 99.0
@@ -377,3 +381,34 @@ def test_file_referenced_ratings_count_at_their_peak(tmp_path: Path):
     ind = inf.compute_indicators(planning, base_dir=str(tmp_path))
     assert ind.total_gen_capacity_mw == 120.0 + 300.0
     assert inf.compute_indicators(planning).total_gen_capacity_mw == 0.0
+
+
+@pytest.mark.parametrize("scenarios", [True, False])
+def test_block_totals_from_a_long_table_match_the_pivot(tmp_path, scenarios) -> None:
+    """The batch reader gives the totals of the pivoted table."""
+    rng = np.random.default_rng(3)
+    rows = [
+        (s, 1 + b // 3, b, u, float(rng.uniform(0, 50)))
+        for s in ((1, 2, 5) if scenarios else (1,))
+        for b in range(1, 8)
+        for u in (3, 11, 40)
+        if not (u == 40 and b == 2)
+    ]
+    df = pd.DataFrame(rows, columns=["scenario", "stage", "block", "uid", "value"])
+    df.loc[4, "value"] = np.nan
+    if not scenarios:
+        df = df.drop(columns="scenario")
+    (tmp_path / "Flow").mkdir()
+    df.to_parquet(tmp_path / "Flow" / "q.parquet", index=False)
+    wide = _file_reader.try_read_table(str(tmp_path / "Flow" / "q"))
+    uids = [c for c in wide.columns if c.startswith("uid:")]
+    expected = wide.groupby("block")[uids].mean().sum(axis=1)
+
+    blocks = [7, 1, 2, 3, 99]
+    got = _file_reader.long_block_totals(str(tmp_path / "Flow" / "q"), blocks)
+
+    assert got is not None
+    assert got[1] == 3
+    want = [expected.get(b, 0.0) for b in blocks]
+    np.testing.assert_allclose(got[0], want, rtol=1e-12)
+    assert _file_reader.long_block_totals(str(tmp_path / "Flow" / "no"), [1]) is None

@@ -9,7 +9,8 @@
     "line",
     "line_commitment",
     "capacitor",
-    "contingency"
+    "contingency",
+    "reliability_zone"
    ]
   },
   {
@@ -56,7 +57,8 @@
     "reservoir_production_factor",
     "reservoir_discharge_limit",
     "flow_right",
-    "volume_right"
+    "volume_right",
+    "operation_table"
    ]
   },
   {
@@ -104,11 +106,42 @@
     "hydrogen_demand",
     "ammonia_node",
     "ammonia_storage",
+    "diesel_node",
+    "diesel_tank",
+    "diesel_route",
+    "diesel_supply",
+    "diesel_demand",
+    "diesel_generator_link",
+    "fuel_oil_node",
+    "fuel_oil_tank",
+    "fuel_oil_route",
+    "fuel_oil_supply",
+    "fuel_oil_demand",
+    "fuel_oil_generator_link",
+    "coal_grade",
+    "coal_node",
+    "coal_stockpile",
+    "coal_route",
+    "coal_supply",
+    "coal_demand",
+    "coal_generator_link",
+    "firewood_node",
+    "firewood_supply",
+    "firewood_demand",
+    "firewood_generator_link",
+    "lpg_node",
+    "lpg_supply",
+    "lpg_demand",
+    "kerosene_node",
+    "kerosene_supply",
+    "kerosene_demand",
+    "thermal_demand",
     "carrier_converter",
     "commodity_node",
     "commodity_storage",
     "commodity_demand",
-    "carrier_process"
+    "carrier_process",
+    "operating_map"
    ]
   },
   {
@@ -116,6 +149,8 @@
    "title": "User constraints and coupling",
    "elements": [
     "user_param",
+    "user_set",
+    "user_table",
     "decision_variable",
     "user_constraint",
     "user_model",
@@ -211,6 +246,12 @@
      "required": false,
      "description": "Per-unit penalty on efin shortfall [$/tCO₂]",
      "unit": "$/tCO₂"
+    },
+    {
+     "name": "efin_mode",
+     "type": "string",
+     "required": false,
+     "description": "'hard' or 'soft' end target (#1104). Unset: soft when efin_cost > 0, else hard; a bare efin_cost 0 is an error."
     },
     {
      "name": "soft_emin",
@@ -439,6 +480,12 @@
      "unit": "$/MWh_LHV"
     },
     {
+     "name": "efin_mode",
+     "type": "string",
+     "required": false,
+     "description": "'hard' or 'soft' end target (#1104). Unset: soft when efin_cost > 0, else hard; a bare efin_cost 0 is an error."
+    },
+    {
      "name": "soft_emin",
      "type": "number_or_file",
      "required": false,
@@ -566,11 +613,23 @@
      "ref": "bus"
     },
     {
+     "name": "pricing_node",
+     "type": "ref",
+     "required": false,
+     "description": "Pricing node (Pnode bus uid or name) whose marginal cost values this element's energy; unset = the connection bus. Metadata only: not read by the LP."
+    },
+    {
      "name": "source_generator",
      "type": "ref",
      "required": false,
      "description": "Co-located generator uid or name for generation-coupled mode (solar+battery); when set, the generator feeds the battery directly",
      "ref": "generator"
+    },
+    {
+     "name": "charge_source",
+     "type": "ref",
+     "required": false,
+     "description": "Co-located generator uid or name bounding the charge: charge ≤ its generation per block; the plant keeps its own bus"
     },
     {
      "name": "input_efficiency",
@@ -638,6 +697,12 @@
      "required": false,
      "description": "Penalty cost per unit of efin shortfall [$/MWh] (soft end-of-horizon target; mirrors Reservoir.efin_cost)",
      "unit": "$/MWh"
+    },
+    {
+     "name": "efin_mode",
+     "type": "string",
+     "required": false,
+     "description": "'hard' or 'soft' end target (#1104). Unset: soft when efin_cost > 0, else hard; a bare efin_cost 0 is an error."
     },
     {
      "name": "soft_emin",
@@ -816,6 +881,12 @@
      "required": false,
      "description": "With commitment = true: add the charge/discharge exclusivity constraint u_charge + u_discharge <= 1 per block (default true when unset; ignored without commitment).",
      "default": "true when unset"
+    },
+    {
+     "name": "mode_binary",
+     "type": "boolean",
+     "required": false,
+     "description": "One per-block charge/discharge mode binary z: p_discharge <= Pd*z, p_charge <= Pc*(1-z). Exclusive with one integer; no pmin floors, not with commitment. Unset: model_options.battery_mode_binary."
     },
     {
      "name": "reserve_sustain_hours",
@@ -1079,6 +1150,18 @@
      "required": false,
      "description": "Longitude [deg], WGS84 decimal degrees, -180..180 (east positive). Map metadata only: not read by the LP; unset = not on the map.",
      "unit": "deg"
+    },
+    {
+     "name": "pricing_node",
+     "type": "boolean",
+     "required": false,
+     "description": "Whether this bus is a pricing node (Pnode; CEN barra de transferencia, ERCOT settlement point) where energy is priced; unset = true, only an explicit false marks a non-pricing bus. Metadata only: not read by the LP; network reductions retain pricing nodes first."
+    },
+    {
+     "name": "pricing_node_key",
+     "type": "string",
+     "required": false,
+     "description": "Operator key of the pricing node (CEN BARRA_TRANSF key, e.g. A.JAHUEL______220). Metadata only: not read by the LP."
     }
    ]
   },
@@ -1310,7 +1393,7 @@
      "name": "from_carrier",
      "type": "string",
      "required": true,
-     "description": "Source carrier — one of \"electric\", \"water\", \"hydrogen\", \"thermal\", \"ammonia\""
+     "description": "Source carrier — one of \"electric\", \"water\", \"hydrogen\", \"thermal\", \"ammonia\", \"diesel\", \"coal\", \"firewood\", \"lpg\", \"kerosene\", \"commodity\""
     },
     {
      "name": "to_carrier",
@@ -1582,6 +1665,622 @@
     }
    ]
   },
+  "coal_demand": {
+   "array": "coal_demand_array",
+   "type": "CoalDemand",
+   "label": "Coal Demand",
+   "plural": "Coal Demands",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique coal-demand identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Demand name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    },
+    {
+     "name": "type",
+     "type": "string",
+     "required": false,
+     "description": "Optional element type/category tag"
+    },
+    {
+     "name": "coal_node",
+     "type": "ref",
+     "required": true,
+     "description": "FK into coal_node_array",
+     "ref": "coal_node"
+    },
+    {
+     "name": "load",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Non-power coal load [t/h]",
+     "unit": "t/h"
+    },
+    {
+     "name": "fail_cost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Shedding cost [$/t]; unset = hard load",
+     "unit": "$/t"
+    }
+   ]
+  },
+  "coal_generator_link": {
+   "array": "coal_generator_link_array",
+   "type": "CoalGeneratorLink",
+   "label": "Coal Generator Link",
+   "plural": "Coal Generator Links",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique coal-generator-link identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Link name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    },
+    {
+     "name": "type",
+     "type": "string",
+     "required": false,
+     "description": "Optional element type/category tag"
+    },
+    {
+     "name": "generator",
+     "type": "ref",
+     "required": true,
+     "description": "FK into generator_array",
+     "ref": "generator"
+    },
+    {
+     "name": "coal_node",
+     "type": "ref",
+     "required": false,
+     "description": "FK into coal_node_array (one node; exclusive with blend)",
+     "ref": "coal_node"
+    },
+    {
+     "name": "blend",
+     "type": "json",
+     "required": false,
+     "description": "Grade nodes burnt together: {coal_node, min_share?, max_share?}",
+     "item_type": "CoalBlendShare"
+    },
+    {
+     "name": "heat_rate",
+     "type": "number",
+     "required": false,
+     "description": "Heat per MWh [GJ/MWh] on graded nodes ([t/MWh] on one ungraded node); unset = the generator's own fuel curve",
+     "unit": "GJ/MWh"
+    },
+    {
+     "name": "max_sulfur",
+     "type": "number",
+     "required": false,
+     "description": "Blend sulfur limit [p.u.]",
+     "unit": "p.u."
+    },
+    {
+     "name": "min_heating_value",
+     "type": "number",
+     "required": false,
+     "description": "Minimum blend heating value [GJ/t]",
+     "unit": "GJ/t"
+    },
+    {
+     "name": "fuel",
+     "type": "ref",
+     "required": false,
+     "description": "FK into fuel_array: factors [t/t] for nodes without grade factors",
+     "unit": "t/t",
+     "ref": "fuel"
+    }
+   ]
+  },
+  "coal_grade": {
+   "array": "coal_grade_array",
+   "type": "CoalGrade",
+   "label": "Coal Grade",
+   "plural": "Coal Grades",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique coal-grade identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Grade name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    },
+    {
+     "name": "type",
+     "type": "string",
+     "required": false,
+     "description": "bituminous / sub_bituminous / lignite"
+    },
+    {
+     "name": "heating_value",
+     "type": "number",
+     "required": false,
+     "description": "Net heating value [GJ/t]",
+     "unit": "GJ/t"
+    },
+    {
+     "name": "sulfur",
+     "type": "number",
+     "required": false,
+     "description": "Sulfur content [p.u. by mass]",
+     "unit": "p.u. by mass"
+    },
+    {
+     "name": "emission_factors",
+     "type": "json",
+     "required": false,
+     "description": "Per-pollutant factors [t/t]: {emission, combustion, upstream}",
+     "unit": "t/t",
+     "item_type": "FuelEmissionFactor"
+    }
+   ]
+  },
+  "coal_node": {
+   "array": "coal_node_array",
+   "type": "CoalNode",
+   "label": "Coal Node",
+   "plural": "Coal Nodes",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique coal-node identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Coal-node name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    },
+    {
+     "name": "grade",
+     "type": "ref",
+     "required": false,
+     "description": "FK into coal_grade_array (one grade per node); unset = plain t"
+    }
+   ]
+  },
+  "coal_route": {
+   "array": "coal_route_array",
+   "type": "CoalRoute",
+   "label": "Coal Route",
+   "plural": "Coal Routes",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique coal-route identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Route name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    },
+    {
+     "name": "type",
+     "type": "string",
+     "required": false,
+     "description": "Optional tag (\"conveyor\", \"rail\", \"truck\", \"ship\")"
+    },
+    {
+     "name": "coal_node_a",
+     "type": "ref",
+     "required": true,
+     "description": "Origin coal node (flow a → b)",
+     "ref": "coal_node"
+    },
+    {
+     "name": "coal_node_b",
+     "type": "ref",
+     "required": true,
+     "description": "Destination coal node",
+     "ref": "coal_node"
+    },
+    {
+     "name": "fmin",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Minimum flow [t/h]",
+     "unit": "t/h"
+    },
+    {
+     "name": "fmax",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Maximum flow [t/h]",
+     "unit": "t/h"
+    },
+    {
+     "name": "cost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Freight cost [$/t]",
+     "unit": "$/t"
+    },
+    {
+     "name": "efficiency",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Delivered / shipped [p.u.] (default 1)",
+     "unit": "p.u.",
+     "default": "1"
+    },
+    {
+     "name": "capacity",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Installed route capacity [t/h]",
+     "unit": "t/h"
+    },
+    {
+     "name": "expcap",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Capacity per expansion module [t/h/module]",
+     "unit": "t/h/module"
+    },
+    {
+     "name": "expmod",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Maximum number of expansion modules [count]",
+     "unit": "count"
+    },
+    {
+     "name": "capmax",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Absolute maximum capacity after expansion [t/h]",
+     "unit": "t/h"
+    },
+    {
+     "name": "annual_capcost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Annualised investment cost [$/t/h-year]",
+     "unit": "$/t/h-year"
+    },
+    {
+     "name": "annual_derating",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Annual capacity derating factor [p.u./year]",
+     "unit": "p.u./year"
+    },
+    {
+     "name": "integer_expmod",
+     "type": "boolean",
+     "required": false,
+     "description": "Integer-constrain the expmod variable."
+    }
+   ]
+  },
+  "coal_stockpile": {
+   "array": "coal_stockpile_array",
+   "type": "CoalStockpile",
+   "label": "Coal Stockpile",
+   "plural": "Coal Stockpiles",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique coal-stockpile identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Coal stockpile name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    },
+    {
+     "name": "type",
+     "type": "string",
+     "required": false,
+     "description": "Optional tag (\"port\", \"plant\")"
+    },
+    {
+     "name": "coal_node",
+     "type": "ref",
+     "required": false,
+     "description": "FK into coal_node_array (NOT a GasNode / NOT a Bus)",
+     "ref": "coal_node"
+    },
+    {
+     "name": "input_efficiency",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Filling efficiency [p.u.]",
+     "unit": "p.u."
+    },
+    {
+     "name": "output_efficiency",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Withdrawal efficiency [p.u.]",
+     "unit": "p.u."
+    },
+    {
+     "name": "annual_standing_loss",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Stock loss [p.u./year] (default 0)",
+     "unit": "p.u./year",
+     "default": "0"
+    },
+    {
+     "name": "emin",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Minimum stock (heel) [t]",
+     "unit": "t"
+    },
+    {
+     "name": "emax",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Maximum stock [t]",
+     "unit": "t"
+    },
+    {
+     "name": "ecost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Holding cost [$/t]",
+     "unit": "$/t"
+    },
+    {
+     "name": "eini",
+     "type": "number",
+     "required": false,
+     "description": "Initial stock [t]",
+     "unit": "t"
+    },
+    {
+     "name": "efin",
+     "type": "number",
+     "required": false,
+     "description": "Minimum terminal stock [t]",
+     "unit": "t"
+    },
+    {
+     "name": "efin_cost",
+     "type": "number",
+     "required": false,
+     "description": "Terminal shortfall penalty [$/t]",
+     "unit": "$/t"
+    },
+    {
+     "name": "efin_mode",
+     "type": "string",
+     "required": false,
+     "description": "'hard' or 'soft' end target (#1104). Unset: soft when efin_cost > 0, else hard; a bare efin_cost 0 is an error."
+    },
+    {
+     "name": "soft_emin",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Soft minimum stock [t]",
+     "unit": "t"
+    },
+    {
+     "name": "soft_emin_cost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Soft-emin penalty [$/t]",
+     "unit": "$/t"
+    },
+    {
+     "name": "capacity",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Installed yard size [t]",
+     "unit": "t"
+    },
+    {
+     "name": "expcap",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Capacity per expansion module [t/module]",
+     "unit": "t/module"
+    },
+    {
+     "name": "expmod",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Maximum number of expansion modules [count]",
+     "unit": "count"
+    },
+    {
+     "name": "capmax",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Absolute maximum capacity after expansion [t]",
+     "unit": "t"
+    },
+    {
+     "name": "annual_capcost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Annualised investment cost [$/t-year]",
+     "unit": "$/t-year"
+    },
+    {
+     "name": "annual_derating",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Annual capacity derating factor [p.u./year]",
+     "unit": "p.u./year"
+    },
+    {
+     "name": "integer_expmod",
+     "type": "boolean",
+     "required": false,
+     "description": "Integer-constrain the expmod variable."
+    },
+    {
+     "name": "use_state_variable",
+     "type": "boolean",
+     "required": false,
+     "description": "SDDP state (1=yes, 0=no)"
+    },
+    {
+     "name": "daily_cycle",
+     "type": "boolean",
+     "required": false,
+     "description": "PLP-style daily-cycle scaling"
+    },
+    {
+     "name": "energy_equivalent_factor",
+     "type": "number",
+     "required": false,
+     "description": "Energy equivalent factor [MWh/t]: prices the SDDP state slack and sets the energy scale. Unset: the mean heating_value / heat_rate of the coal generator links.",
+     "unit": "MWh/t"
+    }
+   ]
+  },
+  "coal_supply": {
+   "array": "coal_supply_array",
+   "type": "CoalSupply",
+   "label": "Coal Supply",
+   "plural": "Coal Supplies",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique coal-supply identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Supply name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    },
+    {
+     "name": "type",
+     "type": "string",
+     "required": false,
+     "description": "Tag, e.g. ship / rail / mine"
+    },
+    {
+     "name": "coal_node",
+     "type": "ref",
+     "required": true,
+     "description": "FK into coal_node_array",
+     "ref": "coal_node"
+    },
+    {
+     "name": "fmin",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Minimum injection [t/h]",
+     "unit": "t/h"
+    },
+    {
+     "name": "fmax",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Maximum injection [t/h]",
+     "unit": "t/h"
+    },
+    {
+     "name": "cost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Coal cost [$/t]",
+     "unit": "$/t"
+    },
+    {
+     "name": "volume",
+     "type": "number",
+     "required": false,
+     "description": "Volume per stage [t]: Σ Δt·flow ≤ volume",
+     "unit": "t"
+    },
+    {
+     "name": "arrivals",
+     "type": "json",
+     "required": false,
+     "description": "Scheduled ship cargoes {cargo, arrival [h], unloading_rate, berth?, price?, delay[{scenario, hours}], cancelled[]}",
+     "unit": "h",
+     "item_type": "CargoArrival"
+    }
+   ]
+  },
   "commitment": {
    "array": "commitment_array",
    "type": "Commitment",
@@ -1623,7 +2322,7 @@
      "name": "generator",
      "type": "ref",
      "required": false,
-     "description": "Generator uid or name (exactly one of generator / demand / battery)",
+     "description": "Generator uid or name (exactly one of generator / members / demand / battery)",
      "ref": "generator"
     },
     {
@@ -1645,6 +2344,13 @@
      "type": "string",
      "required": false,
      "description": "Battery mode with ``battery``: ``discharge`` (default) or ``charge``."
+    },
+    {
+     "name": "members",
+     "type": "json",
+     "required": false,
+     "description": "Configuration commitment: generators (fuel / contract variants of one unit) sharing ONE status y; entries {generator, name, pmin, noload_cost, startup_cost}; Σ u_k = y, pmin_k·u_k ≤ p_k ≤ pmax_k·u_k.",
+     "item_type": "CommitmentMember"
     },
     {
      "name": "startup_cost",
@@ -1734,7 +2440,7 @@
      "name": "initial_hours",
      "type": "number",
      "required": false,
-     "description": "Hours in current state at t=0 [h].",
+     "description": "Hours already spent in initial_status at t=0 (ON hours when 1, OFF hours when 0; the unit keeps that status for the rest of min_up_time / min_down_time) [h].",
      "unit": "h"
     },
     {
@@ -1780,7 +2486,7 @@
      "name": "transition_integrality",
      "type": "string",
      "required": false,
-     "description": "Startup/shutdown integrality: auto (continuous with the transition status rows, binary without), continuous or binary. Unset = model_options.transition_integrality (default auto).",
+     "description": "Startup/shutdown integrality: auto (binary), continuous, binary or selective (binary only where a ramp, tier, min-starts or user row or a negative cost needs it). Unset = model_options.transition_integrality (default auto).",
      "default": "auto"
     },
     {
@@ -1952,6 +2658,20 @@
      "required": false,
      "description": "Operation wear b [$/MWh] above the committed floor (term b·(p − Pmin·u)), any sign; a + b·(Pmax − Pmin) >= 0",
      "unit": "$/MWh"
+    },
+    {
+     "name": "startup_cost_mode",
+     "type": "string",
+     "required": false,
+     "description": "Configuration commitments: ``configuration`` (default, startup_cost on the configuration start) or ``member`` (fuel-weighted start with the member startup_cost)."
+    },
+    {
+     "name": "prohibited_zones",
+     "type": "json",
+     "required": false,
+     "description": "Prohibited (rough-running) operating zones [MW], entries {lower, upper}: the committed output never lies strictly inside (lower, upper); one band binary per allowed band and block, reserve headroom kept inside the band. Integer commitments only (chronological, monolithic); model_options.use_prohibited_zones = false ignores them.",
+     "unit": "MW",
+     "item_type": "ProhibitedZone"
     }
    ]
   },
@@ -2172,6 +2892,12 @@
      "unit": "$/energy"
     },
     {
+     "name": "efin_mode",
+     "type": "string",
+     "required": false,
+     "description": "'hard' or 'soft' end target (#1104). Unset: soft when efin_cost > 0, else hard; a bare efin_cost 0 is an error."
+    },
+    {
      "name": "soft_emin",
      "type": "number_or_file",
      "required": false,
@@ -2301,7 +3027,7 @@
      "name": "generators",
      "type": "json",
      "required": false,
-     "description": "Reserved for generator contingencies (Phase 1); rejected when set"
+     "description": "Generators (uid or name) tripped together (report / corrective; rejected in preventive)"
     },
     {
      "name": "rating",
@@ -2376,7 +3102,7 @@
      "name": "conversion_rate",
      "type": "number_or_file",
      "required": false,
-     "description": "Energy conversion ratio [MWh/MWh] (default: 1.0)",
+     "description": "Grid-side per battery-side energy [MWh/MWh], same factor on charge and discharge: a rescaling, no loss (use Battery input_efficiency / output_efficiency) (default: 1.0)",
      "unit": "MWh/MWh",
      "default": "1.0"
     },
@@ -2471,6 +3197,12 @@
      "default": "true when unset"
     },
     {
+     "name": "mode_binary",
+     "type": "boolean",
+     "required": false,
+     "description": "One per-block mode binary (column mode): gen <= Pd*z (mode_discharge), load <= Pc*(1-z) (mode_charge). Not with commitment. Unset: model_options.battery_mode_binary."
+    },
+    {
      "name": "energy_power_ratio",
      "type": "number",
      "required": false,
@@ -2515,6 +3247,11 @@
      "type": "number_or_file",
      "required": true,
      "description": "Bus of the site"
+    },
+    {
+     "name": "pricing_node",
+     "type": "number_or_file",
+     "required": false
     },
     {
      "name": "cohort_array",
@@ -2827,6 +3564,12 @@
      "ref": "bus"
     },
     {
+     "name": "pricing_node",
+     "type": "ref",
+     "required": false,
+     "description": "Pricing node (Pnode bus uid or name) whose marginal cost values this element's energy; unset = the connection bus. Metadata only: not read by the LP."
+    },
+    {
      "name": "lmax",
      "type": "number_or_file",
      "required": false,
@@ -3023,6 +3766,13 @@
      "required": false,
      "description": "Longitude [deg], WGS84 decimal degrees, -180..180 (east positive). Map metadata only: not read by the LP; unset = placed at its connection point (bus, generator or junction).",
      "unit": "deg"
+    },
+    {
+     "name": "customers",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Number of customers served per stage [count] (reliability_mode: SAIDI / SAIFI weights; unset = 0)",
+     "unit": "count"
     }
    ]
   },
@@ -3071,6 +3821,547 @@
      "required": false,
      "description": "Curtailment cost [$/MWh]",
      "unit": "$/MWh"
+    }
+   ]
+  },
+  "diesel_demand": {
+   "array": "diesel_demand_array",
+   "type": "DieselDemand",
+   "label": "Diesel Demand",
+   "plural": "Diesel Demands",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique diesel-demand identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Demand name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    },
+    {
+     "name": "type",
+     "type": "string",
+     "required": false,
+     "description": "Optional element type/category tag"
+    },
+    {
+     "name": "diesel_node",
+     "type": "ref",
+     "required": true,
+     "description": "FK into diesel_node_array",
+     "ref": "diesel_node"
+    },
+    {
+     "name": "load",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Non-power diesel load [m³/h]",
+     "unit": "m³/h"
+    },
+    {
+     "name": "fail_cost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Shedding cost [$/m³]; unset = hard load",
+     "unit": "$/m³"
+    },
+    {
+     "name": "elastic",
+     "type": "json",
+     "required": false,
+     "description": "Stepwise demand curve (TIMES elastic demand); unset = fail-priced",
+     "item_type": "ElasticDemand"
+    }
+   ]
+  },
+  "diesel_generator_link": {
+   "array": "diesel_generator_link_array",
+   "type": "DieselGeneratorLink",
+   "label": "Diesel Generator Link",
+   "plural": "Diesel Generator Links",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique diesel-generator-link identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Link name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    },
+    {
+     "name": "type",
+     "type": "string",
+     "required": false,
+     "description": "Optional element type/category tag"
+    },
+    {
+     "name": "generator",
+     "type": "ref",
+     "required": true,
+     "description": "FK into generator_array",
+     "ref": "generator"
+    },
+    {
+     "name": "diesel_node",
+     "type": "ref",
+     "required": true,
+     "description": "FK into diesel_node_array",
+     "ref": "diesel_node"
+    },
+    {
+     "name": "heat_rate",
+     "type": "number",
+     "required": false,
+     "description": "Diesel per MWh [m³/MWh]; unset = the generator's own fuel curve",
+     "unit": "m³/MWh"
+    },
+    {
+     "name": "fuel",
+     "type": "ref",
+     "required": false,
+     "description": "FK into fuel_array: emission factors [t/m³] of the draw",
+     "unit": "t/m³",
+     "ref": "fuel"
+    }
+   ]
+  },
+  "diesel_node": {
+   "array": "diesel_node_array",
+   "type": "DieselNode",
+   "label": "Diesel Node",
+   "plural": "Diesel Nodes",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique diesel-node identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Diesel-node name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    }
+   ]
+  },
+  "diesel_route": {
+   "array": "diesel_route_array",
+   "type": "DieselRoute",
+   "label": "Diesel Route",
+   "plural": "Diesel Routes",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique diesel-route identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Route name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    },
+    {
+     "name": "type",
+     "type": "string",
+     "required": false,
+     "description": "Optional tag (\"truck\", \"pipeline\", \"ship\", \"rack\")"
+    },
+    {
+     "name": "diesel_node_a",
+     "type": "ref",
+     "required": true,
+     "description": "Origin diesel node (flow a → b)",
+     "ref": "diesel_node"
+    },
+    {
+     "name": "diesel_node_b",
+     "type": "ref",
+     "required": true,
+     "description": "Destination diesel node",
+     "ref": "diesel_node"
+    },
+    {
+     "name": "fmin",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Minimum flow [m³/h]",
+     "unit": "m³/h"
+    },
+    {
+     "name": "fmax",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Maximum flow [m³/h]",
+     "unit": "m³/h"
+    },
+    {
+     "name": "cost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Freight cost [$/m³]",
+     "unit": "$/m³"
+    },
+    {
+     "name": "efficiency",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Delivered / shipped [p.u.] (default 1)",
+     "unit": "p.u.",
+     "default": "1"
+    },
+    {
+     "name": "capacity",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Installed route capacity [m³/h]",
+     "unit": "m³/h"
+    },
+    {
+     "name": "expcap",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Capacity per expansion module [m³/h/module]",
+     "unit": "m³/h/module"
+    },
+    {
+     "name": "expmod",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Maximum number of expansion modules [count]",
+     "unit": "count"
+    },
+    {
+     "name": "capmax",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Absolute maximum capacity after expansion [m³/h]",
+     "unit": "m³/h"
+    },
+    {
+     "name": "annual_capcost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Annualised investment cost [$/m³/h-year]",
+     "unit": "$/m³/h-year"
+    },
+    {
+     "name": "annual_derating",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Annual capacity derating factor [p.u./year]",
+     "unit": "p.u./year"
+    },
+    {
+     "name": "integer_expmod",
+     "type": "boolean",
+     "required": false,
+     "description": "Integer-constrain the expmod variable."
+    }
+   ]
+  },
+  "diesel_supply": {
+   "array": "diesel_supply_array",
+   "type": "DieselSupply",
+   "label": "Diesel Supply",
+   "plural": "Diesel Supplies",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique diesel-supply identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Supply name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    },
+    {
+     "name": "type",
+     "type": "string",
+     "required": false,
+     "description": "Tag, e.g. ship / import / refinery"
+    },
+    {
+     "name": "diesel_node",
+     "type": "ref",
+     "required": true,
+     "description": "FK into diesel_node_array",
+     "ref": "diesel_node"
+    },
+    {
+     "name": "fmin",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Minimum injection [m³/h]",
+     "unit": "m³/h"
+    },
+    {
+     "name": "fmax",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Maximum injection [m³/h]",
+     "unit": "m³/h"
+    },
+    {
+     "name": "cost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Diesel cost [$/m³]",
+     "unit": "$/m³"
+    },
+    {
+     "name": "volume",
+     "type": "number",
+     "required": false,
+     "description": "Volume per stage [m³]: Σ Δt·flow ≤ volume",
+     "unit": "m³"
+    },
+    {
+     "name": "arrivals",
+     "type": "json",
+     "required": false,
+     "description": "Scheduled ship cargoes {cargo, arrival [h], unloading_rate, berth?, price?, delay[{scenario, hours}], cancelled[]}",
+     "unit": "h",
+     "item_type": "CargoArrival"
+    }
+   ]
+  },
+  "diesel_tank": {
+   "array": "diesel_tank_array",
+   "type": "DieselTank",
+   "label": "Diesel Tank",
+   "plural": "Diesel Tanks",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique diesel-tank identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Diesel tank name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    },
+    {
+     "name": "type",
+     "type": "string",
+     "required": false,
+     "description": "Optional tag (\"terminal\", \"plant_tank\", \"berth_cargo\")"
+    },
+    {
+     "name": "diesel_node",
+     "type": "ref",
+     "required": false,
+     "description": "FK into diesel_node_array (NOT a GasNode / NOT a Bus)",
+     "ref": "diesel_node"
+    },
+    {
+     "name": "input_efficiency",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Filling efficiency [p.u.]",
+     "unit": "p.u."
+    },
+    {
+     "name": "output_efficiency",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Withdrawal efficiency [p.u.]",
+     "unit": "p.u."
+    },
+    {
+     "name": "annual_standing_loss",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Stock loss [p.u./year] (default 0)",
+     "unit": "p.u./year",
+     "default": "0"
+    },
+    {
+     "name": "emin",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Minimum stock (heel) [m³]",
+     "unit": "m³"
+    },
+    {
+     "name": "emax",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Maximum stock [m³]",
+     "unit": "m³"
+    },
+    {
+     "name": "ecost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Holding cost [$/m³]",
+     "unit": "$/m³"
+    },
+    {
+     "name": "eini",
+     "type": "number",
+     "required": false,
+     "description": "Initial stock [m³]",
+     "unit": "m³"
+    },
+    {
+     "name": "efin",
+     "type": "number",
+     "required": false,
+     "description": "Minimum terminal stock [m³]",
+     "unit": "m³"
+    },
+    {
+     "name": "efin_cost",
+     "type": "number",
+     "required": false,
+     "description": "Terminal shortfall penalty [$/m³]",
+     "unit": "$/m³"
+    },
+    {
+     "name": "efin_mode",
+     "type": "string",
+     "required": false,
+     "description": "'hard' or 'soft' end target (#1104). Unset: soft when efin_cost > 0, else hard; a bare efin_cost 0 is an error."
+    },
+    {
+     "name": "soft_emin",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Soft minimum stock [m³]",
+     "unit": "m³"
+    },
+    {
+     "name": "soft_emin_cost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Soft-emin penalty [$/m³]",
+     "unit": "$/m³"
+    },
+    {
+     "name": "capacity",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Installed tank size [m³]",
+     "unit": "m³"
+    },
+    {
+     "name": "expcap",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Capacity per expansion module [m³/module]",
+     "unit": "m³/module"
+    },
+    {
+     "name": "expmod",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Maximum number of expansion modules [count]",
+     "unit": "count"
+    },
+    {
+     "name": "capmax",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Absolute maximum capacity after expansion [m³]",
+     "unit": "m³"
+    },
+    {
+     "name": "annual_capcost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Annualised investment cost [$/m³-year]",
+     "unit": "$/m³-year"
+    },
+    {
+     "name": "annual_derating",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Annual capacity derating factor [p.u./year]",
+     "unit": "p.u./year"
+    },
+    {
+     "name": "integer_expmod",
+     "type": "boolean",
+     "required": false,
+     "description": "Integer-constrain the expmod variable."
+    },
+    {
+     "name": "use_state_variable",
+     "type": "boolean",
+     "required": false,
+     "description": "SDDP state (1=yes, 0=no)"
+    },
+    {
+     "name": "daily_cycle",
+     "type": "boolean",
+     "required": false,
+     "description": "PLP-style daily-cycle scaling"
+    },
+    {
+     "name": "energy_equivalent_factor",
+     "type": "number",
+     "required": false,
+     "description": "Energy equivalent factor [MWh/m³]: prices the SDDP state slack and sets the energy scale. Unset: the mean 1 / heat_rate of the diesel generator links.",
+     "unit": "MWh/m³"
     }
    ]
   },
@@ -3174,6 +4465,34 @@
      "required": false,
      "description": "Upstream (WTT) emission factor on a fuel basis [t per fuel-unit].",
      "unit": "t per fuel-unit"
+    },
+    {
+     "name": "diesel_generator_link",
+     "type": "ref",
+     "required": false,
+     "description": "FK into diesel_generator_link_array: legs = the link's diesel draw at its fuel's factors (synthesized).",
+     "ref": "diesel_generator_link"
+    },
+    {
+     "name": "fuel_oil_generator_link",
+     "type": "ref",
+     "required": false,
+     "description": "FK into fuel_oil_generator_link_array: legs = the link's fuel-oil draw at its fuel's factors (synthesized).",
+     "ref": "fuel_oil_generator_link"
+    },
+    {
+     "name": "coal_generator_link",
+     "type": "ref",
+     "required": false,
+     "description": "FK into coal_generator_link_array: legs = tonnes per grade at the grade factors (synthesized).",
+     "ref": "coal_generator_link"
+    },
+    {
+     "name": "firewood_generator_link",
+     "type": "ref",
+     "required": false,
+     "description": "FK into firewood_generator_link_array: legs = the link's firewood draw at its fuel's factors (synthesized).",
+     "ref": "firewood_generator_link"
     }
    ]
   },
@@ -3257,6 +4576,224 @@
      "required": false,
      "description": "Window of a multi-stage cap: annual, monthly, horizon or a stage count N. cap then bounds the cumulative emissions of each window [CO2-eq t / window] (SDDP state variable; exclusive with allowance_pool).",
      "unit": "CO2-eq t / window"
+    }
+   ]
+  },
+  "firewood_demand": {
+   "array": "firewood_demand_array",
+   "type": "FirewoodDemand",
+   "label": "Firewood Demand",
+   "plural": "Firewood Demands",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique firewood-demand identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Demand name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    },
+    {
+     "name": "type",
+     "type": "string",
+     "required": false,
+     "description": "Tag, e.g. residential / commercial / industry"
+    },
+    {
+     "name": "firewood_node",
+     "type": "ref",
+     "required": true,
+     "description": "FK into firewood_node_array",
+     "ref": "firewood_node"
+    },
+    {
+     "name": "load",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Reference firewood load [t/h]",
+     "unit": "t/h"
+    },
+    {
+     "name": "fail_cost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Shedding cost [$/t]; unset = hard load",
+     "unit": "$/t"
+    },
+    {
+     "name": "elastic",
+     "type": "json",
+     "required": false,
+     "description": "Stepwise demand curve {reference_price, elasticity, elasticity_up, steps, steps_up, max_down, max_up, down_shares, down_prices, up_shares, up_prices} (TIMES elastic demand); unset = fail-priced",
+     "item_type": "ElasticDemand"
+    }
+   ]
+  },
+  "firewood_generator_link": {
+   "array": "firewood_generator_link_array",
+   "type": "FirewoodGeneratorLink",
+   "label": "Firewood Generator Link",
+   "plural": "Firewood Generator Links",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique firewood-generator-link identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Link name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    },
+    {
+     "name": "type",
+     "type": "string",
+     "required": false,
+     "description": "Optional element type/category tag"
+    },
+    {
+     "name": "generator",
+     "type": "ref",
+     "required": true,
+     "description": "FK into generator_array",
+     "ref": "generator"
+    },
+    {
+     "name": "firewood_node",
+     "type": "ref",
+     "required": true,
+     "description": "FK into firewood_node_array",
+     "ref": "firewood_node"
+    },
+    {
+     "name": "heat_rate",
+     "type": "number",
+     "required": false,
+     "description": "Firewood per MWh [t/MWh]; unset = the generator's own fuel curve",
+     "unit": "t/MWh"
+    },
+    {
+     "name": "fuel",
+     "type": "ref",
+     "required": false,
+     "description": "FK into fuel_array (emission factors [t/t])",
+     "unit": "t/t",
+     "ref": "fuel"
+    }
+   ]
+  },
+  "firewood_node": {
+   "array": "firewood_node_array",
+   "type": "FirewoodNode",
+   "label": "Firewood Node",
+   "plural": "Firewood Nodes",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique firewood-node identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Node name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    }
+   ]
+  },
+  "firewood_supply": {
+   "array": "firewood_supply_array",
+   "type": "FirewoodSupply",
+   "label": "Firewood Supply",
+   "plural": "Firewood Supplies",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique firewood-supply identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Supply name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    },
+    {
+     "name": "type",
+     "type": "string",
+     "required": false,
+     "description": "Tag, e.g. forest / import / retail"
+    },
+    {
+     "name": "firewood_node",
+     "type": "ref",
+     "required": true,
+     "description": "FK into firewood_node_array",
+     "ref": "firewood_node"
+    },
+    {
+     "name": "fmin",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Minimum injection [t/h]",
+     "unit": "t/h"
+    },
+    {
+     "name": "fmax",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Maximum injection [t/h]",
+     "unit": "t/h"
+    },
+    {
+     "name": "cost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Firewood price [$/t]",
+     "unit": "$/t"
+    },
+    {
+     "name": "volume",
+     "type": "number",
+     "required": false,
+     "description": "Quantity per stage [t]: Σ Δt·flow ≤ volume",
+     "unit": "t"
     }
    ]
   },
@@ -3518,6 +5055,27 @@
      "required": false,
      "description": "Hydrology-dependent hard minimum: bound_rule with axis='inflow' mapping the same-stage inflow of 'flows' to fmin (replaces fmin; combine='max' raises it instead; segment 'months' limit it to some calendar months).",
      "item_type": "RightBoundRule"
+    },
+    {
+     "name": "fmax_rule",
+     "type": "json",
+     "required": false,
+     "description": "Hydrology-dependent cap: bound_rule with axis='inflow' mapping the same-stage inflow of 'flows' to a cap min(fmax, rule) (the own fmax always stays a bound; segment 'months' limit it to some calendar months; combine is refused).",
+     "item_type": "RightBoundRule"
+    },
+    {
+     "name": "fmin_table",
+     "type": "string",
+     "required": false,
+     "description": "Operation-table output (`table.output`) that sets fmin of the stage [m³/s]",
+     "unit": "m³/s"
+    },
+    {
+     "name": "fmax_table",
+     "type": "string",
+     "required": false,
+     "description": "Operation-table output (`table.output`) that sets fmax of the stage [m³/s]",
+     "unit": "m³/s"
     }
    ]
   },
@@ -3642,6 +5200,547 @@
     }
    ]
   },
+  "fuel_oil_demand": {
+   "array": "fuel_oil_demand_array",
+   "type": "FuelOilDemand",
+   "label": "Fuel Oil Demand",
+   "plural": "Fuel Oil Demands",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique fuel-oil-demand identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Demand name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    },
+    {
+     "name": "type",
+     "type": "string",
+     "required": false,
+     "description": "Optional element type/category tag"
+    },
+    {
+     "name": "fuel_oil_node",
+     "type": "ref",
+     "required": true,
+     "description": "FK into fuel_oil_node_array",
+     "ref": "fuel_oil_node"
+    },
+    {
+     "name": "load",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Non-power fuel-oil load [m³/h]",
+     "unit": "m³/h"
+    },
+    {
+     "name": "fail_cost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Shedding cost [$/m³]; unset = hard load",
+     "unit": "$/m³"
+    },
+    {
+     "name": "elastic",
+     "type": "json",
+     "required": false,
+     "description": "Stepwise demand curve (TIMES elastic demand); unset = fail-priced",
+     "item_type": "ElasticDemand"
+    }
+   ]
+  },
+  "fuel_oil_generator_link": {
+   "array": "fuel_oil_generator_link_array",
+   "type": "FuelOilGeneratorLink",
+   "label": "Fuel Oil Generator Link",
+   "plural": "Fuel Oil Generator Links",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique fuel-oil-generator-link identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Link name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    },
+    {
+     "name": "type",
+     "type": "string",
+     "required": false,
+     "description": "Optional element type/category tag"
+    },
+    {
+     "name": "generator",
+     "type": "ref",
+     "required": true,
+     "description": "FK into generator_array",
+     "ref": "generator"
+    },
+    {
+     "name": "fuel_oil_node",
+     "type": "ref",
+     "required": true,
+     "description": "FK into fuel_oil_node_array",
+     "ref": "fuel_oil_node"
+    },
+    {
+     "name": "heat_rate",
+     "type": "number",
+     "required": false,
+     "description": "Fuel oil per MWh [m³/MWh]; unset = the generator's own fuel curve",
+     "unit": "m³/MWh"
+    },
+    {
+     "name": "fuel",
+     "type": "ref",
+     "required": false,
+     "description": "FK into fuel_array: emission factors [t/m³] of the draw",
+     "unit": "t/m³",
+     "ref": "fuel"
+    }
+   ]
+  },
+  "fuel_oil_node": {
+   "array": "fuel_oil_node_array",
+   "type": "FuelOilNode",
+   "label": "Fuel Oil Node",
+   "plural": "Fuel Oil Nodes",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique fuel-oil-node identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Fuel-oil-node name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    }
+   ]
+  },
+  "fuel_oil_route": {
+   "array": "fuel_oil_route_array",
+   "type": "FuelOilRoute",
+   "label": "Fuel Oil Route",
+   "plural": "Fuel Oil Routes",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique fuel-oil-route identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Route name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    },
+    {
+     "name": "type",
+     "type": "string",
+     "required": false,
+     "description": "Optional tag (\"truck\", \"pipeline\", \"ship\")"
+    },
+    {
+     "name": "fuel_oil_node_a",
+     "type": "ref",
+     "required": true,
+     "description": "Origin fuel-oil node (flow a → b)",
+     "ref": "fuel_oil_node"
+    },
+    {
+     "name": "fuel_oil_node_b",
+     "type": "ref",
+     "required": true,
+     "description": "Destination fuel-oil node",
+     "ref": "fuel_oil_node"
+    },
+    {
+     "name": "fmin",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Minimum flow [m³/h]",
+     "unit": "m³/h"
+    },
+    {
+     "name": "fmax",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Maximum flow [m³/h]",
+     "unit": "m³/h"
+    },
+    {
+     "name": "cost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Freight cost [$/m³]",
+     "unit": "$/m³"
+    },
+    {
+     "name": "efficiency",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Delivered / shipped [p.u.] (default 1)",
+     "unit": "p.u.",
+     "default": "1"
+    },
+    {
+     "name": "capacity",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Installed route capacity [m³/h]",
+     "unit": "m³/h"
+    },
+    {
+     "name": "expcap",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Capacity per expansion module [m³/h/module]",
+     "unit": "m³/h/module"
+    },
+    {
+     "name": "expmod",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Maximum number of expansion modules [count]",
+     "unit": "count"
+    },
+    {
+     "name": "capmax",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Absolute maximum capacity after expansion [m³/h]",
+     "unit": "m³/h"
+    },
+    {
+     "name": "annual_capcost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Annualised investment cost [$/m³/h-year]",
+     "unit": "$/m³/h-year"
+    },
+    {
+     "name": "annual_derating",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Annual capacity derating factor [p.u./year]",
+     "unit": "p.u./year"
+    },
+    {
+     "name": "integer_expmod",
+     "type": "boolean",
+     "required": false,
+     "description": "Integer-constrain the expmod variable."
+    }
+   ]
+  },
+  "fuel_oil_supply": {
+   "array": "fuel_oil_supply_array",
+   "type": "FuelOilSupply",
+   "label": "Fuel Oil Supply",
+   "plural": "Fuel Oil Supplies",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique fuel-oil-supply identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Supply name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    },
+    {
+     "name": "type",
+     "type": "string",
+     "required": false,
+     "description": "Tag, e.g. ship / import / refinery"
+    },
+    {
+     "name": "fuel_oil_node",
+     "type": "ref",
+     "required": true,
+     "description": "FK into fuel_oil_node_array",
+     "ref": "fuel_oil_node"
+    },
+    {
+     "name": "fmin",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Minimum injection [m³/h]",
+     "unit": "m³/h"
+    },
+    {
+     "name": "fmax",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Maximum injection [m³/h]",
+     "unit": "m³/h"
+    },
+    {
+     "name": "cost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Fuel-oil cost [$/m³]",
+     "unit": "$/m³"
+    },
+    {
+     "name": "volume",
+     "type": "number",
+     "required": false,
+     "description": "Volume per stage [m³]: Σ Δt·flow ≤ volume",
+     "unit": "m³"
+    },
+    {
+     "name": "arrivals",
+     "type": "json",
+     "required": false,
+     "description": "Scheduled ship cargoes {cargo, arrival [h], unloading_rate, berth?, price?, delay[{scenario, hours}], cancelled[]}",
+     "unit": "h",
+     "item_type": "CargoArrival"
+    }
+   ]
+  },
+  "fuel_oil_tank": {
+   "array": "fuel_oil_tank_array",
+   "type": "FuelOilTank",
+   "label": "Fuel Oil Tank",
+   "plural": "Fuel Oil Tanks",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique fuel-oil-tank identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Fuel-oil tank name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    },
+    {
+     "name": "type",
+     "type": "string",
+     "required": false,
+     "description": "Optional tag (\"refinery\", \"port\", \"plant\")"
+    },
+    {
+     "name": "fuel_oil_node",
+     "type": "ref",
+     "required": false,
+     "description": "FK into fuel_oil_node_array (NOT a DieselNode / NOT a Bus)",
+     "ref": "fuel_oil_node"
+    },
+    {
+     "name": "input_efficiency",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Filling efficiency [p.u.]",
+     "unit": "p.u."
+    },
+    {
+     "name": "output_efficiency",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Withdrawal efficiency [p.u.]",
+     "unit": "p.u."
+    },
+    {
+     "name": "annual_standing_loss",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Stock loss [p.u./year] (default 0)",
+     "unit": "p.u./year",
+     "default": "0"
+    },
+    {
+     "name": "emin",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Minimum stock (heel) [m³]",
+     "unit": "m³"
+    },
+    {
+     "name": "emax",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Maximum stock [m³]",
+     "unit": "m³"
+    },
+    {
+     "name": "ecost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Holding cost (incl. heating) [$/m³]",
+     "unit": "$/m³"
+    },
+    {
+     "name": "eini",
+     "type": "number",
+     "required": false,
+     "description": "Initial stock [m³]",
+     "unit": "m³"
+    },
+    {
+     "name": "efin",
+     "type": "number",
+     "required": false,
+     "description": "Minimum terminal stock [m³]",
+     "unit": "m³"
+    },
+    {
+     "name": "efin_cost",
+     "type": "number",
+     "required": false,
+     "description": "Terminal shortfall penalty [$/m³]",
+     "unit": "$/m³"
+    },
+    {
+     "name": "efin_mode",
+     "type": "string",
+     "required": false,
+     "description": "'hard' or 'soft' end target (#1104). Unset: soft when efin_cost > 0, else hard; a bare efin_cost 0 is an error."
+    },
+    {
+     "name": "soft_emin",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Soft minimum stock [m³]",
+     "unit": "m³"
+    },
+    {
+     "name": "soft_emin_cost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Soft-emin penalty [$/m³]",
+     "unit": "$/m³"
+    },
+    {
+     "name": "capacity",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Installed tank size [m³]",
+     "unit": "m³"
+    },
+    {
+     "name": "expcap",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Capacity per expansion module [m³/module]",
+     "unit": "m³/module"
+    },
+    {
+     "name": "expmod",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Maximum number of expansion modules [count]",
+     "unit": "count"
+    },
+    {
+     "name": "capmax",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Absolute maximum capacity after expansion [m³]",
+     "unit": "m³"
+    },
+    {
+     "name": "annual_capcost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Annualised investment cost [$/m³-year]",
+     "unit": "$/m³-year"
+    },
+    {
+     "name": "annual_derating",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Annual capacity derating factor [p.u./year]",
+     "unit": "p.u./year"
+    },
+    {
+     "name": "integer_expmod",
+     "type": "boolean",
+     "required": false,
+     "description": "Integer-constrain the expmod variable."
+    },
+    {
+     "name": "use_state_variable",
+     "type": "boolean",
+     "required": false,
+     "description": "SDDP state (1=yes, 0=no)"
+    },
+    {
+     "name": "daily_cycle",
+     "type": "boolean",
+     "required": false,
+     "description": "PLP-style daily-cycle scaling"
+    },
+    {
+     "name": "energy_equivalent_factor",
+     "type": "number",
+     "required": false,
+     "description": "Energy equivalent factor [MWh/m³]: prices the SDDP state slack and sets the energy scale. Unset: the mean 1 / heat_rate of the fuel-oil generator links.",
+     "unit": "MWh/m³"
+    }
+   ]
+  },
   "future_cost": {
    "array": "future_cost_array",
    "type": "FutureCost",
@@ -3703,13 +5802,13 @@
      "name": "sharing",
      "type": "string",
      "required": false,
-     "description": "Cross-scene cut sharing: `per_scene` (each scene keeps its own cut), `shared` (broadcast every cut onto every scene's terminal α), or `multicut` (N dedicated `varphi_s`, one per source scene, priced 1/N). Unset: derived from `mode` (`combined` -> `shared`, else `per_scene`)."
+     "description": "Cross-scene cut sharing: `per_scene` (each scene keeps its own cut), `shared` (broadcast every cut onto every scene's terminal α), or `multicut` (N dedicated `varphi_s`, one per source scene, priced 1/N). Unset: derived from `mode` (`combined` / `average` -> `shared`, else `per_scene`)."
     },
     {
      "name": "mode",
      "type": "string",
      "required": false,
-     "description": "Boundary-cut load mode: `noload`, `separated` (per-scene, default), `combined` (broadcast all cuts to all scenes) or `phi_expectation` (PLP-literal NVarPhi plane-hydrology φ_j columns)."
+     "description": "Boundary-cut load mode: `noload`, `separated` (per-scene, default), `combined` (broadcast all cuts to all scenes), `phi_expectation` (PLP-literal NVarPhi plane-hydrology φ_j columns, the multicut expectation) or `average` (per source iteration, the equal-weight average of the N plane cuts — the NEWAVE/DECOMP single cut — on the single α like `combined`)."
     },
     {
      "name": "iteration_limit",
@@ -3799,6 +5898,12 @@
      "required": false,
      "description": "Install the feasibility rows of cuts_file (CSV `type` = feasibility, or SDDP fcuts) as constraints on the state variables with no α term (default false: skipped).",
      "default": "false: skipped"
+    },
+    {
+     "name": "cut_filter",
+     "type": "string",
+     "required": false,
+     "description": "Reduction of the mode's cut set before install: `none` (default) or `dominated` (merge roundoff duplicates, then drop each cut that the max of the others bounds from above on the box of the terminal state columns; exact small LP per cut, within each α target group)."
     }
    ]
   },
@@ -3964,6 +6069,14 @@
      "required": false,
      "description": "Motor rating [MW]",
      "unit": "MW"
+    },
+    {
+     "name": "vom_cost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Maintenance per MWh of shaft work, >= 0 (default 0) [$/MWh]",
+     "unit": "$/MWh",
+     "default": "0"
     }
    ]
   },
@@ -4132,7 +6245,7 @@
      "name": "gas_node_a",
      "type": "ref",
      "required": true,
-     "description": "Inlet gas node (flow a → b)",
+     "description": "Inlet gas node (positive flow a → b)",
      "ref": "gas_node"
     },
     {
@@ -4230,6 +6343,12 @@
      "description": "radial (default), linearized (meshed, SLP) or none (capacity arc)"
     },
     {
+     "name": "bidirectional",
+     "type": "boolean",
+     "required": false,
+     "description": "Signed flow in [-fmax, fmax], no reverse arc needed. Unset: one-way for none and radial, signed for linearized; radial rejects true"
+    },
+    {
      "name": "linearization",
      "type": "string",
      "required": false,
@@ -4270,6 +6389,13 @@
      "required": false,
      "description": "Initial line pack [km³]",
      "unit": "km³"
+    },
+    {
+     "name": "energy_equivalent_factor",
+     "type": "number",
+     "required": false,
+     "description": "Energy equivalent factor of the line pack [MWh/km³]: prices the SDDP state slack (demand_fail_cost × factor). Unset: mean 1/heat_rate of the gas turbines.",
+     "unit": "MWh/km³"
     }
    ]
   },
@@ -4469,6 +6595,12 @@
      "ref": "bus"
     },
     {
+     "name": "pricing_node",
+     "type": "ref",
+     "required": false,
+     "description": "Pricing node (Pnode bus uid or name) whose marginal cost values this element's energy; unset = the connection bus. Metadata only: not read by the LP."
+    },
+    {
      "name": "pmin",
      "type": "number_or_file",
      "required": false,
@@ -4656,6 +6788,13 @@
      "required": false,
      "description": "Inline list of EmissionCapture (CCS / abatement) rows scoped to this generator.",
      "item_type": "EmissionCapture"
+    },
+    {
+     "name": "fuel_schedule",
+     "type": "json",
+     "required": false,
+     "description": "Declared fuel in use of a multi-fuel unit: switch points {stage, block?, fuel_carrier} (\"coal\", \"diesel\", \"fuel_oil\"); only that carrier's generator link draws fuel (input data, never optimised).",
+     "item_type": "FuelPeriod"
     },
     {
      "name": "outage_fraction",
@@ -5025,6 +7164,12 @@
      "unit": "$/MWh_LHV"
     },
     {
+     "name": "efin_mode",
+     "type": "string",
+     "required": false,
+     "description": "'hard' or 'soft' end target (#1104). Unset: soft when efin_cost > 0, else hard; a bare efin_cost 0 is an error."
+    },
+    {
      "name": "soft_emin",
      "type": "number_or_file",
      "required": false,
@@ -5304,6 +7449,162 @@
     }
    ]
   },
+  "kerosene_demand": {
+   "array": "kerosene_demand_array",
+   "type": "KeroseneDemand",
+   "label": "Kerosene Demand",
+   "plural": "Kerosene Demands",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique kerosene-demand identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Demand name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    },
+    {
+     "name": "type",
+     "type": "string",
+     "required": false,
+     "description": "Tag, e.g. residential / commercial / industry"
+    },
+    {
+     "name": "kerosene_node",
+     "type": "ref",
+     "required": true,
+     "description": "FK into kerosene_node_array",
+     "ref": "kerosene_node"
+    },
+    {
+     "name": "load",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Reference kerosene load [m³/h]",
+     "unit": "m³/h"
+    },
+    {
+     "name": "fail_cost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Shedding cost [$/m³]; unset = hard load",
+     "unit": "$/m³"
+    },
+    {
+     "name": "elastic",
+     "type": "json",
+     "required": false,
+     "description": "Stepwise demand curve {reference_price, elasticity, elasticity_up, steps, steps_up, max_down, max_up, down_shares, down_prices, up_shares, up_prices} (TIMES elastic demand); unset = fail-priced",
+     "item_type": "ElasticDemand"
+    }
+   ]
+  },
+  "kerosene_node": {
+   "array": "kerosene_node_array",
+   "type": "KeroseneNode",
+   "label": "Kerosene Node",
+   "plural": "Kerosene Nodes",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique kerosene-node identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Node name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    }
+   ]
+  },
+  "kerosene_supply": {
+   "array": "kerosene_supply_array",
+   "type": "KeroseneSupply",
+   "label": "Kerosene Supply",
+   "plural": "Kerosene Supplies",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique kerosene-supply identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Supply name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    },
+    {
+     "name": "type",
+     "type": "string",
+     "required": false,
+     "description": "Tag, e.g. forest / import / retail"
+    },
+    {
+     "name": "kerosene_node",
+     "type": "ref",
+     "required": true,
+     "description": "FK into kerosene_node_array",
+     "ref": "kerosene_node"
+    },
+    {
+     "name": "fmin",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Minimum injection [m³/h]",
+     "unit": "m³/h"
+    },
+    {
+     "name": "fmax",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Maximum injection [m³/h]",
+     "unit": "m³/h"
+    },
+    {
+     "name": "cost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Kerosene price [$/m³]",
+     "unit": "$/m³"
+    },
+    {
+     "name": "volume",
+     "type": "number",
+     "required": false,
+     "description": "Quantity per stage [m³]: Σ Δt·flow ≤ volume",
+     "unit": "m³"
+    }
+   ]
+  },
   "line": {
    "array": "line_array",
    "type": "Line",
@@ -5463,25 +7764,24 @@
      "unit": "$/MWh"
     },
     {
-     "name": "loss_cost_eps",
+     "name": "loss_thermal_cost",
      "type": "number",
      "required": false,
-     "description": "Small positive cost per MWh of dissipated loss, breaks LP-relax bidirectional-flow degeneracy [$/MWh].",
+     "description": "Loss thermal cost per MWh of losses: the cost of the heat the losses dissipate; also prevents fictitious losses under negative LMPs [$/MWh].",
      "unit": "$/MWh"
     },
     {
      "name": "loss_flow_abs_cost",
      "type": "number",
      "required": false,
-     "description": "Pin cost per MWh on the tangent_signed_flow |f| proxy (default 0.001; 0 disables; 1e-6 = legacy) [$/MWh].",
-     "unit": "$/MWh",
-     "default": "0.001"
+     "description": "Opt-in tangent_signed_flow |f| proxy: unset (default) = no proxy; set (0 allowed) = build the proxy with this cost on |f| (overrides model_options; 1e-6 = legacy) [$/MWh].",
+     "unit": "$/MWh"
     },
     {
      "name": "loss_overflow_cost",
      "type": "number",
      "required": false,
-     "description": "Price per MWh of loss carried by the overflow tier past loss_envelope (default: demand_fail_cost; 0 disables) [$/MWh].",
+     "description": "Price per MWh of loss carried by the overflow tier past loss_envelope (default: demand_fail_cost; 0 disables); not charged on tangent_signed_flow lines with a finite tmax unless loss_flow_abs_cost or loss_use_sos2 is set [$/MWh].",
      "unit": "$/MWh",
      "default": "demand_fail_cost"
     },
@@ -5648,13 +7948,19 @@
      "name": "line_losses_pwl",
      "type": "string",
      "required": false,
-     "description": "tangent_signed_flow loss-row PWL: 'tangent' (outer approximation, K tangents) or 'secant' (inner approximation, ceil(K/2) secants per direction, exact at 0, the nodes and the rating) or 'centered' (secants lowered by c*w^2/8, error +-c*F^2/(8m^2)); unset inherits model_options. Deprecated alias: line_losses_lower_bound."
+     "description": "tangent_signed_flow loss-row PWL: 'tangent' (outer approximation, K tangents) or 'secant' (inner approximation, ceil(K/2) secants per direction, exact at 0, the nodes and the rating) or 'centered' (secants lowered by c*w^2/8, error +-c*F^2/(8m^2)) or 'mean_value' (secants lowered by c*w^2/6, zero mean error, pieces on the signed flow only); unset inherits model_options. Deprecated alias: line_losses_lower_bound."
     },
     {
      "name": "line_losses_tangent_points",
      "type": "string",
      "required": false,
      "description": "tangent_signed_flow tangent points (only with line_losses_pwl = 'tangent'): 'midpoint', 'rating' (exact at 0 and at the rating) or 'minimax' (equi-oscillating error); unset inherits model_options."
+    },
+    {
+     "name": "line_losses_secant_nodes",
+     "type": "string",
+     "required": false,
+     "description": "tangent_signed_flow secant-family breakpoints (line_losses_pwl = 'secant', 'centered' or 'mean_value'): 'uniform' (j*F/m) or 'quadratic' (F*(j/m)^2); unset inherits model_options."
     },
     {
      "name": "flow_direction",
@@ -5881,6 +8187,32 @@
      "unit": "rad"
     },
     {
+     "name": "ldf_phase",
+     "type": "string",
+     "required": false,
+     "description": "Three-phase LinDistFlow (model_options.ldf_phase_model = coupled): phase conductor of this line, a, b or c"
+    },
+    {
+     "name": "ldf_mutual_lines",
+     "type": "json",
+     "required": false,
+     "description": "Three-phase LinDistFlow: the other phase lines of the same section (uid or name), one per mutual impedance"
+    },
+    {
+     "name": "ldf_mutual_resistance",
+     "type": "json",
+     "required": false,
+     "description": "Three-phase LinDistFlow: mutual resistance Re Z_phi,psi [Ω] to each ldf_mutual_lines entry (same base as resistance)",
+     "unit": "Ω"
+    },
+    {
+     "name": "ldf_mutual_reactance",
+     "type": "json",
+     "required": false,
+     "description": "Three-phase LinDistFlow: mutual reactance Im Z_phi,psi [Ω] to each ldf_mutual_lines entry (same base as reactance)",
+     "unit": "Ω"
+    },
+    {
      "name": "ldf_drop_offset",
      "type": "number_or_file",
      "required": false,
@@ -5933,7 +8265,7 @@
      "name": "angle_max_deg",
      "type": "number",
      "required": false,
-     "description": "Max voltage-angle difference |theta_a - theta_b| [deg] (MATPOWER ANGMAX): DC flow cap V^2*delta/(x*tap) in both directions",
+     "description": "Max voltage-angle difference |theta_a - theta_b| [deg] (MATPOWER ANGMAX): DC flow cap V^2*delta/(x*tap) in both directions, moved by the phase shift",
      "unit": "deg"
     },
     {
@@ -5951,6 +8283,34 @@
      "description": "Route (trace) of the line: JSON array of the interior vertices from bus_a to bus_b in tower sequence (the endpoints are the bus positions), each {lat, lon} [deg, WGS84 / EPSG:4326] plus optional kind (\"point\", the default, or \"tower\"), name (tower number / ref), elevation (ground, m a.s.l.), structure_type (type code, e.g. \"22AD+3\"), attachment (conductor attachment height above ground, m, >= 0) and structure_height (total structure height above ground, m, >= 0); unset = straight segment between the bus positions. Example: [{\"lat\": -34.5, \"lon\": -71.0}, {\"lat\": -34.6, \"lon\": -71.1, \"kind\": \"tower\", \"name\": \"T-12\", \"attachment\": 21.5}]. Map metadata only: not read by the LP.",
      "unit": "deg (WGS84)",
      "item_type": "GeoPoint"
+    },
+    {
+     "name": "length",
+     "type": "number",
+     "required": false,
+     "description": "Section length [km]; multiplies failure_rate (unset = 1, failure_rate per section)",
+     "unit": "km"
+    },
+    {
+     "name": "failure_rate",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Permanent-failure rate [1/(km*yr)] per stage, read under reliability_mode = radial_flow (unset = perfectly reliable)",
+     "unit": "1/(km*yr)"
+    },
+    {
+     "name": "repair_time",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Mean repair time [h] per stage (reliability_mode)",
+     "unit": "h"
+    },
+    {
+     "name": "switching_time",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Fault isolation / switching time [h] per stage (reliability_mode)",
+     "unit": "h"
     }
    ]
   },
@@ -6116,7 +8476,7 @@
      "name": "initial_hours",
      "type": "number",
      "required": false,
-     "description": "Hours offline before the stage starts (pre-stage state) [h].",
+     "description": "Hours already spent in initial_status at t=0 (closed hours when 1, open hours when 0; min up / down carry-over and start tiers) [h].",
      "unit": "h"
     },
     {
@@ -6202,6 +8562,12 @@
      "unit": "$/m³"
     },
     {
+     "name": "efin_mode",
+     "type": "string",
+     "required": false,
+     "description": "'hard' or 'soft' end target (#1104). Unset: soft when efin_cost > 0, else hard; a bare efin_cost 0 is an error."
+    },
+    {
      "name": "annual_standing_loss",
      "type": "number_or_file",
      "required": false,
@@ -6280,21 +8646,22 @@
      "name": "diversion_cost",
      "type": "number_or_file",
      "required": false,
-     "description": "Avoidable cost of rerouting (diverting / cancelling) the stage delivery, never its purchase price [$/m³] (default 3.21 under surplus_mode reroute: 0.15 $/MMBtu)",
-     "unit": "$/m³"
+     "description": "Optional separate reroute cost [$/m³], a component of the net-back split out as data (default 0); never the purchase price",
+     "unit": "$/m³",
+     "default": "0"
     },
     {
      "name": "diversion_value",
      "type": "number_or_file",
      "required": false,
-     "description": "Resale net-back of a released cargo [$/m³]",
+     "description": "Net-back of a rerouted cargo [$/m³], required under surplus_mode reroute: resale price - freight/regas differential - seller profit share; must cover diversion_cost",
      "unit": "$/m³"
     },
     {
      "name": "diversion_max",
      "type": "number",
      "required": false,
-     "description": "Largest releasable share of the stage delivery (default 1) [p.u.]",
+     "description": "Largest reroutable share of the stage delivery (default 1) [p.u.]",
      "unit": "p.u.",
      "default": "1"
     },
@@ -6302,14 +8669,14 @@
      "name": "diversion_integer",
      "type": "boolean",
      "required": false,
-     "description": "All-or-nothing cargo release (binary, MIP) when 1; continuous when 0 (default 0)",
+     "description": "All-or-nothing cargo reroute (binary, MIP) when 1; continuous when 0 (default 0)",
      "default": "0"
     },
     {
      "name": "surplus_mode",
      "type": "string",
      "required": false,
-     "description": "Outlet of the gas the plants cannot use before a ship: hard (take-or-pay, else infeasible), reroute (diversion_cost) or flare (spillway_cost O&M); unset = from the diversion_* / spillway_* data, none = hard"
+     "description": "Outlet of the gas the plants cannot use before a ship: hard (default; take-or-pay, else infeasible), reroute (the cargo is sold elsewhere at diversion_value net of diversion_cost) or flare (gas-side flare at gas_node, flare_cost O&M)"
     },
     {
      "name": "spot_cargo_volume",
@@ -6347,36 +8714,35 @@
      "unit": "cargoes/year"
     },
     {
-     "name": "spillway_cost",
+     "name": "flare_cost",
      "type": "number",
      "required": false,
-     "description": "Flare O&M cost [$/m³ LNG] (default 1.1) of the flare outlet (surplus_mode flare); the gas itself is paid on delivery",
-     "unit": "$/m³ LNG",
-     "default": "1.1"
+     "description": "Gas-side flare O&M cost [$/km³ gas] (default 1.83 = 1.1 $/m³ LNG / 0.6); the gas itself is paid on delivery",
+     "unit": "$/km³ gas"
     },
     {
-     "name": "spillway_capacity",
+     "name": "flare_capacity",
      "type": "number",
      "required": false,
-     "description": "Max flaring rate [m³/h] of the flare outlet (default 1000; 0 = no flare column)",
-     "unit": "m³/h",
-     "default": "1000"
+     "description": "Sustained flaring rate at gas_node [km³ gas/h] (default 12 = 20 m³ LNG/h; 0 = no flare column)",
+     "unit": "km³ gas/h",
+     "default": "12 = 20 m³ LNG/h"
     },
     {
      "name": "flare_co2_factor",
      "type": "number",
      "required": false,
-     "description": "Flare CO2 [tCO2/m³ LNG flared] (default 1.224); IPCC 56.1 t/TJ at 96.5 % combustion; reported only (flare_co2_sol), never priced",
-     "unit": "tCO2/m³ LNG flared",
-     "default": "1.224"
+     "description": "Flare CO2 [tCO2/km³ gas flared] (default 2.04); IPCC 56.1 t/TJ at 96.5 % combustion; reported (flare_co2_sol) in cost mode, counted in the emissions objective",
+     "unit": "tCO2/km³ gas flared",
+     "default": "2.04"
     },
     {
      "name": "flare_ch4_factor",
      "type": "number",
      "required": false,
-     "description": "Flare methane slip [tCH4/m³ LNG flared] (default 0.0083); 2 % unburnt at 98 % destruction; reported only (flare_ch4_sol), never priced",
-     "unit": "tCH4/m³ LNG flared",
-     "default": "0.0083"
+     "description": "Flare methane slip [tCH4/km³ gas flared] (default 0.0138); 2 % unburnt at 98 % destruction; reported (flare_ch4_sol) in cost mode, counted in the emissions objective",
+     "unit": "tCH4/km³ gas flared",
+     "default": "0.0138"
     },
     {
      "name": "use_state_variable",
@@ -6443,11 +8809,344 @@
      "unit": "tCO2/m³ LNG"
     },
     {
+     "name": "regas_fuel_share",
+     "type": "number",
+     "required": false,
+     "description": "Vaporizer own fuel gas, share of the gas regasified [p.u.] (default 0); seawater ORV 0, SCV 0.015-0.02 set explicitly; linked units draw heat_rate/(1 - share)",
+     "unit": "p.u.",
+     "default": "0"
+    },
+    {
+     "name": "regas_co2_factor",
+     "type": "number",
+     "required": false,
+     "description": "Vaporizer fuel CO2 [tCO2/km³ fuel gas] (default 2.11); reported in cost mode, counted in the emissions objective",
+     "unit": "tCO2/km³ fuel gas",
+     "default": "2.11"
+    },
+    {
+     "name": "regas_ch4_factor",
+     "type": "number",
+     "required": false,
+     "description": "Vaporizer burner methane slip [tCH4/km³ fuel gas] (default 0.00097); reported in cost mode, counted in the emissions objective",
+     "unit": "tCH4/km³ fuel gas",
+     "default": "0.00097"
+    },
+    {
+     "name": "regas_fugitive_factor",
+     "type": "number",
+     "required": false,
+     "description": "Terminal fugitive methane [tCH4/km³ gas regasified] (default 0.000124); 0.018 % of the throughput (Innocenti et al. 2023; liquefaction 0.070 %); reported in cost mode, counted in the emissions objective",
+     "unit": "tCH4/km³ gas regasified",
+     "default": "0.000124"
+    },
+    {
+     "name": "boil_off_handling_cost",
+     "type": "number",
+     "required": false,
+     "description": "Boil-off handling cost [$/m³ LNG boiled off] (default 1.1 = the flare O&M flare_cost x regas_factor); charged on the BOG lost by annual_standing_loss (recondensed or flared at worst); 0 = free",
+     "unit": "$/m³ LNG boiled off"
+    },
+    {
      "name": "mean_production_factor",
      "type": "number",
      "required": false,
      "description": "Deprecated alias of energy_equivalent_factor [MWh/m³]",
      "unit": "MWh/m³"
+    }
+   ]
+  },
+  "lpg_demand": {
+   "array": "lpg_demand_array",
+   "type": "LpgDemand",
+   "label": "Lpg Demand",
+   "plural": "Lpg Demands",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique lpg-demand identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Demand name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    },
+    {
+     "name": "type",
+     "type": "string",
+     "required": false,
+     "description": "Tag, e.g. residential / commercial / industry"
+    },
+    {
+     "name": "lpg_node",
+     "type": "ref",
+     "required": true,
+     "description": "FK into lpg_node_array",
+     "ref": "lpg_node"
+    },
+    {
+     "name": "load",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Reference LPG load [t/h]",
+     "unit": "t/h"
+    },
+    {
+     "name": "fail_cost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Shedding cost [$/t]; unset = hard load",
+     "unit": "$/t"
+    },
+    {
+     "name": "elastic",
+     "type": "json",
+     "required": false,
+     "description": "Stepwise demand curve {reference_price, elasticity, elasticity_up, steps, steps_up, max_down, max_up, down_shares, down_prices, up_shares, up_prices} (TIMES elastic demand); unset = fail-priced",
+     "item_type": "ElasticDemand"
+    }
+   ]
+  },
+  "lpg_node": {
+   "array": "lpg_node_array",
+   "type": "LpgNode",
+   "label": "Lpg Node",
+   "plural": "Lpg Nodes",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique lpg-node identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Node name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    }
+   ]
+  },
+  "lpg_supply": {
+   "array": "lpg_supply_array",
+   "type": "LpgSupply",
+   "label": "Lpg Supply",
+   "plural": "Lpg Supplies",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique lpg-supply identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Supply name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    },
+    {
+     "name": "type",
+     "type": "string",
+     "required": false,
+     "description": "Tag, e.g. forest / import / retail"
+    },
+    {
+     "name": "lpg_node",
+     "type": "ref",
+     "required": true,
+     "description": "FK into lpg_node_array",
+     "ref": "lpg_node"
+    },
+    {
+     "name": "fmin",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Minimum injection [t/h]",
+     "unit": "t/h"
+    },
+    {
+     "name": "fmax",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Maximum injection [t/h]",
+     "unit": "t/h"
+    },
+    {
+     "name": "cost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "LPG price [$/t]",
+     "unit": "$/t"
+    },
+    {
+     "name": "volume",
+     "type": "number",
+     "required": false,
+     "description": "Quantity per stage [t]: Σ Δt·flow ≤ volume",
+     "unit": "t"
+    }
+   ]
+  },
+  "operating_map": {
+   "array": "operating_map_array",
+   "type": "OperatingMap",
+   "label": "Operating Map",
+   "plural": "Operating Maps",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique map identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Map name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    },
+    {
+     "name": "type",
+     "type": "string",
+     "required": false,
+     "description": "Optional tag; metadata only"
+    },
+    {
+     "name": "host",
+     "type": "number_or_file",
+     "required": true,
+     "description": "Host element (uid or name): CarrierProcess, Turbine or Pump"
+    },
+    {
+     "name": "host_class",
+     "type": "string",
+     "required": false,
+     "description": "carrier_process (default) | turbine | pump"
+    },
+    {
+     "name": "axes",
+     "type": "json",
+     "required": false,
+     "description": "State axes {name, source, unit, value, grid, reference, ref}; unit required",
+     "item_type": "MapAxis"
+    },
+    {
+     "name": "values",
+     "type": "json",
+     "required": false,
+     "description": "Value columns {name, unit, param}; unit required",
+     "item_type": "MapValue"
+    },
+    {
+     "name": "points",
+     "type": "json",
+     "required": false,
+     "description": "Table rows [axis values..., values...]; or `param` references"
+    },
+    {
+     "name": "flows",
+     "type": "json",
+     "required": false,
+     "description": "Bindings {flow, value, factor}: flow ratio (inputs[i]/outputs[i]) or production_factor / pump_factor = value x factor",
+     "unit": "i",
+     "item_type": "MapFlowBinding"
+    },
+    {
+     "name": "formulation",
+     "type": "string",
+     "required": false,
+     "description": "fixed | indexed | modes (process); fixed | iterative | taylor (turbine); fixed | iterative (pump); default by axis sources",
+     "default": "by axis sources"
+    },
+    {
+     "name": "extrapolate",
+     "type": "string",
+     "required": false,
+     "description": "error (default) | clamp outside the table domain"
+    },
+    {
+     "name": "capacity_value",
+     "type": "string",
+     "required": false,
+     "description": "Value column read as the capacity per unit of activity"
+    }
+   ]
+  },
+  "operation_table": {
+   "array": "operation_table_array",
+   "type": "OperationTable",
+   "label": "Operation Table",
+   "plural": "Operation Tables",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique operation-table identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Name, first part of `table.output`"
+    },
+    {
+     "name": "params",
+     "type": "json",
+     "required": false,
+     "description": "Constants by name"
+    },
+    {
+     "name": "per_stage",
+     "type": "json",
+     "required": false,
+     "description": "Values by name, one per stage of the horizon"
+    },
+    {
+     "name": "inputs",
+     "type": "json",
+     "required": false,
+     "description": "State and inflows read at the stage start: name plus one of volume, seepage (with segments), inflow, right_in, prev (with initial) or prev_sol (with aggregate)",
+     "item_type": "OperationInput"
+    },
+    {
+     "name": "outputs",
+     "type": "json",
+     "required": false,
+     "description": "Values computed in order: name and expr",
+     "item_type": "OperationOutput"
     }
    ]
   },
@@ -6507,6 +9206,20 @@
      "required": false,
      "description": "When true, at most one configuration is committed: one ``Σ status ≤ 1`` row per commitment period (default off).",
      "default": "off"
+    },
+    {
+     "name": "ramp_up",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Plant ramp-up limit [MW/h] on the sum of the members' generation: Σp[b] − Σp[b−1] ≤ ramp_up·Δ_b per block (chronological stages)",
+     "unit": "MW/h"
+    },
+    {
+     "name": "ramp_down",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Plant ramp-down limit [MW/h]: Σp[b−1] − Σp[b] ≤ ramp_down·Δ_b per block (chronological stages)",
+     "unit": "MW/h"
     }
    ]
   },
@@ -6577,6 +9290,152 @@
      "required": false,
      "description": "Optional reservoir uid or name whose volume drives the pump's conversion rate (future SDDP dynamic update).",
      "ref": "reservoir"
+    }
+   ]
+  },
+  "reliability_zone": {
+   "array": "reliability_zone_array",
+   "type": "ReliabilityZone",
+   "label": "Reliability Zone",
+   "plural": "Reliability Zones",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique reliability-zone identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "ReliabilityZone name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    },
+    {
+     "name": "eens_cost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Value of the energy not supplied [$/MWh] per stage; yearly cost eens_cost * EENS [MWh/yr]",
+     "unit": "$/MWh"
+    },
+    {
+     "name": "saidi_benchmark",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Linear scheme: regulator benchmark of SAIDI [h/(cust*yr)] per stage",
+     "unit": "h/(cust*yr)"
+    },
+    {
+     "name": "saidi_incentive_rate",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Linear scheme: incentive rate [$/yr per h/(cust*yr)]; yearly cost rate * (SAIDI - benchmark)",
+     "unit": "$/yr per h/(cust*yr)"
+    },
+    {
+     "name": "saidi_reward_rate",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Five-zone scheme: reward rate IRR [$/yr per h/(cust*yr)]",
+     "unit": "$/yr per h/(cust*yr)"
+    },
+    {
+     "name": "saidi_penalty_rate",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Five-zone scheme: penalty rate IPR [$/yr per h/(cust*yr)]",
+     "unit": "$/yr per h/(cust*yr)"
+    },
+    {
+     "name": "saidi_reward_cap_point",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Five-zone scheme: reward cap point RCP [h/(cust*yr)]",
+     "unit": "h/(cust*yr)"
+    },
+    {
+     "name": "saidi_reward_point",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Five-zone scheme: reward point RP [h/(cust*yr)]",
+     "unit": "h/(cust*yr)"
+    },
+    {
+     "name": "saidi_penalty_point",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Five-zone scheme: penalty point PP [h/(cust*yr)]",
+     "unit": "h/(cust*yr)"
+    },
+    {
+     "name": "saidi_penalty_cap_point",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Five-zone scheme: penalty cap point PCP [h/(cust*yr)]",
+     "unit": "h/(cust*yr)"
+    },
+    {
+     "name": "saifi_benchmark",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Linear scheme: regulator benchmark of SAIFI [int./(cust*yr)] per stage",
+     "unit": "int./(cust*yr)"
+    },
+    {
+     "name": "saifi_incentive_rate",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Linear scheme: incentive rate [$/yr per int./(cust*yr)]; yearly cost rate * (SAIFI - benchmark)",
+     "unit": "$/yr per int./(cust*yr)"
+    },
+    {
+     "name": "saifi_reward_rate",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Five-zone scheme: reward rate IRR [$/yr per int./(cust*yr)]",
+     "unit": "$/yr per int./(cust*yr)"
+    },
+    {
+     "name": "saifi_penalty_rate",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Five-zone scheme: penalty rate IPR [$/yr per int./(cust*yr)]",
+     "unit": "$/yr per int./(cust*yr)"
+    },
+    {
+     "name": "saifi_reward_cap_point",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Five-zone scheme: reward cap point RCP [int./(cust*yr)]",
+     "unit": "int./(cust*yr)"
+    },
+    {
+     "name": "saifi_reward_point",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Five-zone scheme: reward point RP [int./(cust*yr)]",
+     "unit": "int./(cust*yr)"
+    },
+    {
+     "name": "saifi_penalty_point",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Five-zone scheme: penalty point PP [int./(cust*yr)]",
+     "unit": "int./(cust*yr)"
+    },
+    {
+     "name": "saifi_penalty_cap_point",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Five-zone scheme: penalty cap point PCP [int./(cust*yr)]",
+     "unit": "int./(cust*yr)"
     }
    ]
   },
@@ -6794,7 +9653,7 @@
      "name": "generator",
      "type": "ref",
      "required": false,
-     "description": "Generator uid or name that provides the reserve (one of generator / battery / capacitor)",
+     "description": "Generator uid or name that provides the reserve (one of generator / battery / capacitor / demand)",
      "ref": "generator"
     },
     {
@@ -6810,6 +9669,13 @@
      "required": false,
      "description": "Battery providing reactive / fault-level reserve through its discharge generator (grid-forming)",
      "ref": "battery"
+    },
+    {
+     "name": "demand",
+     "type": "ref",
+     "required": false,
+     "description": "Dispatchable Demand uid or name providing active-power reserve (up bounded by served load, down by lmax headroom)",
+     "ref": "demand"
     },
     {
      "name": "reserve_zones",
@@ -6863,15 +9729,17 @@
      "name": "ur_provision_factor",
      "type": "number_or_file",
      "required": false,
-     "description": "Fraction of urmax actually provided as reserve [p.u.]",
-     "unit": "p.u."
+     "description": "Fraction of urmax actually provided as reserve [p.u.]; default 1 when urmax is set, else the up direction is unwired",
+     "unit": "p.u.",
+     "default": "1 when urmax is set"
     },
     {
      "name": "dr_provision_factor",
      "type": "number_or_file",
      "required": false,
-     "description": "Fraction of drmax actually provided as reserve [p.u.]",
-     "unit": "p.u."
+     "description": "Fraction of drmax actually provided as reserve [p.u.]; default 1 when drmax is set, else the down direction is unwired",
+     "unit": "p.u.",
+     "default": "1 when drmax is set"
     },
     {
      "name": "urcost",
@@ -6919,6 +9787,12 @@
      "type": "boolean",
      "required": false,
      "description": "Symmetric provision: r_up = r_dn"
+    },
+    {
+     "name": "allow_negative_cost",
+     "type": "boolean",
+     "required": false,
+     "description": "Opt-in: accept a negative urcost/drcost (CEN activation credit); needs urmax/drmax on each priced side"
     },
     {
      "name": "urmax_response",
@@ -7452,6 +10326,13 @@
      "default": "free"
     },
     {
+     "name": "spill_profile",
+     "type": "string",
+     "required": false,
+     "description": "Spill over the blocks of a stage: auto (one flow on a non-chronological stage; free by block on a chronological one, with daily_cycle or cycle_window, in a regulation pond, and when the usable volume cannot absorb the inflow changes between blocks), uniform or free. Covers the reservoir's drain, the drain of its junction and its _ver arcs; the overflow spill modes keep the drain per block. Unset: model_options.reservoir_spill_profile (default auto).",
+     "default": "auto"
+    },
+    {
      "name": "spill_crest",
      "type": "number",
      "required": false,
@@ -7514,6 +10395,12 @@
      "required": false,
      "description": "Penalty cost per unit of efin shortfall [$/hm³]. When set (and > 0) the hard vol_end >= efin row becomes soft.",
      "unit": "$/hm³"
+    },
+    {
+     "name": "efin_mode",
+     "type": "string",
+     "required": false,
+     "description": "'hard' or 'soft' end target (#1104). Unset: soft when efin_cost > 0, else hard; a bare efin_cost 0 is an error."
     },
     {
      "name": "energy_equivalent_factor",
@@ -7683,6 +10570,12 @@
      "required": false,
      "description": "Cyclic window [h] inside a closing stage: the level returns to the stage start level at every window boundary (e.g. 24 = daily)",
      "unit": "h"
+    },
+    {
+     "name": "no_spill_reason",
+     "type": "string",
+     "required": false,
+     "description": "Reason why the reservoir has NO spill route on purpose (e.g. a natural lake that cannot fill); metadata only, no LP effect. hydro-check reports it as info instead of a missing spill route"
     },
     {
      "name": "mean_production_factor",
@@ -7926,6 +10819,85 @@
     }
    ]
   },
+  "thermal_demand": {
+   "array": "thermal_demand_array",
+   "type": "ThermalDemand",
+   "label": "Thermal Demand",
+   "plural": "Thermal Demands",
+   "fields": [
+    {
+     "name": "uid",
+     "type": "integer",
+     "required": true,
+     "description": "Unique thermal-demand identifier"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Demand name"
+    },
+    {
+     "name": "active",
+     "type": "number_or_file",
+     "required": false,
+     "description": "1 = active, 0 = inactive (default: 1)",
+     "default": "1"
+    },
+    {
+     "name": "type",
+     "type": "string",
+     "required": false,
+     "description": "Tag, e.g. space_heating"
+    },
+    {
+     "name": "thermal_node",
+     "type": "ref",
+     "required": true,
+     "description": "FK into thermal_node_array",
+     "ref": "thermal_node"
+    },
+    {
+     "name": "load",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Reference useful-heat load [MW_th]",
+     "unit": "MW_th"
+    },
+    {
+     "name": "fail_cost",
+     "type": "number_or_file",
+     "required": false,
+     "description": "Unserved-heat cost [$/MWh_th]; unset = hard load",
+     "unit": "$/MWh_th"
+    },
+    {
+     "name": "elastic",
+     "type": "json",
+     "required": false,
+     "description": "Stepwise demand curve {reference_price, elasticity, elasticity_up, steps, steps_up, max_down, max_up, down_shares, down_prices, up_shares, up_prices} (TIMES elastic demand); unset = fail-priced",
+     "item_type": "ElasticDemand"
+    },
+    {
+     "name": "sector",
+     "type": "string",
+     "required": false,
+     "description": "Sector (LEAP / TIMES demand tree): residential, commercial, ..."
+    },
+    {
+     "name": "end_use",
+     "type": "string",
+     "required": false,
+     "description": "End use: space_heating, water_heating, ..."
+    },
+    {
+     "name": "region",
+     "type": "string",
+     "required": false,
+     "description": "Region tag (report metadata)"
+    }
+   ]
+  },
   "thermal_node": {
    "array": "thermal_node_array",
    "type": "ThermalNode",
@@ -8053,6 +11025,12 @@
      "required": false,
      "description": "Soft-cap shortfall penalty [$/MWh_th]",
      "unit": "$/MWh_th"
+    },
+    {
+     "name": "efin_mode",
+     "type": "string",
+     "required": false,
+     "description": "'hard' or 'soft' end target (#1104). Unset: soft when efin_cost > 0, else hard; a bare efin_cost 0 is an error."
     },
     {
      "name": "soft_emin",
@@ -8326,6 +11304,13 @@
      "required": false,
      "description": "Pond size in hours of the turbine flow capacity [h] (volume = hours × capacity × 0.0036; with regulation_volume both must agree)",
      "unit": "h"
+    },
+    {
+     "name": "flow_ramp",
+     "type": "json",
+     "required": false,
+     "description": "Hydropeaking limits of the turbined flow (own flow, or its Waterway's) (chronological stages only; model_options.use_flow_ramp): ramp_up / ramp_down (m³/s per h) between consecutive blocks, daily_band (m³/s) max−min per 24 h day, initial_flow (m³/s) before the horizon, soft / penalty ($ per m³/s·h; soft without penalty: VOLL × energy_factor), energy_factor (MW per m³/s).",
+     "item_type": "FlowRamp"
     }
    ]
   },
@@ -8376,8 +11361,14 @@
      "name": "penalty",
      "type": "number",
      "required": false,
-     "description": "Per-unit slack cost. When set and > 0, the constraint is relaxed via auto-created slack columns [$/row unit].",
+     "description": "Per-unit slack cost (>= 0) of a soft constraint [$/row unit]; see penalty_mode.",
      "unit": "$/row unit"
+    },
+    {
+     "name": "penalty_mode",
+     "type": "string",
+     "required": false,
+     "description": "'hard' or 'soft' (#1104). Unset: soft when penalty > 0, hard without penalty; a bare penalty 0 is an error (soft + penalty 0 = free slack)."
     },
     {
      "name": "penalty_class",
@@ -8424,6 +11415,12 @@
      "required": false,
      "description": "Per-stage activation schedule [1, 0, ...]: 0 = no row in that stage [0/1]",
      "unit": "0/1"
+    },
+    {
+     "name": "module",
+     "type": "string",
+     "required": false,
+     "description": "PAMPL module of the declaring file (`module conv_laja;`): bare param names resolve to `<module>.<name>` first."
     }
    ]
   },
@@ -8516,6 +11513,132 @@
      "type": "json",
      "required": false,
      "description": "Stage-indexed parameter values, one per `stage_uids` entry."
+    },
+    {
+     "name": "module",
+     "type": "string",
+     "required": false,
+     "description": "PAMPL module of the declaring file; `name` is then `<module>.<param>`."
+    },
+    {
+     "name": "option",
+     "type": "boolean",
+     "required": false,
+     "description": "true: a run-time option `ampl.<module>.<param>` (PAMPL `param p default v;`).",
+     "default": "v"
+    },
+    {
+     "name": "default",
+     "type": "number",
+     "required": false,
+     "description": "Declared default of an option [user unit].",
+     "unit": "user unit",
+     "default": "of an option [user unit]"
+    },
+    {
+     "name": "lower",
+     "type": "number",
+     "required": false,
+     "description": "Declared lower bound (`>= a`) of an option [user unit].",
+     "unit": "user unit"
+    },
+    {
+     "name": "upper",
+     "type": "number",
+     "required": false,
+     "description": "Declared upper bound (`<= b`) of an option [user unit].",
+     "unit": "user unit"
+    },
+    {
+     "name": "domain",
+     "type": "string",
+     "required": false,
+     "description": "Declared `binary` | `integer` of an option."
+    },
+    {
+     "name": "doc",
+     "type": "string",
+     "required": false,
+     "description": "Doc string of an option."
+    },
+    {
+     "name": "folded",
+     "type": "json",
+     "required": false,
+     "description": "Parse-time uses that folded the option into a number (a level override of it is an error)."
+    },
+    {
+     "name": "source",
+     "type": "string",
+     "required": false,
+     "description": "Where the value came from: default | json | cli | level:<name>."
+    }
+   ]
+  },
+  "user_set": {
+   "array": "user_set_array",
+   "type": "UserSet",
+   "label": "User Set",
+   "plural": "User Sets",
+   "fields": [
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Set name (AMPL identifier)"
+    },
+    {
+     "name": "elements",
+     "type": "json",
+     "required": false,
+     "description": "Numeric members (axis grid)",
+     "unit": "axis unit"
+    },
+    {
+     "name": "unit",
+     "type": "string",
+     "required": false,
+     "description": "Unit of the members; checked on use"
+    }
+   ]
+  },
+  "user_table": {
+   "array": "user_table_array",
+   "type": "UserTable",
+   "label": "User Table",
+   "plural": "User Tables",
+   "fields": [
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Param name (AMPL identifier)"
+    },
+    {
+     "name": "index_sets",
+     "type": "json",
+     "required": false,
+     "description": "One set name per dimension"
+    },
+    {
+     "name": "keys",
+     "type": "json",
+     "required": false,
+     "description": "One key tuple per entry",
+     "unit": "axis units"
+    },
+    {
+     "name": "values",
+     "type": "json",
+     "required": false,
+     "description": "One value per key",
+     "unit": "value unit"
+    },
+    {
+     "name": "unit",
+     "type": "string",
+     "required": false,
+     "description": "Unit of the values; checked on use"
     }
    ]
   },
@@ -8619,6 +11742,12 @@
      "unit": "$/hm³"
     },
     {
+     "name": "efin_mode",
+     "type": "string",
+     "required": false,
+     "description": "'hard' or 'soft' end target (#1104). Unset: soft when efin_cost > 0, else hard; a bare efin_cost 0 is an error."
+    },
+    {
      "name": "soft_emin",
      "type": "number_or_file",
      "required": false,
@@ -8707,6 +11836,12 @@
      "description": "Reset at EVERY stage that starts a new calendar month (PLP: ``TipoEtaDE != INTRAETA``, genpdmaule.f:937 — the monthly electric counter IVMGEMF re-provisions each month). Requires stage months; the first stage keeps its ``eini``. May be combined with ``reset_month``; do not combine with a ``bound_rule`` provision."
     },
     {
+     "name": "reset_at_start",
+     "type": "boolean",
+     "required": false,
+     "description": "Re-provision also when the horizon starts in reset_month. Unset: false when eini is given (the case state is kept, as PLP), true without eini."
+    },
+    {
      "name": "reset_value",
      "type": "number",
      "required": false,
@@ -8720,6 +11855,12 @@
      "description": "Debit reference for the reset provisioning."
     },
     {
+     "name": "reset_debit_mode",
+     "type": "string",
+     "required": false,
+     "description": "How the reset_debit_right state enters the reset row: ``spent`` (default; up-counter g, ``eini + g = provision``) or ``remaining`` (allowance a = A − g with A the debit right's emax, ``eini − a = provision − A``). Requires reset_debit_right."
+    },
+    {
      "name": "reset_credit_right",
      "type": "ref",
      "required": false,
@@ -8731,6 +11872,48 @@
      "required": false,
      "description": "Volume-dependent piecewise-linear rule for dynamic extraction adjustment and at-reset eini provisioning ('reservoirs' sums the volumes of several reservoirs).",
      "item_type": "RightBoundRule"
+    },
+    {
+     "name": "energy_equivalent_factor",
+     "type": "number",
+     "required": false,
+     "description": "Energy equivalent factor [MWh/hm³]: prices the SDDP state slack (demand_fail_cost × factor). Unset: downstream hydro chain of the source reservoir / flow_conversion_rate.",
+     "unit": "MWh/hm³"
+    },
+    {
+     "name": "start_set_if",
+     "type": "string",
+     "required": false,
+     "description": "Operation-table output: when not 0 the stage starts at start_set (the incoming balance is dropped)",
+     "unit": "— / hm³"
+    },
+    {
+     "name": "start_set",
+     "type": "string",
+     "required": false,
+     "description": "Operation-table output: stage-start balance [hm³], within 0..emax; always applied without start_set_if",
+     "unit": "hm³"
+    },
+    {
+     "name": "start_add",
+     "type": "string",
+     "required": false,
+     "description": "Operation-table output: volume added to the stage-start balance [hm³]",
+     "unit": "hm³"
+    },
+    {
+     "name": "start_set_volume",
+     "type": "string",
+     "required": false,
+     "description": "Reservoir whose stage-start volume start_set follows: gives the grant its slope in the SDDP cuts (with start_set_slope)",
+     "unit": "— / hm³/hm³"
+    },
+    {
+     "name": "start_set_slope",
+     "type": "string",
+     "required": false,
+     "description": "Operation-table output: d(start_set)/d(volume) [hm³/hm³]",
+     "unit": "hm³/hm³"
     }
    ]
   },
@@ -8860,11 +12043,40 @@
      "required": false,
      "description": "Hydrology-dependent minimum flow: bound_rule with axis='inflow' mapping the same-stage inflow of 'flows' to fmin (replaces fmin; combine='max' raises it instead; segment 'months' limit it to some calendar months).",
      "item_type": "RightBoundRule"
+    },
+    {
+     "name": "flow_ramp",
+     "type": "json",
+     "required": false,
+     "description": "Hydropeaking limits of the flow (chronological stages only; model_options.use_flow_ramp): ramp_up / ramp_down (m³/s per h) between consecutive blocks, daily_band (m³/s) max−min per 24 h day, initial_flow (m³/s) before the horizon, soft / penalty ($ per m³/s·h; soft without penalty: VOLL × energy_factor), energy_factor (MW per m³/s).",
+     "item_type": "FlowRamp"
     }
    ]
   }
  },
  "item_types": {
+  "CargoArrival": [
+   "name",
+   "cargo",
+   "arrival",
+   "unloading_rate",
+   "berth",
+   "price",
+   "delay",
+   "cancelled"
+  ],
+  "CoalBlendShare": [
+   "coal_node",
+   "min_share",
+   "max_share"
+  ],
+  "CommitmentMember": [
+   "generator",
+   "name",
+   "pmin",
+   "noload_cost",
+   "startup_cost"
+  ],
   "ConstraintDirective": [
    "kind",
    "penalty",
@@ -8914,6 +12126,19 @@
    "integer",
    "relax"
   ],
+  "ElasticDemand": [
+   "reference_price",
+   "elasticity",
+   "elasticity_up",
+   "steps",
+   "steps_up",
+   "max_down",
+   "max_up",
+   "down_shares",
+   "down_prices",
+   "up_shares",
+   "up_prices"
+  ],
   "EmissionCapture": [
    "emission",
    "rate",
@@ -8929,7 +12154,11 @@
    "rate",
    "upstream_rate",
    "fuel_rate",
-   "upstream_fuel_rate"
+   "upstream_fuel_rate",
+   "diesel_generator_link",
+   "fuel_oil_generator_link",
+   "coal_generator_link",
+   "firewood_generator_link"
   ],
   "EmissionZoneFactor": [
    "emission",
@@ -8939,10 +12168,24 @@
    "fraction",
    "cost"
   ],
+  "FlowRamp": [
+   "ramp_up",
+   "ramp_down",
+   "daily_band",
+   "initial_flow",
+   "soft",
+   "penalty",
+   "energy_factor"
+  ],
   "FuelEmissionFactor": [
    "emission",
    "combustion",
    "upstream"
+  ],
+  "FuelPeriod": [
+   "stage",
+   "block",
+   "fuel_carrier"
   ],
   "GeoPoint": [
    "lat",
@@ -8986,6 +12229,41 @@
    "generator",
    "heat_rate"
   ],
+  "MapAxis": [
+   "name",
+   "source",
+   "unit",
+   "value",
+   "grid",
+   "reference",
+   "ref"
+  ],
+  "MapFlowBinding": [
+   "flow",
+   "value",
+   "factor"
+  ],
+  "MapValue": [
+   "name",
+   "unit",
+   "param"
+  ],
+  "OperationInput": [
+   "name",
+   "volume",
+   "seepage",
+   "segments",
+   "inflow",
+   "right_in",
+   "prev_sol",
+   "aggregate",
+   "prev",
+   "initial"
+  ],
+  "OperationOutput": [
+   "name",
+   "expr"
+  ],
   "ProcessFlow": [
    "node_carrier",
    "node",
@@ -8996,6 +12274,10 @@
    "volume",
    "slope",
    "constant"
+  ],
+  "ProhibitedZone": [
+   "lower",
+   "upper"
   ],
   "ReserveContingency": [
    "name",
@@ -9131,13 +12413,15 @@
    "description",
    "constraint_type",
    "penalty",
+   "penalty_mode",
    "penalty_class",
    "daily_sum",
    "rhs",
    "directive",
    "scope",
    "slack_name",
-   "active_stages"
+   "active_stages",
+   "module"
   ],
   "VoltVar": [
    "v_ref",
@@ -9384,6 +12668,11 @@
      "name": "write_out",
      "type": "string",
      "description": "Results to write, comma-separated: solution (sol), dual, reduced_cost (rc), all (default), none; optional ':Class' filters"
+    },
+    {
+     "name": "ampl",
+     "type": "json",
+     "description": "PAMPL run-time options, module -> param -> value, e.g. {\"conv_laja\": {\"costo_x\": 100}} (JSON value; --set ampl.<module>.<param>=v)"
     }
    ]
   },
@@ -9612,7 +12901,7 @@
     {
      "name": "hot_start_cut_target_discount",
      "type": "string",
-     "description": "Target present-value factor of the hot-start splice: `stage` (default: annual factor x the stage discount_factor override) or `annual` (annual factor only, pre)"
+     "description": "Target present-value factor of the hot-start splice: `stage` (default: annual factor x the stage discount_factor override) or `annual` (annual factor only, pre internal #914)"
     },
     {
      "name": "security_checks",
@@ -9716,6 +13005,11 @@
      "description": "Drop sub-1e-10 LP cut coefficients, relaxing the row (default true)"
     },
     {
+     "name": "cut_coeff_raw_rel_eps",
+     "type": "number",
+     "description": "Drop cut terms below this fraction of the row maximum after scaling, relaxing the row (default 1e-9, 0 = off)"
+    },
+    {
      "name": "water_dual_target",
      "type": "number",
      "description": "Target `|y_LP|` for reservoir energy-balance rows"
@@ -9793,12 +13087,17 @@
     {
      "name": "aperture_resident_storage",
      "type": "string",
-     "description": "Where the aperture state of Flow / profile elements waits between aperture visits: memory (default), compressed (zstd + XXH3 in RAM) or disk (zstd files in the run's spill directory)"
+     "description": "Where the aperture state of Flow / profile elements waits between aperture visits: memory, compressed (zstd + XXH3 in RAM) or disk (zstd files in the run's spill directory); default compressed under low_memory = compress, else memory"
     },
     {
      "name": "solution_cache_storage",
      "type": "string",
-     "description": "Where a released cell's solution cache (col_sol, reduced costs, row duals) waits under low_memory: memory (default), compressed (zstd + XXH3 in RAM) or disk (zstd files in the run's spill directory); restored on the first read"
+     "description": "Where a released cell's solution cache (col_sol, reduced costs, row duals) waits under low_memory: memory, compressed (zstd + XXH3 in RAM) or disk (zstd files in the run's spill directory); restored on the first read; default compressed under low_memory = compress, else memory"
+    },
+    {
+     "name": "basis_storage",
+     "type": "string",
+     "description": "Where the saved SDDP warm-start bases of each cell wait: memory (one byte per column / row) or compressed (2 bits per status + zstd + XXH3 in RAM; disk = compressed); default compressed under low_memory = compress, else memory"
     },
     {
      "name": "aperture_resident_collections",
@@ -9848,6 +13147,11 @@
      "type": "boolean",
      "description": "Global use_line_losses / line_losses_mode beat every per-line value (true: use_line_losses=false turns losses off on every line; default false: per-line values win)",
      "default": false
+    },
+    {
+     "name": "lossless",
+     "type": "boolean",
+     "description": "Lossless verification run: lines, batteries and other storages, pumps, fuel routes and gas compressors convert at 100 % and each flow pair is one signed flow (unset: on when the line losses are forced off)"
     },
     {
      "name": "kirchhoff_threshold",
@@ -9918,19 +13222,19 @@
      "description": "Row-scale factor for the line-loss linking constraint (`loss − Σ loss_k · seg_k = 0`)"
     },
     {
-     "name": "loss_cost_eps",
+     "name": "loss_thermal_cost",
      "type": "number",
-     "description": "$/MWh on line-loss columns (degeneracy breaker / negative-LMP arbitrage guard)"
+     "description": "Loss thermal cost, $/MWh of losses (heat dissipated; also prevents fictitious losses under negative LMPs)"
     },
     {
      "name": "loss_flow_abs_cost",
      "type": "number",
-     "description": "tangent_signed_flow: cost on |f| pinning the flow split (needs loss_cost_eps > 0)"
+     "description": "tangent_signed_flow: opt-in |f| proxy; unset (default) = no proxy, set (0 allowed) = proxy with this cost on |f|"
     },
     {
      "name": "loss_overflow_cost",
      "type": "number",
-     "description": "$/MWh on the loss carried by the overflow tier past a decoupled `Line.loss_envelope` (flow between the envelope and `tmax`)"
+     "description": "$/MWh on the loss carried by the overflow tier past a decoupled `Line.loss_envelope` (flow between the envelope and `tmax`); not charged on `tangent_signed_flow` lines with a finite `tmax` (unless `loss_flow_abs_cost` or `loss_use_sos2` is set)"
     },
     {
      "name": "loss_secant_segments",
@@ -10020,6 +13324,16 @@
      "description": "Phase range to LP-relax (all binary/integer vars become continuous). Syntax: 'all', 'none' (default), '0', '1,3:5,8:'. Equivalent to --no-mip when set to 'all'."
     },
     {
+     "name": "skip_commitment",
+     "type": "boolean",
+     "description": "No commitment at all: no u/v/w vars, no C1/C3 logic, no ramp / min up-down / startup rows, not even Commitment.pmin as a floor (that would drag the u-gating back in). Only Generator.pmin applies. For long-term LP/SDDP levels ahead of a short UC MIP; gtopt-daily writes it on every LP cascade level."
+    },
+    {
+     "name": "use_flow_ramp",
+     "type": "boolean",
+     "description": "Build the hydro flow_ramp rows (Waterway / Turbine ramp rates and daily band) on chronological stages (default true); false keeps the data but builds no row."
+    },
+    {
      "name": "naming_dialect",
      "type": "string",
      "description": "Enforce a naming dialect on input + output: 'gtopt', 'plp', 'sddp', 'plexos', 'pypsa', 'pandapower'. Empty = silent legacy behaviour. Drives the input warn pass at JSON parse time and the output rename pass at planning.json write time."
@@ -10048,7 +13362,12 @@
     {
      "name": "use_water_travel_time",
      "type": "boolean",
-     "description": "Apply the hydro links' water travel times (lag / buffer) in monolithic solves; never under SDDP / cascade (default false)"
+     "description": "Apply the hydro links' water travel times (lag / buffer) in monolithic solves; periodic stages under SDDP / cascade need periodic_water_travel too (default false: unvalidated, own calculations)"
+    },
+    {
+     "name": "periodic_water_travel",
+     "type": "boolean",
+     "description": "With use_water_travel_time: travel times wrap around the period of periodic (typical-day / week) stages, no in-transit state, also under SDDP / cascade (default false: unvalidated, own calculations)"
     },
     {
      "name": "regulation_ponds",
@@ -10101,6 +13420,11 @@
      "description": "Post-solve report of blocks where a battery charges and discharges simultaneously (log + `Battery/simultaneous_sol`, `Battery/simultaneous_loss_sol`)"
     },
     {
+     "name": "battery_mode_binary",
+     "type": "boolean",
+     "description": "One per-block charge/discharge mode binary z on every battery without its own `mode_binary` (`p_dis <= Pd*z`, `p_ch <= Pc*(1-z)`); batteries with commitment or pmin floors keep their form"
+    },
+    {
      "name": "battery_simultaneity_tol",
      "type": "number",
      "description": "Tolerance [MW] of `battery_simultaneity_check` on min(charge, discharge)"
@@ -10129,6 +13453,11 @@
      "name": "reserve_coupling",
      "type": "string",
      "description": "How `validate_planning` treats a ReserveZone requirement coupled to dispatch"
+    },
+    {
+     "name": "uc_nonchronological_data",
+     "type": "string",
+     "description": "Commitment ramp / start-up / min up-down data on a non-chronological stage (ignored there): `warn` (default, one warning listing the commitments), `error` (reject) or `ignore`"
     },
     {
      "name": "pricing_mode",
@@ -10163,6 +13492,12 @@
      "description": "Commitment state carried across consecutive stages of one phase (default true)"
     },
     {
+     "name": "use_prohibited_zones",
+     "type": "boolean",
+     "description": "Emit Commitment.prohibited_zones on integer commitments (default true; false ignores every zone)",
+     "default": true
+    },
+    {
      "name": "uc_formulation",
      "type": "string",
      "description": "UC formulation: `energy_block` or `power_based`"
@@ -10181,6 +13516,16 @@
      "name": "reservoir_spill_mode",
      "type": "string",
      "description": "Default Reservoir.spill_mode: free (drain at any level) or overflow (uncontrolled overflow spillway at spill_crest; default free)"
+    },
+    {
+     "name": "reservoir_spill_profile",
+     "type": "string",
+     "description": "Default Reservoir.spill_profile: auto (one spill flow per non-chronological stage, free by block on chronological stages; default), uniform or free"
+    },
+    {
+     "name": "storage_cap_margin",
+     "type": "number",
+     "description": "Margin [hm³] over the volume cap of reservoirs and water rights inside a stage (at most 0.1 % of the cap), so that a full storage has one water value; the stage-end cap of a reservoir stays exact; default 0 = off"
     },
     {
      "name": "battery_storage_integration",
@@ -10212,7 +13557,7 @@
     {
      "name": "transition_integrality",
      "type": "string",
-     "description": "Commitment startup/shutdown integrality: 'auto' (default, binary), 'continuous' or 'binary'. Commitment.transition_integrality overrides it per unit.",
+     "description": "Commitment startup/shutdown integrality: 'auto' (default, binary), 'continuous', 'binary' or 'selective' (binary only where a ramp, tier, min-starts or user row or a negative cost needs it). Commitment.transition_integrality overrides it per unit.",
      "default": "auto"
     },
     {
@@ -10243,12 +13588,17 @@
     {
      "name": "line_losses_pwl",
      "type": "string",
-     "description": "PWL shape of the `tangent_signed_flow` loss rows: `tangent` (outer approximation, underestimates by at most c*(F/K)^2) or `secant` (inner approximation, overestimates by at most c*F^2/(4m^2); exact at 0, at the nodes and at the rating) or `centered` (secants lowered by c*w^2/8, w = F/m: error +-c*F^2/(8m^2), exact at 0). Deprecated alias: `line_losses_lower_bound`"
+     "description": "PWL shape of the `tangent_signed_flow` loss rows: `tangent` (outer approximation, underestimates by at most c*(F/K)^2) or `secant` (inner approximation, overestimates by at most c*F^2/(4m^2); exact at 0, at the nodes and at the rating) or `centered` (secants lowered by c*w^2/8, w = F/m: error +-c*F^2/(8m^2), exact at 0) or `mean_value` (secants lowered by c*w^2/6: zero mean error per piece, pieces on the signed flow only, the loss bound c*F^2 the only upper limit). Deprecated alias: `line_losses_lower_bound`"
     },
     {
      "name": "line_losses_tangent_points",
      "type": "string",
      "description": "Tangent points of `tangent_signed_flow` (only with `line_losses_pwl = tangent`): `midpoint` (default), `rating` (exact at 0 and at the rating) or `minimax` (equi-oscillating error)"
+    },
+    {
+     "name": "line_losses_secant_nodes",
+     "type": "string",
+     "description": "Breakpoints of the `tangent_signed_flow` secant-family pieces (`line_losses_pwl = secant | centered | mean_value`), m = ceil(K/2) per direction: `uniform` (default, j*F/m) or `quadratic` (F*(j/m)^2, narrow pieces near zero flow; with `mean_value` the P2L layout)"
     },
     {
      "name": "line_direction_mode",
@@ -10268,7 +13618,7 @@
     {
      "name": "production_factor_mode",
      "type": "string",
-     "description": "How a ReservoirProductionFactor curve pf(V) enters the turbine row: `fixed` (the turbine production_factor), `iterative` (default; pf(V0) re-evaluated between solves, no head value inside the LP) or `taylor` (first-order plane gen <= pf(V0)*q + pf'(V0)*q0*(V - V0) on the reservoir volume, with the guard gen <= pf_max*q)"
+     "description": "How a ReservoirProductionFactor curve pf(V) enters the turbine row: `fixed` (the turbine production_factor), `iterative` (default; pf(V0) re-evaluated between solves, no head value inside the LP), `stage_start` (the same at the stage-start volume, as PLP) or `taylor` (first-order plane gen <= pf(V0)*q + pf'(V0)*q0*(V - V0) on the reservoir volume, with the guard gen <= pf_max*q)"
     },
     {
      "name": "network_model",
@@ -10334,6 +13684,31 @@
      "name": "ldf_boundary_q_cost",
      "type": "number",
      "description": "Cost of |Q| at the boundary branches [$/MVArh] (default 0)"
+    },
+    {
+     "name": "ldf_boundary_export_q",
+     "type": "string",
+     "description": "Reactive power of a `pf_band` boundary branch on export: `free` (default, only the MVA polygon) or `band` (the symmetric band)"
+    },
+    {
+     "name": "ldf_boundary_pf_ind",
+     "type": "number",
+     "description": "Inductive power factor of the boundary band on import, Q_in <= tan(acos pf)*P_in (unset: ldf_boundary_pf; NTSyCS < 30 kV: 0.93)"
+    },
+    {
+     "name": "ldf_boundary_pf_cap",
+     "type": "number",
+     "description": "Capacitive power factor of the boundary band on import, -Q_in <= tan(acos pf)*P_in (unset: ldf_boundary_pf; NTSyCS < 30 kV: 0.96)"
+    },
+    {
+     "name": "ldf_boundary_export_guard",
+     "type": "boolean",
+     "description": "Import/export binary per boundary branch and block so the band is exact (default true; false = LP relaxation)"
+    },
+    {
+     "name": "ldf_phase_model",
+     "type": "string",
+     "description": "LinDistFlow phase model: `balanced` (default; the LP is unchanged) or `coupled` (three-phase LinDistFlow: the mutual impedance of Line.ldf_mutual_* couples the drop rows of the phase lines of a section)"
     },
     {
      "name": "ldf_ac_check",
@@ -10438,7 +13813,17 @@
     {
      "name": "ldf_radiality_form",
      "type": "string",
-     "description": "Radiality rows: `scf` (default), `st_scf` or `mcf_st`"
+     "description": "Radiality rows: `scf` (default; `st_scf` under `reliability_mode`), `st_scf` or `mcf_st`"
+    },
+    {
+     "name": "reliability_mode",
+     "type": "string",
+     "description": "Distribution reliability indices EENS / SAIDI / SAIFI: `none` (default) or `radial_flow` (needs `lindistflow` + `ldf_radiality`, one ReliabilityZone)"
+    },
+    {
+     "name": "reliability_upstream_form",
+     "type": "string",
+     "description": "Upstream load of a section under `reliability_mode`: `feeder_label` (default) or `first_branch` (path enumeration, small networks)"
     },
     {
      "name": "ldf_use_smax",
@@ -10631,6 +14016,11 @@
      "description": "AC check: builtin LU element-growth limit max|U| / max|A| above which the dense LU takes over (default 1e8; 0 = off)"
     },
     {
+     "name": "ac_check_lu_threshold_fallback",
+     "type": "boolean",
+     "description": "AC check: a builtin LU static-order failure re-pivots the Jacobian with threshold pivoting before the dense LU (default true; false = straight to the dense LU)"
+    },
+    {
      "name": "ac_check_tie_mode",
      "type": "string",
      "description": "AC check: the LP's zero-impedance ties: merge (default; their buses are joined, tie flows from the bus balance) or floor (stamped at |z| >= 1e-9 p.u., the behaviour before)"
@@ -10728,12 +14118,12 @@
     {
      "name": "contingency_mode",
      "type": "string",
-     "description": "Security-constrained dispatch: `off` (default), `report` (post-solve DC N-1 check via LODF, no rows) or `preventive` (lazy post-contingency rows C81 + warm re-solve); monolithic only"
+     "description": "Security-constrained dispatch: `off` (default), `report` (post-solve DC N-1 check via LODF, no rows), `preventive` (lazy post-contingency rows C81 + warm re-solve) or `corrective` (post-outage redispatch C84-C87 bounded by spinning reserves + per-contingency DC angles); monolithic only"
     },
     {
      "name": "contingency_auto",
      "type": "string",
-     "description": "Contingency list: `none` (default, `contingency_array` only) or `lines` (also every AC branch, see contingency_min_kv)"
+     "description": "Contingency list: `none` (default, `contingency_array` only), `lines` (also every AC branch, see contingency_min_kv), `generators` (also every generator) or `all` (both); generator outages in report/corrective"
     },
     {
      "name": "contingency_min_kv",
@@ -10783,7 +14173,22 @@
     {
      "name": "contingency_islanding",
      "type": "string",
-     "description": "A contingency that splits an island: `skip` (default, warn), `error` (`shed` reserved)"
+     "description": "A contingency that splits an island: `skip` (default, warn), `error`, or `shed` (corrective only: per-island balance + demand_fail_cost slack)"
+    },
+    {
+     "name": "contingency_corrective_minutes",
+     "type": "number",
+     "description": "`corrective` redispatch window [min]: 0 (default, reserve-only recourse) or > 0 (NTSyCS Art. 5-30: immediate STE check + recourse capped by Commitment ramps x window/60)"
+    },
+    {
+     "name": "contingency_post_rating",
+     "type": "string",
+     "description": "`corrective` rating after the recourse window (default `lte` when contingency_corrective_minutes > 0, else contingency_rating)"
+    },
+    {
+     "name": "contingency_copy",
+     "type": "string",
+     "description": "`corrective` post-outage network copy: `angles` (default, sparse DC angle network per contingency)"
     },
     {
      "name": "ac_opf_mode",
@@ -10911,7 +14316,7 @@
     {
      "name": "risk_measure",
      "type": "string",
-     "description": "Social (planner / regulator) risk measure of the scenario costs: 'expected' (default, risk-neutral), 'cvar' (tail weighted up) or 'trim' (tail excluded), blended with the expectation by cvar_weight; tail of mass 1 - cvar_alpha chosen by risk_rank_by / risk_tail. Monolithic single-phase only. Use instead of a risk premium in the wacc, never on top of one.",
+     "description": "Social (planner / regulator) risk measure of the scenario costs: 'expected' (default, risk-neutral), 'cvar' (tail weighted up) or 'trim' (tail excluded), blended with the expectation by cvar_weight; tail of mass 1 - cvar_alpha chosen by risk_rank_by / risk_tail. Monolithic: single phase only. SDDP / cascade (experimental, cvar only): the nested mean-CVaR of the backward pass over each cell's apertures; LB risk-adjusted, stop when the stationary_bound signals stall (no gap test). Use instead of a risk premium in the wacc, never on top of one.",
      "default": "expected"
     },
     {
@@ -10943,6 +14348,17 @@
      "type": "string",
      "description": "DataCenter load against public demand: 'below_public' (default; token value clipped below 0.9 x demand_fail_cost, firm rows soft at that price, so public demand is never curtailed while a data center is served) or 'economic' (token value as given)",
      "default": "below_public"
+    },
+    {
+     "name": "operating_map_mode",
+     "type": "string",
+     "description": "Global override of every OperatingMap formulation: `fixed`, `indexed` or `modes` (CarrierProcess hosts), `fixed`, `iterative` or `taylor` (Turbine; Pump: `fixed`, `iterative`); unset (default) = each map's own formulation, else the default by its axis sources"
+    },
+    {
+     "name": "process_max_modes",
+     "type": "number",
+     "description": "Largest number of hand-written CarrierProcess modes (default 8); a process hosting an OperatingMap gets one generated mode per map point",
+     "default": 8
     },
     {
      "name": "periodic_storage",
@@ -11195,6 +14611,11 @@
      "name": "validation_threads",
      "type": "number",
      "description": "Validation worker threads (0 = physical cores, 1 = serial; the findings do not depend on it; default 0)"
+    },
+    {
+     "name": "hydro_factor_tolerance",
+     "type": "number",
+     "description": "Hydro generation vs eff·pf(V)·q at the final volumes: relative difference that raises a warning"
     }
    ]
   },
@@ -11205,12 +14626,12 @@
     {
      "name": "cut_sharing_mode",
      "type": "string",
-     "description": "How Benders cuts are shared between scenes: 'none', 'multicut' (one future-cost column per source scene), 'markov' (experimental) or 'one_phi' (PLP one-phi: every scene's cut on every scene's single future-cost column; needs scenes with the same future, checked at start-up) or 'exchangeable' (the same sharing, but only inside the groups of scenes the start-up check proves to have the same future)"
+     "description": "How Benders cuts are shared between scenes: 'none', 'multicut' (one future-cost column per source scene), 'markov' (experimental) or 'one_phi' (PLP one-phi: every scene's cut on every scene's single future-cost column; exact for scenes with the same future, checked at start-up: otherwise a warning and the shared cuts are an approximation, as in PLP) or 'exchangeable' (the same sharing, but only inside the groups of scenes the start-up check proves to have the same future)"
     },
     {
      "name": "forward_sampling_mode",
      "type": "string",
-     "description": "Forward-pass sampling: `\"persistent\"` (each scene-driver on its own path) or `\"resampled\"`"
+     "description": "Forward-pass sampling: `\"persistent\"` (each scene-driver on its own path), `\"resampled\"` (scene re-drawn per phase) or `\"apertures\"` (one aperture of the phase drawn per phase)"
     },
     {
      "name": "integer_cuts_mode",
@@ -11366,13 +14787,25 @@
     {
      "name": "aperture_selection_mode",
      "type": "string",
-     "description": "Which `num_apertures` entries are taken: `head` (first N, the wettest with `plp2gtopt` ordering), `stride` (evenly spaced), `tail` (last N)"
+     "description": "Which `num_apertures` entries of each phase's wettest -> driest order are taken: `strata` (default, SDDP and cascade levels: ranges around quantile points of the cumulative water, each weighted by its own probability and represented by its median aperture, moved wetter only as needed: never drier than the whole list, as close as possible), `strata_probability` (the same rule, points on the cumulative probability), `head` (the N wettest), `stride` (spread over the order, wettest and driest included), `tail` (the N driest)",
+     "default": "strata"
+    },
+    {
+     "name": "aperture_quantile",
+     "type": "number",
+     "description": "Quantile aperture selection: with num_apertures, keep the apertures nearest this exceedance probability of the wettest-first Phase.apertures list (0.10 = P10; replaces aperture_selection_mode)"
     },
     {
      "name": "aperture_order_check",
      "type": "string",
      "description": "Wetness-order safeguard of `Phase.apertures` when `num_apertures` sub-selects: `warn` (one warning per phase whose list is not ordered wettest -> driest) or `off`; never changes the selection",
      "default": "warn"
+    },
+    {
+     "name": "aperture_order",
+     "type": "string",
+     "description": "Whose wetness order of `Phase.apertures` the aperture selection, solve order and `wettest` rank follow: `auto` (default: gtopt ranks each phase list by inflow energy into an index, the list unchanged; every case) or `given` (set by hand: the list as written)",
+     "default": "auto"
     },
     {
      "name": "aperture_solve_order",
@@ -11517,7 +14950,42 @@
     {
      "name": "forward_param_profile",
      "type": "string",
-     "description": "Solver parameters of a seeded forward solve: `main` (default; main param_file + typed forward options) or `warm` (dual, presolve off, warm-start sibling)"
+     "description": "Solver parameters of a seeded forward solve: `warm` (default; dual simplex, presolve off, warm-start sibling: barrier + crossover only on the first solve of a cell) or `main` (main param_file + typed forward options)"
+    },
+    {
+     "name": "forward_warm_fallback_ratio",
+     "type": "number",
+     "description": "Warm forward guard: a cell whose warm forward solves take longer than this factor times its last cold one, twice in a row, solves its next forward cold (default 0 = off: it times wall seconds, so a run with it on is not reproducible)"
+    },
+    {
+     "name": "backward_seed_source",
+     "type": "string",
+     "description": "Seed basis of the first solve of each backward aperture chain: `auto` (default; the previous first-aperture basis under aperture_seed_basis unless basis_cross_mode forward_to_backward / full_cross, else the forward basis), `forward`, `previous` (iteration 1: barrier + crossover) or `none`"
+    },
+    {
+     "name": "backward_warm_fallback_ratio",
+     "type": "number",
+     "description": "Backward warm guard: a cell whose seeded backward chain starts take longer than this factor times its last cold start (or cold forward solve), twice in a row, starts its next chain cold (default 0 = off)"
+    },
+    {
+     "name": "aperture_timeout_barrier_factor",
+     "type": "number",
+     "description": "Adaptive warm aperture time-out: a warm aperture solve gets this factor times the cell's cold barrier + crossover time (at least 2 s, at most aperture_timeout); default 0 = off"
+    },
+    {
+     "name": "aperture_barrier_after_timeouts",
+     "type": "number",
+     "description": "Warm aperture time-outs of a (scene, phase) cell after which all its apertures are solved directly with barrier + crossover; default 0 = off"
+    },
+    {
+     "name": "aperture_timeout_floor",
+     "type": "number",
+     "description": "Shortest adaptive warm aperture time-out in seconds (aperture_timeout_barrier_factor); default 2"
+    },
+    {
+     "name": "aperture_barrier_reset",
+     "type": "boolean",
+     "description": "A cell on barrier (aperture_barrier_after_timeouts) tries one warm dual solve per backward pass and returns to the simplex when it is optimal; default true"
     },
     {
      "name": "forward_crossover_with_simulation",
@@ -11536,8 +15004,7 @@
     },
     {
      "name": "simulation_state_mode",
-     "type": "string",
-     "description": "State trajectory of the simulation pass: `training` (default; the last training forward states, when the free simulation departs from a converged training) or `free` (re-optimised)"
+     "type": "string"
     },
     {
      "name": "simulation_ub_check",
@@ -11659,11 +15126,6 @@
      "description": "Criterion mode: `\"gap_only\"`, `\"gap_stationary\"`, `\"statistical\"`"
     },
     {
-     "name": "state_variable_lookup_mode",
-     "type": "string",
-     "description": "Volume lookup for LP updates: `\"warm_start\"` or `\"cross_phase\"`"
-    },
-    {
      "name": "stationary_tol",
      "type": "number",
      "description": "Tolerance for stationary-gap convergence (0 = disabled)"
@@ -11679,9 +15141,16 @@
      "description": "Confidence level for PLP-style statistical convergence (0 = disabled)"
     },
     {
-     "name": "stationary_gap_ceiling",
+     "name": "stationary_lb_tol",
      "type": "number",
-     "description": "Refuse a stationary stop while the signed gap >= this value (default: 0.02 = 2 %; negative gaps pass; 1.0 disables)"
+     "description": "LB stall tolerance of the `ub_lb` stationary stop: the LB need only be moderately stationary (relative change over the window below max(stationary_tol, this); default: 0.02 = 2 %). The UB-LB gap is not a stop criterion",
+     "default": 0.02
+    },
+    {
+     "name": "stationary_stop_with_fcuts",
+     "type": "boolean",
+     "description": "Accept a stationary stop on an iteration whose backward pass built aperture feasibility cuts (default true; false = the cuts block it like dropped apertures). The gap and statistical tests always count them",
+     "default": true
     },
     {
      "name": "stationary_gap_floor",
@@ -11691,8 +15160,8 @@
     {
      "name": "stationary_bound",
      "type": "string",
-     "description": "Signal the stationary stop watches: `ub_best_lb` (default: best UB not improving and LB stalled), `ub_best` (best UB not improving over the window), `ub` (pre-2026-12 |ΔUB| rule), `lb`, `either` (UB or LB), `both` or `off` (gap test only)",
-     "default": "ub_best_lb"
+     "description": "Signal the stationary stop watches: `ub_lb` (default: current UB not moving and LB moderately stationary, stationary_lb_tol), `ub_best_lb` (best UB not improving and LB stalled), `ub_best` (best UB not improving over the window), `ub` (pre-2026-12 |ΔUB| rule), `lb`, `either` (UB or LB), `both` or `off` (gap test only)",
+     "default": "ub_lb"
     },
     {
      "name": "stationary_ub_best_filter",
@@ -11727,8 +15196,14 @@
     {
      "name": "exchangeability_check",
      "type": "string",
-     "description": "How the scenes are proven to share the same future (cut_sharing_mode one_phi / exchangeable): `input` (default; input-data check before the LP build, groups in Scene.exchange_group), `full` (start-up LP check, every backward aperture of every phase), `sample` (LP check, first / middle / last aperture), `both` (input + LP full) or `off` (no check; one_phi only)",
+     "description": "How the scenes are proven to share the same future (cut_sharing_mode one_phi / exchangeable): `input` (default; input-data check before the LP build, groups in Scene.exchange_group), `full` (start-up LP check, every backward aperture of every phase), `sample` (LP check, first / middle / last aperture), `both` (input + LP full) or `off` (no check; one_phi only). Under one_phi the LP comparison never runs (full / sample ignored with a warning, both = input only) and every result is a warning",
      "default": "input"
+    },
+    {
+     "name": "shared_root_phase",
+     "type": "string",
+     "description": "Solve the first phase once for all scenes in the training forward passes: `off` (default) or `auto` (when the scenes' phase-0 LPs are identical and cut_sharing_mode is multicut or one_phi, the first scene solves phase 0 and the others adopt its solution; otherwise a warning and off)",
+     "default": "off"
     },
     {
      "name": "terminal_failure_threshold",
@@ -11784,6 +15259,11 @@
      "name": "fcut_skip_implied",
      "type": "boolean",
      "description": "Skip forward feasibility-cut rows an installed fcut already implies; they no longer count as backtrack progress (default true)"
+    },
+    {
+     "name": "cut_sign_check",
+     "type": "boolean",
+     "description": "Warn after each backward pass when an optimality cut has a positive future-cost slope d(alpha)/d(state) on a volume-like state (more stored volume -> higher future cost), per state with count, max slope and units (default true)"
     },
     {
      "name": "fcut_box_check",
@@ -11873,7 +15353,7 @@
     {
      "name": "max_async_spread",
      "type": "number",
-     "description": "Max iteration spread between asynchronous scenes (0 = synchronous, default)"
+     "description": "EXPERIMENTAL: max iteration spread between asynchronous scenes (0 = synchronous, default)"
     },
     {
      "name": "pool_max_process_swap_mb",
@@ -11913,7 +15393,7 @@
     {
      "name": "aperture_failure_dump",
      "type": "string",
-     "description": "Failed backward apertures whose LP is saved to log_directory/aperture_failures (compressed, JSON sidecar): `\"no_cut\"` (default; timed out, abandoned / non-optimal after the rescue, infeasible without a feasibility cut), `\"all\"` (also infeasible apertures with a cut) or `\"none\"`"
+     "description": "Failed backward apertures whose LP is saved to log_directory/aperture_failures (compressed, JSON sidecar): `\"no_cut\"` (default; timed out, abandoned / non-optimal after the rescue, infeasible without a feasibility cut), `\"all\"` (also infeasible apertures with a cut), `\"timed_out\"` (only apertures that hit aperture_timeout, rescued by the elastic retry or not) or `\"none\"`"
     },
     {
      "name": "aperture_failure_dump_max",
@@ -11924,6 +15404,11 @@
      "name": "aperture_rescue",
      "type": "string",
      "description": "Retry of an abandoned / non-optimal aperture: `\"numerics\"` (default; presolve off, numerical emphasis, the other algorithm family, within min(timeout - elapsed, timeout / 2)) or `\"none\"` (legacy cold barrier retry)"
+    },
+    {
+     "name": "aperture_timeout_retry",
+     "type": "string",
+     "description": "Handling of an aperture solve that hit aperture_timeout: `\"elastic\"` (default; its elastic clone solved with barrier + crossover in a fresh aperture_timeout window: zero slack = value cut, positive slack = under-estimating value cut) or `\"none\"` (dropped)"
     },
     {
      "name": "infeasibility_dump_after",
@@ -11988,7 +15473,7 @@
     {
      "name": "aperture_drop_tolerance",
      "type": "number",
-     "description": "Largest fraction of an iteration's backward aperture solves that may be infeasible (dropped or cut) and still let a convergence stop through (default 0 = strict; e.g. 0.001 = 0.1 %)"
+     "description": "Largest fraction of an iteration's backward aperture solves that may be infeasible (dropped or cut) and still let a convergence stop through (default 0 = strict; e.g. 0.001 = 0.1 %). The stationary stop counts the dropped ones only (stationary_stop_with_fcuts)"
     },
     {
      "name": "forward_infeas_rollback_scope",
@@ -12004,7 +15489,7 @@
     {
      "name": "algorithm",
      "type": "string",
-     "description": "LP algorithm: 0=default, 1=primal, 2=dual, 3=barrier (default: 3)",
+     "description": "LP algorithm: 0=default, 1=primal, 2=dual, 3=barrier, 4=automatic (default: 3)",
      "default": 3
     },
     {
@@ -12045,6 +15530,11 @@
      "description": "Absolute MIP gap (objective units); MIP only"
     },
     {
+     "name": "integrality_tolerance",
+     "type": "number",
+     "description": "MIP integrality tolerance (CPLEX EPINT, HiGHS mip_feasibility_tolerance, Gurobi IntFeasTol); 1e-9 for switching / TNEP big-M models; MIP only"
+    },
+    {
      "name": "log_level",
      "type": "number",
      "description": "Solver output verbosity (0 = none, default: 0)",
@@ -12063,7 +15553,7 @@
     {
      "name": "scaling",
      "type": "number_or_file",
-     "description": "Internal solver scaling strategy (nullopt = solver default): `\"none\"`, `\"automatic\"`, `\"aggressive\"` (or the codes `0` / `1` / `2`)"
+     "description": "Internal solver scaling strategy (default / unset = `\"auto_equilibrated\"`: off on gtopt-equilibrated monolithic LPs for HiGHS simplex and cuOpt PDLP, else the solver default): `\"none\"`, `\"automatic\"`, `\"aggressive\"`, `\"auto_equilibrated\"`, `\"auto_equilibrated_with_cuts\"` (also with boundary cut rows) (or the codes `0` / `1` / `2` / `3` / `4`)"
     },
     {
      "name": "crossover",
@@ -12101,14 +15591,39 @@
      "description": "HiGHS only: interior-point code used by algorithm=barrier"
     },
     {
+     "name": "hipo_engine",
+     "type": "string",
+     "description": "gtopt HiGHS fork only: HiPO engine of barrier_solver=hipo: `auto` (= adaptive), `v1` (HiGHS 1.16.1) or `adaptive`"
+    },
+    {
      "name": "mip_lp_algorithm",
      "type": "string",
      "description": "MIP only: algorithm of the root LP relaxation, `\"default\"`, `\"primal\"`, `\"dual\"` or `\"barrier\"` (the `barrier_solver` IPM on HiGHS)"
     },
     {
+     "name": "mip_polish_algorithm",
+     "type": "string",
+     "description": "MIP only, CPLEX only: LP method of the fixed-integer polish / dual-recovery LP: `\"barrier\"` (cold, presolved, crossover), `\"primal\"` / `\"dual\"` (warm simplex off the incumbent basis) or `\"default\"` (former warm primal); unset = barrier from 500 000 rows, else warm"
+    },
+    {
+     "name": "mip_polish_crossover",
+     "type": "string",
+     "description": "MIP only: crossover of the cold barrier fixed-integer LP (the polish / dual-recovery LP, the skip_proven fixed LP): `\"none\"` (interior duals, no crossover), `\"auto\"`, `\"primal\"` or `\"dual\"`; unset = always cross over"
+    },
+    {
      "name": "mip_heuristic_effort",
      "type": "number",
      "description": "MIP only, HiGHS only: share of the MIP effort spent in primal heuristics, 0–1"
+    },
+    {
+     "name": "mip_root_diving",
+     "type": "string",
+     "description": "MIP only, gtopt HiGHS fork only: root dive for a first solution: `auto` (the fork decides), `off`, `early` (before the root cuts) or `late`"
+    },
+    {
+     "name": "basis_lu",
+     "type": "string",
+     "description": "gtopt HiGHS fork with gtopt-lu only: sparse LU of the simplex basis: `auto` (gtlu where available), `native` or `gtlu`"
     },
     {
      "name": "kappa_mode",
@@ -12139,6 +15654,16 @@
      "name": "reset_native_params",
      "type": "boolean",
      "description": "CPLEX, HiGHS: reset the solver parameters to their defaults before each apply, so a solve never inherits an earlier bundle's settings (default true)"
+    },
+    {
+     "name": "dse_carry_over",
+     "type": "boolean",
+     "description": "HiGHS fork only (gtopt-community/HiGHS-dse): carry dual steepest-edge weights across added rows/cols and identical-basis sets on warm dual re-solves (default unset = fork default off)"
+    },
+    {
+     "name": "mip_speed_profile",
+     "type": "boolean",
+     "description": "HiGHS fork only: MIP solves run with the measured fastest cut-loop options (primal IPM clean-up, DSE carry-over across cut rounds); each option only when the loaded HiGHS has it (default unset = off)"
     }
    ]
   },

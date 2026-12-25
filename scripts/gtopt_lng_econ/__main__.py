@@ -6,6 +6,9 @@
 ``python -m gtopt_lng_econ recovery``       chain cost recovery by regime
 ``python -m gtopt_lng_econ degeneracy``     timing-degeneracy probe
 ``python -m gtopt_lng_econ check CELL OUT`` compare a gtopt output dir
+``python -m gtopt_lng_econ marginal``       case | CMg | LMEF | λ table
+``python -m gtopt_lng_econ marginal --cell C --outdir OUT``
+                                          LMEF of a gtopt run vs scipy
 ``python -m gtopt_lng_econ goldens cases/`` e2e goldens (GTOPT_BIN, HiGHS)
 ``python -m gtopt_lng_econ cmake``          the add_e2e_case lines
 """
@@ -21,11 +24,19 @@ from pathlib import Path
 from gtopt_lng_econ.cells import all_cells, cell
 from gtopt_lng_econ.checks import degeneracy, violations
 from gtopt_lng_econ.lp_ref import dual_intervals, solve
+from gtopt_lng_econ.marginal import (
+    fill_dual,
+    finite_difference,
+    mismatches,
+    readme_lines,
+    summary_table,
+)
 from gtopt_lng_econ.model import to_planning
 from gtopt_lng_econ.outputs import STREAMS, MissingOutputError, read_result
 from gtopt_lng_econ.runner import compare, run_gtopt
 from gtopt_lng_econ.writer import price_table, recovery_table, write_cell
 from gtopt_shared import output_reader
+from gtopt_shared.check_options import parse_args_checked
 
 
 def _cmd_write(args: argparse.Namespace) -> int:
@@ -84,6 +95,27 @@ def _cmd_check(args: argparse.Namespace) -> int:
         print(line)
     print("OK" if cmp.ok and not bad else "FAIL")
     return 0 if cmp.ok and not bad else 1
+
+
+def _cmd_marginal(args: argparse.Namespace) -> int:
+    """Summary table, or one cell's LMEF from a gtopt run vs scipy."""
+    if args.cell is None:
+        sys.stdout.write(summary_table([(c.name, c.case) for c in all_cells()]))
+        return 0
+    c = cell(args.cell)
+    base = solve(c.case)
+    m = finite_difference(c.case, base)
+    got = base
+    if args.outdir:
+        planning = to_planning(c.case)
+        got = read_result(Path(args.outdir), planning)
+    m = fill_dual(c.case, got, m) if m.status == "optimal" else m
+    print("\n".join(readme_lines(c.case, m)))
+    bad = mismatches(m, args.tol)
+    for line in bad:
+        print(line)
+    print("OK" if not bad else "FAIL")
+    return 0 if not bad else 1
 
 
 #: Extra golden streams per compared Result field (besides its own).
@@ -150,6 +182,11 @@ def main(argv: list[str] | None = None) -> int:
     k.add_argument("outdir")
     k.add_argument("--planning", default=None)
     k.set_defaults(func=_cmd_check)
+    mg = sub.add_parser("marginal", help="CMg / LMEF / λ (scipy, gtopt)")
+    mg.add_argument("--cell", default=None)
+    mg.add_argument("--outdir", default=None, help="gtopt output dir")
+    mg.add_argument("--tol", type=float, default=1.0e-3, help="tCO2e/MWh")
+    mg.set_defaults(func=_cmd_marginal)
     g = sub.add_parser("goldens", help="e2e goldens from gtopt (GTOPT_BIN)")
     g.add_argument("cases_dir")
     g.add_argument("--workdir", default="lng_econ_runs")
@@ -157,7 +194,7 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--only", nargs="*", default=None)
     g.set_defaults(func=_cmd_goldens)
     sub.add_parser("cmake", help="add_e2e_case lines").set_defaults(func=_cmd_cmake)
-    args = parser.parse_args(argv)
+    args = parse_args_checked(parser, argv)
     return int(args.func(args))
 
 

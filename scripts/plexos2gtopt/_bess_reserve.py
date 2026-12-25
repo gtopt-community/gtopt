@@ -38,7 +38,8 @@ It also maps, for every battery with the native rows:
 * the ``<bat>_CF_LOAD_COMP`` / ``_CF_GEN_COMP`` reserve ``Provision
   Coefficient`` (0.3 for CSF, 0 for CPF/CTF in PCP 2026-11-07) →
   the provision's ``ur_energy_usage`` (``_CF_LOAD_COMP``, raise) /
-  ``dr_energy_usage`` (``_CF_GEN_COMP``, lower), per reserve; the
+  ``dr_energy_usage`` (``_CF_GEN_COMP``, lower), per reserve, only with
+  ``--bess-energy-usage file|static`` (default ``off``: not written); the
   ``<bat>_AUX`` battery is never emitted (``extract_batteries``).
 
 and, for every battery, a dated ``Capacity`` in force inside the horizon
@@ -355,8 +356,10 @@ def _with_response_caps(
     )
 
 
-#: ``--bess-energy-usage`` choices; the first is the default.
-BESS_ENERGY_USAGE_MODES = ("file", "static")
+#: ``--bess-energy-usage`` choices; the first is the default.  ``off``: the
+#: reserve holds energy (``Battery.reserve_sustain_hours``) and moves none.
+#: ``file`` / ``static`` write PLEXOS' expected deployment, for comparison.
+BESS_ENERGY_USAGE_MODES = ("off", "file", "static")
 
 
 class _UsageFiles:  # pylint: disable=too-few-public-methods
@@ -373,6 +376,7 @@ class _UsageFiles:  # pylint: disable=too-few-public-methods
         self.db = db
         self.bundle = bundle
         self.n_hours = n_hours
+        self.off = mode == "off"
         self.on = mode == "file"
         self.files = data_file_names(db) if self.on else {}
         self._cache: dict[str, dict[str, list[float]]] = {}
@@ -424,8 +428,11 @@ def _with_energy_usage(
     whose column ``<reserve><bat>_CF_*_COMP`` holds the hourly value (CPF
     0.29-0.42, the static ``t_data`` value 0 / 0.3 is a placeholder):
     with ``files`` (``--bess-energy-usage file``) the hourly series is
-    used, else the static value.  Only a positive coefficient is emitted.
+    used, else the static value.  Only a positive coefficient is emitted,
+    and none with ``--bess-energy-usage off``.
     """
+    if files is not None and files.off:
+        return rp
     _, sep, reserve = rp.name.partition("__")
     if not sep:
         return rp
@@ -481,7 +488,7 @@ def apply_native_bess_reserve(
     case: PlexosCase,
     bundle: PlexosBundle,
     db: PlexosDb | None = None,
-    energy_usage: str = "file",
+    energy_usage: str = BESS_ENERGY_USAGE_MODES[0],
 ) -> PlexosCase:
     """Rewrite ``case`` so CEN's BESS SSCC rows use gtopt's native primitive."""
     if not case.batteries:

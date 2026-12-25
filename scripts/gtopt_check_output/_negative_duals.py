@@ -557,6 +557,6 @@ def top_buses_line(stats: dict, aggregate_only: bool = False) -> str:
 
 LOSS_ARBITRAGE_HINT = (
     "negative LMPs make fictitious losses profitable (loss arbitrage / "
-    "phantom flows): see the loss_arbitrage and loss_eps checks; never "
+    "phantom flows): see the loss_arbitrage and loss_thermal_cost checks; never "
     "clip negative duals to 0"
 )

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
 //
 // Why an SDDP solve / cascade level stops: convergence_tol (gap test),
-// ΔUB stationarity (own window + signed gap below stationary_gap_ceiling),
+// bound stationarity (own window; the UB-LB gap is no criterion),
 // max_iterations, cascade global budget.
 //
 // Case — two one-stage phases, two scenes (wet / dry, p = 0.5), an LNG
@@ -111,7 +111,7 @@ constexpr std::string_view stop_case_json = R"js({
 
 }  // namespace
 
-TEST_CASE("SDDP stop reason: ΔUB stationary below the gap ceiling")  // NOLINT
+TEST_CASE("SDDP stop reason: UB and LB stationary")  // NOLINT
 {
   PlanningLP plp(stop_planning());
   auto opts = base_opts();
@@ -124,7 +124,6 @@ TEST_CASE("SDDP stop reason: ΔUB stationary below the gap ceiling")  // NOLINT
   REQUIRE(at >= 0);
   const auto& c = (*r)[static_cast<std::size_t>(at)];
   CHECK(c.stationary_converged);
-  CHECK(c.gap < opts.stationary_gap_ceiling);
   CHECK(c.upper_bound == doctest::Approx(5000.0));
   CHECK(c.lower_bound == doctest::Approx(5000.0));
   // Own window: a cold start needs window (2) + the cut-less first
@@ -160,15 +159,17 @@ TEST_CASE("SDDP stop reason: max_iterations")  // NOLINT
 }
 
 TEST_CASE(  // NOLINT
-    "SDDP stop reason: a stationary UB above the gap ceiling keeps going")
+    "SDDP stop reason: the opt-in gap floor can refuse a stationary stop")
 {
-  // A negative ceiling refuses every stationary stop: the run uses its
-  // whole budget although UB is flat at 5000 from iteration 4 on.
+  // A floor above every reachable gap refuses every stationary stop: the
+  // run uses its whole budget although UB is flat at 5000 from
+  // iteration 4 on.  The floor is the only gap test left and is off by
+  // default.
   PlanningLP plp(stop_planning());
   auto opts = base_opts();
   opts.max_iterations = 8;
   opts.stationary_window = 2;
-  opts.stationary_gap_ceiling = -1.0;
+  opts.stationary_gap_floor = 0.5;
   SDDPMethod sddp(plp, opts);
   auto r = sddp.solve();
   REQUIRE(r.has_value());
@@ -181,12 +182,11 @@ TEST_CASE(  // NOLINT
 {
   // A previous cascade level ended at UB = 5000.  The new level's first
   // iteration also has UB = 5000 (ΔUB = 0 against the seed) with a 40 %
-  // gap.  With the ceiling disabled, only the own-window rule prevents
-  // the old instant "stationary" stop.
+  // gap.  No gap test exists: the own-window rule and the LB stall
+  // signal prevent the old instant "stationary" stop.
   PlanningLP plp(stop_planning());
   auto opts = base_opts();
   opts.stationary_window = 2;
-  opts.stationary_gap_ceiling = 1.0;
   SDDPMethod sddp(plp, opts);
   sddp.seed_prior_bounds({
       SDDPMethod::PriorIterBounds {.upper_bound = 5000.0,

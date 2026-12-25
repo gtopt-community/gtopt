@@ -1,0 +1,54 @@
+{
+  "_type": "https://in-toto.io/Statement/v1",
+  "subject": [
+    {
+      "name": "fcqy300_reserve.json",
+      "digest": {
+        "sha256": "e9bef9904e1f5058801b32c80d18d86e5415fd20ba3cd5b35d4c9c5990bb76b1"
+      }
+    }
+  ],
+  "predicateType": "https://github.com/gtopt-community/gtopt/blob/master/docs/design/certification-spec.md#case-credential-v1",
+  "predicate": {
+    "format": "gtopt-case-credential",
+    "format_version": 1,
+    "status": "uncertified",
+    "certification": {
+      "level": "",
+      "key_id": ""
+    },
+    "producer": {
+      "tool": "__main__.py",
+      "version": "unknown+v1.4.0-132-gbb3898140c-dirty",
+      "git_sha": "",
+      "created_at": "2026-12-15T17:18:02Z",
+      "author": "Marcelo Matus"
+    },
+    "source": {
+      "description": "",
+      "source_hash": ""
+    },
+    "case": {
+      "name": "fcqy300_reserve",
+      "planning_files": [
+        "fcqy300_reserve.json"
+      ],
+      "model_options_sha256": ""
+    },
+    "expires_at": "",
+    "inputs": [
+      {
+        "path": "fcqy300_reserve.json",
+        "role": "planning_json",
+        "size": 290724
+      }
+    ],
+    "inputs_digest": "79313e053392fcc48e726cdd59a3010e5650253492ec915fb2fb84f64cb63341",
+    "sums_file": "SHA256SUMS",
+    "lp_fingerprint": {
+      "level": 0,
+      "cells": []
+    },
+    "cuts": []
+  }
+}

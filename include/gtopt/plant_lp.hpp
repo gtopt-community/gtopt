@@ -6,7 +6,8 @@
  * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
  *            see LICENSING.md
  *
- * Builds Σ-capacity and Σ-commit / uniq rows for a `Plant` element.
+ * Builds Σ-capacity, Σ-commit / uniq and Σ-ramp rows for a `Plant`
+ * element.
  * No new LP columns are created — the rows reference already-built
  * generator `generation_cols` and commitment `status_cols` (when a
  * Commitment exists for the variant).
@@ -20,11 +21,15 @@
 
 #pragma once
 
+#include <span>
+#include <string_view>
+
 #include <gtopt/element_index.hpp>
 #include <gtopt/generator_lp.hpp>
 #include <gtopt/index_holder.hpp>
 #include <gtopt/object_lp.hpp>
 #include <gtopt/plant.hpp>
+#include <gtopt/schedule.hpp>
 
 namespace gtopt
 {
@@ -37,6 +42,8 @@ public:
   static constexpr std::string_view CapacityName {"cap"};
   static constexpr std::string_view CommitName {"commit"};
   static constexpr std::string_view UniqName {"uniq"};
+  static constexpr std::string_view RampUpName {"ramp_up"};
+  static constexpr std::string_view RampDownName {"ramp_down"};
 
   explicit PlantLP(const Plant& plant, const InputContext& ic);
 
@@ -71,7 +78,29 @@ public:
   /// keyed like commit_rows().  Empty when ``uniq_mutex`` is false.
   [[nodiscard]] const auto& uniq_rows() const noexcept { return uniq_rows_; }
 
+  /// Per-(scenario, stage) per-block Σ-ramp-up rows
+  /// (``plant_ramp_up_<name>``).  Empty when ``ramp_up`` is unset or
+  /// the stage is not chronological.
+  [[nodiscard]] const auto& ramp_up_rows() const noexcept
+  {
+    return ramp_up_rows_;
+  }
+
+  /// Per-(scenario, stage) per-block Σ-ramp-down rows
+  /// (``plant_ramp_down_<name>``), keyed like ramp_up_rows().
+  [[nodiscard]] const auto& ramp_down_rows() const noexcept
+  {
+    return ramp_down_rows_;
+  }
+
 private:
+  /// Σ-ramp rows of one (scenario, stage); see `Plant::ramp_up`.
+  void add_ramp_rows(const SystemContext& sc,
+                     const ScenarioLP& scenario,
+                     const StageLP& stage,
+                     LinearProblem& lp,
+                     std::span<const BIndexHolder<ColIndex>* const> gen_cols);
+
   /// Pre-resolved generator indices into the SystemLP's
   /// `Collection<GeneratorLP>`.  Empty entries for unknown names log a
   /// single warning at construction time so the (scen, stg) loop can
@@ -81,6 +110,11 @@ private:
   STBIndexHolder<RowIndex> capacity_rows_;
   STBIndexHolder<RowIndex> commit_rows_;
   STBIndexHolder<RowIndex> uniq_rows_;
+  STBIndexHolder<RowIndex> ramp_up_rows_;
+  STBIndexHolder<RowIndex> ramp_down_rows_;
+
+  OptTBRealSched ramp_up_;  ///< Plant ramp-up limit [MW/h]
+  OptTBRealSched ramp_down_;  ///< Plant ramp-down limit [MW/h]
 };
 
 }  // namespace gtopt

@@ -230,6 +230,14 @@ struct CutOracleReport
   std::vector<std::string> duplicates {};
   std::size_t lps_solved {0};
   std::size_t tree_nodes {0};
+  /// Sampled audit: states drawn, and those whose future is infeasible
+  /// on some branch (no optimality cut can be checked there; a
+  /// feasibility row needs the whole future feasible).
+  std::size_t sampled_states {0};
+  std::size_t infeasible_states {0};
+  /// Sampled audit: rows that no drawn state could check (every state
+  /// had an infeasible future for them); not in `records`.
+  std::size_t unchecked_rows {0};
 
   [[nodiscard]] std::size_t violation_count(
       std::optional<CutOracleDomain> domain = {}) const noexcept;
@@ -287,6 +295,17 @@ struct ExchangeabilityCheckOptions
   std::function<bool()> stop_requested {};
   /// Seconds between INFO progress lines (<= 0: none).
   double progress_interval_s {30.0};
+  /// Phases compared: `[first_phase, end_phase)`; `end_phase < 0` = up to
+  /// the last phase.  The cut-sharing check compares phases 1..T-1; the
+  /// shared-root check (`sddp_options.shared_root_phase`) phase 0 only.
+  int first_phase {1};
+  int end_phase {-1};
+  /// Compare each scene on its own data only (no backward aperture
+  /// applied): the forward-pass LP.
+  bool own_data_only {false};
+  /// Compare the future-cost (α / varphi) columns too — bounds and costs,
+  /// costs up to the probability ratio — instead of skipping them.
+  bool compare_future_cost {false};
 };
 
 /**

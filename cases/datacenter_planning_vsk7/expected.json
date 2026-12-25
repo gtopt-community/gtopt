@@ -1,0 +1,62 @@
+{
+  "datacenter_planning_vsk7_map_modes8": {
+    "description": "OperatingMap modes: the 8 map8 points as a two-choice-axis map; same LP as _map8, objective 765162.26 USD/yr (_map8, HiGHS 1.16.1)",
+    "objective": 765162.2594917808,
+    "rtol": 1e-06,
+    "atol": 0.001,
+    "checks": []
+  },
+  "datacenter_planning_vsk7_map_indexed_ref": {
+    "description": "Reference of the indexed map: per-block ratios bilinear in make_case.py (T_gen 51 degC, T_cond = wet bulb + 3 K), profile coefficients only; 773987.70 USD/yr, 6 ADS units",
+    "objective": 773987.7001957499,
+    "rtol": 1e-06,
+    "atol": 0.001,
+    "checks": [
+      {
+        "file": "CarrierProcess/capainst_sol",
+        "uid": 5,
+        "stage": 1,
+        "value": 6.0,
+        "note": "ADS installed units (integer)"
+      }
+    ]
+  },
+  "datacenter_planning_vsk7_map_indexed": {
+    "description": "OperatingMap indexed on the 1000-point map read by a PAMPL table; = _map_indexed_ref (773987.70 USD/yr, 6 ADS units); ratio_2 = q_cap at the block state [MW/unit]",
+    "objective": 773987.7001957499,
+    "rtol": 1e-06,
+    "atol": 0.001,
+    "checks": [
+      {
+        "file": "CarrierProcess/capainst_sol",
+        "uid": 5,
+        "stage": 1,
+        "value": 6.0,
+        "note": "ADS installed units (integer)"
+      },
+      {
+        "file": "OperatingMap/ratio_2_sol",
+        "uid": 1,
+        "stage": 1,
+        "sum": 1.1092847484728712,
+        "rtol": 1e-09,
+        "note": "sum over the 24 blocks of q_cap(51, T_cond_b) x 0.001 [MW/unit]"
+      }
+    ]
+  },
+  "datacenter_planning_vsk7_map_indexed_pampl": {
+    "description": "Pure PAMPL: interp() coefficients over the same table; = _map_indexed_ref (773987.70 USD/yr, 6 ADS units)",
+    "objective": 773987.7001957499,
+    "rtol": 1e-06,
+    "atol": 0.001,
+    "checks": [
+      {
+        "file": "CarrierProcess/capainst_sol",
+        "uid": 5,
+        "stage": 1,
+        "value": 6.0,
+        "note": "ADS installed units (integer)"
+      }
+    ]
+  }
+}

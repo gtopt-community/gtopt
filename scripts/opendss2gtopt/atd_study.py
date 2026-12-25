@@ -40,6 +40,7 @@ from typing import Any
 
 from gtopt_shared import output_reader
 from gtopt_shared.gtopt_binary import require_gtopt_binary
+from gtopt_shared.check_options import parse_args_checked
 
 from . import atd_bench, atd_data, atd_vad
 from .atd_feeders import (
@@ -430,6 +431,23 @@ class RunResult:
     out_dir: Path
 
 
+#: LP algorithm of the LP (relaxation) stage.  Dual simplex is the fastest
+#: on the área-típica LPs: CPLEX 22.1 on atd1_f1 (72 k rows, 8 threads)
+#: dual + dual presolve 1534 ticks / 1.8 s, dual 1854 / 2.4 s, automatic
+#: 1864 / 3.1 s, barrier + crossover (the gtopt default) 2718 / 3.1 s,
+#: primal 5769; HiGHS runs dual simplex too (IPM 15 s vs 10 s).
+LP_STAGE_ALGORITHM = "dual"
+
+#: CPLEX parameter file of the LP stage: presolve on the dual
+#: (``Preprocessing_Dual 1``, -17 % ticks with dual simplex above; gtopt
+#: never writes this key, so the file sets it).  CPLEX only: HiGHS's
+#: ``simplex_dualize_strategy = 1`` doubles the time on the same LP.
+LP_STAGE_CPLEX_PRM = (
+    "CPLEX Parameter File Version 22.1.1.0\n"
+    "CPXPARAM_Preprocessing_Dual                      1\n"
+)
+
+
 class GtoptRunner:  # pylint: disable=too-few-public-methods
     """Runs the gtopt binary on a planning JSON (no time limit)."""
 
@@ -457,6 +475,14 @@ class GtoptRunner:  # pylint: disable=too-few-public-methods
         case = work / "case.json"
         pl = copy.deepcopy(planning)
         pl["options"]["output_format"] = "csv"
+        if lp:
+            so = pl["options"].setdefault("solver_options", {})
+            so.setdefault("algorithm", LP_STAGE_ALGORITHM)
+            if self.solver == "cplex" and "param_file" not in so:
+                prm = work / "solvers" / "cplex.prm"
+                prm.parent.mkdir(parents=True, exist_ok=True)
+                prm.write_text(LP_STAGE_CPLEX_PRM, encoding="utf-8")
+                so["param_file"] = str(prm.resolve())
         case.write_text(json.dumps(pl), encoding="utf-8")
         out = work / "out"
         cmd = [
@@ -1192,7 +1218,7 @@ def make_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> None:  # pylint: disable=too-many-locals
     """CLI entry point."""
-    args = make_parser().parse_args(argv)
+    args = parse_args_checked(make_parser(), argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     opts = StudyOptions(
         k=args.k,

@@ -179,6 +179,11 @@ struct Network
 {
   int slack {0};  ///< bus index of the slack (|V| fixed, angle 0)
   double v_slack {1.0};  ///< slack |V| [p.u.]
+  /// Per-unit bases, metadata only (the solve is in p.u.): the opt-in
+  /// LU dump (<gtopt/sparse_lu_dump.hpp>) writes the Jacobian also in
+  /// physical units from them.  0 / empty: unknown (scales of 1).
+  double base_mva {0.0};
+  std::vector<double> v_base_kv {};  ///< per bus [kV] (0: unknown)
   std::vector<Complex> s_load;  ///< consumed P + jQ per bus [p.u.]
   std::vector<double> b_shunt;  ///< shunt Q at 1 p.u. per bus [p.u.]
   /// Shunt conductance per bus [p.u.]: the P consumed at 1 p.u.
@@ -260,6 +265,9 @@ struct NewtonWorkspace
   std::optional<sparse_lu::Numeric> numeric {};
   sparse_lu::Pattern fallback_pattern {};  ///< when `analyze` failed
   std::vector<double> values {};
+  /// The right-hand side of the last sparse solve, kept for the dense
+  /// LU fallback (a sparse solve that fails may leave its x in f).
+  std::vector<double> step_rhs {};
   /// The last sparse LU failure (analyze / factor / solve), "" if none.
   std::string lu_error {};
 
@@ -461,6 +469,20 @@ struct Result
 /// of range.
 [[nodiscard]] std::optional<std::string> validate(const Network& net);
 
+/// Whether `newton_step` re-factors (with pivoting) a refactor that
+/// failed: the pivoting backends, and the builtin with threshold
+/// pivoting (its refactor keeps the last pivots).  The builtin static
+/// order does not: alone it has nothing else to try (the dense LU
+/// follows), and with `Options::threshold_fallback` its own refactor
+/// re-pivots inside gtopt-lu (counted in `NumericStats::
+/// threshold_fallbacks`, not in `NewtonWorkspace::repivots`).
+[[nodiscard]] constexpr bool refactor_repivots(
+    sparse_lu::Backend backend, const sparse_lu::Options& opts) noexcept
+{
+  return backend != sparse_lu::Backend::builtin
+      || opts.pivoting == sparse_lu::Pivoting::threshold;
+}
+
 namespace detail
 {
 /// The distributed-slack factors of the buses `order` (the reached buses,
@@ -469,6 +491,23 @@ namespace detail
 /// (no participation on the slack island): never a division by zero.
 [[nodiscard]] std::optional<std::vector<double>> normalised_participation(
     const Network& net, std::span<const int> order);
+
+/// The dense LU of the Newton fallback: A x = b in place (row-major
+/// n x n `a`, `b` becomes x) with partial pivoting.  False when A holds
+/// a NaN / Inf, a pivot is relatively singular (|pivot| <= n * eps *
+/// max|a_ij|), or x is not finite.
+[[nodiscard]] bool dense_lu_solve(std::vector<double>& a,
+                                  std::vector<double>& b,
+                                  std::size_t n);
+
+/// One Newton linear solve J Δx = f in place on the workspace's
+/// Jacobian (`ws.values` on its sparse pattern): the sparse LU, else the
+/// dense LU on the original f, up to `max_dense` unknowns (< 0: no cap).
+/// False with `why` when both fail.  Exposed for the tests.
+[[nodiscard]] bool newton_linear_solve(NewtonWorkspace& ws,
+                                       std::vector<double>& f,
+                                       int max_dense,
+                                       std::string& why);
 }  // namespace detail
 
 /// Solve the AC power flow of `net`.

@@ -20,9 +20,13 @@ from gtopt_shared.future_cost import set_future_cost_fields
 from gtopt_shared.gtopt_binary import find_gtopt_binary
 
 from .planos_parser import PLANOS_GRAD_SCALE
-from .planos_writer import write_boundary_cuts_csv
+from .planos_writer import complement_cut_states, write_boundary_cuts_csv
 
 _logger = logging.getLogger(__name__)
+
+#: Modes that install the planos cuts on every scene (the terminal value
+#: of every cut-covered reservoir is then priced by the cuts).
+_LOADED_MODES = ("combined", "phi_expectation", "average")
 
 
 def _efin_is_priced(reservoir: dict[str, Any]) -> bool:
@@ -74,7 +78,7 @@ class BoundaryMixin:
         planos: Any,
         name_alias: dict[str, str] | None,
         bc_mode: str | None,
-        num_scenarios: int | None,
+        rewrites: list[dict[str, Any]] | None = None,
     ) -> str:
         """Write the audit manifest (+ signature) of ``boundary_cuts.csv``.
 
@@ -111,13 +115,40 @@ class BoundaryMixin:
             name_alias=name_alias,
             grad_scale=PLANOS_GRAD_SCALE,
             mode=bc_mode,
-            num_scenarios=num_scenarios,
             version=plp2gtopt_version,
             sign_key=load_sign_key(options.get("cut_sign_key")),
             validate=validate,
             cut_format=options.get("cut_format") or "text",
+            rewrites=rewrites or None,
         )
         return out.name
+
+    def _complemented_states(self, options: dict[str, Any]) -> dict[str, float]:
+        """``{state: A}`` of the complemented VolumeRights (balance_cost).
+
+        Only when ``irrigation_sign_form`` resolves to ``balance_cost``
+        and the expanded right is in the case; ``A`` is its emax at the
+        end of the horizon (where the boundary cuts apply).
+        """
+        # pylint: disable-next=import-outside-toplevel
+        from gtopt_expand.irrigation_model import BALANCE_COST, resolve_sign_form
+
+        form = resolve_sign_form(
+            {
+                "irrigation_sign_form": options.get("irrigation_sign_form"),
+                "method": options.get("method"),
+            }
+        )
+        if form != BALANCE_COST:
+            return {}
+        out: dict[str, float] = {}
+        for vr in self.planning.get("system", {}).get("volume_right_array", []):
+            emax = vr.get("emax")
+            while isinstance(emax, list) and emax:
+                emax = emax[-1]
+            if isinstance(emax, (int, float)) and vr.get("name"):
+                out[str(vr["name"])] = float(emax)
+        return out
 
     def process_boundary_cuts(self, options: dict[str, Any]) -> None:
         """Write boundary-cut and hot-start-cut CSVs from parsed PLP planos data.
@@ -141,20 +172,12 @@ class BoundaryMixin:
           index, reproducing PLP's terminal FCF
           ``(1/NVarPhi)·Σ_j max_j`` exactly (``leeplaem.f`` /
           ``defprbpd.f``; ``docs/formulation/sddp-cut-validity.md`` §9).
-        * ``combined`` / ``separated`` (legacy): PLP cut values are
-          divided by NVarPhi so that each per-scene LP loads its OWN
-          share of the expected future cost (PLP's α-column carries
-          ``1/NVarPhi`` internally; gtopt's per-scene α-column carries
-          ``1.0``, so the scaling must happen at export) — existing
-          combined-mode cases stay numerically unchanged.  See the
-          docstring of :mod:`plp2gtopt.planos_writer` for the full
-          derivation.  These modes assume equal scenario probabilities
-          (the default ``probability_factor = 1/NVarPhi`` that
-          :meth:`process_scenarios` sets); if the caller overrides
-          ``--probability-factors`` with unequal values a warning is
-          logged and the export is approximate.  (``phi_expectation``
-          handles unequal probabilities natively via its ``p_s/NVarPhi``
-          column pricing.)
+        * ``combined`` / ``separated`` / ``average``: the CSV is written
+          at unit probability too (full magnitude, no ``1/NVarPhi``);
+          gtopt weighs each cut at load by the scene probability.  For
+          PLP planes (each plane the future of ONE hydrology of another
+          run) only ``phi_expectation`` is the expectation; ``combined``
+          takes the max over the planes.  See :mod:`plp2gtopt.planos_writer`.
         """
         planos = self.parser.parsed_data.get("planos_parser")
         if planos is None:
@@ -186,51 +209,20 @@ class BoundaryMixin:
         if bc_mode is None and planos.cuts:
             bc_mode = "phi_expectation"
 
-        # NVarPhi divisor for the cut RHS and gradients — LEGACY
-        # `combined`/`separated` modes only (`phi_expectation` emits
-        # raw).
-        #
-        # PLP applies its α-column with objective coefficient
-        # `1/NVarPhi`, where `NVarPhi` is the **original PLP hydrology
-        # count** (28 on the full CEN PLP case).  gtopt's α-column under those modes
-        # uses coefficient 1.0 and aggregates per-scene contributions
-        # via `prob_s × α_s`.  For the gtopt expected α to match PLP,
-        # the cut gradients/RHS must be pre-divided by NVarPhi, so that:
-        #
-        #     Σ_s prob_s × α_s        = (1/N) × N × (rhs/NVarPhi)
-        #                             = rhs/NVarPhi                 ✓
-        #
-        # Up to 2026-05-13 this code divided by `len(scenario_array)`
-        # (= the gtopt-side scene count, often a wet-subset of size 16)
-        # which under-divided whenever the user filtered hydrologies
-        # via `--hydrologies` — observed on the full CEN PLP case as a
-        # +75 % LB overshoot vs UB (LB ≈ 4.6 G vs UB ≈ 2.9 G).
-        #
-        # `max(scene)` over the parsed cuts recovers PLP's NVarPhi
-        # exactly (ISimul is 1-based and dense up to NVarPhi).
-        scenario_array: list[dict[str, Any]] = (
-            self.planning.get("simulation", {}).get("scenario_array") or []
-        )
-        # NVarPhi = max ISimul across the PLP cuts.  Fallback to the
-        # gtopt scene count if the cut list is empty / scene field is
-        # missing — preserves the pre-fix behaviour on degenerate input
-        # without crashing.
-        plp_nvarphi = 0
-        if planos.cuts:
-            plp_nvarphi = max(int(cut.get("scene", 0) or 0) for cut in planos.cuts)
-        # phi_expectation: RAW emission (num_scenarios=None disables the
-        # 1/NVarPhi divisor); gtopt's p_s/NVarPhi column pricing carries
-        # the whole probability composition instead.
-        num_scenarios: int | None
-        if bc_mode == "phi_expectation":
-            num_scenarios = None
-        else:
-            num_scenarios = plp_nvarphi if plp_nvarphi > 0 else len(scenario_array)
-            self._warn_if_unequal_probabilities(scenario_array)
-
+        # The CSV holds the PLP planes at unit probability (full
+        # magnitude, no 1/NVarPhi): gtopt weighs each cut at load by the
+        # probability of its scene in the run (see planos_writer).
         # ── Boundary cuts (last stage) ─────────────────────────────────────
+        rewrites: list[dict[str, Any]] = []
         if planos.cuts:
             csv_path = output_dir / "boundary_cuts.csv"
+            cuts, rewrites = complement_cut_states(
+                planos.cuts,
+                planos.reservoir_names,
+                self._complemented_states(options),
+                name_alias=name_alias,
+                grad_scale=PLANOS_GRAD_SCALE,
+            )
             # Uniform gradient unit conversion `$/dam³ → $/hm³` (×1000):
             # plpplem2 gradients are in PLP's native `$/(10³ m³)` for
             # EVERY reservoir — the plem1 FEscala column is an LP-
@@ -239,15 +231,14 @@ class BoundaryMixin:
             # Applies in EVERY mode (it is a physical-unit fix, not a
             # probability weight).
             write_boundary_cuts_csv(
-                planos.cuts,
+                cuts,
                 planos.reservoir_names,
                 csv_path,
                 name_alias=name_alias,
-                num_scenarios=num_scenarios,
                 grad_scale=PLANOS_GRAD_SCALE,
             )
             cuts_name = self._certify_boundary_cuts(
-                csv_path, options, planos, name_alias, bc_mode, num_scenarios
+                csv_path, options, planos, name_alias, bc_mode, rewrites
             )
             self.planning["_boundary_cuts_count"] = len(planos.cuts)
             self.planning["_boundary_state_variables"] = len(planos.reservoir_names)
@@ -299,11 +290,17 @@ class BoundaryMixin:
         if bc_max_iter is not None:
             fcf["iteration_limit"] = bc_max_iter
 
+        # ``--boundary-cut-filter`` → FutureCost ``cut_filter`` (drop the
+        # cuts dominated on the terminal-volume box; any mode).
+        bc_filter = options.get("boundary_cut_filter")
+        if bc_filter is not None:
+            fcf["cut_filter"] = bc_filter
+
         if fcf:
             set_future_cost_fields(self.planning, fcf)
 
         # CFUE terminal policy: when the boundary cuts are loaded
-        # (combined / phi_expectation mode) they ALREADY price the
+        # (combined / phi_expectation / average mode) they ALREADY price the
         # end-of-horizon volume
         # of every cut-covered reservoir — PLP's ``EmbCFUE`` (Costo
         # Futuro Uso Embalse) reservoirs are governed by the FCF cuts,
@@ -323,10 +320,7 @@ class BoundaryMixin:
         # purpose is to replicate PLP as closely as possible, and PLP
         # governs CFUE reservoirs by the FCF cuts (not a soft slack).
         # ``--no-cuts-govern-terminal`` restores the legacy behaviour.
-        if options.get("cuts_govern_terminal", True) and bc_mode in (
-            "combined",
-            "phi_expectation",
-        ):
+        if options.get("cuts_govern_terminal", True) and bc_mode in _LOADED_MODES:
             self._apply_cuts_govern_terminal(
                 keep_soft_efin=(
                     str(options.get("rules_mode") or "hard_first") == "hard_first"
@@ -335,7 +329,7 @@ class BoundaryMixin:
             )
         self._apply_terminal_volume_policy(
             options,
-            cuts_loaded=bc_mode in ("combined", "phi_expectation"),
+            cuts_loaded=bc_mode in _LOADED_MODES,
             cut_path=True,
         )
 
@@ -627,32 +621,6 @@ class BoundaryMixin:
                 dropped,
             )
         return dropped
-
-    @staticmethod
-    def _warn_if_unequal_probabilities(scenario_array: list[dict[str, Any]]) -> None:
-        """Log a warning when scenario probabilities are not equal.
-
-        The 1/NVarPhi probability factor applied in :mod:`planos_writer`
-        assumes uniform scenario probabilities (PLP's convention).  If the
-        caller overrode ``--probability-factors`` with unequal values, the
-        cut export is approximate — the warning flags this as a follow-up.
-        """
-        if not scenario_array:
-            return
-        probs = [s.get("probability_factor", 1.0) for s in scenario_array]
-        if not probs:
-            return
-        ref = probs[0]
-        # Allow a tiny relative tolerance for rounding noise in the JSON.
-        tol = 1e-9
-        if any(abs(p - ref) > tol * max(1.0, abs(ref)) for p in probs):
-            _logger.warning(
-                "Boundary-cut export: scenarios have non-uniform "
-                "probability_factor (%s); the 1/NVarPhi cut scaling assumes "
-                "equal probabilities and is approximate in this case.",
-                ", ".join(f"{p:g}" for p in probs[:8])
-                + ("..." if len(probs) > 8 else ""),
-            )
 
     # ``_build_stage_to_phase_map`` was the sole helper for
     # ``write_hot_start_cuts_csv`` (retired 2026-05).  Removed alongside

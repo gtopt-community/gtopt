@@ -581,17 +581,15 @@ TEST_CASE("FlowRight target-0 with no costs — plain band back-compat")
   CHECK(lp.get_obj_constant() == doctest::Approx(0.0));
 }
 
-// ── Invariant 7 — bound-rule re-clamp preserves the substitution ─────
+// ── Invariant 7 — a target under a volume rule keeps its explicit kink ─
 //
-// A bound-rule tick re-clamps the flow bounds in `update_lp`.  The
-// one-sided substitution folded a slack cost into the flow column
-// whose algebra is only valid on the kink side of the CACHED target:
-// under fcost-only the column carries cost `-sn` (every unit up to
-// the target earns back the pre-paid `sn x target` obj constant), so
-// re-opening `uppb` beyond the target would PAY the LP for phantom
-// flow; the uvalue-only mirror would charge below the target.  The
-// re-clamp must keep `uppb = min(fmax, target)` under fcost-only and
-// `lowb = max(fmin, target)` under uvalue-only.
+// A volume `bound_rule` is re-evaluated in `update_lp`, and the
+// effective target min(target, cap) moves with it.  The substituted form
+// would need a new objective constant at every refresh, so such a right
+// keeps the row `flow + fail = target` (fcost only) or `flow - excess =
+// target` (uvalue only): one slack, no objective constant.  The solution
+// is the one of the substituted form.  Moving caps are covered in
+// test_flow_right_rule_target.cpp.
 //
 // One FlowRight per sub-case: editing LP bounds invalidates the
 // solved state, so only the first element updated after a solve sees
@@ -667,7 +665,7 @@ constexpr double kReclampNewFmax = 0.3 * 100.0;
 
 }  // namespace
 
-TEST_CASE("FlowRight re-clamp keeps fcost-only uppb at the cached target")
+TEST_CASE("FlowRight under a volume rule - fcost-only kink stays explicit")
 {
   const FlowRight fr {.uid = Uid {1},
                       .name = "fr_fc",
@@ -688,20 +686,27 @@ TEST_CASE("FlowRight re-clamp keeps fcost-only uppb at the cached target")
   const auto fcol =
       system_lp.elements<FlowRightLP>().front().flow_cols_at(s, t).at(buid);
 
-  // Build-time substitution clamp: uppb = min(min(50, 30), 10) = 10.
-  CHECK(li.get_col_upp()[fcol] == doctest::Approx(10.0));
+  // Flow band [0, min(50, rule 30)]; the target 10 is in the kink row.
+  const auto& fr_lp = system_lp.elements<FlowRightLP>().front();
+  CHECK(fr_lp.fail_col_at(s, t, t.blocks().front()).has_value());
+  CHECK_FALSE(fr_lp.excess_col_at(s, t, t.blocks().front()).has_value());
+  CHECK(li.get_col_upp()[fcol] == doctest::Approx(30.0));
 
   const auto result = li.resolve();
   REQUIRE(result.has_value());
   REQUIRE(li.is_optimal());
   CHECK(system_lp.update_lp() > 0);
 
-  // Rule re-applied (30) but the target clamp must survive.
-  CHECK(li.get_col_upp()[fcol] == doctest::Approx(10.0));
+  CHECK(li.get_col_upp()[fcol] == doctest::Approx(kReclampNewFmax));
   CHECK(li.get_col_low()[fcol] == doctest::Approx(0.0));
+
+  // No pay beyond the target: the served flow is the target.
+  REQUIRE(li.resolve().has_value());
+  REQUIRE(li.is_optimal());
+  CHECK(li.get_col_sol()[fcol] == doctest::Approx(10.0));
 }
 
-TEST_CASE("FlowRight re-clamp keeps uvalue-only lowb at the cached target")
+TEST_CASE("FlowRight under a volume rule - uvalue-only kink stays explicit")
 {
   const FlowRight fr {.uid = Uid {1},
                       .name = "fr_uv",
@@ -722,8 +727,11 @@ TEST_CASE("FlowRight re-clamp keeps uvalue-only lowb at the cached target")
   const auto fcol =
       system_lp.elements<FlowRightLP>().front().flow_cols_at(s, t).at(buid);
 
-  // Build: lowb = max(0, 10) = 10; uppb = min(50, rule 30) = 30.
-  CHECK(li.get_col_low()[fcol] == doctest::Approx(10.0));
+  // Flow band [0, min(50, rule 30)]; the target 10 is in the kink row.
+  const auto& fr_lp = system_lp.elements<FlowRightLP>().front();
+  CHECK_FALSE(fr_lp.fail_col_at(s, t, t.blocks().front()).has_value());
+  CHECK(fr_lp.excess_col_at(s, t, t.blocks().front()).has_value());
+  CHECK(li.get_col_low()[fcol] == doctest::Approx(0.0));
   CHECK(li.get_col_upp()[fcol] == doctest::Approx(30.0));
 
   const auto result = li.resolve();
@@ -731,12 +739,19 @@ TEST_CASE("FlowRight re-clamp keeps uvalue-only lowb at the cached target")
   REQUIRE(li.is_optimal());
   CHECK(system_lp.update_lp() > 0);
 
-  // uppb follows the rule; lowb keeps the substitution clamp.
-  CHECK(li.get_col_low()[fcol] == doctest::Approx(10.0));
+  CHECK(li.get_col_low()[fcol] == doctest::Approx(0.0));
   CHECK(li.get_col_upp()[fcol] == doctest::Approx(kReclampNewFmax));
+
+  // The reward pulls the flow to the cap 30: 20 above the target.
+  REQUIRE(li.resolve().has_value());
+  REQUIRE(li.is_optimal());
+  const auto sol = li.get_col_sol();
+  CHECK(sol[fcol] == doctest::Approx(30.0));
+  CHECK(fr_lp.excess_sol_at(s, t, t.blocks().front(), sol)
+        == doctest::Approx(20.0));
 }
 
-TEST_CASE("FlowRight re-clamp keeps the qeh substitution clamp")
+TEST_CASE("FlowRight under a volume rule - the qeh kink stays explicit")
 {
   const FlowRight fr {.uid = Uid {1},
                       .name = "fr_qeh",
@@ -757,12 +772,16 @@ TEST_CASE("FlowRight re-clamp keeps the qeh substitution clamp")
   const auto qeh_col =
       system_lp.elements<FlowRightLP>().front().qeh_col_at(s, t);
 
-  CHECK(li.get_col_upp()[qeh_col] == doctest::Approx(10.0));
+  CHECK(system_lp.elements<FlowRightLP>().front().has_qkink_row(s, t));
+  CHECK(li.get_col_upp()[qeh_col] == doctest::Approx(30.0));
 
   const auto result = li.resolve();
   REQUIRE(result.has_value());
   REQUIRE(li.is_optimal());
   CHECK(system_lp.update_lp() > 0);
 
-  CHECK(li.get_col_upp()[qeh_col] == doctest::Approx(10.0));
+  CHECK(li.get_col_upp()[qeh_col] == doctest::Approx(kReclampNewFmax));
+  REQUIRE(li.resolve().has_value());
+  REQUIRE(li.is_optimal());
+  CHECK(li.get_col_sol()[qeh_col] == doctest::Approx(10.0));
 }

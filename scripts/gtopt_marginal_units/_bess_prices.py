@@ -35,7 +35,8 @@ import numpy as np
 import pandas as pd
 
 from gtopt_check_output._reader import read_table
-from gtopt_shared.json_input import load_json, resolve_json_path
+from gtopt_shared.case_files import load_case_planning
+from gtopt_shared.json_input import resolve_json_path
 
 _LOG = logging.getLogger("gtopt_marginal_units.bess_screen")
 
@@ -199,7 +200,7 @@ def load_planning(output_dir: Path, planning: Optional[Path] = None) -> dict[str
         raise FileNotFoundError(
             f"{path} not found (pass --planning with the case JSON)"
         )
-    return load_json(path)
+    return dict(load_case_planning(path))
 
 
 def scenario_probabilities(planning: Mapping[str, Any]) -> dict[int, float]:

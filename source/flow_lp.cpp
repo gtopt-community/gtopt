@@ -228,12 +228,16 @@ bool FlowLP::add_to_lp(SystemContext& sc,
   for (auto&& block : blocks) {
     const auto buid = block.uid();
 
-    // ``discharge`` is OPTIONAL — when set, the column is FORCED to
-    // exactly ``discharge`` (legacy hard equality, regardless of
-    // ``fcost``).  When unset, the column is a free slack ``[0,
-    // +inf)`` priced at ``fcost`` so the LP only activates it when
-    // the junction balance demands it.  ``fcost`` itself is also
-    // optional — when neither field is set, no LP column is emitted.
+    // Column bounds (flow.hpp, the ``fcost`` contract):
+    //   * no ``fcost``: the column is FORCED to exactly ``discharge``
+    //     (hard equality ``lowb = uppb = discharge``; exogenous data).
+    //   * ``fcost`` set: a priced band ``0 <= flow <= discharge``
+    //     (``+inf`` when ``discharge`` is unset) costing
+    //     ``fcost · flow · duration`` — the LP takes only what the
+    //     junction balance is worth paying for (PLEXOS non-physical
+    //     inflow).  Before #1161 ``discharge`` forced the
+    //     column even with ``fcost``, pinning a priced cap at the cap.
+    //   * neither set: no LP column is emitted.
     const auto block_discharge_opt =
         discharge.at(scenario.uid(), stage.uid(), block.uid());
     const auto block_fcost = fcost.optval(stage.uid(), buid);
@@ -272,8 +276,15 @@ bool FlowLP::add_to_lp(SystemContext& sc,
     const bool ar_block =
         ar_lag_col.has_value() && block_discharge_opt.has_value();
 
-    const double block_lowb =
-        ar_block ? -DblMax : block_discharge_opt.value_or(0.0);
+    // `ar_block` excludes `fcost`: a stage with fcost ignores the AR
+    // model (warning above), so `ar_lag_col` is unset there.
+    const double block_lowb = [&]
+    {
+      if (ar_block) {
+        return -DblMax;
+      }
+      return block_fcost.has_value() ? 0.0 : block_discharge_opt.value_or(0.0);
+    }();
     const double block_uppb =
         ar_block ? DblMax : block_discharge_opt.value_or(DblMax);
     const double block_cost = block_fcost.has_value()
@@ -335,7 +346,11 @@ bool FlowLP::add_to_lp(SystemContext& sc,
             scenario, stage, Element::class_name, uid(), InflowName),
         last_col,
         /*var_scale=*/lp.get_col_scale(last_col),
-        make_stage_context(scenario.uid(), stage.uid()));
+        make_stage_context(scenario.uid(), stage.uid()),
+        // An inflow lag has no energy meaning: never relaxed by the
+        // SDDP elastic clones.
+        /*energy_equivalent_factor=*/0.0,
+        /*elastic_relax=*/false);
   }
 
   // storing the indices for this scenario and stage
@@ -367,6 +382,7 @@ bool FlowLP::add_to_lp(SystemContext& sc,
                          stage,
                          flow_cols.at(st_key),
                          folded_discharge);
+    folded_discharges[st_key] = std::move(folded_discharge);
   } else if (!flow_cols.at(st_key).empty()) {
     sc.add_ampl_variable(
         ampl_name, uid(), FlowName, scenario, stage, flow_cols.at(st_key));
@@ -452,7 +468,11 @@ bool FlowLP::update_aperture(
     }
     const auto new_val = value_fn(stage.uid(), block_uid);
     if (new_val.has_value()) {
-      li.set_col_low(col, *new_val);
+      // A priced flow (`fcost`) is the band [0, discharge]: the
+      // aperture moves only its cap.  A plain flow is pinned.
+      if (!fcost.optval(stage.uid(), block_uid).has_value()) {
+        li.set_col_low(col, *new_val);
+      }
       li.set_col_upp(col, *new_val);
     }
     // If nullopt, keep the forward-pass value (no change)

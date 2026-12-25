@@ -58,7 +58,6 @@ struct LpMatrixOptions
   bool row_with_names {false};  ///< Include row names (level >= 1)
   bool col_with_name_map {false};  ///< Include column name mapping (level >= 1)
   bool row_with_name_map {false};  ///< Include row name mapping
-  bool move_names {true};  ///< Move instead of copy names
   OptBool compute_stats {};  ///< Compute coefficient min/max/ratio
   /// Keep the label metadata (`FlatLpMeta`) of every cell even when LP
   /// names are off.  Default false: with names off no label metadata is
@@ -129,6 +128,13 @@ struct LpMatrixOptions
   /// before), `compressed` (packed in RAM) or `disk` (packed, spilled
   /// to the run's `SpillStore`); the first read restores it.
   std::optional<ResidentStorage> solution_cache_storage {};
+  /// Where the saved SDDP warm-start bases of each cell (forward,
+  /// backward and first-aperture basis) wait between iterations:
+  /// `memory` (plain one byte per column / row, as before) or
+  /// `compressed` (2 bits per status + `memory_codec` + XXH3-64 checksum
+  /// in RAM; `disk` packs them like `compressed`).  Unset = `compressed`
+  /// under `low_memory = compress`, `memory` otherwise.
+  std::optional<ResidentStorage> basis_storage {};
   /// Keep the element types an SDDP aperture step updates (Flow and the
   /// generator / demand / capacity profiles, `HasUpdateAperture`)
   /// resident when the other disposable collections are dropped, so the
@@ -195,6 +201,23 @@ struct LpMatrixOptions
   /// `false` installs every coefficient as before.
   static constexpr bool default_drop_tiny_cut_coeffs = true;
   OptBool drop_tiny_cut_coeffs {};
+
+  /// LP-raw floor of cut coefficients, applied AFTER scaling to every
+  /// cut install (loaded boundary / hot-start cuts, generated SDDP
+  /// optimality and feasibility cuts, shared cuts): a term whose scaled
+  /// coefficient |a_i s_i| (s_i the column scale) is below this fraction
+  /// of the row's largest scaled coefficient is dropped and the row's
+  /// finite side relaxed by the term's worst case over the column box
+  /// (`cut_coeff_filter.hpp`), so the installed cut stays implied by the
+  /// original.  The physical filters (`cut_coeff_eps`,
+  /// `cut_coeff_rel_eps`) look at the unscaled row, where such a term can
+  /// look fine.  Kept when the column box is unbounded or fixed.
+  /// Unset = `default_cut_coeff_raw_rel_eps` (1e-9, measured on the CEN
+  /// UC week: the gas-tank terms of the loaded cuts sit at 7e-15..7e-11
+  /// of the row maximum, the smallest real term at 2e-5; HiGHS's default
+  /// `small_matrix_value` is 1e-9 too); 0 = off (previous behaviour).
+  static constexpr double default_cut_coeff_raw_rel_eps = 1e-9;
+  OptReal cut_coeff_raw_rel_eps {};
 
   /// Target magnitude of the LP-space dual of rows that carry a
   /// `SparseRow::dual_hint` (reservoir energy balances).  Unset / <= 0 = off
@@ -385,6 +408,7 @@ struct LpMatrixOptions
     merge_opt(output_plan_storage, other.output_plan_storage);
     merge_opt(aperture_resident_storage, other.aperture_resident_storage);
     merge_opt(solution_cache_storage, other.solution_cache_storage);
+    merge_opt(basis_storage, other.basis_storage);
     merge_opt(aperture_resident_collections,
               other.aperture_resident_collections);
     merge_opt(share_label_meta, other.share_label_meta);
@@ -395,6 +419,7 @@ struct LpMatrixOptions
     merge_opt(ruiz_tolerance, other.ruiz_tolerance);
     merge_opt(pin_logic_rows, other.pin_logic_rows);
     merge_opt(drop_tiny_cut_coeffs, other.drop_tiny_cut_coeffs);
+    merge_opt(cut_coeff_raw_rel_eps, other.cut_coeff_raw_rel_eps);
     merge_opt(water_dual_target, other.water_dual_target);
     merge_opt(water_dual_clamp, other.water_dual_clamp);
     merge_opt(kvl_row_scale, other.kvl_row_scale);
@@ -426,6 +451,7 @@ struct LpMatrixOptions
     output_plan_storage = merged.output_plan_storage;
     aperture_resident_storage = merged.aperture_resident_storage;
     solution_cache_storage = merged.solution_cache_storage;
+    basis_storage = merged.basis_storage;
     aperture_resident_collections = merged.aperture_resident_collections;
     share_label_meta = merged.share_label_meta;
     deferred_label_check = merged.deferred_label_check;
@@ -435,6 +461,7 @@ struct LpMatrixOptions
     ruiz_tolerance = merged.ruiz_tolerance;
     pin_logic_rows = merged.pin_logic_rows;
     drop_tiny_cut_coeffs = merged.drop_tiny_cut_coeffs;
+    cut_coeff_raw_rel_eps = merged.cut_coeff_raw_rel_eps;
     water_dual_target = merged.water_dual_target;
     water_dual_clamp = merged.water_dual_clamp;
     kvl_row_scale = merged.kvl_row_scale;

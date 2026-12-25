@@ -123,3 +123,32 @@ def test_legacy_keeps_a_tankless_lng_supply() -> None:
     planning, _ = build_legacy(desc, BuildOptions(nblocks=24))
     names = [d["name"] for d in planning["system"]["decision_variable_array"]]
     assert "src_GNL" in names
+
+
+def test_surplus_outlet_fields_pass_through() -> None:
+    """The gas-side flare / reroute fields reach the LngTerminal."""
+    desc = _desc()
+    src = _source(desc, "GNL")
+    src["tank"].update(
+        {"surplus_mode": "flare", "flare_cost": 2.0, "flare_capacity": 30.0}
+    )
+    (term,) = _system(desc)["lng_terminal_array"]
+    assert term["surplus_mode"] == "flare"
+    assert term["flare_cost"] == 2.0 and term["flare_capacity"] == 30.0
+    assert "spillway_cost" not in term
+
+
+def test_legacy_spillway_cost_becomes_the_gas_side_flare() -> None:
+    """``tank.spillway_cost`` [$/m³ LNG] is no LngTerminal field any more:
+    it becomes ``surplus_mode = flare`` at ``spillway_cost / regas_factor``
+    [$/km³ of gas], never a field gtopt rejects."""
+    desc = _desc()
+    src = _source(desc, "GNL")
+    src["tank"]["spillway_cost"] = 1.2
+    (term,) = _system(desc)["lng_terminal_array"]
+    assert "spillway_cost" not in term
+    assert term["surplus_mode"] == "flare"
+    assert term["flare_cost"] == pytest.approx(1.2 / 0.6)
+    src["tank"]["surplus_mode"] = "hard"
+    with pytest.raises(ValueError, match="spillway_cost"):
+        _system(desc)

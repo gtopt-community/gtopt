@@ -14,7 +14,7 @@ import pyarrow.dataset as pads
 
 from gtopt_shared import output_reader
 
-from gtopt_shared.json_input import load_json
+from gtopt_shared.case_files import load_case_planning
 
 from . import _sealed
 
@@ -673,8 +673,8 @@ def streaming_abs_weighted_sum_per_uid(
 
 
 def load_planning(json_path: Path) -> dict:
-    """Load a planning JSON file."""
-    return load_json(json_path)
+    """Load a planning JSON file (with its ``system_files`` merged)."""
+    return load_case_planning(json_path)
 
 
 def get_block_durations(planning: dict) -> dict[int, float]:

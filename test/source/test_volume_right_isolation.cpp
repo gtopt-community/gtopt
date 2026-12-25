@@ -13,6 +13,10 @@
  * Maps to Tier 1 of the irrigation test ladder.
  */
 
+#include <cstddef>
+#include <tuple>
+#include <vector>
+
 #include <doctest/doctest.h>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/linear_problem.hpp>
@@ -382,13 +386,15 @@ TEST_CASE(  // NOLINT
   const auto result = lp.resolve();
   REQUIRE(result.has_value());
 
+  // Without the floor, slope=-1 * 1500 = -1500 would cap the stage at
+  // a negative volume.  The floor brings the rule VOLUME to 25 hm3: the
+  // stage cap row holds it; the block column keeps no rule bound.
+  const auto row = vr_lp.find_rule_cap_row(scenarios[0], stages[0]);
+  REQUIRE(row.has_value());
+  CHECK(lp.get_row_upp()[row.value_or(RowIndex {0})] == doctest::Approx(25.0));
   const auto col_upp = lp.get_col_upp();
   for (const auto& [buid, col] : ext) {
-    // Without the floor, slope=-1 * 1500 = -1500 would clamp the
-    // column to a negative bound.  The floor brings the rule VOLUME to
-    // 25 hm3; the extraction RATE cap spends it over the 1 h stage:
-    // 25 / (0.0036 x 1).
-    CHECK(col_upp[col] == doctest::Approx(25.0 / (0.0036 * 1.0)));
+    CHECK(col_upp[col] >= 1.0e19);
   }
 }
 
@@ -415,6 +421,7 @@ TEST_CASE(  // NOLINT
           .fail_cost = 1000.0,
           .use_state_variable = false,
           .reset_month = MonthType::april,
+          .reset_at_start = true,
       },
   };
 
@@ -466,6 +473,7 @@ TEST_CASE(  // NOLINT
           .eini = 0.0,
           .use_state_variable = false,
           .reset_month = MonthType::april,
+          .reset_at_start = true,
           .bound_rule =
               RightBoundRule {
                   .reservoir = Uid {1},
@@ -527,6 +535,7 @@ TEST_CASE(  // NOLINT
           .eini = 0.0,
           .use_state_variable = false,
           .reset_month = MonthType::april,
+          .reset_at_start = true,
           .bound_rule =
               RightBoundRule {
                   .reservoir = Uid {1},
@@ -688,33 +697,30 @@ TEST_CASE(  // NOLINT
   REQUIRE(!stages.empty());
 
   // Reservoir volume is unchanged from add_to_lp time → bound rule
-  // value is identical → cache must short-circuit and return 0.
+  // value is identical, but update_lp must rewrite it all the same.
   auto& li = system_lp.linear_interface();
-  const auto& ext = vr_lp.extraction_cols_at(scenarios[0], stages[0]);
-  REQUIRE(!ext.empty());
-  const auto expected = li.get_col_upp()[ext.begin()->second];
+  const auto opt_row = vr_lp.find_rule_cap_row(scenarios[0], stages[0]);
+  REQUIRE(opt_row.has_value());
+  const auto row = opt_row.value_or(RowIndex {0});
+  const auto expected = li.get_row_upp()[row];
+  // 50 + 0.10 x 1500 = 200 hm3 for the stage.
+  CHECK(expected == doctest::Approx(200.0));
 
   // Simulate a reload that restores a different (stale) bound.
-  for (const auto& [buid, col] : ext) {
-    li.set_col_upp(col, 1.0e6);
-  }
+  li.set_row_upp(row, 1.0e6);
   const auto n = vr_lp.update_lp(system_lp, scenarios[0], stages[0]);
   CHECK(n > 0);
-  const auto col_upp = li.get_col_upp();
-  for (const auto& [buid, col] : ext) {
-    CHECK(col_upp[col] == doctest::Approx(expected));
-  }
+  CHECK(li.get_row_upp()[row] == doctest::Approx(expected));
 }
 
-// ── 1.8 bound_rule VOLUME -> extraction RATE (stage-length aware) ──────
+// ── 1.8 bound_rule VOLUME caps the stage sum (stage-length aware) ─────
 
 TEST_CASE(  // NOLINT
-    "VolumeRightLP Tier 1.8 - bound_rule volume caps the extraction rate "
-    "over the stage")
+    "VolumeRightLP Tier 1.8 - bound_rule volume caps the stage volume drawn")
 {
-  // A 10 hm3 rule allows 10 / (0.0036 x 168) = 16.53 m3/s in a weekly
-  // stage and 10 / (0.0036 x 730) = 3.805 m3/s in a monthly one — never
-  // the raw "10" (hm3 used as m3/s).
+  // A 10 hm3 rule allows 10 hm3 per stage whatever its length: the row
+  // is  sum_b 0.0036 x dur_b x extraction_b <= 10  — never the raw "10"
+  // as m3/s, and never a per-block rate.
   for (const Real hours : {168.0, 730.0}) {
     CAPTURE(hours);
     const HydroFixture fx;
@@ -753,14 +759,175 @@ TEST_CASE(  // NOLINT
     const auto& ext = vr_lp.extraction_cols_at(scenarios[0], stages[0]);
     REQUIRE(!ext.empty());
     auto& li = system_lp.linear_interface();
-    const auto expected = 10.0 / (0.0036 * hours);
+    const auto opt_row = vr_lp.find_rule_cap_row(scenarios[0], stages[0]);
+    REQUIRE(opt_row.has_value());
+    const auto row = opt_row.value_or(RowIndex {0});
+    CHECK(li.get_row_upp()[row] == doctest::Approx(10.0));
+    // The block column keeps fmax only.
     for (const auto& [buid, col] : ext) {
-      CHECK(li.get_col_upp()[col] == doctest::Approx(expected));
+      CHECK(li.get_col_upp()[col] == doctest::Approx(500.0));
     }
-    // update_lp applies the same conversion (and keeps the fmax min).
+    // update_lp rewrites the same stage volume.
     std::ignore = vr_lp.update_lp(system_lp, scenarios[0], stages[0]);
+    CHECK(li.get_row_upp()[row] == doctest::Approx(10.0));
     for (const auto& [buid, col] : ext) {
-      CHECK(li.get_col_upp()[col] == doctest::Approx(expected));
+      CHECK(li.get_col_upp()[col] == doctest::Approx(500.0));
+    }
+  }
+}
+
+// ── 1.9 bound_rule stage cap: no per-block rate cap ──────────────────────
+//
+// The rule is a VOLUME for the whole stage (PLP DerRiego / DerElect, A17
+// Art. 1).  It used to become a per-block RATE cap rule / (fcr x T_stage)
+// on every block, which forbade drawing the stage volume in a few blocks.
+// It is now one row per stage:  sum_b fcr x dur_b x extraction_b <= rule.
+
+namespace
+{
+
+/// Stages of two blocks each (4 h peak + 20 h rest); block 2 of every
+/// stage has fmax = 0, so the whole stage volume must come from block 1.
+[[nodiscard]] Simulation make_two_block_simulation(std::size_t n_stages)
+{
+  Simulation sim {
+      .scenario_array =
+          {
+              {
+                  .uid = Uid {0},
+              },
+          },
+  };
+  for (std::size_t t = 0; t < n_stages; ++t) {
+    const auto b = static_cast<gtopt::uid_t>(2 * t);
+    sim.block_array.push_back({
+        .uid = Uid {b + 1},
+        .duration = 4.0,
+    });
+    sim.block_array.push_back({
+        .uid = Uid {b + 2},
+        .duration = 20.0,
+    });
+    sim.stage_array.push_back({
+        .uid = Uid {static_cast<gtopt::uid_t>(t + 1)},
+        .first_block = 2 * t,
+        .count_block = 2,
+        .month = MonthType::april,
+    });
+  }
+  return sim;
+}
+
+/// Stage volume drawn [hm³] and whether the cap row exists, per stage.
+struct StageDraw
+{
+  double volume {0.0};
+  bool has_row {false};
+  double row_upp {0.0};
+};
+
+[[nodiscard]] std::vector<StageDraw> solve_stage_draws(double rule_hm3,
+                                                       double demand_hm3,
+                                                       std::size_t n_stages)
+{
+  const HydroFixture fx;
+  std::vector<std::vector<Real>> fmax_tb(n_stages, {1000.0, 0.0});
+  const Array<VolumeRight> vrs = {
+      {
+          .uid = Uid {1},
+          .name = "vstage",
+          .reservoir = Uid {1},
+          .emax = 1000.0,
+          .eini = 1000.0,
+          .demand = demand_hm3,
+          .fmax = fmax_tb,
+          .fail_cost = 5000.0,
+          .bound_rule =
+              RightBoundRule {
+                  .reservoir = Uid {1},
+                  .segments =
+                      {
+                          {
+                              .volume = 0.0,
+                              .slope = 0.0,
+                              .constant = rule_hm3,
+                          },
+                      },
+              },
+      },
+  };
+  const auto simulation = make_two_block_simulation(n_stages);
+  const auto system = make_system(fx, vrs, "Tier1_9_StageCap");
+  const PlanningOptionsLP options;
+  SimulationLP simulation_lp(simulation, options);
+  SystemLP system_lp(system, simulation_lp);
+
+  auto& li = system_lp.linear_interface();
+  const auto result = li.resolve();
+  REQUIRE(result.has_value());
+  REQUIRE(li.is_optimal());
+
+  const auto& vr_lp = system_lp.elements<VolumeRightLP>().front();
+  const auto& scenario = system_lp.scene().scenarios().front();
+  const auto sol = li.get_col_sol();
+  std::vector<StageDraw> draws;
+  for (const auto& stage : system_lp.phase().stages()) {
+    StageDraw d;
+    const auto& ext = vr_lp.extraction_cols_at(scenario, stage);
+    for (const auto& block : stage.blocks()) {
+      d.volume += 0.0036 * block.duration() * sol[ext.at(block.uid())];
+    }
+    if (const auto row = vr_lp.find_rule_cap_row(scenario, stage)) {
+      d.has_row = true;
+      d.row_upp = li.get_row_upp()[*row];
+    }
+    draws.push_back(d);
+  }
+  return draws;
+}
+
+}  // namespace
+
+TEST_CASE(  // NOLINT
+    "VolumeRightLP Tier 1.9a - single stage, two blocks: the rule caps the "
+    "stage sum, one block may draw it all")
+{
+  // Rule 1 hm3, demand 1 hm3, only block 1 (4 h) open.  The old per-block
+  // cap allowed 1 / (0.0036 x 24) = 11.57 m3/s, i.e. 0.167 hm3 in block
+  // 1 and 0.833 hm3 unserved; the stage row lets block 1 draw 1 hm3
+  // (69.4 m3/s).
+  const auto draws = solve_stage_draws(1.0, 1.0, 1);
+  REQUIRE(draws.size() == 1);
+  CHECK(draws[0].has_row);
+  CHECK(draws[0].row_upp == doctest::Approx(1.0));
+  CHECK(draws[0].volume == doctest::Approx(1.0).epsilon(1e-6));
+  CHECK(draws[0].volume > (1.0 * 4.0 / 24.0) + 0.5);
+}
+
+TEST_CASE(  // NOLINT
+    "VolumeRightLP Tier 1.9b - multi-stage: one cap row per stage")
+{
+  const auto draws = solve_stage_draws(1.0, 1.0, 3);
+  REQUIRE(draws.size() == 3);
+  for (const auto& d : draws) {
+    CHECK(d.has_row);
+    CHECK(d.row_upp == doctest::Approx(1.0));
+    CHECK(d.volume == doctest::Approx(1.0).epsilon(1e-6));
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "VolumeRightLP Tier 1.9c - the stage cap still binds when the demand "
+    "exceeds the rule")
+{
+  // Demand 2 hm3 against a 1 hm3 rule: the stage draws exactly the rule
+  // volume (the rest is unserved), in one stage and in several.
+  for (const std::size_t n : {std::size_t {1}, std::size_t {2}}) {
+    CAPTURE(n);
+    const auto draws = solve_stage_draws(1.0, 2.0, n);
+    REQUIRE(draws.size() == n);
+    for (const auto& d : draws) {
+      CHECK(d.volume == doctest::Approx(1.0).epsilon(1e-6));
     }
   }
 }

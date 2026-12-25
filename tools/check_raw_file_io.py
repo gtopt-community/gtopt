@@ -6,15 +6,16 @@ Every file gtopt writes goes through one layer:
   ``write_output_atomic``, ``write_parquet_atomic``, ``commit_staged``);
 * ``include/gtopt/atomic_file.hpp`` (``write_file_atomic``,
   ``with_atomic_fd``, ``with_atomic_file``);
-* the staged result streams of ``confidential_mode.hpp``;
-* the path-sandbox primitives they sit on.
+* the staged result streams of ``staged_output.hpp``;
+* the path-sandbox and ``platform/posix_io`` primitives they sit on.
 
 They give the guarantees of docs/usage.md "Write failures and the output
 directory": no truncated file under a final name, errors with the path and
 strerror, exit code 7, no temporary left behind.  A raw ``std::ofstream``
-/ ``fopen`` / ``FileOutputStream::Open`` / ``open(..., O_CREAT)`` elsewhere
-bypasses all of that, so this check fails on one in ``source/``,
-``include/``, ``standalone/`` and ``plugins/``.
+/ ``fopen`` / ``FileOutputStream::Open`` / ``open(..., O_CREAT)`` /
+``platform::open_fd(..., platform::o_creat)`` elsewhere bypasses all of
+that, so this check fails on one in ``source/``, ``include/``,
+``standalone/`` and ``plugins/``.
 
 Comments are ignored.  Legitimate uses are listed in ``ALLOWED`` with the
 reason (append-only logs, writability probes, writes inside an atomic
@@ -45,7 +46,9 @@ LAYER = frozenset(
         "include/gtopt/path_sandbox.hpp",
         "source/path_sandbox.cpp",
         "include/gtopt/path_sandbox_arrow.hpp",
-        "source/confidential_mode.cpp",
+        "include/gtopt/platform/posix_io.hpp",
+        "source/platform/posix_io.cpp",
+        "source/staged_output.cpp",
     }
 )
 
@@ -73,9 +76,6 @@ ALLOWED: dict[str, str] = {
         "writability probe before a native LP/MPS writer that writes the "
         "file by name (MindOpt aborts on its own fopen failure)"
     ),
-    "source/solver_status.cpp": (
-        "best-effort runs-registry pid entry outside the output dir, follow-up"
-    ),
     "source/process_util.cpp": (
         "O_CREAT|O_EXCL|O_NOFOLLOW 0600 creation of a private file (no "
         "rename; the exclusivity is the point)"
@@ -95,6 +95,7 @@ _RAW = re.compile(
     r"|\bsandbox_ofstream\s*\("
     r"|\bsandbox_open_output\s*\("
     r"|\bO_CREAT\b"
+    r"|\bo_creat\b"
     r"|::creat\s*\("
 )
 

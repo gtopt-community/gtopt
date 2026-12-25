@@ -41,6 +41,8 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <map>
 #include <optional>
@@ -48,12 +50,17 @@
 #include <string>
 #include <vector>
 
+#include <gtopt/basis.hpp>
+#include <gtopt/solver_backend.hpp>
+#include <gtopt/solver_enums.hpp>
+
 namespace gtopt
 {
 
 class LinearInterface;
 struct FlatLinearProblem;
 struct MipStartContext;
+struct MipStartDive;
 struct SolverOptions;
 
 /// Input of `propagation_dive`.  All dense spans are in RAW LP space.
@@ -117,22 +124,121 @@ struct DiveOutput
 [[nodiscard]] std::map<std::string, int> row_families(
     const LinearInterface& li, std::span<const int> rows);
 
+/// Default `dive.verify_accept_tol`: relative primal infeasibility, i.e.
+/// the measured max violation over max(1, max|x|).
+inline constexpr double dive_default_verify_accept_tol = 1e-8;
+
+/// Largest |x| that may loosen the relative test of
+/// `fixed_lp_point_acceptable`: a feasible week of the CEN has max|x| of
+/// about 2e6; the point of a diverging barrier reaches 4e12 and would make
+/// any violation look small.
+inline constexpr double dive_accept_max_scale = 1e7;
+/// Complementarity bound of `fixed_lp_point_acceptable`, relative to
+/// max(1, |objective|).
+inline constexpr double dive_accept_comp_tol = 1e-6;
+
+/// Is the measured point of an unclear fixed-integer LP a feasible, nearly
+/// optimal one?  Primal violation <= @p tol x max(1, min(max|x|,
+/// `dive_accept_max_scale`)) and, when reported, complementarity <=
+/// `dive_accept_comp_tol` x max(1, |obj|).  Measured on CEN weeks: stalled
+/// feasible points 5.9e-5 / 7.3e-3 over 1.8e6 with complementarity below
+/// 1e-4; diverged ones on infeasible LPs 1.3e3 over 3.7e12 and 4.2e5 over
+/// 5.1e6, with complementarity 7e12 and 3e20.
+[[nodiscard]] inline bool fixed_lp_point_acceptable(const SolutionQuality& q,
+                                                    double tol) noexcept
+{
+  const double scale = std::max(1.0, std::min(q.max_x, dive_accept_max_scale));
+  if (!(q.primal_infeas <= tol * scale)) {
+    return false;  // also a NaN
+  }
+  return !q.comp_slack
+      || *q.comp_slack <= dive_accept_comp_tol * std::max(1.0, std::abs(q.obj));
+}
+
+/// Duals of a fixed-integer LP solved to optimality (raw LP units).
+struct FixedLpDuals
+{
+  std::vector<double> row_dual {};
+  std::vector<double> col_cost {};
+  double obj_raw {0.0};  ///< raw objective of the same solve
+};
+
 /// Result of a fixed-integer LP solve.
 struct FixedLpResult
 {
   bool feasible {false};  ///< the fixed LP solved to optimality
+  /// A stop was requested (`mip_start_stop_requested`) and the solve did not
+  /// end optimal: neither feasible nor infeasible, no crossover retry.
+  bool interrupted {false};
+  /// A no-crossover barrier ended neither optimal nor proven infeasible
+  /// and was not retried (`unclear_retry` false): not feasible, repair.
+  bool unclear {false};
+  /// `feasible` by the measured quality of an unclear interior point
+  /// (`accept_primal_tol`), not by the solver's status: the objective is that
+  /// of a feasible but not optimal point.
+  bool accepted_by_quality {false};
   std::optional<double> obj {};  ///< physical objective when feasible
   std::vector<double> solution {};  ///< complete raw primal when feasible
+  /// Optimal basis of the fixed LP when feasible (unset: backend without
+  /// basis I/O).  Read before the integer bounds are restored.
+  std::optional<Basis> basis {};
+  /// Duals of the fixed LP; set only when the solver ended optimal (never
+  /// for a point accepted by quality).
+  std::optional<FixedLpDuals> duals {};
 };
+
+/// Whether the MIP-start pipeline must stop at once: a process stop was
+/// requested (SIGTERM / SIGINT / API stop, `ProcessControl::stop_requested`)
+/// or the solver interrupt word is raised.  An interrupted solve is never an
+/// infeasibility verdict and never retried; every stage returns no start, so
+/// the monolithic MIP solve that follows sees the stop and ends.
+[[nodiscard]] bool mip_start_stop_requested() noexcept;
 
 /// Fix every `int_cols` column of `li` to `round(candidate[j])` (clamped to
 /// its bounds), solve the continuous LP with `opts`, and restore the original
 /// bounds.  Precondition: integrality is RELAXED on `li`.
+///
+/// The verify needs only the status, the objective and the primal, never a
+/// basis, so the default options (`make_verify_lp_options`) solve by barrier
+/// WITHOUT crossover.  Status classification of such a no-basis solve:
+///  - optimal (CPLEX `CPX_STAT_OPTIMAL`, HiGHS `kOptimal`, ...) ⇒ feasible;
+///    CPLEX `CPX_STAT_OPTIMAL_INFEAS` counts as optimal under
+///    `accept_optimal_infeas` (default true), as on every other gtopt LP;
+///  - proven primal infeasible ⇒ infeasible (the candidate needs repair);
+///  - a stop request (`mip_start_stop_requested`) after a non-optimal
+///    solve ⇒ `interrupted`, never infeasible, no retry;
+///  - anything else (an interior point that missed its tolerances: HiGHS
+///    `kUnknown`, a CPLEX numerical / abort status) sets `unclear`.  With
+///    `unclear_retry` false (the default, `dive.verify_unclear_retry`
+///    unset) it is returned as not feasible, so the caller repairs the
+///    candidate (the elastic LP decides); on the daily weekly UC the
+///    barrier diverged on an infeasible fixed LP and the crossover retry
+///    then ran a primal phase I for more than 95 min.  With
+///    `unclear_retry` true the LP is re-solved ONCE with barrier + primal
+///    crossover (`force_barrier_crossover`) and that solve decides (the
+///    behaviour before 2026-12-20).
+/// Before either, an unclear point whose MEASURED primal infeasibility
+/// (`SolverBackend::solution_quality`: max violation of every row and bound)
+/// passes `fixed_lp_point_acceptable` with `accept_primal_tol` (> 0; 0 = off)
+/// is a feasible start: a start needs primal feasibility only, never optimality
+/// or duals (`FixedLpResult::accepted_by_quality`; its objective is an upper
+/// bound of the fixed LP's optimum).  No dual of such a point is ever
+/// published.
 [[nodiscard]] FixedLpResult solve_fixed_integer_lp(
     LinearInterface& li,
     std::span<const int> int_cols,
     std::span<const double> candidate,
-    const SolverOptions& opts);
+    const SolverOptions& opts,
+    bool unclear_retry = false,
+    double accept_primal_tol = 0.0);
+
+/// Solves made by one `solve_elastic_lp` call, and whether the last one was
+/// stopped by its time limit.
+struct ElasticLpStats
+{
+  int solves {0};
+  bool timed_out {false};
+};
 
 /// Elastic LP: keep integrality relaxed, add `penalty · |x_j − candidate_j|`
 /// for every integer column at a bound in the candidate (as a linear
@@ -140,13 +246,151 @@ struct FixedLpResult
 /// restore the objective.  `penalty <= 0` solves a PURE feasibility LP
 /// instead (original costs zeroed, unit deviation weights) — the default:
 /// better conditioned, and primal feasible from the relaxation basis.
+/// A barrier solve without crossover that ends not optimal is re-solved once
+/// with barrier + primal crossover, except when it was stopped by its
+/// `opts.time_limit` (`stopped_by_time_limit`): the limit keeps the MIP's
+/// time, so a time-out goes straight to the next stage.
+/// @param stats when given, receives the number of solves and whether the
+///   last one was stopped by the time limit.
 /// @return the raw primal of the elastic LP, or empty on failure.
 [[nodiscard]] std::vector<double> solve_elastic_lp(
     LinearInterface& li,
     std::span<const int> int_cols,
     std::span<const double> candidate,
     double penalty,
-    const SolverOptions& opts);
+    const SolverOptions& opts,
+    ElasticLpStats* stats = nullptr);
+
+/// Solver options of the elastic repair LP, derived from `lp_opts` (the
+/// verify LP's options before their barrier override: no fallback ladder,
+/// no `.prm`) and `dopts.elastic_algorithm`.  `barrier` (default): cold
+/// barrier (no advanced basis), WITHOUT crossover unless
+/// `dopts.elastic_crossover` (then `force_barrier_crossover`, the previous
+/// behaviour); the repair reads only the column values, and a no-crossover
+/// result that is not optimal is re-solved once with barrier + primal
+/// crossover (`solve_elastic_lp`).  `primal` / `dual`: that simplex, warm from
+/// the basis resident on the LP (the relaxation's; the previous behaviour was
+/// `primal`).  `default`: the backend's own choice, cold.
+[[nodiscard]] SolverOptions elastic_lp_options(SolverOptions lp_opts,
+                                               const MipStartDive& dopts);
+
+/// Solver options of the fixed-integer verify LP, derived from `relax_opts`
+/// (the LP relaxation's options): no algorithm-fallback ladder, no `.prm`,
+/// cold (no advanced basis).  `dopts.verify_crossover` unset / false
+/// (default): barrier WITHOUT crossover (`crossover = none`) — the verify
+/// needs no basis, and on the daily weekly UC (CPLEX, ~950 k rows, ~70 k
+/// binaries) the forced primal crossover ended with primal infeasibility
+/// ~900 and a devex simplex cleanup of more than 50 min after a fast
+/// barrier.  true: the previous options, dual simplex overridden by
+/// `force_barrier_crossover` (barrier + primal crossover, vertex solution),
+/// with `crossover = primal` even when `relax_opts` says `none`.
+[[nodiscard]] SolverOptions make_verify_lp_options(SolverOptions relax_opts,
+                                                   const MipStartDive& dopts);
+
+/// Solver options of the vertex polish (`dive.polish_vertex`), derived from
+/// `relax_opts`, by `algo` (`dive.polish_algorithm`, default dual):
+///  - dual / primal: WARM simplex (`advanced_basis = true`, the relaxation
+///    basis is re-installed first; fixing integer bounds keeps it dual
+///    feasible), no barrier crossover;
+///  - barrier: cold barrier with FORCED crossover (the relaxation's
+///    threads; the crossover delivers the vertex), no basis;
+///  - default: the backend's choice, cold.
+/// Always: no algorithm-fallback ladder, no `.prm`.  Its optimal answer is
+/// a vertex, exact to the solver tolerances.
+[[nodiscard]] SolverOptions make_polish_lp_options(SolverOptions relax_opts,
+                                                   LPAlgo algo = LPAlgo::dual);
+
+/// True when the polish under `algo` starts from the relaxation basis
+/// (dual / primal simplex).
+[[nodiscard]] constexpr bool polish_uses_basis(LPAlgo algo) noexcept
+{
+  return algo == LPAlgo::dual || algo == LPAlgo::primal;
+}
+
+/// Default floor [s] of the repair sub-MIP time limit.
+inline constexpr double kSubMipTimeLimitFloor = 120.0;
+/// Default repair sub-MIP time limit, in multiples of the LP relaxation
+/// solve time.  The sub-MIP's root LP is that relaxation with most integers
+/// fixed, which barely shrinks a network UC (on the CEN PCP day the root LP
+/// took 98-119 s against 127 s for the relaxation), so a fixed limit below
+/// the relaxation time stops the sub-MIP before its root is solved.
+inline constexpr double kSubMipRelaxFactor = 4.0;
+
+/// Time limit [s] of the repair sub-MIP: `configured` when set (the user's
+/// explicit `dive.sub_mip_time_limit`), else
+/// `max(kSubMipTimeLimitFloor, kSubMipRelaxFactor × relax_seconds)`.
+[[nodiscard]] double repair_sub_mip_time_limit(std::optional<double> configured,
+                                               double relax_seconds) noexcept;
+
+/// Default floor [s] of the elastic repair LP time limit.
+inline constexpr double kElasticTimeLimitFloor = 120.0;
+/// Default elastic repair LP time limit, in multiples of the LP relaxation
+/// solve time.  The elastic LP is the relaxation's matrix with another
+/// objective; a cold barrier + crossover solves it in about one relaxation
+/// time on a national weekly UC, so a solve still running after twice
+/// that is stalled (HiGHS, same week: HiPO "no progress", then a primal
+/// clean-up from the interior point that ran for 3 h).
+inline constexpr double kElasticRelaxFactor = 2.0;
+
+/// Time limit [s] of one elastic repair LP solve (dive and unserved guard).
+///  - `configured` > 0: that value (the user's `dive.elastic_time_limit`);
+///  - `configured` <= 0: no own limit, the solve inherits `inherited` (the
+///    relaxation's `time_limit`; the behaviour before the option);
+///  - unset (default): `max(kElasticTimeLimitFloor, kElasticRelaxFactor ×
+///    relax_seconds)`.
+/// An own limit never exceeds `inherited` when that is set (> 0): the
+/// solve's whole budget still caps every stage.  @return nullopt = no limit.
+[[nodiscard]] std::optional<double> repair_elastic_lp_time_limit(
+    std::optional<double> configured,
+    double relax_seconds,
+    std::optional<double> inherited) noexcept;
+
+struct CommitmentRunInfo;
+
+/// Elastic-repair targets rounded PER UNIT (`dive.repair_by_unit`, default).
+///
+/// The elastic LP is a relaxation: on a commitment unit it moves the status
+/// (u), startup (v) and shutdown (w) cells by small fractions (on the CEN
+/// PCP week: u +0.15, +0.11, +0.05 over three hours, with fractional
+/// shutdowns in between).  Rounding each moved cell on its own (ceil up,
+/// floor down) gives a pattern that breaks `u[t] - u[t-1] = v[t] - w[t]`;
+/// the propagation dive then undoes part of it, and the repair needs another
+/// round.  Per unit, only u is rounded (a u cell the elastic LP raises goes
+/// to ceil, one it lowers to floor, the rest keep the candidate), and v / w
+/// are DERIVED from the rounded u (v = max(0, u[t] - u[t-1]),
+/// w = max(0, u[t-1] - u[t]), u[-1] = `initial_status`).  All the unit's
+/// cells get priority `2 + max |el - cand|` over the unit, so the dive fixes
+/// the unit as a whole before other cells.
+///
+/// For every unit with a moved u, v or w cell whose rounded u differs from
+/// the candidate, writes `target` / `priority` of its u, v, w cells and sets
+/// `handled` on them (the caller rounds the other moved cells per cell).  A
+/// unit whose moved cells are only v / w with u unchanged after rounding is
+/// left to the per-cell rounding.  Column indices outside the spans are
+/// skipped.  A cell counts as moved only when |elastic - cand| exceeds
+/// `move_tol` (`dive.repair_move_tol`): smaller moves are the elastic LP's
+/// residual, not a repair.  @return the number of units rounded.
+[[nodiscard]] int unit_repair_targets(std::span<const CommitmentRunInfo> units,
+                                      std::span<const double> cand,
+                                      std::span<const double> elastic,
+                                      std::span<double> target,
+                                      std::span<double> priority,
+                                      std::span<char> handled,
+                                      double move_tol = 1e-6);
+
+/// Default of `dive.repair_move_tol`.
+inline constexpr double k_default_repair_move_tol = 1e-4;
+
+/// `dive.repair_move_tol` resolved: unset or not a positive finite number
+/// gives the default.
+[[nodiscard]] double resolve_repair_move_tol(std::optional<double> v) noexcept;
+
+/// Integer target of one cell from its elastic-LP value: `cand` when the
+/// move is at most `move_tol`, else ceil(el - 1e-6) for a raise and
+/// floor(el + 1e-6) for a lowering.
+[[nodiscard]] double repair_cell_target(double cand,
+                                        double el,
+                                        double move_tol) noexcept;
 
 /// Summary of a dive run, for the pipeline report and logs.
 struct DiveSummary
@@ -155,9 +399,31 @@ struct DiveSummary
   std::optional<double> start_obj {};  ///< its physical objective
   int repair_rounds {0};  ///< elastic repair rounds run
   bool sub_mip_used {false};  ///< the bounded sub-MIP produced the start
+  /// `dive.polish_vertex`: the verified start is the optimal VERTEX of its
+  /// fixed-integer LP (warm dual simplex), exact to the solver tolerances.
+  bool vertex {false};
+  /// Seconds of the vertex polish (unset = it did not run).
+  std::optional<double> polish_seconds {};
+  /// Time limit [s] the repair sub-MIP ran with (unset = it did not run).
+  std::optional<double> sub_mip_time_limit {};
+  /// Time limit [s] of each elastic repair LP solve (unset = no elastic
+  /// round ran, or it ran without a limit).
+  std::optional<double> elastic_time_limit {};
   int violated_int_rows_rounded {-1};  ///< plain rounding (−1 = unchecked)
   int violated_int_rows_dive {-1};  ///< after the dive (−1 = unchecked)
   bool propagated {false};  ///< the dive ran with propagation
+  /// A stop was requested: the dive returned no start at once.
+  bool interrupted {false};
+  /// The first dive candidate (dense raw, before any verify / repair); empty
+  /// when the dive produced none.  The unserved-energy guard compares it
+  /// with an unguarded dive to tell whether its floors changed the dive.
+  std::vector<double> first_candidate {};
+  /// Optimal basis of the verified start's fixed-integer LP (unset when not
+  /// verified or the backend has no basis I/O).
+  std::optional<Basis> verify_basis {};
+  /// Duals of the same LP as the returned start (`mip_start.
+  /// reuse_verify_solution`); unset when that LP did not end optimal.
+  std::optional<FixedLpDuals> verify_duals {};
 };
 
 /// Run the full dive → verify → repair stage on a solved, integrality-relaxed

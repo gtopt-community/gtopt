@@ -4,7 +4,7 @@ This page proves that the SDDP feasibility cut of
 `elastic_mode = elastic_recursive` (the old name was `farkas_recursive`)
 is valid. It covers the recursive `+z` slacks on the installed cuts and
 the box-edge nudge (`fcut_strip_edge_duals`, `fcut_edge_nudge_shrink`,
-). It also states what the published literature proves and
+#1029). It also states what the published literature proves and
 what it does not. Last, it lists where the code needs more than the
 proof gives.
 
@@ -175,7 +175,7 @@ V(y) \le \sum_i c_i|s^\ast_i - y_i| + h(s^\ast) \le V(y') + \sum_i c_i |y_i - y'
 
 Swap $`y`$ and $`y'`$. $`\square`$
 
-The bound (c) is the Lipschitz claim of. It is correct,
+The bound (c) is the Lipschitz claim of #1029. It is correct,
 with constant $`c_i`$ per state in physical units, and it holds for the
 value $`V`$ whatever the slack bounds are. It does **not** bound the
 duals (see §5).
@@ -285,7 +285,7 @@ amount by which the cut cuts off $`\hat x`$ is
 5. Put $`W' = \kappa V(\hat x)`$ into point 3.
 6. Shown in the statement. $`\square`$
 
-The commit of claims that the cut "cuts $`\hat v`$ off by
+The commit of #1029 claims that the cut "cuts $`\hat v`$ off by
 at least $`V(\hat v + \delta)`$". This is not true in general. The
 correct bounds are point 3 and point 5, and they need
 $`|\sigma_i| \le c_i`$ on the nudged states.
@@ -311,7 +311,7 @@ State 1 sits at its lower edge, so it is nudged to $`y_1 = \delta = 10^{-4}`$.
 - With unbounded slacks the dual is $`\sigma_1 = -1`$, and
   $`\Delta = V(\hat x)`$ exactly.
 
-This is a "no progress" event of the same kind as. The
+This is a "no progress" event of the same kind as #1029. The
 cut moves the edge state by an amount of the order of the margin and
 nothing else changes. It needs $`k > (\varepsilon + \delta)/\delta`$, so
 small residual infeasibilities are exposed to it. A large $`k`$ is
@@ -377,7 +377,7 @@ $`g_J^\top d_J`$ over this set gives $`g_J = 0`$, so
    - Block $`J = \{2\}`$ is feasible but sits exactly on its constraint.
      This is "a backtrack met the previous cut at equality" (the XM
      case), and it is also the cross-basin aggregation of
-     .
+     #1029.
    - $`x_2`$ is inside its box, so it is not nudged and $`d_2 = 0`$.
    - $`\partial_2 V(\hat x) = [-1, 0]`$, and every element ties.
      HiGHS returns $`\sigma = (1, 1)`$.
@@ -395,7 +395,8 @@ $`g_J^\top d_J`$ over this set gives $`g_J = 0`$, so
 4. **The finite slack bounds of §9, G1.** Then $`\varphi_y \ne V`$ and
    Theorem 3 does not apply.
 
-**What follows for the remedies in.**
+**What follows for the remedies in #1029.**
+
 - *Split the cut by basin.* This is valid exactly when (i) holds. Then
   the cut per block,
   $`\sigma_I^\top x_I \ge \sigma_I^\top y_I + V_I(y_I)`$,

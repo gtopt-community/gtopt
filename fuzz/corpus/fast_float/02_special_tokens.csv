@@ -1,0 +1,31 @@
+uid,valor,nota
+1,nan,lower_nan_real
+2,NaN,default_null_token
+3,-nan,signed_nan
+4,nan(123),payload_nan
+5,nan(),empty_payload_nan
+6,inf,lower_inf
+7,-INF,upper_neg_inf
+8,infinity,full_infinity
+9,-Infinity,full_neg_infinity
+10,+inf,plus_inf_rejected
+11,+1.5,leading_plus_rejected
+12,0x1p3,hex_float_partial_rejected
+13,0X1P-3,upper_hex_partial_rejected
+14,1.,trailing_dot
+15,.5,leading_dot
+16,1e+,dangling_exp_plus
+17,1e-,dangling_exp_minus
+18,01,leading_zero
+19,--1,double_minus
+20,1_000,underscore_rejected
+21,1.5f,suffix_f_rejected
+22, 1.5,leading_space_rejected
+23,"1.5 ",quoted_trailing_space_rejected
+24,NULL,upper_null
+25,NA,na_null
+26,N/A,slash_null
+27,,empty_null
+28,"NA",quoted_na
+29,1e 5,space_in_exp
+30,.e5,dot_only_exp

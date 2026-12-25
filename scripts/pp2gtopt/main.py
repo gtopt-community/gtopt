@@ -49,6 +49,8 @@ from gtopt_shared.time_grid import (
     ldc_groups,
     parse_hour_range,
 )
+from gtopt_shared.arg_types import int_at_least
+from gtopt_shared.check_options import parse_args_checked
 
 from .convert import (
     BATTERY_STATE_MODES,
@@ -438,7 +440,7 @@ def _add_profile_arguments(parser: argparse.ArgumentParser) -> None:
     )
     grp.add_argument(
         "--block-hours",
-        type=int,
+        type=int_at_least(1),
         metavar="N",
         default=1,
         help="hours averaged into one block of duration N (default: 1)",
@@ -825,7 +827,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = make_parser()
     cli_argv = list(argv) if argv is not None else sys.argv[1:]
     add_compress_csv_argument(parser)
-    args = parser.parse_args(cli_argv)
+    args = parse_args_checked(parser, cli_argv)
     configure_compress_csv(args)
     if args.from_state is not None:
         args = _apply_from_state(parser, args, cli_argv)

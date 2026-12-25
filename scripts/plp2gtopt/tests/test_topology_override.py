@@ -751,13 +751,15 @@ def test_load_own_inflow_ratio_rejects(tmp_path: Path, text: str, match: str) ->
 
 
 def test_packaged_own_inflow_ratio_lircay() -> None:
-    """The packaged LIRCAY ratio: 0 in Nov-Mar (canal only), DGA source."""
+    """The packaged LIRCAY ratio: 0 in Dec-Feb (canal only), DGA source.
+
+    Calendar months: PLP month 1 is April (month 11 has February's hours)."""
     from plp2gtopt.hydro_tables import DEFAULT_OWN_INFLOW_RATIO_TABLE
 
     ratios = load_own_inflow_ratio(DEFAULT_OWN_INFLOW_RATIO_TABLE)["LIRCAY"]
-    assert [ratios[m] for m in (11, 12, 1, 2, 3)] == [0.0] * 5
-    assert ratios[7] == pytest.approx(0.71)
-    assert ratios[4] == pytest.approx(0.25)
+    assert [ratios[m] for m in (12, 1, 2)] == [0.0] * 3
+    assert ratios[7] == pytest.approx(0.47)
+    assert ratios[4] == pytest.approx(0.48)
 
 
 def test_convert_pond_pasadas(tmp_path: Path) -> None:

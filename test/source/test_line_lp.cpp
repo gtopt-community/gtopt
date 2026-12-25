@@ -175,13 +175,12 @@ TEST_CASE("LineLP soft cap - penalty applied above soft threshold")
   REQUIRE(it != opc.end());
   CHECK(lp.get_col_sol()[it->second] == doctest::Approx(30.0));
 
-  // Negative direction sees no flow (and so no overload usage).
+  // Lossless line, one signed flow: both directions share ONE overload
+  // column (the outputs split it by the sign of the flow).
   const auto& onc = line_lp.overloadn_cols_at(scenario_lp, stage_lp);
-  if (!onc.empty()) {
-    const auto nit = onc.find(make_uid<Block>(1));
-    REQUIRE(nit != onc.end());
-    CHECK(lp.get_col_sol()[nit->second] == doctest::Approx(0.0));
-  }
+  const auto nit = onc.find(make_uid<Block>(1));
+  REQUIRE(nit != onc.end());
+  CHECK(nit->second == it->second);
 }
 
 TEST_CASE("LineLP soft cap - hard cap still binds above tmax_normal")

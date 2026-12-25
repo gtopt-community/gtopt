@@ -116,9 +116,9 @@ def test_no_blocks_no_report(tmp_path: Path) -> None:
 
 
 def test_cost_eps() -> None:
-    mo: dict[str, Any] = {"loss_cost_eps": 0.0}
+    mo: dict[str, Any] = {"loss_thermal_cost": 0.0}
     apply_cost_eps(mo, "hard_first")
-    assert mo == {"loss_cost_eps": 0.0, "battery_cost_eps": 0.1}
+    assert mo == {"loss_thermal_cost": 0.0, "battery_cost_eps": 0.1}
     legacy: dict[str, Any] = {}
     apply_cost_eps(legacy, "legacy")
     assert not legacy

@@ -11,9 +11,12 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <expected>
@@ -33,6 +36,7 @@
 
 #include <gtopt/build_info.hpp>
 #include <gtopt/closed_runtime.hpp>
+#include <gtopt/log_async.hpp>
 #include <gtopt/logging.hpp>
 #include <gtopt/platform/dynlib.hpp>
 #include <gtopt/platform/file_security.hpp>
@@ -272,6 +276,31 @@ bool SolverRegistry::verify_plugin_file(const std::filesystem::path& path,
   return true;
 }
 
+namespace
+{
+
+/// Fill @p lib's library description / build id from the plugin's
+/// optional `gtopt_solver_library_detail`.  Same bounded-write contract
+/// as `gtopt_solver_build_info`; an unknown struct_version or a missing
+/// entry point leaves both empty (informative only, never a refusal).
+void read_library_detail(solver_plugin_library_detail_fn detail_fn,
+                         SolverLibraryReport& lib)
+{
+  if (detail_fn == nullptr) {
+    return;
+  }
+  SolverLibraryDetail detail {};
+  const int version =
+      detail_fn(lib.solver.c_str(), &detail, static_cast<int>(sizeof detail));
+  if (!versioned_layout_known(version, k_solver_library_detail_version)) {
+    return;
+  }
+  lib.library_description = read_c_text(detail.description);
+  lib.library_build = read_c_text(detail.build);
+}
+
+}  // namespace
+
 void SolverRegistry::verify_loaded_plugin(void* handle,
                                           const std::filesystem::path& path,
                                           const PluginIntegrityPolicy& policy,
@@ -294,6 +323,10 @@ void SolverRegistry::verify_loaded_plugin(void* handle,
   // Optional: the solver release this gtopt pins (e.g. HiGHS 1.16.0).
   auto* pin_fn = plugin_symbol<solver_plugin_version_pin_fn>(
       handle, "gtopt_solver_version_pin");
+  // Optional: the solver library's own description of its build
+  // (`gtopt --version` / `--solvers`; informative, never refused).
+  auto* detail_fn = plugin_symbol<solver_plugin_library_detail_fn>(
+      handle, "gtopt_solver_library_detail");
   // Optional: identity of the shared libraries the plugin was linked
   // against (build-time record), for the solver-library identity check.
   auto* linked_fn = plugin_symbol<solver_plugin_linked_libraries_fn>(
@@ -539,6 +572,10 @@ void SolverRegistry::verify_loaded_plugin(void* handle,
                 std::format("Plugin {}: {}", path.string(), check->message));
           }
         }
+        read_library_detail(detail_fn, lib);
+        if (!lib.library_description.empty()) {
+          SPDLOG_INFO("    {}: {}", solver, lib.library_description);
+        }
         report.solvers.push_back(std::move(lib));
         return refused;
       });
@@ -547,52 +584,12 @@ void SolverRegistry::verify_loaded_plugin(void* handle,
 namespace
 {
 
-/// The plugin allow-list named by `$GTOPT_PLUGIN_ALLOWLIST`, read once:
-/// nullptr when unset; an error (every plugin refused) when it cannot be
-/// read or parsed.
+/// The plugin allow-list (`$GTOPT_PLUGIN_ALLOWLIST`), shared with the
+/// NLP / sparse LU / oracle loaders (plugin_integrity.hpp).
 const std::expected<std::vector<PluginAllowEntry>, std::string>*
 plugin_allowlist()
 {
-  static const auto list =
-      [] -> std::optional<
-             std::expected<std::vector<PluginAllowEntry>, std::string>>
-  {
-    const auto* f = std::getenv(std::string {k_plugin_allowlist_env}.c_str());
-    if (f == nullptr || *f == '\0') {
-      return std::nullopt;
-    }
-    // An allow-list is a small text file; the cap stops a pathological
-    // ${GTOPT_PLUGIN_ALLOWLIST} target before the slurp.
-    constexpr std::uintmax_t max_allowlist_bytes = std::uintmax_t {1024} * 1024;
-    std::error_code ec;
-    const auto size = std::filesystem::file_size(f, ec);
-    if (!ec && size > max_allowlist_bytes) {
-      return std::unexpected(std::format(
-          "plugin allow-list ${}={} is {} bytes, over the {}-byte limit",
-          k_plugin_allowlist_env,
-          f,
-          size,
-          max_allowlist_bytes));
-    }
-    const std::ifstream in {f};
-    if (!in) {
-      return std::unexpected(
-          std::format("cannot read the plugin allow-list ${}={}",
-                      k_plugin_allowlist_env,
-                      f));
-    }
-    std::ostringstream buf;
-    buf << in.rdbuf();
-    auto parsed = parse_plugin_allowlist(buf.str());
-    if (parsed) {
-      SPDLOG_INFO("plugin allow-list {}: {} entr{}",
-                  f,
-                  parsed->size(),
-                  parsed->size() == 1 ? "y" : "ies");
-    }
-    return parsed;
-  }();
-  return list ? &*list : nullptr;
+  return plugin_allowlist_from_env();
 }
 
 }  // namespace
@@ -852,6 +849,20 @@ bool SolverRegistry::load_plugin(const std::filesystem::path& path)
       interrupt_fn != nullptr)
   {
     interrupt_fn(solver_interrupt_word());
+  }
+  // Optional symbol: `gtopt_solver_interrupt_notify` is called whenever
+  // the interrupt word is raised, for backends that must be stopped from
+  // outside their solve (MindOpt, SCIP).  Plugins are
+  // never unloaded, so the pointer stays valid.
+  if (auto* notify_fn = plugin_symbol<solver_plugin_interrupt_notify_fn>(
+          handle, "gtopt_solver_interrupt_notify");
+      notify_fn != nullptr && !add_solver_interrupt_notifier(notify_fn))
+  {
+    SPDLOG_WARN(
+        "Plugin {}: interrupt notifier not registered (table of {} full); "
+        "a stop request reaches its running solve only at its end",
+        path.string(),
+        max_solver_interrupt_notifiers);
   }
 
   // Check for duplicate plugin name
@@ -1370,7 +1381,13 @@ std::optional<int> SolverRegistry::wait_child_with_timeout(
 }
 #endif
 
-void SolverRegistry::reset_default_logger_after_fork() noexcept
+namespace
+{
+
+/// Install a synchronous default logger writing to @p sink, after
+/// detaching the registry's inherited handles (see
+/// `SolverRegistry::reset_default_logger_after_fork` for the order).
+void install_child_default_logger(const spdlog::sink_ptr& sink) noexcept
 {
   // Order matters: spdlog::drop_all() clears the registry AND resets the
   // default logger to null (registry::drop_all → default_logger_.reset()).
@@ -1381,9 +1398,6 @@ void SolverRegistry::reset_default_logger_after_fork() noexcept
   // 0x40) on every run that validated an unavailable plugin (e.g. MindOpt).
   try {
     spdlog::drop_all();
-    // Fd2Sink, NOT stderr_color_sink_mt: the latter locks spdlog's static
-    // console mutex, which a parent thread may have held at fork() time.
-    const auto sink = std::make_shared<Fd2Sink>();
     auto child_logger =
         std::make_shared<spdlog::logger>("gtopt_child_validator", sink);
     child_logger->set_level(spdlog::level::warn);
@@ -1391,6 +1405,39 @@ void SolverRegistry::reset_default_logger_after_fork() noexcept
   } catch (...) {
     // Best effort — if the logger swap fails, validation continues without
     // logging.  We must NOT propagate exceptions across the fork barrier.
+  }
+}
+
+/// A fresh `Fd2Sink`, or null when it cannot be allocated.
+[[nodiscard]] spdlog::sink_ptr make_fd2_sink() noexcept
+{
+  try {
+    return std::make_shared<Fd2Sink>();
+  } catch (...) {
+    return nullptr;
+  }
+}
+
+}  // namespace
+
+void SolverRegistry::reset_default_logger_after_fork() noexcept
+{
+  // Fd2Sink, NOT stderr_color_sink_mt: the latter locks spdlog's static
+  // console mutex, which a parent thread may have held at fork() time.
+  if (const auto sink = make_fd2_sink()) {
+    install_child_default_logger(sink);
+  }
+}
+
+void SolverRegistry::isolate_logging_after_fork() noexcept
+{
+  // One Fd2Sink for EVERY logger the child can reach
+  // (registry, retired defaults, the default itself), not only the new
+  // default — a logger left on the parent's stderr_color_sink_mt blocks
+  // forever on the console mutex a parent thread held at fork() time.
+  if (const auto sink = make_fd2_sink()) {
+    redirect_loggers_after_fork(sink);
+    install_child_default_logger(sink);
   }
 }
 
@@ -1486,6 +1533,10 @@ namespace
   }
 
   if (pid == 0) {
+    // FIRST, before any code that may log: every logger
+    // of the child onto a fresh fd-2 sink with a null_mutex.  Nothing
+    // above this line logs; keep it that way.
+    SolverRegistry::isolate_logging_after_fork();
     close_fd(fds[0]);
     // Die with the parent; bail out if it is already gone (orphan guard).
     if (!SolverRegistry::arm_child_parent_death_signal(parent_pid)) {
@@ -1505,12 +1556,13 @@ namespace
     // `overrun_oldest`, silently lose every message including the
     // diagnostic that should help the user understand what went wrong).
     //
-    // Mitigation: swap in a fresh synchronous stderr logger before any
-    // logging happens (see SolverRegistry::reset_default_logger_after_fork
-    // for the ordering rationale).  We deliberately don't call
-    // `spdlog::shutdown()` — that walks the registry and flushes every async
-    // logger (including ours), which would just hang.
-    SolverRegistry::reset_default_logger_after_fork();
+    // Mitigation: `isolate_logging_after_fork()`, the first call of this
+    // branch, swapped in a fresh synchronous fd-2 logger and pointed
+    // every other reachable logger at the same sink (see
+    // SolverRegistry::reset_default_logger_after_fork for the ordering
+    // rationale).  We deliberately don't call `spdlog::shutdown()` — that
+    // walks the registry and flushes every async logger (including ours),
+    // which would just hang.
 
     // Signal manager: the parent blocks SIGTERM / SIGINT / ... in every
     // thread and ignores SIGPIPE; the child must not inherit that (a
@@ -1556,7 +1608,8 @@ namespace
     return {
         .code = std::nullopt,
         .detail = std::format(
-            "no answer in {} (child pid {} killed){}",
+            "validation timed out: no answer in {} (child pid {} "
+            "killed){}",
             secs > 0 ? std::format("{} s", secs)
                      : std::format("{} ms", timeout.count()),
             pid,
@@ -1641,7 +1694,8 @@ std::expected<void, std::string> SolverRegistry::validate_solver(
   PluginHandle probe;
   probe.create_fn = create_fn;
   probe.plugin_name = std::move(plugin_name);
-  return validate_solver_subprocess(probe, std::string {solver_name});
+  return validate_solver_subprocess(
+      probe, std::string {solver_name}, solver_probe_timeout_from_env());
 }
 
 std::size_t SolverRegistry::validation_probe_count(
@@ -1668,7 +1722,8 @@ bool SolverRegistry::drop_unvalidated_solver(const PluginHandle& plugin,
   } else {
     m_probe_counts_.emplace_back(name, 1);
   }
-  const auto verdict = validate_solver_subprocess(plugin, name);
+  const auto verdict =
+      validate_solver_subprocess(plugin, name, solver_probe_timeout_from_env());
   if (verdict.has_value()) {
     return false;
   }
@@ -1696,6 +1751,36 @@ void SolverRegistry::validate_loaded_solvers()
   // Remove plugins with no remaining solver names.
   std::erase_if(m_plugins_,
                 [](const PluginHandle& p) { return p.solver_names.empty(); });
+}
+
+void SolverRegistry::load_plugins_unprobed(
+    std::span<const std::string_view> plugin_names)
+{
+  const std::scoped_lock lock(m_mutex_);
+  const auto first_new = m_load_errors_.size();
+  for (const auto name : plugin_names) {
+    const auto target =
+        std::format("libgtopt_solver_{}{}", name, platform::plugin_suffix);
+    for (auto it = m_pending_paths_.begin(); it != m_pending_paths_.end();) {
+      if (it->filename() != target) {
+        ++it;
+        continue;
+      }
+      const auto path = std::move(*it);
+      it = m_pending_paths_.erase(it);
+      if (load_plugin(path)) {
+        // No probe: `validated` stays false; the first use probes it.
+        m_plugins_.back().probe_deferred = true;
+      }
+    }
+  }
+  note_strict_failures(first_new);
+}
+
+bool SolverRegistry::forget_pending_plugin(const std::filesystem::path& path)
+{
+  const std::scoped_lock lock(m_mutex_);
+  return std::erase(m_pending_paths_, path) > 0;
 }
 
 void SolverRegistry::load_all_plugins()
@@ -1753,9 +1838,26 @@ bool SolverRegistry::ensure_solver_loaded(std::string_view solver_name,
 bool SolverRegistry::ensure_solver_loaded_impl(std::string_view solver_name,
                                                bool filename_only)
 {
-  // Already loaded?
+  // Already loaded?  A plugin loaded without the probe
+  // (`load_plugins_unprobed`) is probed now, before its first use.  Only
+  // those (`probe_deferred`): a built-in backend or a plugin registered
+  // by any other path keeps its historic behaviour (probed only by
+  // `load_all_plugins`).
   if (has_solver_unlocked(solver_name)) {
-    return true;
+    for (auto& plugin : m_plugins_) {
+      if (plugin.probe_deferred && !plugin.validated
+          && std::ranges::contains(plugin.solver_names, solver_name))
+      {
+        std::erase_if(plugin.solver_names,
+                      [this, &plugin](const std::string& name)
+                      { return drop_unvalidated_solver(plugin, name); });
+        plugin.validated = true;
+        plugin.probe_deferred = false;
+      }
+    }
+    std::erase_if(m_plugins_,
+                  [](const PluginHandle& p) { return p.solver_names.empty(); });
+    return has_solver_unlocked(solver_name);
   }
 
   // Try loading pending plugins one by one until we find the solver.
@@ -1924,6 +2026,57 @@ bool solver_fallback_on_refused_from_env()
   return env_flag_on(
       std::getenv(std::string(k_solver_fallback_on_refused_env).c_str()),
       k_solver_fallback_on_refused_env);
+}
+
+std::optional<std::chrono::milliseconds> parse_solver_probe_timeout(
+    std::string_view text) noexcept
+{
+  while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) {
+    text.remove_prefix(1);
+  }
+  while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) {
+    text.remove_suffix(1);
+  }
+  if (text.empty()) {
+    return std::nullopt;
+  }
+  double seconds = 0.0;
+  const auto* const first = text.data();
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+  const auto* const last = first + text.size();
+  const auto [ptr, ec] = std::from_chars(first, last, seconds);
+  if (ec != std::errc {} || ptr != last || !std::isfinite(seconds)
+      || seconds <= 0.0)
+  {
+    return std::nullopt;
+  }
+  constexpr double ms_per_s = 1000.0;
+  const auto max_ms =
+      static_cast<double>(SolverRegistry::max_validation_timeout.count());
+  const double ms = std::min(std::ceil(seconds * ms_per_s), max_ms);
+  return std::chrono::milliseconds {static_cast<std::int64_t>(ms)};
+}
+
+std::chrono::milliseconds solver_probe_timeout_from_env()
+{
+  const char* const value =
+      std::getenv(std::string(k_solver_probe_timeout_env).c_str());
+  if (value == nullptr) {
+    return SolverRegistry::default_validation_timeout;
+  }
+  if (const auto timeout = parse_solver_probe_timeout(value)) {
+    return *timeout;
+  }
+  static std::atomic<bool> warned {false};
+  if (!warned.exchange(true)) {
+    SPDLOG_WARN("{}='{}' is not a positive number of seconds; using {} s",
+                k_solver_probe_timeout_env,
+                value,
+                std::chrono::duration_cast<std::chrono::seconds>(
+                    SolverRegistry::default_validation_timeout)
+                    .count());
+  }
+  return SolverRegistry::default_validation_timeout;
 }
 
 std::string solver_unavailable_message(

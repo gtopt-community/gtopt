@@ -2,8 +2,8 @@
 """Tests of tools/estimate_water_travel_times.py (offline: pure helpers).
 
 No network, no OSM/DEM caches, no gtopt run: the helpers are fed small
-synthetic inputs.  The last test checks that the committed internal
-travel-times table (``$GTOPT_TRAVEL_TIMES_TABLE``) is loadable by
+synthetic inputs.  The last test checks that the committed
+``docs/analysis/hydro_travel_time/travel_times.csv`` is loadable by
 ``plp2gtopt --travel-time-table`` (``gtopt_shared.water_travel``) and that
 no proposed (not yet existing) waterway carries a loadable travel time.
 """
@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import csv
 import itertools
-import os
 import math
 import sys
 from pathlib import Path
@@ -25,10 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import estimate_water_travel_times as ewt
 
 REPO = Path(__file__).resolve().parent.parent
-# The internal analysis table is not part of the public tree: point
-# $GTOPT_TRAVEL_TIMES_TABLE at it to run the committed-table contract.
-_TABLE_ENV = os.environ.get("GTOPT_TRAVEL_TIMES_TABLE")
-TABLE = Path(_TABLE_ENV) if _TABLE_ENV else None
+TABLE = REPO / "docs" / "analysis" / "hydro_travel_time" / "travel_times.csv"
 
 
 def _central(  # pylint: disable=too-many-arguments,too-many-positional-arguments
@@ -422,8 +418,8 @@ def test_committed_ponds_are_consistent() -> None:
 # --------------------------------------------- committed table contract
 def test_committed_table_is_loadable() -> None:
     water_travel = pytest.importorskip("gtopt_shared.water_travel")
-    if TABLE is None or not TABLE.exists():
-        pytest.skip("travel_times.csv not generated (set GTOPT_TRAVEL_TIMES_TABLE)")
+    if not TABLE.exists():
+        pytest.skip("travel_times.csv not generated")
     table = water_travel.load_travel_time_table(TABLE)
     assert table
     with TABLE.open(encoding="utf-8", newline="") as fh:

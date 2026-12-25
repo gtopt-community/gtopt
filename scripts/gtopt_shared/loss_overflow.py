@@ -12,7 +12,7 @@ equivalents of a network reduction (corridors, Kron fill-ins, proxy-sized
 envelopes).  Their loss above the envelope is physical loss of a real
 flow, not a limit violation, so pricing it at the VOLL adds fictitious
 cost that moves with ``demand_fail_cost`` and distorts the LMPs.  They get
-:data:`LOSS_OVERFLOW_EPS` instead: the size of gtopt's ``loss_cost_eps``,
+:data:`LOSS_OVERFLOW_EPS` instead: the size of gtopt's ``loss_thermal_cost``,
 a guard against a fictitious loss sink under negative bus prices.
 
 The CLI value ``gtopt`` (:func:`parse_loss_overflow_cost` -> ``None``)
@@ -34,7 +34,7 @@ __all__ = [
 ]
 
 #: Default ``loss_overflow_cost`` [$/MWh] of the converters' lines whose
-#: flow may exceed their ``loss_envelope`` (gtopt's ``loss_cost_eps``).
+#: flow may exceed their ``loss_envelope`` (gtopt's ``loss_thermal_cost``).
 LOSS_OVERFLOW_EPS = 0.1
 
 #: CLI word that keeps gtopt's own default (``demand_fail_cost``).

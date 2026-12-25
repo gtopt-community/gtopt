@@ -16,7 +16,7 @@
 //
 //   (A) phantom circulation — per-direction losses earn |pi_recv| =
 //       100 $/MWh at BOTH receivers → exposed for any
-//       loss_cost_eps < 100; threshold ε* = |pi_recv|.
+//       loss_thermal_cost < 100; threshold ε* = |pi_recv|.
 //   (B) top-down segment fill — the uniform-layout EQUALITY loss row
 //       fixes loss = Σ λ_k·seg_k but not WHICH segments fill; with a
 //       negative receiver the LP fills the steepest first, booking up
@@ -84,7 +84,7 @@ struct TwoBusNegFixture
   explicit TwoBusNegFixture(std::string_view mode_name,
                             double g2_cost = -100.0,
                             std::string_view pwl_layout = "",
-                            double loss_cost_eps = 0.0)
+                            double loss_thermal_cost = 0.0)
       : system {
             .name = "NegLmpM1TwoBus",
             .bus_array =
@@ -143,7 +143,7 @@ struct TwoBusNegFixture
             .scenario_array = {{.uid = Uid {0},},},
         }
       , opts {}
-      , options(make_options(loss_cost_eps))
+      , options(make_options(loss_thermal_cost))
       , sim_lp(simulation, options)
       , sys_lp(system, sim_lp, build_matrix_opts())
   {
@@ -152,14 +152,14 @@ struct TwoBusNegFixture
   [[nodiscard]] auto& lp() { return sys_lp.linear_interface(); }
 
 private:
-  PlanningOptionsLP make_options(double loss_cost_eps)
+  PlanningOptionsLP make_options(double loss_thermal_cost)
   {
     opts.model_options.use_single_bus = false;
     opts.model_options.use_kirchhoff = false;
     opts.model_options.scale_objective = 1000.0;
     opts.model_options.demand_fail_cost = 1000.0;
     // Always explicit: 0 must disable ε (the unset default is 0.1).
-    opts.model_options.loss_cost_eps = loss_cost_eps;
+    opts.model_options.loss_thermal_cost = loss_thermal_cost;
     opts.lp_matrix_options.col_with_names = true;
     opts.lp_matrix_options.row_with_names = true;
     opts.lp_matrix_options.col_with_name_map = true;
@@ -362,13 +362,13 @@ TEST_CASE(
 // ── Channel A ε-threshold calibration ─────────────────────────────────
 
 TEST_CASE(
-    "negative-LMP M1 loss_cost_eps calibration: threshold is "
+    "negative-LMP M1 loss_thermal_cost calibration: threshold is "
     "|pi_recv|, not the degeneracy-scale 1e-6")  // NOLINT
 {
   // Channel (A) activation is pi_a + pi_b < −2ε per circulated
   // MW-pair, i.e. per-direction the sink earns |pi_recv| = 100 $/MWh
   // against a tax of ε on each loss column.  The production-
-  // recommended ε = 1e-6 (line.hpp `loss_cost_eps`) cures LP
+  // recommended ε = 1e-6 (line.hpp `loss_thermal_cost`) cures LP
   // DEGENERACY (positive-price networks, cf.
   // test_line_losses_strict_direction.cpp) but is 8 orders of
   // magnitude below the true-arbitrage threshold.
@@ -376,7 +376,7 @@ TEST_CASE(
   SUBCASE("eps = 1e-6 (degeneracy cure): still EXPOSED under M1")
   {
     // DEFECT-DOCUMENTING SUBCASE.
-    TwoBusNegFixture fix("piecewise", -100.0, "", /*loss_cost_eps=*/1e-6);
+    TwoBusNegFixture fix("piecewise", -100.0, "", /*loss_thermal_cost=*/1e-6);
     auto& li = fix.lp();
     REQUIRE(li.resolve().has_value());
     const auto sol = li.get_col_sol_raw();
@@ -393,7 +393,7 @@ TEST_CASE(
   {
     // REGRESSION GUARD — ε sized above the worst credible negative
     // price kills the channel (at the cost of taxing real losses).
-    TwoBusNegFixture fix("piecewise", -100.0, "", /*loss_cost_eps=*/150.0);
+    TwoBusNegFixture fix("piecewise", -100.0, "", /*loss_thermal_cost=*/150.0);
     auto& li = fix.lp();
     REQUIRE(li.resolve().has_value());
     const auto sol = li.get_col_sol_raw();

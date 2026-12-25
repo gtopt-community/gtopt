@@ -57,6 +57,11 @@ def _messages(source: str) -> list[str]:
         "state(reservoir('R').efin) >= a * b",
         "{{ k }} * generator('g').generation <= 3",
         "-a * -b * generator('G1').generation >= +3",
+        # element parameters are coefficients (per-block data)
+        "generator('G1').heat_rate * generator('G1').generation <= 10",
+        "carrier_process('p').capainst * operating_map('m').ratio_2 >= 0",
+        "generator('G').heat_rate * generator('G').gcost * demand('d').load <= 9",
+        "generator('G').heat_rate * (generator('G1').generation + a) <= 9",
     ],
 )
 def test_linear_products_pass(expr: str) -> None:

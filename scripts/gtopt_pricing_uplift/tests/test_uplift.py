@@ -52,6 +52,33 @@ def test_unit_breakdown_fast_start(toy_results) -> None:
     assert slow.total == pytest.approx(1300.0)
 
 
+def test_cvar_duals_become_physical_prices(toy_results) -> None:
+    """[regresión] The risk-weighted duals of a CVaR run were read as prices.
+
+    Risk weight pi / p = 2: the duals 120 and 20 are the fast-start prices
+    60 and 10 USD/MWh, with their uplift and a mean of 35 USD/MWh.
+    """
+    rdir = toy_results("fast_start", prices=(120.0, 20.0))
+    head = (
+        "scene,phase,scenario,probability,cost,eta,excess,dual,"
+        "risk_probability,risk_factor,alpha,weight\n"
+    )
+    risk = rdir / "risk_measure.csv"
+    risk.write_text(head + "0,0,1,0.5,1,1,0,0.5,1,2,0.5,1\n", encoding="utf-8")
+    rep = compute_uplift(rdir)
+    mwp, loc, _total = UPLIFT["fast_start"]
+    assert rep.make_whole == pytest.approx(mwp)
+    assert rep.lost_opportunity == pytest.approx(loc)
+    assert rep.prices.ref_mean == pytest.approx(35.0)
+    # outside the tail with all the weight on it: no price
+    risk.write_text(
+        head + "0,0,1,0.5,1,1,0,0,0,0,0.5,1\n0,0,2,0.5,1,1,0,1,1,2,0.5,1\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match=r"scenarios \[1\] have no weight"):
+        compute_uplift(rdir)
+
+
 def test_price_stats(toy_results) -> None:
     rep = compute_uplift(toy_results("relaxed"), ref_bus="b2")
     ps = rep.prices

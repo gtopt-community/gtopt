@@ -34,6 +34,7 @@
 #include <gtopt/label_maker.hpp>
 #include <gtopt/lp_matrix_enums.hpp>
 #include <gtopt/lp_matrix_options.hpp>
+#include <gtopt/signed_flow_pair.hpp>
 #include <gtopt/sparse_row.hpp>
 #include <gtopt/stable_vector.hpp>
 #include <gtopt/strong_index_vector.hpp>
@@ -119,6 +120,10 @@ struct FlatLinearProblem
   bool pin_logic_rows {LpMatrixOptions::default_pin_logic_rows};
   /// `LpMatrixOptions::drop_tiny_cut_coeffs` resolved at flatten() time.
   bool drop_tiny_cut_coeffs {LpMatrixOptions::default_drop_tiny_cut_coeffs};
+  /// `LpMatrixOptions::cut_coeff_raw_rel_eps` resolved at flatten() time.
+  double cut_coeff_raw_rel_eps {
+      LpMatrixOptions::default_cut_coeff_raw_rel_eps,
+  };
   double scale_objective {1.0};  ///< Global objective divisor applied during
                                  ///< flatten().  obj_physical = obj_LP ×
                                  ///< scale_objective.
@@ -763,6 +768,30 @@ public:
   }
 
   /**
+   * Declares an existing column integer (no-op when it already is).
+   * Used by passes that decide integrality after the assembly
+   * (`promote_selective_transitions`).  The column must already have
+   * scale 1 (built with `pin_scale`): rows assembled before the call may
+   * have read its scale, so it cannot change here.
+   * @param index Column index
+   * @throws std::logic_error when the column scale is not 1
+   */
+  constexpr void set_col_integer(ColIndex index)
+  {
+    auto& col = cols.at(index);
+    if (col.is_integer) {
+      return;
+    }
+    if (col.scale != 1.0) {
+      throw std::logic_error(
+          "LinearProblem::set_col_integer: column scale is not 1 (an "
+          "integer column must be built with pin_scale)");
+    }
+    col.is_integer = true;
+    ++colints;
+  }
+
+  /**
    * Gets the physical-to-LP scale factor of a column.
    * physical_value = LP_value × scale.
    * @param index Column index
@@ -889,6 +918,25 @@ public:
     add_sos2(std::span<const ColIndex> {columns.begin(), columns.size()});
   }
 
+  /// Register a pair of opposite flows carried by one signed column (see
+  /// `resolve_signed_flows`, which rewrites the rows naming a side).
+  void add_signed_flow(const SignedFlowPair& pair)
+  {
+    m_signed_flows_.push_back(pair);
+  }
+  [[nodiscard]] std::span<const SignedFlowPair> signed_flows() const noexcept
+  {
+    return m_signed_flows_;
+  }
+
+  /// Row already written on the signed flow: `resolve_signed_flows`
+  /// leaves it alone.
+  void mark_signed_row(RowIndex row) { m_signed_rows_.push_back(row); }
+  [[nodiscard]] std::span<const RowIndex> signed_rows() const noexcept
+  {
+    return m_signed_rows_;
+  }
+
   /// Register integer columns of a fast-start unit (its commitment
   /// u/v/w) — see ``FlatLinearProblem::fast_start_cols``.
   void add_fast_start_cols(std::span<const ColIndex> columns)
@@ -927,6 +975,8 @@ private:
   std::vector<std::vector<index_t>> sos2_sets;
   /// Fast-start commitment columns (see ``add_fast_start_cols``).
   std::vector<index_t> fast_start_cols {};
+  std::vector<SignedFlowPair> m_signed_flows_ {};
+  std::vector<RowIndex> m_signed_rows_ {};
   std::string m_solver_name_;  ///< Target backend (empty = default)
   double m_infinity_ {DblMax};  ///< Target infinity for bound normalization
   /// Physical-scale objective constant accumulated via

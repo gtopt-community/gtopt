@@ -25,7 +25,9 @@ on by default; ``--skip`` turns a check off.
     spill waterway or an unbounded non-generating outlet): with
     ``efin_cost`` unset this is a warning (a full reservoir must
     generate, the water value turns negative), with ``efin_cost`` an
-    info.
+    info.  A reservoir whose ``no_spill_reason`` is set has no spill
+    route on purpose (e.g. Lago Laja, a natural lake that cannot fill):
+    info ``no_spill_by_design`` carrying the reason, never a warning.
 ``dangling``
     references to missing junctions (error), dead-end junctions (water
     arrives, nothing leaves: warning), turbines whose discharge reaches
@@ -274,6 +276,14 @@ def _junction_of(graph: HydroGraph, rsv: dict[str, Any]) -> str | None:
 # ---------------------------------------------------------------------------
 
 
+def _no_spill_reason(rsv: dict[str, Any]) -> str | None:
+    """``Reservoir.no_spill_reason`` when set and not blank, else None."""
+    reason = rsv.get("no_spill_reason")
+    if isinstance(reason, str) and reason.strip():
+        return reason.strip()
+    return None
+
+
 def check_reservoir_spill(graph: HydroGraph) -> list[HydroFinding]:
     """Reservoirs without any spill route."""
     out: list[HydroFinding] = []
@@ -294,6 +304,21 @@ def check_reservoir_spill(graph: HydroGraph) -> list[HydroFinding]:
             )
         ]
         if routes:
+            continue
+        reason = _no_spill_reason(rsv)
+        if reason is not None:
+            out.append(
+                HydroFinding(
+                    check="reservoir_spill",
+                    severity="info",
+                    kind="no_spill_by_design",
+                    element=f"Reservoir:{rname}",
+                    message=(
+                        f"reservoir {rname} has no spill route by design: {reason}"
+                    ),
+                    data={"junction": name, "no_spill_reason": reason},
+                )
+            )
             continue
         efin_cost = rsv.get("efin_cost")
         has_efin_cost = isinstance(efin_cost, (int, float)) and efin_cost > 0

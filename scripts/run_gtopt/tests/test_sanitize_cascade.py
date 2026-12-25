@@ -109,14 +109,3 @@ def test_sanitize_overrides_and_export(tmp_path: Path) -> None:
     opts = json.loads(export.read_text(encoding="utf-8"))["options"]
     assert opts["input_directory"] == "/other/in"
     assert opts["output_directory"] == "/other/out"
-
-
-def test_invalid_state_variable_lookup_mode_message() -> None:
-    """Regression: the message used f-string brace escaping in a plain
-    string literal and printed ``{{...}}``."""
-    opts: dict[str, Any] = {"sddp_options": {"state_variable_lookup_mode": "bogus"}}
-    msgs = _validate_options(opts)
-    assert msgs == [
-        "WARN: sddp state_variable_lookup_mode='bogus' not in "
-        "{'warm_start', 'cross_phase'}"
-    ]

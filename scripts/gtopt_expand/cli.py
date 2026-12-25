@@ -56,7 +56,9 @@ from gtopt_expand.pmin_flowright_expand import (
 from gtopt_expand.pumped_storage_expand import expand_pumped_storage_from_file
 from gtopt_expand.ror_expand import DEFAULT_ROR_CSV, expand_ror_from_file
 from gtopt_shared import safe_archive
+from gtopt_shared.case_files import load_case_planning
 from gtopt_shared.json_input import find_json_file, load_json, resolve_json_path
+from gtopt_shared.check_options import parse_args_checked
 
 
 class _StageList:
@@ -355,7 +357,7 @@ def _build_parser() -> argparse.ArgumentParser:
         description=(
             "Expand canonical intermediate JSON files (laja.json,"
             " maule.json, lng.json, pumped_storage configs) into"
-            " GTOpt entities."
+            " gtopt entities."
         ),
         epilog=(
             "Subcommands: laja, maule (irrigation agreements →"
@@ -376,7 +378,7 @@ def _build_parser() -> argparse.ArgumentParser:
     for name in ("laja", "maule"):
         sp = sub.add_parser(
             name,
-            help=f"emit GTOpt entities for the {name.capitalize()} agreement",
+            help=f"emit gtopt entities for the {name.capitalize()} agreement",
         )
         sp.add_argument(
             "--input",
@@ -479,6 +481,29 @@ def _build_parser() -> argparse.ArgumentParser:
             ),
         )
         sp.add_argument(
+            "--irrigation-sign-form",
+            dest="irrigation_sign_form",
+            choices=irrigation_model.SIGN_FORMS,
+            default=None,
+            help=(
+                "balance_cost: every agreement state a remaining balance"
+                " (reservoir sign) and every objective term a cost (rewards"
+                " become shortfall costs, constants in"
+                " <artifact>_sign_form.json); legacy: the earlier output."
+                " Unset: balance_cost when --method is a cascade, else"
+                " legacy.  Overrides irrigation_sign_form in the input JSON"
+            ),
+        )
+        sp.add_argument(
+            "--method",
+            dest="method",
+            default=None,
+            help=(
+                "planning method of the target case (picks the default"
+                " --irrigation-sign-form: cascade -> balance_cost)"
+            ),
+        )
+        sp.add_argument(
             "--infeasible-rules",
             dest="infeasible_rules",
             choices=irrigation_model.INFEASIBLE_RULES,
@@ -534,7 +559,7 @@ def _build_parser() -> argparse.ArgumentParser:
     # ── LNG terminal subcommand ──────────────────────────────────────────
     lng_sp = sub.add_parser(
         "lng",
-        help="emit GTOpt LngTerminal entities from lng.json",
+        help="emit gtopt LngTerminal entities from lng.json",
     )
     lng_sp.add_argument(
         "--input",
@@ -569,8 +594,9 @@ def _build_parser() -> argparse.ArgumentParser:
         dest="allow_venting",
         action="store_true",
         help=(
-            "keep PLP's priced LNG vent (spillway_cost = CVer); default:"
-            " no vent column, LNG is burned, never vented"
+            "keep PLP's priced LNG vent as a gas-side flare at a"
+            " terminal-local gas node (flare_cost = CVer / 0.6); default:"
+            " no outlet, LNG is burned, never vented"
         ),
     )
 
@@ -593,7 +619,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--planning",
         dest="planning_path",
         required=True,
-        help="path to the GTOpt planning JSON (for central discovery)",
+        help="path to the gtopt planning JSON (for central discovery)",
     )
     ror_sp.add_argument(
         "--output",
@@ -656,7 +682,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ps_sp = sub.add_parser(
         "pumped_storage",
         help=(
-            "emit GTOpt entities for a reversible pumped-storage unit "
+            "emit gtopt entities for a reversible pumped-storage unit "
             "from a canonical config file (name/vmin/vmax/PFs/pump_factor)"
         ),
     )
@@ -676,7 +702,7 @@ def _build_parser() -> argparse.ArgumentParser:
         dest="planning_path",
         required=True,
         help=(
-            "path to the GTOpt planning JSON — used to verify the lower "
+            "path to the gtopt planning JSON — used to verify the lower "
             "reservoir exists and, when the config's vmin/vmax are 0 or "
             "absent, to read the upper reservoir's emin/emax"
         ),
@@ -732,7 +758,8 @@ def _run_pumped_storage(args: argparse.Namespace) -> Path:
     UID ranges are spaced 16 apart per unit so the contiguous 7-element
     block never collides.
     """
-    planning = load_json(args.planning_path)
+    # the case as gtopt reads it: system_files fragments merged
+    planning = load_case_planning(args.planning_path)
     system = planning.get("system", planning)
     reservoirs_list = system.get("reservoir_array", [])
     reservoirs = reservoirs_list if isinstance(reservoirs_list, list) else []
@@ -826,7 +853,13 @@ def _run(args: argparse.Namespace) -> Path:
     irrigation_options = dict(args.irrigation_option or [])
     rules_kw = {
         key: getattr(args, key)
-        for key in ("rules_mode", "infeasible_rules", "rule_split_cost")
+        for key in (
+            "rules_mode",
+            "infeasible_rules",
+            "rule_split_cost",
+            "irrigation_sign_form",
+            "method",
+        )
         if getattr(args, key, None) is not None
     }
 
@@ -872,7 +905,7 @@ def _run(args: argparse.Namespace) -> Path:
 
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
-    args = parser.parse_args(argv)
+    args = parse_args_checked(parser, argv)
 
     try:
         entities_path = _run(args)

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
 """Unit tests of ``--relocate-centrals`` / ``--fix-battery-*``."""
+
 from __future__ import annotations
 
 import argparse
@@ -106,7 +107,7 @@ def test_shipped_table_is_valid() -> None:
     assert rows
     assert {r.confidence for r in rows} <= set(CONFIDENCE_LEVELS)
     high = [r for r in rows if r.confidence == "high"]
-    assert len(high) == 17
+    assert len(high) == 18
     for row in high:
         assert "https://" in row.source, row.central
     names = {r.central for r in high}

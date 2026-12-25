@@ -34,7 +34,9 @@
 #include <optional>
 #include <string>
 
-#include <arrow/api.h>
+#if GTOPT_USE_ARROW
+#  include <arrow/api.h>
+#endif
 
 namespace gtopt::test
 {
@@ -114,6 +116,7 @@ namespace gtopt::test
   return file;
 }
 
+#if GTOPT_USE_ARROW
 /// Integer value of row @p i of an int32 / int64 chunk (the `phase`
 /// column: int32 in Parquet, int64 when Arrow's CSV reader infers it).
 [[nodiscard]] inline std::optional<std::int64_t> osp_int_at(
@@ -182,5 +185,7 @@ namespace gtopt::test
   auto dropped = table->RemoveColumn(idx);
   return dropped.ok() ? *dropped : table;
 }
+
+#endif  // GTOPT_USE_ARROW
 
 }  // namespace gtopt::test

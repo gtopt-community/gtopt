@@ -335,7 +335,7 @@ All three sections are **optional** — omitted sections use defaults.
 | `input_directory` | — | Root directory for external time-series files |
 | `input_format` | — | `"parquet"` (default) or `"csv"` |
 | `output_directory` | — | Directory for result files (default: `"output"`) |
-| `output_format` | — | `"parquet"` (default) or `"csv"` |
+| `output_format` | — | `"parquet"` (default; `"csv"` in a build without Arrow) or `"csv"` |
 | `model_options.demand_fail_cost` | $/MWh | Penalty for unserved load (value of lost load) |
 | `model_options.use_kirchhoff` | — | Enable DC power-flow constraints (`true`/`false`) |
 | `model_options.use_single_bus` | — | Collapse network to copper plate (`true`/`false`) |
@@ -1133,7 +1133,7 @@ In summary tables below, ✱ marks required fields.
 | `input_directory` | `"input"` | Root directory for external schedule files |
 | `input_format` | `"parquet"` | Preferred input format (`"parquet"` or `"csv"`) |
 | `output_directory` | `"output"` | Root directory for result files |
-| `output_format` | `"parquet"` | Output file format (`"parquet"` or `"csv"`) |
+| `output_format` | `"parquet"` | Output file format (`"parquet"` or `"csv"`); `"csv"` by default in a build without Arrow |
 | `output_compression` | `"zstd"` | Parquet/CSV compression codec |
 | `model_options.demand_fail_cost` | `1000` | Penalty $/MWh for unserved load (value of lost load); `0` = free shedding, `Demand.forced` = hard demand |
 | `model_options.reserve_shortage_cost` | — | Penalty $/MWh for unserved spinning reserve (legacy spelling `reserve_fail_cost`) |

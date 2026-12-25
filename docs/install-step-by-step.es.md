@@ -90,7 +90,9 @@ ejecute `wsl --update` y después `wsl --install -d Ubuntu-24.04`.
 Listo. Para actualizar gtopt, vuelva a ejecutar el comando del paso 1.
 `install.sh --help` muestra todas las opciones; la
 [guía de compilación](../BUILDING.md) cubre otros sistemas y la
-compilación desde el código fuente.
+compilación desde el código fuente.  `install.sh --all` descarga y compila
+en orden todos los repositorios del proyecto (gtopt-lu, HiGHS-dse, gtopt,
+gtopt-dynamics y gtopt-cases).
 
 ### Opcional: casos de ejemplo, interfaz gráfica y espacio de trabajo con IA
 

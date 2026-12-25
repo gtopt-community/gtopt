@@ -841,7 +841,7 @@ TEST_CASE(
   fs::remove_all(dir);
 }
 
-//: `SystemLP` / `SimulationLP` keep references to the
+// `SystemLP` / `SimulationLP` keep references to the
 // caller's `System` / `Simulation` / `PlanningOptionsLP`; binding a
 // temporary must not compile (the collection rebuild re-reads them).
 static_assert(!std::is_constructible_v<SystemLP, System&&, SimulationLP&>);

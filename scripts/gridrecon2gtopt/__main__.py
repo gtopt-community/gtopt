@@ -20,6 +20,7 @@ from gridrecon2gtopt.sources import inventory_summary, read_transformers
 from gtopt_shared.case_csv import add_compress_csv_argument
 from gtopt_shared.cli_flags import add_spill_om_cost_argument
 from gtopt_shared.json_input import load_json
+from gtopt_shared.check_options import parse_args_checked
 
 
 def write_blocks(args: argparse.Namespace) -> None:
@@ -156,7 +157,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=[],
         help="buses whose mean price is reported (with --energy)",
     )
-    args = ap.parse_args(argv)
+    args = parse_args_checked(ap, argv)
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING)
     if args.cmd == "build":
         cfg = bd.StudyConfig.load(args.config, args.data_root)

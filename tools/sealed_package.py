@@ -33,6 +33,15 @@ Subcommands (one result per line on stdout; exit 1 = policy violation):
                          `gtopt --list-linear-solvers` (stdin) reports the
                          built-in sparse LU and every expected backend
                          available
+  highs-check PREFIX [--allow-no-hipo]
+                         a packaged HiGHS (the HiGHS solver plugin in
+                         PREFIX/lib/gtopt/plugins) is the pinned gtopt fork
+                         of tools/highs_pin.sh -- the githash the library
+                         reports (Highs_githash) names HIGHS_FORK_COMMIT or
+                         is HIGHS_FORK_TAG, as `build_highs_hipo.sh --check
+                         --fork pinned` in release.yml -- and ships HiPO
+                         (libhighs_extras.so next to it; --allow-no-hipo
+                         turns that one into a warning)
 """
 
 from __future__ import annotations
@@ -135,6 +144,10 @@ def dependency_libs(ldd_outputs: list[str]) -> list[tuple[str, str]]:
     return sorted(seen.items())
 
 
+# OpenBLAS's run-time settings, in libhighs_extras.so only when OpenBLAS
+# is linked into it (HiPO); the stub of a HiGHS without HiPO has none.
+OPENBLAS_MARKER = b"OPENBLAS_NUM_THREADS"
+
 # Libraries a packaged library dlopen()s by name from its own directory
 # (no DT_NEEDED, so ldd never lists them): libhighs loads HiPO's
 # libhighs_extras.so (gtopt 1.4.0 requires HiPO).
@@ -169,12 +182,17 @@ def companion_libs(
 def hipo_stage_libs(libdir: Path, ldd: Callable[[str], str]) -> list[tuple[str, str]]:
     """Files to ship next to the HiGHS plugin: ``(name, real path)``.
 
-    ``libhighs.so.1``, ``libhighs_extras.so`` (HiPO, dlopen()ed by
-    libhighs from its own directory) and every library libhighs_extras
-    needs from the same HiGHS lib dir (``libopenblas.so.0``).  Paths are
-    compared after resolving symlinks: ldd prints real paths, and a HiGHS
-    prefix may sit behind a symlink (``~/opt`` -> ``/srv/opt``).
-    Raises ValueError when a file is missing or no OpenBLAS is linked.
+    ``libhighs.so.1`` and ``libhighs_extras.so`` (HiPO, dlopen()ed by
+    libhighs from its own directory, with OpenBLAS linked in privately by
+    tools/build_highs_hipo.sh), plus any other library libhighs_extras
+    needs from the same HiGHS lib dir.  Paths are compared after resolving
+    symlinks: ldd prints real paths, and a HiGHS prefix may sit behind a
+    symlink (``~/opt`` -> another disk).
+    Raises ValueError when a file is missing, when libhighs_extras holds
+    no OpenBLAS (the stub of a HiGHS built without HiPO), or when it needs
+    a shared ``libopenblas``: that soname clashes with the distro OpenBLAS
+    (the system liblapack.so.3 of the CLP/CBC plugin then fails to load
+    after HiGHS).
     """
     real = libdir.resolve()
     out: list[tuple[str, str]] = []
@@ -183,13 +201,21 @@ def hipo_stage_libs(libdir: Path, ldd: Callable[[str], str]) -> list[tuple[str, 
         if not path.exists():
             raise ValueError(f"{libdir}/{name} missing (HiGHS built without HiPO?)")
         out.append((name, str(path.resolve())))
+    extras = real / "libhighs_extras.so"
+    all_deps = dependency_libs([ldd(str(extras))])
+    if any(soname.startswith("libopenblas") for soname, _ in all_deps):
+        raise ValueError(
+            f"{libdir}/libhighs_extras.so needs a shared libopenblas, which "
+            "clashes with the distro OpenBLAS: rebuild HiGHS with "
+            "tools/build_highs_hipo.sh (OpenBLAS linked in)"
+        )
+    if OPENBLAS_MARKER not in extras.read_bytes():
+        raise ValueError(f"{libdir}/libhighs_extras.so holds no OpenBLAS (no HiPO)")
     deps = []
-    for soname, dep in dependency_libs([ldd(str(real / "libhighs_extras.so"))]):
+    for soname, dep in all_deps:
         dep_real = Path(dep).resolve()
         if dep_real.is_relative_to(real):
             deps.append((soname, str(dep_real)))
-    if not any(soname.startswith("libopenblas") for soname, _ in deps):
-        raise ValueError(f"{libdir}/libhighs_extras.so links no OpenBLAS from {real}")
     return out + sorted(deps)
 
 
@@ -342,6 +368,94 @@ def lu_problems(text: str, expect: Sequence[str] = ()) -> list[str]:
     ]
 
 
+HIGHS_PIN_FILE = HERE / "highs_pin.sh"
+_PIN_LINE = re.compile(r"^([A-Z_]+)=(\S+)\s*$")
+
+
+def read_highs_pin(path: Path = HIGHS_PIN_FILE) -> dict[str, str]:
+    """``KEY=VALUE`` assignments of tools/highs_pin.sh (comments skipped)."""
+    pin: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if m := _PIN_LINE.match(line.strip()):
+            pin[m.group(1)] = m.group(2).strip("'\"")
+    return pin
+
+
+def githash_is(githash: str, commit: str, tag: str) -> bool:
+    """``githash`` names ``commit`` (a hex prefix of >= 7 characters) or is
+    exactly ``tag`` -- ``githash_is`` of tools/build_highs_hipo.sh."""
+    if not githash:
+        return False
+    if githash == tag:
+        return True
+    return (
+        len(githash) >= 7
+        and re.fullmatch(r"[0-9a-f]+", githash) is not None
+        and commit.startswith(githash)
+    )
+
+
+def library_githash(path: Path) -> str:
+    """HIGHS_GITHASH the HiGHS library at ``path`` reports (its C API
+    ``Highs_githash()``), "" when it cannot be read.  Loaded in a child
+    interpreter: a library that fails to load never takes this script down.
+    """
+    code = (
+        "import ctypes, sys\n"
+        "f = ctypes.CDLL(sys.argv[1]).Highs_githash\n"
+        "f.restype = ctypes.c_char_p\n"
+        "print((f() or b'').decode())\n"
+    )
+    res = subprocess.run(
+        [sys.executable, "-I", "-c", code, str(path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return res.stdout.strip() if res.returncode == 0 else ""
+
+
+def highs_problems(
+    plugin_dir: Path,
+    pin: dict[str, str],
+    githash_of: Callable[[Path], str] = library_githash,
+    allow_no_hipo: bool = False,
+) -> tuple[list[str], list[str]]:
+    """``(problems, warnings)`` of the HiGHS packaged in ``plugin_dir``.
+
+    Nothing to check without the HiGHS solver plugin.  The library that
+    provides HiGHS is ``libhighs.so*`` next to the plugin, else the plugin
+    itself (HiGHS linked statically into it).
+    """
+    plugin = plugin_dir / "libgtopt_solver_highs.so"
+    if not plugin.exists():
+        return [], []
+    libs = sorted(
+        p for p in plugin_dir.glob("libhighs.so*") if not p.name.endswith(".build-id")
+    )
+    lib = libs[0] if libs else plugin
+    commit = pin.get("HIGHS_FORK_COMMIT", "")
+    tag = pin.get("HIGHS_FORK_TAG", "")
+    problems: list[str] = []
+    warnings: list[str] = []
+    if not commit:
+        problems.append("tools/highs_pin.sh has no HIGHS_FORK_COMMIT")
+    gh = githash_of(lib)
+    if commit and not githash_is(gh, commit, tag):
+        problems.append(
+            f"{lib.name} is not the pinned HiGHS fork {tag or '?'} "
+            f"(githash '{gh}', want {commit[:9]}; tools/highs_pin.sh): "
+            "never upstream or another fork"
+        )
+    if not (plugin_dir / "libhighs_extras.so").exists():
+        why = (
+            f"HiGHS packaged without libhighs_extras.so in {plugin_dir} "
+            "(no HiPO: barrier would run the serial IPX)"
+        )
+        (warnings if allow_no_hipo else problems).append(why)
+    return problems, warnings
+
+
 def _ldd(path: str) -> str:
     return subprocess.run(
         ["ldd", path], check=True, capture_output=True, text=True
@@ -366,6 +480,9 @@ def main(argv: list[str] | None = None) -> int:
     ens.add_argument("--no-fetch-highs", action="store_true")
     lu = sub.add_parser("lu-check")
     lu.add_argument("--expect", action="append", default=[])
+    hc = sub.add_parser("highs-check")
+    hc.add_argument("prefix", type=Path)
+    hc.add_argument("--allow-no-hipo", action="store_true")
     args = ap.parse_args(argv)
 
     if args.cmd in ("plugins", "targets"):
@@ -419,6 +536,17 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(f"sealed_package: {msg}", file=sys.stdout if ok else sys.stderr)
         return 0 if ok else 1
+    if args.cmd == "highs-check":
+        problems, warnings = highs_problems(
+            args.prefix / "lib" / "gtopt" / "plugins",
+            read_highs_pin(),
+            allow_no_hipo=args.allow_no_hipo,
+        )
+        for why in warnings:
+            print(f"WARNING: {why}", file=sys.stderr)
+        for why in problems:
+            print(why, file=sys.stderr)
+        return 1 if problems else 0
     if args.cmd == "lu-check":
         problems = lu_problems(sys.stdin.read(), args.expect)
         for why in problems:

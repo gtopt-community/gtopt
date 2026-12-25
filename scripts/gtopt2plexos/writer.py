@@ -62,6 +62,7 @@ from typing import Any
 
 import numpy as np
 
+from gtopt_shared.battery_loss import LITHIUM_ANNUAL_STANDING_LOSS
 from gtopt_shared.case_reader import GtoptCase
 from gtopt2plexos.xmldb import MasterDataSet, num_text
 
@@ -80,7 +81,7 @@ NO_LIMIT = 99999.0
 NO_CYCLE_LIMIT = 1.0e9
 #: gtopt's default battery self-discharge [p.u./year] when a battery and
 #: ``model_options.battery_annual_standing_loss`` leave it unset.
-BATTERY_LOSS = 0.48
+BATTERY_LOSS = LITHIUM_ANNUAL_STANDING_LOSS
 HOURS_PER_YEAR = 8760.0
 #: PLEXOS impedances are per unit on this base (plexos2gtopt writes
 #: ``voltage = sqrt(S_BASE)``).
@@ -666,6 +667,14 @@ class PlexosWriter:
                 self.warn(
                     f"flow {fl.get('name')}: only inflows into a reservoir are "
                     "exported (Hydro_WaterFlows.csv)"
+                )
+                continue
+            if fl.get("fcost") is not None:
+                # A priced Flow is the slack band [0, discharge] the LP
+                # draws from at fcost (#1161), not an inflow.
+                self.warn(
+                    f"flow {fl.get('name')}: priced inflow slack (fcost) is not "
+                    "exported"
                 )
                 continue
             q = np.nan_to_num(self._field("Flow", fl, "discharge", 0.0))

@@ -834,7 +834,7 @@ TEST_CASE("bound check - unchargeable battery close")  // NOLINT
       "Battery 'BAT_CHACA' (uid 7)",
       "storage_close efin == eini infeasible at stage 1",
       "Battery.eini 40",
-      "model_options.battery_annual_standing_loss (default) 0.48",
+      "model_options.battery_annual_standing_loss (default) 0.24",
       std::string_view {"no charging capability (Battery.pmax_charge "
                         "[inline] = 0) on all 2 block(s) of stage 1"},
   };

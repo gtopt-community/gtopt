@@ -44,6 +44,12 @@
 #include <gtopt/capacitor_lp.hpp>
 #include <gtopt/carrier_converter_lp.hpp>
 #include <gtopt/carrier_process_lp.hpp>
+#include <gtopt/coal_demand_lp.hpp>
+#include <gtopt/coal_generator_link_lp.hpp>
+#include <gtopt/coal_node_lp.hpp>
+#include <gtopt/coal_route_lp.hpp>
+#include <gtopt/coal_stockpile_lp.hpp>
+#include <gtopt/coal_supply_lp.hpp>
 #include <gtopt/commitment_lp.hpp>
 #include <gtopt/commodity_demand_lp.hpp>
 #include <gtopt/commodity_node_lp.hpp>
@@ -51,11 +57,27 @@
 #include <gtopt/converter_lp.hpp>
 #include <gtopt/decision_variable_lp.hpp>
 #include <gtopt/demand_lp.hpp>
+#include <gtopt/diesel_demand_lp.hpp>
+#include <gtopt/diesel_generator_link_lp.hpp>
+#include <gtopt/diesel_node_lp.hpp>
+#include <gtopt/diesel_route_lp.hpp>
+#include <gtopt/diesel_supply_lp.hpp>
+#include <gtopt/diesel_tank_lp.hpp>
 #include <gtopt/emission_source_lp.hpp>
 #include <gtopt/emission_zone_lp.hpp>
+#include <gtopt/firewood_demand_lp.hpp>
+#include <gtopt/firewood_generator_link_lp.hpp>
+#include <gtopt/firewood_node_lp.hpp>
+#include <gtopt/firewood_supply_lp.hpp>
 #include <gtopt/flow_lp.hpp>
 #include <gtopt/flow_right_lp.hpp>
 #include <gtopt/fuel_lp.hpp>
+#include <gtopt/fuel_oil_demand_lp.hpp>
+#include <gtopt/fuel_oil_generator_link_lp.hpp>
+#include <gtopt/fuel_oil_node_lp.hpp>
+#include <gtopt/fuel_oil_route_lp.hpp>
+#include <gtopt/fuel_oil_supply_lp.hpp>
+#include <gtopt/fuel_oil_tank_lp.hpp>
 #include <gtopt/gas_compressor_lp.hpp>
 #include <gtopt/gas_demand_lp.hpp>
 #include <gtopt/gas_node_lp.hpp>
@@ -69,9 +91,17 @@
 #include <gtopt/inertia_provision_lp.hpp>
 #include <gtopt/inertia_zone_lp.hpp>
 #include <gtopt/junction_lp.hpp>
+#include <gtopt/kerosene_demand_lp.hpp>
+#include <gtopt/kerosene_node_lp.hpp>
+#include <gtopt/kerosene_supply_lp.hpp>
 #include <gtopt/line_commitment_lp.hpp>
 #include <gtopt/line_lp.hpp>
 #include <gtopt/lng_terminal_lp.hpp>
+#include <gtopt/lpg_demand_lp.hpp>
+#include <gtopt/lpg_node_lp.hpp>
+#include <gtopt/lpg_supply_lp.hpp>
+#include <gtopt/operating_map_lp.hpp>
+#include <gtopt/reliability_zone_lp.hpp>
 #include <gtopt/reserve_provision_lp.hpp>
 #include <gtopt/reserve_zone_lp.hpp>
 #include <gtopt/reservoir_discharge_limit_lp.hpp>
@@ -82,6 +112,7 @@
 #include <gtopt/single_id.hpp>
 #include <gtopt/system_context.hpp>
 #include <gtopt/system_lp.hpp>
+#include <gtopt/thermal_demand_lp.hpp>
 #include <gtopt/thermal_node_lp.hpp>
 #include <gtopt/thermal_storage_lp.hpp>
 #include <gtopt/turbine_lp.hpp>
@@ -476,6 +507,238 @@ void register_ampl_param_dispatchers(SimulationLP& sim)
   register_carrier_storage_params<ThermalStorageLP>(sim);
   register_carrier_storage_params<HydrogenStorageLP>(sim);
   register_carrier_storage_params<AmmoniaStorageLP>(sim);
+  // Diesel carrier (an internal design note): tank stock bounds
+  // and efficiencies [m³], route / supply limits [m³/h] and costs
+  // [$/m³], non-power load and its shedding cost, burner heat rate
+  // [m³/MWh].
+  {
+    using L = DieselTankLP;
+    register_params<L>(
+        sim,
+        {
+            {"emin", shim<L, &L::param_emin>},
+            {"emax", shim<L, &L::param_emax>},
+            {"ecost", shim<L, &L::param_ecost>},
+            {"input_efficiency", shim<L, &L::param_input_efficiency>},
+            {"output_efficiency", shim<L, &L::param_output_efficiency>},
+        });
+  }
+  {
+    using L = DieselRouteLP;
+    register_params<L>(sim,
+                       {
+                           {"fmin", shim<L, &L::param_fmin>},
+                           {"fmax", shim<L, &L::param_fmax>},
+                           {"cost", shim<L, &L::param_cost>},
+                           {"efficiency", shim<L, &L::param_efficiency>},
+                       });
+  }
+  {
+    using L = DieselSupplyLP;
+    register_params<L>(sim,
+                       {
+                           {"fmin", shim<L, &L::param_fmin>},
+                           {"fmax", shim<L, &L::param_fmax>},
+                           {"cost", shim<L, &L::param_cost>},
+                           {"volume", shim<L, &L::param_volume>},
+                       });
+  }
+  {
+    using L = DieselDemandLP;
+    register_params<L>(sim,
+                       {
+                           {"load", shim<L, &L::param_load>},
+                           {"fail_cost", shim<L, &L::param_fail_cost>},
+                       });
+  }
+  {
+    using L = DieselGeneratorLinkLP;
+    register_params<L>(sim,
+                       {
+                           {"heat_rate", shim<L, &L::param_heat_rate>},
+                           {"fuel_active", shim<L, &L::param_fuel_active>},
+                       });
+  }
+  // Fuel-oil carrier (an internal design note §0): heated tank
+  // stock bounds and efficiencies [m³], tanker / pipeline route and
+  // supply limits [m³/h] and costs [$/m³], non-power load and its
+  // shedding cost, burner heat rate [m³/MWh].
+  {
+    using L = FuelOilTankLP;
+    register_params<L>(
+        sim,
+        {
+            {"emin", shim<L, &L::param_emin>},
+            {"emax", shim<L, &L::param_emax>},
+            {"ecost", shim<L, &L::param_ecost>},
+            {"input_efficiency", shim<L, &L::param_input_efficiency>},
+            {"output_efficiency", shim<L, &L::param_output_efficiency>},
+        });
+  }
+  {
+    using L = FuelOilRouteLP;
+    register_params<L>(sim,
+                       {
+                           {"fmin", shim<L, &L::param_fmin>},
+                           {"fmax", shim<L, &L::param_fmax>},
+                           {"cost", shim<L, &L::param_cost>},
+                           {"efficiency", shim<L, &L::param_efficiency>},
+                       });
+  }
+  {
+    using L = FuelOilSupplyLP;
+    register_params<L>(sim,
+                       {
+                           {"fmin", shim<L, &L::param_fmin>},
+                           {"fmax", shim<L, &L::param_fmax>},
+                           {"cost", shim<L, &L::param_cost>},
+                           {"volume", shim<L, &L::param_volume>},
+                       });
+  }
+  {
+    using L = FuelOilDemandLP;
+    register_params<L>(sim,
+                       {
+                           {"load", shim<L, &L::param_load>},
+                           {"fail_cost", shim<L, &L::param_fail_cost>},
+                       });
+  }
+  {
+    using L = FuelOilGeneratorLinkLP;
+    register_params<L>(sim,
+                       {
+                           {"heat_rate", shim<L, &L::param_heat_rate>},
+                           {"fuel_active", shim<L, &L::param_fuel_active>},
+                       });
+  }
+  // Thermal-use fuels (firewood, LPG, kerosene) and useful heat.
+  {
+    using L = FirewoodSupplyLP;
+    register_params<L>(sim,
+                       {
+                           {"fmin", shim<L, &L::param_fmin>},
+                           {"fmax", shim<L, &L::param_fmax>},
+                           {"cost", shim<L, &L::param_cost>},
+                           {"volume", shim<L, &L::param_volume>},
+                       });
+  }
+  {
+    using L = LpgSupplyLP;
+    register_params<L>(sim,
+                       {
+                           {"fmin", shim<L, &L::param_fmin>},
+                           {"fmax", shim<L, &L::param_fmax>},
+                           {"cost", shim<L, &L::param_cost>},
+                           {"volume", shim<L, &L::param_volume>},
+                       });
+  }
+  {
+    using L = KeroseneSupplyLP;
+    register_params<L>(sim,
+                       {
+                           {"fmin", shim<L, &L::param_fmin>},
+                           {"fmax", shim<L, &L::param_fmax>},
+                           {"cost", shim<L, &L::param_cost>},
+                           {"volume", shim<L, &L::param_volume>},
+                       });
+  }
+  {
+    using L = FirewoodDemandLP;
+    register_params<L>(sim,
+                       {
+                           {"load", shim<L, &L::param_load>},
+                           {"fail_cost", shim<L, &L::param_fail_cost>},
+                       });
+  }
+  {
+    using L = LpgDemandLP;
+    register_params<L>(sim,
+                       {
+                           {"load", shim<L, &L::param_load>},
+                           {"fail_cost", shim<L, &L::param_fail_cost>},
+                       });
+  }
+  {
+    using L = KeroseneDemandLP;
+    register_params<L>(sim,
+                       {
+                           {"load", shim<L, &L::param_load>},
+                           {"fail_cost", shim<L, &L::param_fail_cost>},
+                       });
+  }
+  {
+    using L = ThermalDemandLP;
+    register_params<L>(sim,
+                       {
+                           {"load", shim<L, &L::param_load>},
+                           {"fail_cost", shim<L, &L::param_fail_cost>},
+                       });
+  }
+  {
+    using L = FirewoodGeneratorLinkLP;
+    register_params<L>(sim,
+                       {
+                           {"heat_rate", shim<L, &L::param_heat_rate>},
+                           {"fuel_active", shim<L, &L::param_fuel_active>},
+                       });
+  }
+  // LNG carrier (phase 3): the diesel parameters in m³ of liquid,
+  // plus the regasification send-out limits, cost and expansion
+  // ratio [gas units per m³].
+  // Coal carrier (an internal design note §7.3c): stockpile bounds
+  // [t], route / supply limits [t/h] and costs [$/t], non-power load,
+  // burner heat rate and blend limits.
+  {
+    using L = CoalStockpileLP;
+    register_params<L>(
+        sim,
+        {
+            {"emin", shim<L, &L::param_emin>},
+            {"emax", shim<L, &L::param_emax>},
+            {"ecost", shim<L, &L::param_ecost>},
+            {"input_efficiency", shim<L, &L::param_input_efficiency>},
+            {"output_efficiency", shim<L, &L::param_output_efficiency>},
+        });
+  }
+  {
+    using L = CoalRouteLP;
+    register_params<L>(sim,
+                       {
+                           {"fmin", shim<L, &L::param_fmin>},
+                           {"fmax", shim<L, &L::param_fmax>},
+                           {"cost", shim<L, &L::param_cost>},
+                           {"efficiency", shim<L, &L::param_efficiency>},
+                       });
+  }
+  {
+    using L = CoalSupplyLP;
+    register_params<L>(sim,
+                       {
+                           {"fmin", shim<L, &L::param_fmin>},
+                           {"fmax", shim<L, &L::param_fmax>},
+                           {"cost", shim<L, &L::param_cost>},
+                           {"volume", shim<L, &L::param_volume>},
+                       });
+  }
+  {
+    using L = CoalDemandLP;
+    register_params<L>(sim,
+                       {
+                           {"load", shim<L, &L::param_load>},
+                           {"fail_cost", shim<L, &L::param_fail_cost>},
+                       });
+  }
+  {
+    using L = CoalGeneratorLinkLP;
+    register_params<L>(
+        sim,
+        {
+            {"heat_rate", shim<L, &L::param_heat_rate>},
+            {"max_sulfur", shim<L, &L::param_max_sulfur>},
+            {"min_heating_value", shim<L, &L::param_min_heating_value>},
+            {"fuel_active", shim<L, &L::param_fuel_active>},
+        });
+  }
   {
     // Multi-carrier converter (PR #485).
     using L = CarrierConverterLP;
@@ -499,6 +762,28 @@ void register_ampl_param_dispatchers(SimulationLP& sim)
             {"capacity_to_activity", shim<L, &L::param_capacity_to_activity>},
             {"annual_fixed_cost", shim<L, &L::param_annual_fixed_cost>},
             {"capmin", shim<L, &L::param_capmin>},
+        });
+  }
+  {
+    // OperatingMap (stage 1): per-block effective ratio of binding i,
+    // state of schedule axis j, capacity value.
+    using L = OperatingMapLP;
+    register_params<L>(
+        sim,
+        {
+            {"ratio_1", shim<L, &L::param_ratio_n<0>>},
+            {"ratio_2", shim<L, &L::param_ratio_n<1>>},
+            {"ratio_3", shim<L, &L::param_ratio_n<2>>},
+            {"ratio_4", shim<L, &L::param_ratio_n<3>>},
+            {"ratio_5", shim<L, &L::param_ratio_n<4>>},
+            {"ratio_6", shim<L, &L::param_ratio_n<5>>},
+            {"ratio_7", shim<L, &L::param_ratio_n<6>>},
+            {"ratio_8", shim<L, &L::param_ratio_n<7>>},
+            {"state_1", shim<L, &L::param_state_n<0>>},
+            {"state_2", shim<L, &L::param_state_n<1>>},
+            {"state_3", shim<L, &L::param_state_n<2>>},
+            {"state_4", shim<L, &L::param_state_n<3>>},
+            {"capacity_value", shim<L, &L::param_capacity_value>},
         });
   }
   // Hydrogen offtake with per-stage energy targets.
@@ -536,7 +821,8 @@ void register_ampl_variable_attributes(SimulationLP& sim)
   // catalogued here and that docs/user-constraints.md §3 lists exactly
   // this set.  Storage classes share the StorageLP columns (energy, eini,
   // efin, soft_emin); `drain` only where StorageLP builds a drain column
-  // (a spillway: reservoir, lng_terminal; plus the junction drain), so
+  // (a spillway: reservoir; plus the junction drain; an LNG terminal
+  // never drains liquid, its flare is the gas-side `flare`), so
   // `<storage>.drain` on any other class is an unknown attribute, never a
   // silent 0.  Capacity classes add the CapacityObject columns (capainst,
   // capacost, expmod).
@@ -583,7 +869,8 @@ void register_ampl_variable_attributes(SimulationLP& sim)
       {"junction", {"drain"}},
       {"line", {"flow", "loss", "phase_shift_angle", "capainst", "capacost", "expmod"}},
       {"line_commitment", {"status"}},
-      {"lng_terminal", {"energy", "drain", "eini", "efin", "soft_emin", "volume", "delivery", "fuel", "spot", "regas"}},
+      {"lng_terminal", {"energy", "eini", "efin", "soft_emin", "volume", "delivery", "fuel", "spot", "diversion", "regas", "flare"}},
+      {"reliability_zone", {"eens", "saidi", "saifi"}},
       {"reserve_provision", {"up", "dn"}},
       {"reserve_zone", {"up", "dn"}},
       {"reservoir", {"energy", "drain", "eini", "efin", "soft_emin", "volume", "extraction"}},
@@ -661,6 +948,9 @@ void register_ampl_iterator_dispatchers(SimulationLP& sim)
                          &iter_class<InertiaZoneLP>);
   sim.register_ampl_iter(InertiaProvision::class_name.snake_case(),
                          &iter_class<InertiaProvisionLP>);
+  // Reliability indices (EENS / SAIDI / SAIFI) of a distribution zone.
+  sim.register_ampl_iter(ReliabilityZone::class_name.snake_case(),
+                         &iter_class<ReliabilityZoneLP>);
   // Free continuous decision variable referenced via
   // `decision_variable("X").value` from PAMPL constraints.
   sim.register_ampl_iter(DecisionVariable::class_name.snake_case(),
@@ -698,6 +988,8 @@ void register_ampl_iterator_dispatchers(SimulationLP& sim)
                          &iter_class<CommodityDemandLP>);
   sim.register_ampl_iter(CarrierProcess::class_name.snake_case(),
                          &iter_class<CarrierProcessLP>);
+  sim.register_ampl_iter(OperatingMap::class_name.snake_case(),
+                         &iter_class<OperatingMapLP>);
 
   // AllowancePool — CO₂ cap-and-trade pool (PR #495 / #496).
   sim.register_ampl_iter(AllowancePool::class_name.snake_case(),
@@ -721,6 +1013,68 @@ void register_ampl_iterator_dispatchers(SimulationLP& sim)
   // like any other capacity class's.
   sim.register_ampl_iter(Capacitor::class_name.snake_case(),
                          &iter_class<CapacitorLP>);
+  // Diesel carrier: `sum(diesel_route(all).flow)` and friends.
+  sim.register_ampl_iter(DieselNode::class_name.snake_case(),
+                         &iter_class<DieselNodeLP>);
+  sim.register_ampl_iter(DieselTank::class_name.snake_case(),
+                         &iter_class<DieselTankLP>);
+  sim.register_ampl_iter(DieselRoute::class_name.snake_case(),
+                         &iter_class<DieselRouteLP>);
+  sim.register_ampl_iter(DieselSupply::class_name.snake_case(),
+                         &iter_class<DieselSupplyLP>);
+  sim.register_ampl_iter(DieselDemand::class_name.snake_case(),
+                         &iter_class<DieselDemandLP>);
+  sim.register_ampl_iter(DieselGeneratorLink::class_name.snake_case(),
+                         &iter_class<DieselGeneratorLinkLP>);
+  // Fuel-oil carrier: `sum(fuel_oil_route(all).flow)` and friends.
+  sim.register_ampl_iter(FuelOilNode::class_name.snake_case(),
+                         &iter_class<FuelOilNodeLP>);
+  sim.register_ampl_iter(FuelOilTank::class_name.snake_case(),
+                         &iter_class<FuelOilTankLP>);
+  sim.register_ampl_iter(FuelOilRoute::class_name.snake_case(),
+                         &iter_class<FuelOilRouteLP>);
+  sim.register_ampl_iter(FuelOilSupply::class_name.snake_case(),
+                         &iter_class<FuelOilSupplyLP>);
+  sim.register_ampl_iter(FuelOilDemand::class_name.snake_case(),
+                         &iter_class<FuelOilDemandLP>);
+  sim.register_ampl_iter(FuelOilGeneratorLink::class_name.snake_case(),
+                         &iter_class<FuelOilGeneratorLinkLP>);
+  // Thermal-use fuels and useful heat.
+  sim.register_ampl_iter(FirewoodNode::class_name.snake_case(),
+                         &iter_class<FirewoodNodeLP>);
+  sim.register_ampl_iter(FirewoodSupply::class_name.snake_case(),
+                         &iter_class<FirewoodSupplyLP>);
+  sim.register_ampl_iter(FirewoodDemand::class_name.snake_case(),
+                         &iter_class<FirewoodDemandLP>);
+  sim.register_ampl_iter(LpgNode::class_name.snake_case(),
+                         &iter_class<LpgNodeLP>);
+  sim.register_ampl_iter(LpgSupply::class_name.snake_case(),
+                         &iter_class<LpgSupplyLP>);
+  sim.register_ampl_iter(LpgDemand::class_name.snake_case(),
+                         &iter_class<LpgDemandLP>);
+  sim.register_ampl_iter(KeroseneNode::class_name.snake_case(),
+                         &iter_class<KeroseneNodeLP>);
+  sim.register_ampl_iter(KeroseneSupply::class_name.snake_case(),
+                         &iter_class<KeroseneSupplyLP>);
+  sim.register_ampl_iter(KeroseneDemand::class_name.snake_case(),
+                         &iter_class<KeroseneDemandLP>);
+  sim.register_ampl_iter(FirewoodGeneratorLink::class_name.snake_case(),
+                         &iter_class<FirewoodGeneratorLinkLP>);
+  sim.register_ampl_iter(ThermalDemand::class_name.snake_case(),
+                         &iter_class<ThermalDemandLP>);
+  // Coal carrier: `sum(coal_route(all).flow)` and friends.
+  sim.register_ampl_iter(CoalNode::class_name.snake_case(),
+                         &iter_class<CoalNodeLP>);
+  sim.register_ampl_iter(CoalStockpile::class_name.snake_case(),
+                         &iter_class<CoalStockpileLP>);
+  sim.register_ampl_iter(CoalRoute::class_name.snake_case(),
+                         &iter_class<CoalRouteLP>);
+  sim.register_ampl_iter(CoalSupply::class_name.snake_case(),
+                         &iter_class<CoalSupplyLP>);
+  sim.register_ampl_iter(CoalDemand::class_name.snake_case(),
+                         &iter_class<CoalDemandLP>);
+  sim.register_ampl_iter(CoalGeneratorLink::class_name.snake_case(),
+                         &iter_class<CoalGeneratorLinkLP>);
 
   // LineCommitment registers `status` per (scenario, stage); iterable so
   // `sum(line_commitment(all).status)` resolves.

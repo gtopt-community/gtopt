@@ -20,7 +20,6 @@
 #include <map>
 #include <ranges>
 #include <set>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -132,15 +131,52 @@ void items(const JsonValue& arr, const F& f)
   return (ec ? path : abs).lexically_normal().string();
 }
 
-[[nodiscard]] std::optional<std::string> read_bytes(const fs::path& p)
+/// Largest signature file and LP-fingerprint reference file read here
+/// (`credential_max_bytes` is the cap of a credential).
+constexpr std::size_t cred_signature_max_bytes = 64UZ * 1024;
+constexpr std::size_t cred_reference_max_bytes = 1024UZ * 1024 * 1024;
+
+/// Why @p p, which the case names, must not be opened: outside the path
+/// sandbox, or not a regular file (a device or a FIFO never ends).
+/// nullopt when it may be opened, or does not exist.
+[[nodiscard]] std::optional<std::string> cred_file_refusal(const fs::path& p)
 {
-  const std::ifstream in(p, std::ios::binary);
-  if (!in) {
-    return std::nullopt;
+  if (auto ok = sandbox_check(p, SandboxAccess::read); !ok) {
+    return std::move(ok.error());
   }
-  std::stringstream ss;
-  ss << in.rdbuf();
-  return ss.str();
+  std::error_code ec;
+  const auto st = fs::status(p, ec);
+  if (fs::exists(st) && !fs::is_regular_file(st)) {
+    return std::format("{} is not a regular file", p.string());
+  }
+  return std::nullopt;
+}
+
+/// Content of a file of the case, at most @p max_bytes.  nullopt when it
+/// does not exist (or cannot be opened), an error when it is refused.
+[[nodiscard]] std::expected<std::optional<std::string>, std::string> read_bytes(
+    const fs::path& p, std::size_t max_bytes)
+{
+  if (auto why = cred_file_refusal(p)) {
+    return std::unexpected(std::move(*why));
+  }
+  auto in = sandbox_ifstream(p, std::ios::binary);
+  if (!in || !in.is_open()) {
+    return std::optional<std::string> {};
+  }
+  // Bounded by what is read, not by the size the file claims.
+  constexpr std::size_t chunk = 64UZ * 1024;
+  std::string out;
+  std::vector<char> buf(chunk);
+  while (in) {
+    in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+    out.append(buf.data(), static_cast<std::size_t>(in.gcount()));
+    if (out.size() > max_bytes) {
+      return std::unexpected(std::format(
+          "{} is larger than the {}-byte limit", p.string(), max_bytes));
+    }
+  }
+  return std::optional<std::string> {std::move(out)};
 }
 
 [[nodiscard]] std::string utc_now()
@@ -174,7 +210,8 @@ void items(const JsonValue& arr, const F& f)
 read_reference_elements(const fs::path& path)
 {
   std::map<std::string, std::map<std::string, std::string>> out;
-  const auto text = read_bytes(path);
+  const auto text = read_bytes(path, cred_reference_max_bytes)
+                        .value_or(std::optional<std::string> {});
   if (!text || validate_json_syntax(*text)) {
     return out;  // unreadable: only the element names are lost
   }
@@ -322,7 +359,11 @@ read_reference_elements(const fs::path& path)
 std::expected<CredentialCell, std::string> cell_from_fingerprint_file(
     const fs::path& path)
 {
-  const auto text = read_bytes(path);
+  const auto read = read_bytes(path, cred_reference_max_bytes);
+  if (!read) {
+    return std::unexpected(read.error());
+  }
+  const auto& text = *read;
   if (!text) {
     return std::unexpected(std::format("cannot read {}", path.string()));
   }
@@ -820,7 +861,13 @@ CaseVerifyReport verify_credential(
 {
   CaseVerifyReport r;
   r.path = cred_path;
-  const auto text = read_bytes(cred_path);
+  const auto read = read_bytes(cred_path, credential_max_bytes);
+  if (!read) {
+    r.has_credential = true;  // there is one, but it is refused
+    r.problems.push_back(std::format("case credential: {}", read.error()));
+    return r;
+  }
+  const auto& text = *read;
   if (!text) {
     r.problems.push_back(
         std::format("no case credential ({}): hand-written or legacy case, "
@@ -841,7 +888,11 @@ CaseVerifyReport verify_credential(
 
   // ── signature ─────────────────────────────────────────────────────
   const fs::path spath = cred_path.string() + std::string {signature_suffix};
-  if (const auto sig_text = read_bytes(spath); !sig_text) {
+  const auto sig_read = read_bytes(spath, cred_signature_max_bytes);
+  if (!sig_read) {
+    r.problems.push_back(
+        std::format("credential signature: {}", sig_read.error()));
+  } else if (const auto& sig_text = *sig_read; !sig_text) {
     r.problems.push_back(std::format(
         "unsigned: no signature {} (status '{}')", spath.string(), c.status));
   } else {
@@ -925,6 +976,10 @@ CaseVerifyReport verify_credential(
       }
     }
     const auto abs = cred_dir / f.path;
+    if (const auto why = cred_file_refusal(abs)) {
+      r.problems.push_back(std::format("certified file: {}", *why));
+      continue;
+    }
     const auto actual = sha256_file_hex(abs);
     if (!actual) {
       r.problems.push_back(
@@ -1157,7 +1212,10 @@ CaseCredentialGuard::activate(VerifyMode mode,
   // Pass 1 (parse only, cheap): a pinned LP fingerprint needs the run
   // manifest, which then also carries the table hashes.
   for (const auto& path : groups | std::views::keys) {
-    if (const auto text = read_bytes(path)) {
+    // A refused credential is reported by verify_credential below.
+    if (const auto text = read_bytes(path, credential_max_bytes)
+                              .value_or(std::optional<std::string> {}))
+    {
       if (auto c = parse_credential(*text); c && !c->cells.empty()) {
         const bool values = std::ranges::any_of(
             c->cells,

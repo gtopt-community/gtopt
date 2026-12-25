@@ -738,6 +738,29 @@ TEST_CASE("LinDistFlow reactive series losses")  // NOLINT
     CHECK(g.ncols == r.ncols + 1);
   }
 
+  SUBCASE("lossless mode: no active loss to inflate at a negative price")
+  {
+    const auto solve_neg = [&](std::string_view extra)
+    {
+      return solve(Feeder {
+          .model = std::format(
+              R"(, "network_model": "lindistflow",
+                  "ldf_q_loss_segments": 16{})",
+              extra),
+          .line = rated,
+          .gens = R"(, {"uid": 2, "name": "neg", "bus": 1, "gcost": -10,
+                        "pmax": 100})",
+      });
+    };
+    const auto lossy = solve_neg("");
+    const auto clean = solve_neg(R"(, "lossless": true)");
+    REQUIRE(lossy.optimal);
+    REQUIRE(clean.optimal);
+    CHECK(lossy.obj < -10.0 - 1e-3);
+    CHECK(clean.obj == doctest::Approx(-10.0));
+    CHECK(clean.ncols < lossy.ncols);
+  }
+
   SUBCASE("an unrated line gets no reactive losses")
   {
     const auto r = solve(Feeder {

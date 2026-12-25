@@ -51,6 +51,7 @@
 #include <optional>
 
 #include <gtopt/field_sched.hpp>
+#include <gtopt/flow_ramp.hpp>
 #include <gtopt/lp_class_name.hpp>
 #include <gtopt/right_bound_rule.hpp>
 #include <gtopt/single_id.hpp>
@@ -194,6 +195,12 @@ struct Waterway
   /// carries a reduced requirement instead of an infeasible one (see
   /// `inflow_bound_rule.hpp` and docs/elements/hydro.md).
   std::optional<RightBoundRule> fmin_rule {};
+
+  /// Ramp-rate / daily-band limits of the flow [m³/s per h, m³/s]
+  /// (hydropeaking rules on a river release, bypass or spill arc).
+  /// Chronological stages only; `model_options.use_flow_ramp` switches
+  /// them off.  See `FlowRamp`.
+  std::optional<FlowRamp> flow_ramp {};
 };
 
 }  // namespace gtopt

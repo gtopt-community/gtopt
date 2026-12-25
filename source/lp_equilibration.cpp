@@ -89,18 +89,29 @@ double equilibrate_row_in_place(std::span<double> elements,
   }
 
   // 2. Scale coefficients in place.  Multiplying by the reciprocal
-  //    matches `apply_row_max_equilibration` and avoids N divides.
+  //    matches `apply_row_max_equilibration` and avoids N divides; a
+  //    subnormal max_abs (< 1 / DBL_MAX ~ 5.56e-309) has no finite
+  //    reciprocal, so that row divides directly (#1214: the
+  //    coefficients became Inf / NaN).
   const double inv = 1.0 / max_abs;
-  for (double& v : elements) {
-    v *= inv;
+  if (std::isfinite(inv)) {
+    for (double& v : elements) {
+      v *= inv;
+    }
+  } else {
+    for (double& v : elements) {
+      v /= max_abs;
+    }
   }
 
   // 3. Scale finite bounds, preserve ±infinity sentinels.
+  const auto scale = [&](double& b)
+  { b = std::isfinite(inv) ? b * inv : b / max_abs; };
   if (rowlb > -infinity) {
-    rowlb *= inv;
+    scale(rowlb);
   }
   if (rowub < infinity) {
-    rowub *= inv;
+    scale(rowub);
   }
 
   return max_abs;
@@ -160,39 +171,66 @@ std::vector<double> apply_row_max_equilibration(
 
   // 2. Convert to reciprocals (1/scale); use 1.0 for empty rows and for
   //    pinned rows (`rowpin`: row factor stays 1).
-  //    Multiplying by reciprocal is ~4x faster than dividing.
-  for (auto& s : row_scales) {
-    s = (s > 0.0) ? (1.0 / s) : 1.0;
+  //    Multiplying by reciprocal is ~4x faster than dividing.  A
+  //    subnormal row max (< 1 / DBL_MAX ~ 5.56e-309) has no finite
+  //    reciprocal: that row keeps its max in `row_max` and divides
+  //    (#1214: it became Inf, and the returned scale 0).
+  std::vector<double> row_max;
+  for (size_t r = 0; r < nrows; ++r) {
+    auto& s = row_scales[r];
+    const double inv = (s > 0.0) ? (1.0 / s) : 1.0;
+    if (!std::isfinite(inv)) {
+      if (row_max.empty()) {
+        row_max.assign(nrows, 0.0);
+      }
+      row_max[r] = s;
+    }
+    s = inv;
   }
   for (const auto idx : rowpin) {
     const auto r = static_cast<size_t>(idx);
     if (r < nrows) {
       row_scales[r] = 1.0;
+      if (!row_max.empty()) {
+        row_max[r] = 0.0;
+      }
     }
   }
+  // the divisor of a subnormal-max row, 0 for the others
+  const auto divisor = [&](size_t r)
+  { return row_max.empty() ? 0.0 : row_max[r]; };
 
   // 3. Apply scaling to matrix coefficients using reciprocal multiply.
   for (size_t k = 0; k < matval.size(); ++k) {
     const auto r = static_cast<size_t>(matind[k]);
-    matval[k] *= row_scales[r];
+    if (const double m = divisor(r); m > 0.0) {
+      matval[k] /= m;
+    } else {
+      matval[k] *= row_scales[r];
+    }
   }
 
   // 4. Scale row bounds (RHS), preserving infinite bounds.
   for (size_t r = 0; r < nrows; ++r) {
     const double rs = row_scales[r];
     if (rs != 1.0) {
+      const double m = divisor(r);
+      const auto scale = [&](double& b) { b = m > 0.0 ? b / m : b * rs; };
       if (rowlb[r] > -infinity) {
-        rowlb[r] *= rs;
+        scale(rowlb[r]);
       }
       if (rowub[r] < infinity) {
-        rowub[r] *= rs;
+        scale(rowub[r]);
       }
     }
   }
 
   // 5. Invert back to scale factors for the caller (who expects max-abs).
-  for (auto& s : row_scales) {
-    if (s != 1.0) {
+  for (size_t r = 0; r < nrows; ++r) {
+    auto& s = row_scales[r];
+    if (const double m = divisor(r); m > 0.0) {
+      s = m;
+    } else if (s != 1.0) {
       s = 1.0 / s;
     }
   }

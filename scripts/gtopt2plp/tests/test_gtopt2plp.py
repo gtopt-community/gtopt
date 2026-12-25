@@ -106,6 +106,10 @@ def test_lossy_features_warn(tmp_path: Path) -> None:
     sysm["flow_array"].append(
         {"uid": 2, "name": "out", "junction": "LAGO", "direction": -1, "discharge": 1.0}
     )
+    # priced inflow slack (#1161): a band, not an inflow
+    sysm["flow_array"].append(
+        {"uid": 9, "name": "nphi", "junction": "LAGO", "discharge": 5.0, "fcost": 10.0}
+    )
     sysm["user_constraint_array"] = [{"uid": 1, "name": "uc", "expression": "x <= 1"}]
     planning["simulation"]["scenario_array"][0]["probability_factor"] = 0.7
     planning["simulation"]["scenario_array"][1]["probability_factor"] = 0.3
@@ -119,6 +123,7 @@ def test_lossy_features_warn(tmp_path: Path) -> None:
         "charge and discharge limits differ",
         "eini",
         "direction -1",
+        "nphi: priced inflow slack (fcost) is not exported",
         "user_constraint_array",
         "-p 0.7,0.3",
         "-d 0.1",

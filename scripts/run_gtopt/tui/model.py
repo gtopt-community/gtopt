@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from gtopt_shared.json_input import load_json
+from gtopt_shared.case_files import load_case_planning
 
 from .parse import PlanSnapshot, SDDPGridTracker
 
@@ -169,7 +169,7 @@ def load_system_stats(json_path: Path | None) -> dict[str, Any]:
     if json_path is None or not json_path.is_file():
         return {}
     try:
-        data = load_json(json_path)
+        data = load_case_planning(json_path)
     except (OSError, json.JSONDecodeError):
         return {}
 

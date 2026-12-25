@@ -15,9 +15,12 @@
  *   - string fallback when auto-typed value fails schema
  */
 
+#include <cstddef>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -371,6 +374,7 @@ TEST_CASE("--set solver_options: every settable field round-trips")  // NOLINT
                                 "solver_options.max_fallbacks=0",
                                 "solver_options.mip_gap=0.01",
                                 "solver_options.mip_gap_abs=5",
+                                "solver_options.integrality_tolerance=1e-9",
                                 "solver_options.memory_emphasis=true",
                                 "solver_options.mip_polish=false",
                                 "solver_options.param_file=solvers/cplex.prm",
@@ -382,11 +386,38 @@ TEST_CASE("--set solver_options: every settable field round-trips")  // NOLINT
   CHECK(so.max_fallbacks == 0);
   CHECK(so.mip_gap.value_or(-1.0) == doctest::Approx(0.01));
   CHECK(so.mip_gap_abs.value_or(-1.0) == doctest::Approx(5.0));
+  CHECK(so.integrality_tolerance.value_or(-1.0) == doctest::Approx(1e-9));
   CHECK(so.memory_emphasis.value_or(false) == true);
   CHECK(so.mip_polish.value_or(true) == false);
   CHECK_FALSE(so.mip_polish_enabled());
   CHECK(so.param_file.value_or("") == "solvers/cplex.prm");
   CHECK(so.scaling.value_or(SolverScaling::none) == SolverScaling::aggressive);
+}
+
+TEST_CASE("--set solver_options.dse_carry_over actually lands")  // NOLINT
+{
+  auto planning = gtopt::test_json::planning_from_json_strict(
+      std::string_view {set_test_json});
+  const auto& so = planning.options.solver_options;
+  CHECK_FALSE(so.dse_carry_over.has_value());  // default: fork default (off)
+  REQUIRE(apply_set_options(planning, {"solver_options.dse_carry_over=true"}));
+  CHECK(so.dse_carry_over == true);
+  REQUIRE(apply_set_options(planning, {"solver_options.dse_carry_over=false"}));
+  CHECK(so.dse_carry_over == false);
+}
+
+TEST_CASE("--set solver_options.mip_speed_profile actually lands")  // NOLINT
+{
+  auto planning = gtopt::test_json::planning_from_json_strict(
+      std::string_view {set_test_json});
+  const auto& so = planning.options.solver_options;
+  CHECK_FALSE(so.mip_speed_profile.has_value());  // default: off
+  REQUIRE(
+      apply_set_options(planning, {"solver_options.mip_speed_profile=true"}));
+  CHECK(so.mip_speed_profile == true);
+  REQUIRE(
+      apply_set_options(planning, {"solver_options.mip_speed_profile=false"}));
+  CHECK(so.mip_speed_profile == false);
 }
 
 TEST_CASE("--set solver_options: barrier / MIP-root options land")  // NOLINT
@@ -457,6 +488,169 @@ TEST_CASE("--set solver_options: barrier / MIP-root options land")  // NOLINT
       apply_set_options(planning, {"solver_options.mip_lp_algorithm=pdlp"}));
 }
 
+TEST_CASE("--set solver_options.mip_polish_algorithm lands")  // NOLINT
+{
+  auto planning = gtopt::test_json::planning_from_json_strict(
+      std::string_view {set_test_json});
+  const auto& so = planning.options.solver_options;
+  // Unset by default: the CPLEX polish then runs cold barrier.
+  CHECK_FALSE(so.mip_polish_algorithm.has_value());
+  for (const auto& [name, value] :
+       {
+           std::pair {"default", LPAlgo::default_algo},
+           std::pair {"primal", LPAlgo::primal},
+           std::pair {"dual", LPAlgo::dual},
+           std::pair {"barrier", LPAlgo::barrier},
+       })
+  {
+    CAPTURE(name);
+    REQUIRE(apply_set_options(
+        planning,
+        {std::format("solver_options.mip_polish_algorithm={}", name)}));
+    CHECK(so.mip_polish_algorithm == value);
+  }
+  CHECK_FALSE(apply_set_options(planning,
+                                {"solver_options.mip_polish_algorithm=pdlp"}));
+
+  // Per-block path and merge: the monolithic block wins over the base.
+  REQUIRE(apply_set_options(
+      planning,
+      {
+          "solver_options.mip_polish_algorithm=barrier",
+          "monolithic_options.solver_options.mip_polish_algorithm=primal",
+      }));
+  const auto mono = planning.options.monolithic_options.solver_options.value_or(
+      SolverOptions {});
+  CHECK(mono.mip_polish_algorithm == LPAlgo::primal);
+  auto merged = so;
+  merged.merge(mono);
+  CHECK(merged.mip_polish_algorithm == LPAlgo::primal);
+}
+
+TEST_CASE("--set solver_options.mip_polish_crossover lands")  // NOLINT
+{
+  auto planning = gtopt::test_json::planning_from_json_strict(
+      std::string_view {set_test_json});
+  const auto& so = planning.options.solver_options;
+  // Unset by default: a barrier fixed LP always crosses over.
+  CHECK_FALSE(so.mip_polish_crossover.has_value());
+  for (const auto& [name, value] :
+       {
+           std::pair {"none", CrossoverMode::none},
+           std::pair {"auto", CrossoverMode::automatic},
+           std::pair {"primal", CrossoverMode::primal},
+           std::pair {"dual", CrossoverMode::dual},
+       })
+  {
+    CAPTURE(name);
+    REQUIRE(apply_set_options(
+        planning,
+        {std::format("solver_options.mip_polish_crossover={}", name)}));
+    CHECK(so.mip_polish_crossover == value);
+  }
+  CHECK_FALSE(
+      apply_set_options(planning, {"solver_options.mip_polish_crossover=off"}));
+  // The plain `crossover` is not touched.
+  CHECK(so.crossover == CrossoverMode::automatic);
+
+  // Per-block path and both merges: the monolithic block wins.
+  REQUIRE(apply_set_options(
+      planning,
+      {
+          "solver_options.mip_polish_crossover=dual",
+          "monolithic_options.solver_options.mip_polish_crossover=none",
+      }));
+  const auto mono = planning.options.monolithic_options.solver_options.value_or(
+      SolverOptions {});
+  CHECK(mono.mip_polish_crossover == CrossoverMode::none);
+  auto merged = so;
+  merged.merge(mono);
+  CHECK(merged.mip_polish_crossover == CrossoverMode::none);
+  auto overlaid = SolverOptions {};
+  overlaid.overlay(so);
+  CHECK(overlaid.mip_polish_crossover == CrossoverMode::dual);
+  // An unset value never clears a set one.
+  merged.merge(SolverOptions {});
+  CHECK(merged.mip_polish_crossover == CrossoverMode::none);
+}
+
+TEST_CASE("--set hipo_engine reaches every options block")  // NOLINT
+{
+  auto planning = gtopt::test_json::planning_from_json_strict(
+      std::string_view {set_test_json});
+  auto& options = planning.options;
+  CHECK_FALSE(options.solver_options.hipo_engine.has_value());
+  for (const auto& [name, value] :
+       {
+           std::pair {"auto", HipoEngine::automatic},
+           std::pair {"v1", HipoEngine::v1},
+           std::pair {"adaptive", HipoEngine::adaptive},
+       })
+  {
+    REQUIRE(apply_set_options(
+        planning, {std::format("solver_options.hipo_engine={}", name)}));
+    CHECK(options.solver_options.hipo_engine == value);
+  }
+  CHECK_FALSE(
+      apply_set_options(planning, {"solver_options.hipo_engine=turbo"}));
+
+  REQUIRE(apply_set_options(
+      planning,
+      {
+          "sddp_options.forward_solver_options.hipo_engine=v1",
+          "monolithic_options.mip_start.relax.solver_options.hipo_engine=v1",
+      }));
+  CHECK(options.sddp_options.forward_solver_options.value_or(SolverOptions {})
+            .hipo_engine
+        == HipoEngine::v1);
+  CHECK(options.monolithic_options.mip_start.value_or(MipStartOptions {})
+            .relax.solver_options.value_or(SolverOptions {})
+            .hipo_engine
+        == HipoEngine::v1);
+}
+
+TEST_CASE("--set mip_root_diving accepts its four values only")  // NOLINT
+{
+  auto planning = gtopt::test_json::planning_from_json_strict(
+      std::string_view {set_test_json});
+  auto& options = planning.options;
+  CHECK_FALSE(options.solver_options.mip_root_diving.has_value());
+  for (const auto& [name, value] :
+       {
+           std::pair {"auto", MipRootDiving::automatic},
+           std::pair {"off", MipRootDiving::off},
+           std::pair {"early", MipRootDiving::early},
+           std::pair {"late", MipRootDiving::late},
+       })
+  {
+    REQUIRE(apply_set_options(
+        planning, {std::format("solver_options.mip_root_diving={}", name)}));
+    CHECK(options.solver_options.mip_root_diving == value);
+  }
+  CHECK_FALSE(
+      apply_set_options(planning, {"solver_options.mip_root_diving=always"}));
+}
+
+TEST_CASE("--set basis_lu accepts its three values only")  // NOLINT
+{
+  auto planning = gtopt::test_json::planning_from_json_strict(
+      std::string_view {set_test_json});
+  auto& options = planning.options;
+  CHECK_FALSE(options.solver_options.basis_lu.has_value());
+  for (const auto& [name, value] :
+       {
+           std::pair {"auto", BasisLu::automatic},
+           std::pair {"native", BasisLu::native},
+           std::pair {"gtlu", BasisLu::gtlu},
+       })
+  {
+    REQUIRE(apply_set_options(
+        planning, {std::format("solver_options.basis_lu={}", name)}));
+    CHECK(options.solver_options.basis_lu == value);
+  }
+  CHECK_FALSE(apply_set_options(planning, {"solver_options.basis_lu=klu"}));
+}
+
 TEST_CASE("--set barrier_solver per pass and per cascade level")  // NOLINT
 {
   auto planning = gtopt::test_json::planning_from_json_strict(
@@ -491,10 +685,12 @@ TEST_CASE("--set barrier_solver per pass and per cascade level")  // NOLINT
 TEST_CASE(
     "SolverOptions JSON round-trips barrier / MIP-root options")  // NOLINT
 {
-  const auto so = daw::json::from_json<SolverOptions>(std::string_view {
-      R"({"barrier_solver":"ipx","mip_lp_algorithm":"barrier",)"
-      R"("mip_heuristic_effort":0.25,"kappa_mode":"off",)"
-      R"("cold_solve_without_basis":false})"});
+  const auto so = daw::json::from_json<SolverOptions>(
+      std::string_view {R"({"barrier_solver":"ipx","hipo_engine":"v1",)"
+                        R"("mip_lp_algorithm":"barrier",)"
+                        R"("mip_heuristic_effort":0.25,"kappa_mode":"off",)"
+                        R"("mip_root_diving":"early","basis_lu":"native",)"
+                        R"("cold_solve_without_basis":false})"});
   CHECK(so.kappa_mode == KappaMode::off);
   CHECK(so.cold_solve_without_basis == false);
   CHECK(so.barrier_solver == BarrierSolver::ipx);
@@ -502,6 +698,12 @@ TEST_CASE(
   CHECK(so.mip_heuristic_effort.value_or(-1.0) == doctest::Approx(0.25));
   const auto back = daw::json::from_json<SolverOptions>(daw::json::to_json(so));
   CHECK(back.barrier_solver == BarrierSolver::ipx);
+  CHECK(so.hipo_engine == HipoEngine::v1);
+  CHECK(back.hipo_engine == HipoEngine::v1);
+  CHECK(so.mip_root_diving == MipRootDiving::early);
+  CHECK(back.mip_root_diving == MipRootDiving::early);
+  CHECK(so.basis_lu == BasisLu::native);
+  CHECK(back.basis_lu == BasisLu::native);
   CHECK(back.mip_lp_algorithm == LPAlgo::barrier);
   CHECK(back.mip_heuristic_effort.value_or(-1.0) == doctest::Approx(0.25));
   CHECK(back.kappa_mode == KappaMode::off);
@@ -515,6 +717,9 @@ TEST_CASE(
   const auto unset_back =
       daw::json::from_json<SolverOptions>(daw::json::to_json(unset));
   CHECK_FALSE(unset_back.barrier_solver.has_value());
+  CHECK_FALSE(unset_back.hipo_engine.has_value());
+  CHECK_FALSE(unset_back.mip_root_diving.has_value());
+  CHECK_FALSE(unset_back.basis_lu.has_value());
   CHECK_FALSE(unset_back.mip_lp_algorithm.has_value());
   CHECK_FALSE(unset_back.kappa_mode.has_value());
   CHECK_FALSE(unset_back.cold_solve_without_basis.has_value());
@@ -1202,6 +1407,47 @@ TEST_CASE(
         == "transport");
   CHECK(planning.options.cascade_options.level_array[2].name.value_or("?")
         == "full_network");
+}
+
+TEST_CASE(  // NOLINT
+    "--set cascade_options.level_array.N past the last level is an error")
+{
+  // cascade_test_json has 3 levels: 0, 1 and 2 are valid.  The overlay of
+  // index 3 has 4 levels; arrays of different sizes merge by replacement,
+  // which left 4 levels without names or iteration limits.
+  for (const std::size_t idx : {3UZ, 4UZ}) {
+    CAPTURE(idx);
+    Planning planning = gtopt::test_json::planning_from_json_strict(
+        std::string_view {cascade_test_json});
+    const auto& levels = planning.options.cascade_options.level_array;
+    REQUIRE(levels.size() == 3);
+
+    // a number, and a string that goes through the retry as a string
+    for (const std::string_view field :
+         {"sddp_options.max_iterations=9", "name=5"})
+    {
+      CAPTURE(field);
+      const auto r = apply_set_options_checked(
+          planning,
+          {std::format("cascade_options.level_array.{}.{}", idx, field)});
+      REQUIRE_FALSE(r.has_value());
+      const auto& msg = r.error();
+      CHECK(msg.contains(std::format("index {} is out of range", idx)));
+      CHECK(msg.contains("[0, 2]"));
+      CHECK(classify_error_exit_code(msg) == 2);
+    }
+
+    // The configured levels are untouched.
+    REQUIRE(levels.size() == 3);
+    CHECK(levels[0].name.value_or("?") == "uninodal");
+    CHECK(levels[1].name.value_or("?") == "transport");
+    CHECK(levels[2].name.value_or("?") == "full_network");
+    for (const auto& level : levels) {
+      CHECK(level.sddp_options.value_or(CascadeLevelMethod {})
+                .max_iterations.value_or(-1)
+            == 1);
+    }
+  }
 }
 
 // ── Legacy ModelOptions short-key aliases (§11 of naming-conventions) ──

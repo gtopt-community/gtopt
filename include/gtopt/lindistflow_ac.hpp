@@ -107,6 +107,10 @@ struct LdfAcStats
   int blocks {0};  ///< AC-checked blocks
   int skipped {0};  ///< blocks not checked (fractional / no convergence)
   int fixed_integers {0};
+  /// LinDistFlow buses off the AC slack's island in the worst block
+  /// (another radial island with its own reference bus, #910); `report`
+  /// leaves them unchecked, `slp` refuses them with an error.
+  int unreached_buses {0};
   // horizon summary of the last check (every (scenario, stage, block))
   int horizon_blocks {0};
   int converged_blocks {0};

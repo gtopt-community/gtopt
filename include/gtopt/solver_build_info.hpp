@@ -39,6 +39,13 @@
  *    library actually mapped in the process with it, so a foreign library
  *    that reports the right version (LD_LIBRARY_PATH / LD_PRELOAD) is
  *    refused (see `check_solver_library_identity`).
+ *  - `int gtopt_solver_library_detail(const char* solver,
+ *    SolverLibraryDetail* out, int out_size)` — what the solver library
+ *    says about its own build, for `gtopt --version` / `--solvers`: a
+ *    one-line description (HiGHS: "HiGHS 1.16.1 (gtopt-community/HiGHS-dse
+ *    gtopt-1.16.1-dse.5, githash 47258c7ee, HiPO)") and the build id the
+ *    library exposes (HiGHS: its githash).  Purely informative: never a
+ *    reason to refuse a plugin (internal #1120).
  *
  * All are optional: plugins that predate them still load (with a
  * warning), so adding them does not by itself bump
@@ -62,8 +69,11 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstring>
+#include <string>
+#include <string_view>
 #include <type_traits>
 
 namespace gtopt
@@ -164,6 +174,57 @@ using solver_plugin_build_info_fn = int (*)(const char* solver_name,
 using solver_plugin_version_pin_fn = int (*)(const char* solver_name,
                                              SolverVersionPin* out,
                                              int out_size);
+
+/// Current layout version of @ref SolverLibraryDetail.
+inline constexpr int k_solver_library_detail_version = 1;
+
+/// Self-description of the solver library a plugin loaded (C-compatible
+/// POD of fixed-size, NUL-terminated character arrays; empty when
+/// unknown).  Informative only (`gtopt --version` / `--solvers`, the run
+/// log): the integrity checks never read it.
+struct SolverLibraryDetail
+{
+  int struct_version {0};
+  /// One line naming the library and its build, e.g. "HiGHS 1.16.1
+  /// (gtopt-community/HiGHS-dse gtopt-1.16.1-dse.5, githash 47258c7ee,
+  /// HiPO)" or "CLP 1.17.10".
+  std::array<char, 256> description {};
+  /// The build id the library itself exposes (HiGHS: `highsGithash()`),
+  /// "" when it exposes none.
+  std::array<char, 64> build {};
+};
+
+/// Copy @p text into the fixed array @p out, truncated to `N - 1`
+/// characters and always NUL-terminated (plugin side).
+template<std::size_t N>
+inline void copy_c_text(std::array<char, N>& out,
+                        std::string_view text) noexcept
+{
+  static_assert(N > 0);
+  const std::size_t n = std::min(text.size(), N - 1);
+  std::copy_n(text.data(), n, out.data());
+  std::fill(out.begin() + static_cast<std::ptrdiff_t>(n), out.end(), '\0');
+}
+
+/// Read a fixed array written by @ref copy_c_text (host side): stops at
+/// the first NUL and never reads past the array, so a plugin that wrote
+/// no terminator cannot make the host over-read.
+template<std::size_t N>
+[[nodiscard]] inline std::string read_c_text(const std::array<char, N>& text)
+{
+  const auto* end = std::find(text.begin(), text.end(), '\0');
+  return {text.begin(), end};
+}
+
+/// `gtopt_solver_library_detail`: writes at most @p out_size bytes of the
+/// detail POD into @p out and returns the `struct_version` written, `0`
+/// when @p solver_name is unknown or @p out is null, `-1` when @p out_size
+/// cannot hold even the leading `struct_version` (see
+/// `versioned_pod_write`).  @p out_size is the HOST's
+/// `sizeof(SolverLibraryDetail)`, never the plugin's.
+using solver_plugin_library_detail_fn = int (*)(const char* solver_name,
+                                                SolverLibraryDetail* out,
+                                                int out_size);
 
 /// Current layout version of @ref SolverLinkedLibrary.
 inline constexpr int k_solver_linked_library_version = 1;

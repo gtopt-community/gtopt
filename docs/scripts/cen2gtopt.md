@@ -160,8 +160,8 @@ Pre-warm or inspect the on-disk CEN download cache.
 | `--skip-weekly` | off | Skip the weekly catalogue refresh (unidades_generadoras, centrales). |
 | `--skip-scvic` | off | Skip the SCVIC monthly cv-rpt refresh. |
 | `--include-pcp` | off | ALSO download PLEXOS{date}.zip (PCP day-ahead bundle, ~33 MB/day). Default OFF: PID supersedes PCP for any given operating day (it is the intra-day re-solve and contains the same input schema plus post-dispatch updates). Set this only for back-tests that explicitly need the day-ahead pre-dispatch state. |
-| `--include-pid` | off | Download every PID_{date}_{period}.zip (intra-day re-solve, ~38 MB each, multiple per day). Default ON. Use --pid-period to restrict to one period. |
-| `--no-include-pid` | on | Disable PID download (e.g. for an offline-only run). |
+| `--include-pid` | on | Download every PID_{date}_{period}.zip (intra-day re-solve, ~38 MB each, multiple per day). Default ON. Use --pid-period to restrict to one period. |
+| `--no-include-pid` | off | Disable PID download (e.g. for an offline-only run). |
 | `--pid-period PP` | — | When --include-pid is set, only fetch the PID re-solve for this period (1-24). Default: all periods. |
 
 ## cen2gtopt-pcp-archive

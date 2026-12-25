@@ -7,22 +7,22 @@
  * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
  *            see LICENSING.md
  *
- *: the config-file layer (always attached, empty without a
+ * the config-file layer (always attached, empty without a
  * `.gtopt.conf`) ran the `--recover` gate of `apply_cli_options` and
  * wrote `recovery_mode = none` into the planning; the real `--recover`
  * then kept that `none`, so a cascade restarted every level cold.
  *
- *: a resumed level reinstalled the inherited cuts its own
+ * a resumed level reinstalled the inherited cuts its own
  * checkpoint already held, and the directory hot start installed the
  * combined file and the per-scene files (same cuts) both: "Duplicate LP
  * row metadata" and a partial second copy of the cuts.
  *
- *: `simulation_mode` cleared the cut output path the
+ * `simulation_mode` cleared the cut output path the
  * directory hot start reads from, so `--hot-start` loaded no cut.
  *
- *: `simulation_mode` per cascade level.
+ * `simulation_mode` per cascade level.
  *
- *: a restart on a finished cascade skipped every level,
+ * a restart on a finished cascade skipped every level,
  * even the last one whose max_iterations / simulation_mode changed: no
  * simulation, no output.
  */
@@ -639,7 +639,8 @@ TEST_CASE("Cascade progress - level options round trip")  // NOLINT
       .convergence_tol = 0.015,
       .stationary_tol = 0.003,
       .stationary_window = 5,
-      .stationary_gap_ceiling = 0.04,
+      .stationary_lb_tol = 0.04,
+      .stationary_stop_with_fcuts = false,
       .simulation_mode = true,
   };
   progress.levels[1].name = "b";

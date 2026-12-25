@@ -72,7 +72,8 @@ def test_empty_state_gives_all_defaults() -> None:
     assert getattr(ns, "drop_batteries") is False  # noqa: B009
 
 
-def test_unknown_state_key_is_kept() -> None:
-    """A key the current parser no longer knows survives (old behaviour)."""
+def test_unknown_state_key_is_dropped() -> None:
+    """A key the current parser does not know is reported and dropped: it
+    must not become an unvalidated attribute (options fuzz finding)."""
     ns = apply_state_to_args(_make_parser(), {"retired_opt": 1}, cli_argv=[])
-    assert getattr(ns, "retired_opt") == 1  # noqa: B009
+    assert not hasattr(ns, "retired_opt")

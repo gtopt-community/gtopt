@@ -15,12 +15,14 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "highs_solver_backend.hpp"
@@ -34,10 +36,22 @@
 #include <HConfig.h>
 #include <Highs.h>
 #include <gtopt/hardware_info.hpp>
+#include <gtopt/highs_library_description.hpp>
+#include <gtopt/highs_param_file.hpp>
 #include <gtopt/log_and_throw.hpp>
 #include <gtopt/logging.hpp>
 #include <gtopt/solver_cfg.hpp>
 #include <gtopt/solver_options.hpp>
+
+// The HiGHS fork pin of tools/highs_pin.sh (HIGHS_FORK_TAG /
+// HIGHS_FORK_COMMIT), baked in by plugins/highs/CMakeLists.txt; "" when
+// not configured.  Only used to name the fork in the library description.
+#ifndef GTOPT_HIGHS_FORK_TAG
+#  define GTOPT_HIGHS_FORK_TAG ""
+#endif
+#ifndef GTOPT_HIGHS_FORK_COMMIT
+#  define GTOPT_HIGHS_FORK_COMMIT ""
+#endif
 
 namespace gtopt
 {
@@ -97,31 +111,319 @@ auto make_quiet_highs() -> std::unique_ptr<Highs>
   return available;
 }
 
-/// One line per process when a barrier solve asks for HiPO
-/// (`barrier_solver: hipo`, the opt-in): info when HiPO runs, a warning
-/// when this HiGHS has no HiPO and IPX stands in.  The default (`auto`
-/// = IPX) and `ipx` log nothing: no claim of HiPO.
-void report_highs_barrier_code_once(std::optional<BarrierSolver> bs)
+/// True when the loaded libhighs is the gtopt fork (or a build of it):
+/// its options include the DSE carry-over ones, which upstream HiGHS
+/// lacks (the same mark cmake_local/FindHiGHS.cmake and the release
+/// smoke test use).  Probed once per process.
+[[nodiscard]] bool highs_has_dse_options()
+{
+  static const bool present = []
+  {
+    Highs probe;
+    apply_fixed_highs_options(probe);
+    HighsOptionType type {};
+    return probe.getOptionType("carry_over_dse_weights_when_adding_rows", &type)
+        == HighsStatus::kOk;
+  }();
+  return present;
+}
+
+/// The gtopt fork's choice of the initial dual steepest edge weights
+/// of a dual simplex solve that starts from a non-logical basis without
+/// known weights (HiGHS-dse option `dual_steepest_edge_initial_weights`:
+/// 0 exact, one BTRAN per row, the HiGHS behaviour; 1 unit weights;
+/// 2 Devex for that solve).  Upstream HiGHS and older fork builds lack
+/// it.  Probed once per process.
+constexpr std::string_view kHighsDseInitialWeightsOption =
+    "dual_steepest_edge_initial_weights";
+constexpr HighsInt kHighsDseInitialWeightsExact = 0;
+constexpr HighsInt kHighsDseInitialWeightsDevex = 2;
+
+[[nodiscard]] bool highs_has_dse_initial_weights_option()
+{
+  static const bool present = []
+  {
+    Highs probe;
+    apply_fixed_highs_options(probe);
+    HighsOptionType type {};
+    return probe.getOptionType(std::string {kHighsDseInitialWeightsOption},
+                               &type)
+        == HighsStatus::kOk;
+  }();
+  return present;
+}
+
+/// Whether the loaded HiGHS has the HiGHS-dse option `mip_root_user_basis`
+/// (a basis set on a MIP gives its relaxation bound); plain HiGHS and older
+/// fork builds have not.  Probed once per process on a silent instance.
+[[nodiscard]] bool highs_has_mip_root_user_basis()
+{
+  static const bool present = []
+  {
+    Highs probe;
+    apply_fixed_highs_options(probe);
+    HighsOptionType type {};
+    return probe.getOptionType("mip_root_user_basis", &type) == HighsStatus::kOk
+        && type == HighsOptionType::kInt;
+  }();
+  return present;
+}
+
+/// The HiGHS-dse option that selects the HiPO engine
+/// (`SolverOptions::hipo_engine`).
+constexpr std::string_view kHighsHipoEngineOption = "hipo_engine";
+
+/// Whether the loaded HiGHS has `hipo_engine`; plain HiGHS and older fork
+/// builds have one engine.  Probed once per process on a silent instance.
+[[nodiscard]] bool highs_has_hipo_engine()
+{
+  static const bool present = []
+  {
+    Highs probe;
+    apply_fixed_highs_options(probe);
+    HighsOptionType type {};
+    return probe.getOptionType(std::string {kHighsHipoEngineOption}, &type)
+        == HighsStatus::kOk
+        && type == HighsOptionType::kString;
+  }();
+  return present;
+}
+
+/// Hand @p engine to HiGHS.  Without the option: nothing to set, and one
+/// warning per process when the user asked for an engine.
+void set_highs_hipo_engine(Highs& highs, std::optional<HipoEngine> engine)
+{
+  if (highs_has_hipo_engine()) {
+    highs.setOptionValue(std::string {kHighsHipoEngineOption},
+                         std::string {enum_name(resolve_hipo_engine(engine))});
+    return;
+  }
+  if (engine.value_or(HipoEngine::automatic) != HipoEngine::automatic) {
+    static std::once_flag once;
+    std::call_once(once,
+                   [&]
+                   {
+                     SPDLOG_WARN(
+                         "hipo_engine={} is ignored: this HiGHS has a single "
+                         "HiPO engine",
+                         enum_name(*engine));
+                   });
+  }
+}
+
+/// The fork's option behind `SolverOptions::mip_root_diving`.
+constexpr std::string_view kHighsRootDivingOption = "mip_heuristic_root_diving";
+
+/// Whether the loaded HiGHS has the root dive.  Probed once per process on
+/// a silent instance.
+[[nodiscard]] bool highs_has_root_diving()
+{
+  static const bool present = []
+  {
+    Highs probe;
+    apply_fixed_highs_options(probe);
+    HighsOptionType type {};
+    return probe.getOptionType(std::string {kHighsRootDivingOption}, &type)
+        == HighsStatus::kOk
+        && type == HighsOptionType::kInt;
+  }();
+  return present;
+}
+
+/// Hand @p mode to HiGHS.  Without the option: nothing to set, and one
+/// warning per process when the user asked for a dive.
+void set_highs_root_diving(Highs& highs, MipRootDiving mode)
+{
+  if (highs_has_root_diving()) {
+    highs.setOptionValue(std::string {kHighsRootDivingOption},
+                         static_cast<HighsInt>(mode));
+    return;
+  }
+  if (mode == MipRootDiving::early || mode == MipRootDiving::late) {
+    static std::once_flag once;
+    std::call_once(once,
+                   [&]
+                   {
+                     SPDLOG_WARN(
+                         "mip_root_diving={} is ignored: this HiGHS has no "
+                         "root dive",
+                         enum_name(mode));
+                   });
+  }
+}
+
+/// The fork's option behind `SolverOptions::basis_lu`, and its two values.
+constexpr std::string_view kHighsBasisLuOption = "simplex_lu_backend";
+constexpr std::string_view kHighsBasisLuNative = "highs";
+constexpr std::string_view kHighsBasisLuGtlu = "gtlu_basis";
+/// The LU of the crossover: the fork's default follows the simplex one, so
+/// gtopt pins it to HiGHS's own.
+constexpr std::string_view kHighsCrossoverLuOption = "crossover_lu_backend";
+
+/// Whether this HiGHS was built with gtopt-lu (HConfig.h).  The fork has
+/// the option either way, but only such a build can run it.
+#ifdef HIGHS_WITH_GTLU
+constexpr bool kHighsHasGtlu = true;
+#else
+constexpr bool kHighsHasGtlu = false;
+#endif
+
+/// Whether the model loaded in @p highs has a non-continuous column.
+[[nodiscard]] bool highs_model_is_mip(const Highs& highs)
+{
+  return std::ranges::any_of(highs.getLp().integrality_,
+                             [](HighsVarType t)
+                             { return t != HighsVarType::kContinuous; });
+}
+
+/// Hand @p lu to HiGHS; `auto` follows the loaded model.  Without gtopt-lu the
+/// native LU stays, with one warning per process when the user asked for
+/// `gtlu`.
+void set_highs_basis_lu(Highs& highs, std::optional<BasisLu> lu)
+{
+  if constexpr (kHighsHasGtlu) {
+    const auto name =
+        resolve_basis_lu(lu, highs_model_is_mip(highs)) == BasisLu::gtlu
+        ? kHighsBasisLuGtlu
+        : kHighsBasisLuNative;
+    highs.setOptionValue(std::string {kHighsBasisLuOption}, std::string {name});
+  } else if (lu == BasisLu::gtlu) {
+    static std::once_flag once;
+    std::call_once(once,
+                   []
+                   {
+                     SPDLOG_WARN(
+                         "basis_lu=gtlu is ignored: this HiGHS was built "
+                         "without gtopt-lu");
+                   });
+  }
+}
+
+/// One HiGHS option of the MIP speed profile
+/// (SolverOptions::mip_speed_profile).
+struct HighsMipProfileOption
+{
+  std::string name;
+  std::variant<bool, HighsInt, double, std::string> value;
+};
+
+/// The MIP speed profile: the HiGHS option set measured fastest on the
+/// CEN PCP unit-commitment MIP (primal clean-up of an imprecise IPM
+/// crossover, DSE weights carried over when cuts are added and removed).
+/// The root LP algorithm is not part of it: an IPM root wins on the
+/// full 110 h MIP and loses on a 12 h one (s12: 2339 s vs 1523 s), so it
+/// stays the caller's `mip_lp_algorithm` / `barrier_solver` choice.
+[[nodiscard]] const std::vector<HighsMipProfileOption>& highs_mip_profile()
+{
+  static const std::vector<HighsMipProfileOption> profile {
+      {
+          .name = "ipm_cleanup_simplex_strategy",
+          .value = HighsInt {4},
+      },
+      {
+          .name = "ipm_cleanup_near_optimal_max_primal_infeasibility",
+          .value = 1e3,
+      },
+      {
+          .name = "carry_over_dse_weights_when_adding_rows",
+          .value = true,
+      },
+      {
+          .name = "carry_over_dse_weights_when_deleting_rows",
+          .value = true,
+      },
+      {
+          .name = "carry_over_dse_weights_when_setting_identical_basis",
+          .value = true,
+      },
+  };
+  return profile;
+}
+
+/// Set HiGHS option @p name to @p value; kOk when HiGHS accepted it.
+[[nodiscard]] HighsStatus set_highs_variant_option(
+    Highs& highs,
+    const std::string& name,
+    const std::variant<bool, HighsInt, double, std::string>& value)
+{
+  return std::visit(
+      [&](const auto& v) { return highs.setOptionValue(name, v); }, value);
+}
+
+/// The profile entries the loaded libhighs accepts (option known, value
+/// valid), probed once per process on a silent instance so a missing
+/// option never logs an error on a real solve.
+[[nodiscard]] const std::vector<const HighsMipProfileOption*>&
+highs_mip_profile_available()
+{
+  static const std::vector<const HighsMipProfileOption*> available = []
+  {
+    Highs probe;
+    apply_fixed_highs_options(probe);
+    std::vector<const HighsMipProfileOption*> accepted;
+    for (const auto& option : highs_mip_profile()) {
+      if (set_highs_variant_option(probe, option.name, option.value)
+          == HighsStatus::kOk)
+      {
+        accepted.push_back(&option);
+      }
+    }
+    SPDLOG_INFO(
+        "HiGHS: MIP speed profile (mip_speed_profile) has {} of {} options "
+        "in this libhighs",
+        accepted.size(),
+        highs_mip_profile().size());
+    return accepted;
+  }();
+  return available;
+}
+
+/// The HiPO engine in force on @p highs, read back from it: whatever set
+/// it (typed option, options file, gtopt's default).
+[[nodiscard]] std::string highs_hipo_engine_in_use(const Highs& highs)
+{
+  std::string engine;
+  if (!highs_has_hipo_engine()
+      || highs.getOptionValue(std::string {kHighsHipoEngineOption}, engine)
+          != HighsStatus::kOk)
+  {
+    return "the only one of this HiGHS";
+  }
+  return engine;
+}
+
+/// One line per process and engine when a barrier solve asks for HiPO
+/// (`barrier_solver: hipo`, the default of the monolithic method): info
+/// when HiPO runs, a warning when this HiGHS has no HiPO and IPX stands
+/// in.  IPX (`ipx`, and `auto` in SDDP and cascade) logs nothing.
+void report_highs_barrier_code_once(const Highs& highs,
+                                    std::optional<BarrierSolver> bs)
 {
   if (resolve_barrier_solver(bs) != BarrierSolver::hipo) {
     return;
   }
+  if (highs_hipo_available()) {
+    const auto engine = highs_hipo_engine_in_use(highs);
+    static std::mutex mutex;
+    static std::set<std::string> reported;
+    const std::scoped_lock lock(mutex);
+    if (reported.insert(engine).second) {
+      SPDLOG_INFO("HiGHS barrier: HiPO (parallel interior point), engine {}",
+                  engine);
+    }
+    return;
+  }
   static std::once_flag once;
-  std::call_once(
-      once,
-      []
-      {
-        if (highs_hipo_available()) {
-          SPDLOG_INFO("HiGHS barrier: HiPO (parallel interior point)");
-        } else {
-          SPDLOG_WARN(
-              "HiGHS barrier: barrier_solver=hipo but HiPO is NOT "
-              "available in this "
-              "HiGHS (built without -DHIPO=ON, or "
-              "libhighs_extras.so / libopenblas missing next to "
-              "libhighs); barrier solves run the serial IPX");
-        }
-      });
+  std::call_once(once,
+                 []
+                 {
+                   SPDLOG_WARN(
+                       "HiGHS barrier: HiPO is NOT "
+                       "available in this "
+                       "HiGHS (built without -DHIPO=ON, or "
+                       "libhighs_extras.so / libopenblas missing next to "
+                       "libhighs); barrier solves run the serial IPX");
+                 });
 }
 
 /// Apply a SolverOptions bundle onto a Highs instance.  Pure Highs-level
@@ -137,7 +439,7 @@ void report_highs_barrier_code_once(std::optional<BarrierSolver> bs)
 [[nodiscard]] constexpr std::string_view highs_ipm_name(
     std::optional<BarrierSolver> bs) noexcept
 {
-  // `auto` = IPX; HiGHS's own "ipm" would pick HiPO.
+  // `auto` = IPX (#1111); HiGHS's own "ipm" would pick HiPO.
   switch (resolve_barrier_solver(bs)) {
     case BarrierSolver::hipo:
       return "hipo";
@@ -233,32 +535,209 @@ void log_highs_warm_file_once(const std::optional<std::string>& param_file)
   }
 }
 
+/// Restart the HiGHS run clock at 0 before a run(), so `time_limit` bounds
+/// THIS solve.  HiGHS checks `time_limit` against its run clock, which
+/// accumulates over every run() of the Highs object (Highs::run starts it
+/// without zeroing it; neither clear() nor passModel() zeroes it), so a
+/// per-solve limit on a reused object was a budget since its creation:
+/// after a 1328 s relaxation and a 13 073 s elastic LP (CEN PCP week, MIP
+/// start), every later solve of the object with time_limit = 14400 s — the
+/// repair sub-MIP, the verify LPs, the MIP itself — stopped at once with
+/// "Time limit reached".  gtopt's `time_limit` is per solve (the caller
+/// charges its stages against the budget, like the CPLEX plugin's per-call
+/// CPX_PARAM_TILIM).  The clock is stopped between run() calls, so zeroing
+/// it here is safe.
+void restart_highs_run_clock(Highs& highs)
+{
+  highs.zeroAllClocks();
+}
+
+/// Writes the MIP speed profile onto a Highs object for one MIP run()
+/// and restores the previous values afterwards, so the continuous LP
+/// solves of the same backend never see them.
+class HighsMipProfileScope
+{
+public:
+  explicit HighsMipProfileScope(Highs& highs)
+      : m_highs_(&highs)
+  {
+    for (const auto* option : highs_mip_profile_available()) {
+      std::visit(
+          [&](const auto& want)
+          {
+            using T = std::decay_t<decltype(want)>;
+            T previous {};
+            if (highs.getOptionValue(option->name, previous) == HighsStatus::kOk
+                && highs.setOptionValue(option->name, want) == HighsStatus::kOk)
+            {
+              m_saved_.emplace_back(option->name, std::move(previous));
+            }
+          },
+          option->value);
+    }
+  }
+
+  HighsMipProfileScope(const HighsMipProfileScope&) = delete;
+  HighsMipProfileScope(HighsMipProfileScope&&) = delete;
+  HighsMipProfileScope& operator=(const HighsMipProfileScope&) = delete;
+  HighsMipProfileScope& operator=(HighsMipProfileScope&&) = delete;
+
+  ~HighsMipProfileScope() noexcept
+  {
+    try {
+      for (const auto& [name, value] : m_saved_) {
+        (void)set_highs_variant_option(*m_highs_, name, value);
+      }
+    } catch (...) {  // NOLINT(bugprone-empty-catch)
+      // A failed restore leaves a profile value for the next solve:
+      // never worth terminating the process from a destructor.
+    }
+  }
+
+private:
+  Highs* m_highs_;
+  std::vector<
+      std::pair<std::string, std::variant<bool, HighsInt, double, std::string>>>
+      m_saved_;
+};
+
+/// Info line, once per process and file, naming the HiGHS options file
+/// applied to every solve (highs_param_file.hpp).
+void log_highs_options_file_once(const std::filesystem::path& path,
+                                 std::size_t count)
+{
+  static std::mutex mutex;
+  static std::set<std::string, std::less<>> seen;
+  const std::scoped_lock lock {mutex};
+  if (seen.insert(path.string()).second) {
+    SPDLOG_INFO(
+        "HiGHS: applying options file '{}' ({} option(s)) to every solve, "
+        "before the typed solver options",
+        path.string(),
+        count);
+  }
+}
+
+/// Warning, once per process, file and option, for an option of the HiGHS
+/// options file that the linked HiGHS does not know (upstream HiGHS lacks
+/// the fork's options) or whose value it rejects.  The solve proceeds.
+void warn_highs_option_skipped_once(const std::filesystem::path& path,
+                                    const std::string& name,
+                                    const std::string& value,
+                                    std::string_view why)
+{
+  static std::mutex mutex;
+  static std::set<std::string, std::less<>> seen;
+  const std::scoped_lock lock {mutex};
+  if (seen.insert(std::format("{}\n{}", path.string(), name)).second) {
+    SPDLOG_WARN("HiGHS: option '{} = {}' of '{}' skipped: {}",
+                name,
+                value,
+                path.string(),
+                why);
+  }
+}
+
+/// Apply the HiGHS options file of every solve (highs_param_file.hpp):
+/// `param_file` itself when its name starts with `highs`, else the
+/// `highs.opts` sibling.  Unknown options and rejected values are skipped
+/// with a warning; never fatal.
+void apply_highs_options_file(Highs& highs,
+                              const std::optional<std::string>& param_file)
+{
+  const auto path = highs_options_file(param_file);
+  if (!path.has_value()) {
+    return;
+  }
+  const auto* pairs = cached_solver_param_file(*path);
+  if (pairs == nullptr) {
+    return;
+  }
+  log_highs_options_file_once(*path, pairs->size());
+  for (const auto& [name, value] : *pairs) {
+    // Probe first: setOptionValue on an unknown name would also print a
+    // HiGHS error line on the console.
+    HighsOptionType type {};
+    if (highs.getOptionType(name, &type) != HighsStatus::kOk) {
+      warn_highs_option_skipped_once(
+          *path, name, value, "not an option of this HiGHS build");
+      continue;
+    }
+    if (highs.setOptionValue(name, value) != HighsStatus::kOk) {
+      warn_highs_option_skipped_once(
+          *path, name, value, "value rejected by HiGHS");
+    }
+  }
+}
+
+/// `basis_lu = auto` again for the model about to be solved: integers may
+/// have been added, relaxed or fixed since the options were applied.  An
+/// explicit value and a `simplex_lu_backend` line of an options file stay.
+/// A retry of a solve that failed (`fallback_attempt`, or @p robust) runs
+/// the LU of HiGHS under `auto`, so that it differs from the failed solve in
+/// its LU too.
+void refresh_highs_auto_basis_lu(Highs& highs,
+                                 const SolverOptions& opts,
+                                 bool robust)
+{
+  if (opts.basis_lu.value_or(BasisLu::automatic) != BasisLu::automatic) {
+    return;
+  }
+  const auto sets_lu = [](const SolverCfgPairs* pairs)
+  {
+    return pairs != nullptr
+        && std::ranges::any_of(*pairs,
+                               [](const auto& kv)
+                               { return kv.first == kHighsBasisLuOption; });
+  };
+  const auto path = highs_options_file(opts.param_file);
+  if ((path.has_value() && sets_lu(cached_solver_param_file(*path)))
+      || sets_lu(
+          cached_sibling_param_file(opts.param_file, "highs_warmstart.opts")))
+  {
+    return;
+  }
+  const bool retry = robust || opts.fallback_attempt > 0;
+  set_highs_basis_lu(highs,
+                     retry ? std::optional {BasisLu::native} : std::nullopt);
+}
+
 /// HiGHS options that `apply_options_to_highs` writes only when the
 /// bundle sets the matching field.  HiGHS options persist across run()
 /// calls, so without a reset a value of an earlier bundle (a MIP gap, a
 /// time limit, a tolerance, a scaling) reaches every later solve of the
-/// same object. Left out:
+/// same object (#1007).  Left out:
 /// - `mip_heuristic_effort`: a `mip_start_effort = repair` start raises
 ///   it as session state;
 /// - `simplex_strategy`: a barrier / default bundle keeps the strategy of
 ///   the last simplex bundle.  Resetting it to the HiGHS default changes
 ///   the dual vertex the SDDP aperture chain lands on, and the warm
 ///   feasibility-cut path of test_sddp_aperture_dedup then ends with
-/// LB > UB (a path-dependence of that path).
+///   LB > UB (a path-dependence of that path, #1014).
 /// HiGHS `simplex_scale_strategy` values used by the plugin (HConst.h,
 /// `SimplexScaleStrategy`, HiGHS 1.16.1).
 constexpr HighsInt kHighsScaleStrategyOff = 0;
 constexpr HighsInt kHighsScaleStrategyForcedEquilibration = 3;
 
-constexpr std::array<std::string_view, 8> kHighsBundleOptions {
+constexpr std::array<std::string_view, 13> kHighsBundleOptions {
     "dual_feasibility_tolerance",
     "primal_feasibility_tolerance",
+    // set by `integrality_tolerance`: a 1e-9 of one solve must not leak
+    // into the next (internal #1214)
+    "mip_feasibility_tolerance",
     "mip_rel_gap",
     "mip_abs_gap",
     "mip_max_improving_sols",
     "time_limit",
     "simplex_scale_strategy",
     "ipm_optimality_tolerance",
+    // The gtopt fork's DSE carry-over trio (upstream HiGHS lacks them:
+    // `reset_highs_option` no-ops on a missing option).
+    "carry_over_dse_weights_when_adding_rows",
+    "carry_over_dse_weights_when_adding_cols",
+    "carry_over_dse_weights_when_setting_identical_basis",
+    // The fork's initial DSE weights (set by the warm block below).
+    kHighsDseInitialWeightsOption,
 };
 
 void apply_options_to_highs(Highs& highs, const SolverOptions& opts)
@@ -282,6 +761,37 @@ void apply_options_to_highs(Highs& highs, const SolverOptions& opts)
     }
   }
 
+  // HiPO engine: gtopt's own choice first, so that a `hipo_engine` line of
+  // the options file wins over `auto`.  Set on every apply (HiGHS options
+  // persist across run() calls); only HiPO reads it.
+  set_highs_hipo_engine(highs, std::nullopt);
+  // Same order for the basis LU and the root dive of a MIP.
+  set_highs_basis_lu(highs, std::nullopt);
+  if constexpr (kHighsHasGtlu) {
+    highs.setOptionValue(std::string {kHighsCrossoverLuOption},
+                         std::string {kHighsBasisLuNative});
+  }
+  set_highs_root_diving(highs, MipRootDiving::automatic);
+
+  // The HiGHS options file of every solve, LP and MIP (`highs.opts`
+  // sibling or a `highs*` param_file, highs_param_file.hpp).  Before the
+  // typed fields below, which win on conflict (as with the CPLEX `.prm`),
+  // and before the warm sibling, which still wins on warm solves.
+  apply_highs_options_file(highs, opts.param_file);
+
+  if (opts.hipo_engine.value_or(HipoEngine::automatic) != HipoEngine::automatic)
+  {
+    set_highs_hipo_engine(highs, opts.hipo_engine);
+  }
+  if (opts.basis_lu.value_or(BasisLu::automatic) != BasisLu::automatic) {
+    set_highs_basis_lu(highs, opts.basis_lu);
+  }
+  if (const auto dive = opts.mip_root_diving.value_or(MipRootDiving::automatic);
+      dive != MipRootDiving::automatic)
+  {
+    set_highs_root_diving(highs, dive);
+  }
+
   if (const auto oeps = opts.optimal_eps; oeps && *oeps > 0) {
     highs.setOptionValue("dual_feasibility_tolerance", *oeps);
   }
@@ -293,11 +803,20 @@ void apply_options_to_highs(Highs& highs, const SolverOptions& opts)
   // arrives already in the solver's raw objective units: LinearInterface
   // divides the physical value by `scale_objective` before
   // `apply_options` (see `scale_mip_gap_abs_for_objective`).
-  if (const auto gap = opts.mip_gap; gap && *gap > 0) {
+  if (const auto gap = opts.mip_gap; gap && *gap >= 0.0) {
     highs.setOptionValue("mip_rel_gap", *gap);
   }
-  if (const auto gap_abs = opts.mip_gap_abs; gap_abs && *gap_abs > 0.0) {
+  if (const auto gap_abs = opts.mip_gap_abs; gap_abs && *gap_abs >= 0.0) {
     highs.setOptionValue("mip_abs_gap", *gap_abs);
+  }
+  // MIP integrality tolerance: HiGHS has one `mip_feasibility_tolerance`
+  // (integrality AND MIP row feasibility; range [1e-10, inf), default
+  // 1e-6).  A big-M row leaks `M · tolerance` (#1167).
+  if (const auto eps_int = opts.integrality_tolerance;
+      eps_int && *eps_int >= 0.0)
+  {
+    highs.setOptionValue("mip_feasibility_tolerance",
+                         std::max(*eps_int, 1e-10));
   }
   if (const auto sols = opts.mip_solution_limit; sols && *sols > 0) {
     highs.setOptionValue("mip_max_improving_sols", *sols);
@@ -324,6 +843,10 @@ void apply_options_to_highs(Highs& highs, const SolverOptions& opts)
         highs.setOptionValue("simplex_scale_strategy", kHighsScaleStrategyOff);
         break;
       case SolverScaling::automatic:
+      // Resolved by LinearInterface before it reaches a backend; as a
+      // value it means the solver default.
+      case SolverScaling::auto_equilibrated:
+      case SolverScaling::auto_equilibrated_with_cuts:
         reset_highs_option(highs, "simplex_scale_strategy");
         break;
       case SolverScaling::aggressive:
@@ -336,6 +859,8 @@ void apply_options_to_highs(Highs& highs, const SolverOptions& opts)
   {
     switch (opts.algorithm) {
       case LPAlgo::default_algo:
+      case LPAlgo::automatic:
+        // `automatic` is the explicit request for HiGHS's own choice.
         highs.setOptionValue("solver", "choose");
         break;
       case LPAlgo::primal:
@@ -347,14 +872,14 @@ void apply_options_to_highs(Highs& highs, const SolverOptions& opts)
         highs.setOptionValue("simplex_strategy", 1);  // dual
         break;
       case LPAlgo::barrier:
-        // barrier_solver auto / ipx = IPX (the default in every method);
-        // "hipo" = HiPO (the parallel factorisation-based
-        // IPM, opt-in) when the HiGHS build ships it (`-DHIPO=ON`,
-        // libhighs_extras next to libhighs).
+        // barrier_solver auto / ipx = IPX (SDDP and cascade, #1111);
+        // "hipo" = HiPO (the parallel factorisation-based IPM, the
+        // default of the monolithic method) when the HiGHS build ships it
+        // (`-DHIPO=ON`, libhighs_extras next to libhighs).
         // A HiGHS built without HiPO rejects "hipo" and keeps the
         // previous `solver` value (simplex by default); pin IPX then so
         // the request stays an interior-point solve.
-        report_highs_barrier_code_once(opts.barrier_solver);
+        report_highs_barrier_code_once(highs, opts.barrier_solver);
         if (highs.setOptionValue(
                 "solver", std::string {highs_ipm_name(opts.barrier_solver)})
             != HighsStatus::kOk)
@@ -384,6 +909,7 @@ void apply_options_to_highs(Highs& highs, const SolverOptions& opts)
           mip_lp = highs_ipm_name(opts.barrier_solver);
           break;
         case LPAlgo::default_algo:
+        case LPAlgo::automatic:
         case LPAlgo::last_algo:
           break;
       }
@@ -423,6 +949,30 @@ void apply_options_to_highs(Highs& highs, const SolverOptions& opts)
   highs.setOptionValue(
       "simplex_dual_edge_weight_strategy",
       highs_dual_pricing(opts.dual_pricing.value_or(DualPricing::automatic)));
+
+  // Initial DSE weights from a set basis: exact (the HiGHS behaviour) on
+  // every apply; only the warm block below asks for Devex.  Options
+  // persist across run() calls, so a warm solve must not leave it set.
+  if (highs_has_dse_initial_weights_option()) {
+    highs.setOptionValue(std::string {kHighsDseInitialWeightsOption},
+                         kHighsDseInitialWeightsExact);
+  }
+
+  // DSE weight carry-over (SolverOptions::dse_carry_over): the gtopt
+  // HiGHS fork only — probe first, upstream HiGHS lacks the options and
+  // would keep the previous value on a rejected setOptionValue.  Set on
+  // every apply (HiGHS options persist across run() calls); the fork
+  // default is off, and `kHighsBundleOptions` above restores that default
+  // under `reset_native_params` when this bundle leaves the flag unset.
+  // Before the warm sibling, which still wins for a key it lists.
+  if (const auto dse = opts.dse_carry_over;
+      dse.has_value() && highs_has_dse_options())
+  {
+    highs.setOptionValue("carry_over_dse_weights_when_adding_rows", *dse);
+    highs.setOptionValue("carry_over_dse_weights_when_adding_cols", *dse);
+    highs.setOptionValue("carry_over_dse_weights_when_setting_identical_basis",
+                         *dse);
+  }
 
   // Warm-start (advanced-basis) re-solve.  Applied LAST so it wins over the
   // `solver`/`simplex_strategy`/`presolve`/`run_crossover` settings chosen
@@ -465,6 +1015,27 @@ void apply_options_to_highs(Highs& highs, const SolverOptions& opts)
       highs.setOptionValue("simplex_strategy", 1);  // dual
     } else {
       highs.setOptionValue("simplex_strategy", 4);  // primal
+    }
+
+    // Initial dual pricing weights of the warm solve (`dual_pricing`
+    // unset).  A basis set on a freshly loaded LP (an aperture clone, a
+    // low_memory reload, a seeded forward solve) has no dual steepest
+    // edge weights, and HiGHS computes them exactly: one BTRAN per row,
+    // which dominates a warm solve of a few hundred pivots (SDDP
+    // backward, 21.7 k rows: 0.85 s of which ~0.72 s are the weights,
+    // 288 pivots; with Devex 0.13 s, 209 pivots).  The fork option uses
+    // Devex only when no weights are known (weights resident on the
+    // object or carried over by `dse_carry_over` are still used); on a
+    // HiGHS without it, the warm solve prices with Devex.  An explicit
+    // `dual_pricing` (`auto` = the HiGHS choice with exact weights) wins.
+    if (!opts.dual_pricing.has_value()) {
+      if (highs_has_dse_initial_weights_option()) {
+        highs.setOptionValue(std::string {kHighsDseInitialWeightsOption},
+                             kHighsDseInitialWeightsDevex);
+      } else {
+        highs.setOptionValue("simplex_dual_edge_weight_strategy",
+                             highs_dual_pricing(DualPricing::devex));
+      }
     }
 
     // Optional user override: a `highs_warmstart.opts` sibling next to the
@@ -608,6 +1179,29 @@ std::string HighsSolverBackend::solver_version() const
                      highsVersionMajor(),
                      highsVersionMinor(),
                      highsVersionPatch());
+}
+
+std::string HighsSolverBackend::plugin_githash()
+{
+  const char* hash = highsGithash();
+  return hash != nullptr ? std::string(hash) : std::string {};
+}
+
+std::string HighsSolverBackend::plugin_library_description()
+{
+  const auto version = std::format("{}.{}.{}",
+                                   highsVersionMajor(),
+                                   highsVersionMinor(),
+                                   highsVersionPatch());
+  const auto githash = plugin_githash();
+  return describe_highs_library(HighsLibraryFacts {
+      .version = version,
+      .githash = githash,
+      .pinned_fork_tag = GTOPT_HIGHS_FORK_TAG,
+      .pinned_fork_commit = GTOPT_HIGHS_FORK_COMMIT,
+      .dse_options = highs_has_dse_options(),
+      .hipo = highs_hipo_available(),
+  });
 }
 
 double HighsSolverBackend::plugin_infinity() noexcept
@@ -1031,6 +1625,34 @@ int HighsSolverBackend::relax_all_integers()
   return relaxed;
 }
 
+int HighsSolverBackend::restore_integers(std::span<const int> integer_cols)
+{
+  // Bulk restore.  The per-column default (`set_integer` per column) made
+  // HiGHS run `HighsLp::isMip()` — a scan of the integrality vector up to
+  // its first integer column — on every call: on a weekly PCP unit
+  // commitment (115 k integer of 1.32 M columns) 44 s of the MIP-start
+  // injection, 99 % of it in that scan.  HiGHS needs an ascending,
+  // duplicate-free set.
+  if (integer_cols.empty()) {
+    return 0;
+  }
+  std::vector<HighsInt> set(integer_cols.begin(), integer_cols.end());
+  if (!std::ranges::is_sorted(set)) {
+    std::ranges::sort(set);
+  }
+  const auto [first, last] = std::ranges::unique(set);
+  set.erase(first, last);
+  const std::vector<HighsVarType> types(set.size(), HighsVarType::kInteger);
+  if (m_highs_->changeColsIntegrality(
+          static_cast<HighsInt>(set.size()), set.data(), types.data())
+      != HighsStatus::kOk)
+  {
+    // Out-of-range index or a HiGHS refusal: the portable per-column path.
+    return SolverBackend::restore_integers(integer_cols);
+  }
+  return static_cast<int>(integer_cols.size());
+}
+
 // Problem-data and solution accessors all delegate directly to HiGHS
 // internal storage — no plugin-level buffer is needed.  HiGHS's
 // `getLp()` and `getSolution()` return `const HighsLp&` /
@@ -1216,7 +1838,20 @@ bool HighsSolverBackend::set_basis(const Basis& basis)
   for (const auto status : basis.row_status) {
     hbasis.row_status.push_back(to_highs_status(status));
   }
-  return m_highs_->setBasis(hbasis) == HighsStatus::kOk;
+  if (m_highs_->setBasis(hbasis) != HighsStatus::kOk) {
+    return false;
+  }
+  // A basis set on a MIP (MIP-start relaxation basis, root-basis cache):
+  // HiGHS-dse option `mip_root_user_basis` = 1 solves the relaxation of the
+  // original model from it, and its objective is a dual bound of the MIP: a
+  // start within the gap of it ends the MIP before presolve and the root LP.
+  // Not 2 (the basis, mapped through MIP presolve, also starts the root LP):
+  // on a large unit commitment the mapped basis is unusable.  Plain HiGHS
+  // has no such option and ignores the basis of a MIP.
+  if (model_is_mip() && highs_has_mip_root_user_basis()) {
+    m_highs_->setOptionValue("mip_root_user_basis", HighsInt {1});
+  }
+  return true;
 }
 
 namespace
@@ -1270,13 +1905,20 @@ void HighsSolverBackend::initial_solve()
   if (m_load_failed_) {
     return;
   }
-  // getRunTime() is cumulative; the delta is this solve's wall time.  HiGHS
-  // has no deterministic work unit, so ticks repeat the time.
-  refresh_auto_threads();
+  // The run clock restarts at 0 (restart_highs_run_clock), so getRunTime()
+  // after run() is this solve's wall time.  HiGHS has no deterministic work
+  // unit, so ticks repeat the time.
+  refresh_auto_options();
   sync_thread_scheduler(*m_highs_);
+  restart_highs_run_clock(*m_highs_);
   const double t0 = m_highs_->getRunTime();
   sync_interrupt_callback();
+  std::optional<HighsMipProfileScope> mip_profile;
+  if (mip_speed_profile_enabled()) {
+    mip_profile.emplace(*m_highs_);
+  }
   const auto status = m_highs_->run();
+  mip_profile.reset();
   m_last_effort_.seconds = m_highs_->getRunTime() - t0;
   m_last_effort_.ticks = m_last_effort_.seconds;
   {
@@ -1306,11 +1948,17 @@ void HighsSolverBackend::resolve()
     // infeasibility.
     return;
   }
-  refresh_auto_threads();
+  refresh_auto_options();
   sync_thread_scheduler(*m_highs_);
+  restart_highs_run_clock(*m_highs_);
   const double t0 = m_highs_->getRunTime();
   sync_interrupt_callback();
+  std::optional<HighsMipProfileScope> mip_profile;
+  if (mip_speed_profile_enabled()) {
+    mip_profile.emplace(*m_highs_);
+  }
   const auto status = m_highs_->run();
+  mip_profile.reset();
   m_last_effort_.seconds = m_highs_->getRunTime() - t0;
   m_last_effort_.ticks = m_last_effort_.seconds;
   {
@@ -1458,20 +2106,51 @@ bool HighsSolverBackend::has_mip_incumbent() const
       && m_highs_->getInfo().primal_solution_status == kSolutionStatusFeasible;
 }
 
+bool HighsSolverBackend::mip_speed_profile_enabled() const
+{
+  return m_prep_.options.has_value()
+      && m_prep_.options->mip_speed_profile.value_or(false) && model_is_mip();
+}
+
 bool HighsSolverBackend::model_is_mip() const
 {
   if (m_highs_ == nullptr) {
     return false;
   }
-  return std::ranges::any_of(m_highs_->getLp().integrality_,
-                             [](HighsVarType t)
-                             { return t != HighsVarType::kContinuous; });
+  return highs_model_is_mip(*m_highs_);
 }
 
 std::pair<int, std::string> HighsSolverBackend::raw_status() const
 {
   const auto status = m_highs_->getModelStatus();
   return {static_cast<int>(status), m_highs_->modelStatusToString(status)};
+}
+
+std::optional<SolutionQuality> HighsSolverBackend::solution_quality() const
+{
+  const auto& info = m_highs_->getInfo();
+  const auto& sol = m_highs_->getSolution();
+  if (!sol.value_valid || info.primal_solution_status == kSolutionStatusNone) {
+    return std::nullopt;
+  }
+  SolutionQuality q;
+  const auto [code, name] = raw_status();
+  q.status_code = code;
+  q.status_name = name;
+  // HiGHS reports one set of infeasibilities, measured on the unscaled
+  // model; it has no scaled counterpart or complementarity measure.
+  q.primal_infeas = info.max_primal_infeasibility;
+  q.scaled_primal_infeas = info.max_primal_infeasibility;
+  q.dual_infeas = info.max_dual_infeasibility;
+  q.scaled_dual_infeas = info.max_dual_infeasibility;
+  q.obj = info.objective_function_value;
+  for (const double v : sol.col_value) {
+    q.max_x = std::max(q.max_x, std::abs(v));
+  }
+  if (!std::isfinite(q.primal_infeas) || !std::isfinite(q.dual_infeas)) {
+    return std::nullopt;
+  }
+  return q;
 }
 
 bool HighsSolverBackend::is_abandoned() const
@@ -1535,6 +2214,22 @@ SolverOptions HighsSolverBackend::optimal_options() const
   };
 }
 
+bool HighsSolverBackend::skip_scaling_when_equilibrated(
+    const SolverOptions& opts) const
+{
+  switch (opts.algorithm) {
+    case LPAlgo::default_algo:
+    case LPAlgo::automatic:  // HiGHS "choose", as default_algo
+    case LPAlgo::primal:
+    case LPAlgo::dual:
+      return true;
+    case LPAlgo::barrier:
+    case LPAlgo::last_algo:
+      return false;
+  }
+  return false;
+}
+
 SolverOptions HighsSolverBackend::resolved_options(
     const SolverOptions& opts) const
 {
@@ -1560,11 +2255,7 @@ SolverOptions HighsSolverBackend::resolved_options(
     // budgeted physical_concurrency(): an explicit threads value within
     // the hardware is the operator's choice (and the test suite caps the
     // budget at GTOPT_TEST_THREADS), only an absurd one is a DoS.
-    const int max_threads = std::max({
-        1,
-        static_cast<int>(std::thread::hardware_concurrency()),
-        static_cast<int>(detected_physical_concurrency()),
-    });
+    const int max_threads = machine_max_threads();
     if (eff_opts.threads > max_threads) {
       static std::once_flag warned;
       std::call_once(warned,
@@ -1583,8 +2274,12 @@ SolverOptions HighsSolverBackend::resolved_options(
   return eff_opts;
 }
 
-void HighsSolverBackend::refresh_auto_threads()
+void HighsSolverBackend::refresh_auto_options()
 {
+  if (m_prep_.options.has_value()) {
+    refresh_highs_auto_basis_lu(
+        *m_highs_, *m_prep_.options, m_saved_robust_state_.has_value());
+  }
   // The automatic thread count depends on the model (MIP or LP), which
   // may change after apply_options (options applied before load_problem,
   // integers added / relaxed by the MIP-start stage, a clone).  The
@@ -1604,7 +2299,7 @@ void HighsSolverBackend::apply_options(const SolverOptions& opts)
   const auto eff_opts = resolved_options(opts);
 
   // Store the caller's options (threads unresolved): the replays in
-  // load_problem / clone and refresh_auto_threads resolve them again.
+  // load_problem / clone and refresh_auto_options resolve them again.
   m_prep_.options = opts;
   m_algorithm_ = eff_opts.algorithm;
   m_threads_ = eff_opts.threads;
@@ -1635,9 +2330,7 @@ std::optional<double> HighsSolverBackend::get_kappa() const
   // When HiGHS has no basis (e.g. IPM without crossover) it returns
   // kWarning/kError; we propagate that as nullopt so callers never
   // confuse "unavailable" with a legitimate kappa of 1.0.
-  const auto mode = m_prep_.options.has_value()
-      ? m_prep_.options->effective_kappa_mode()
-      : KappaMode::estimate;
+  const auto mode = m_prep_.kappa_mode();
   if (mode == KappaMode::off) {
     return std::nullopt;
   }
@@ -1767,7 +2460,7 @@ std::unique_ptr<SolverBackend> HighsSolverBackend::clone() const
   // source.
   if (cloned->m_prep_.options.has_value()) {
     // The automatic thread count is re-resolved before the clone's run()
-    // (refresh_auto_threads), once its model is loaded below.
+    // (refresh_auto_options), once its model is loaded below.
     apply_options_to_highs(*cloned->m_highs_,
                            cloned->resolved_options(*cloned->m_prep_.options));
   }

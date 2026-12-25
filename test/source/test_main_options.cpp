@@ -642,6 +642,7 @@ TEST_CASE("LPAlgo enum_name - round-trips all enumerators")  // NOLINT
   CHECK(enum_name(LPAlgo::primal) == "primal");
   CHECK(enum_name(LPAlgo::dual) == "dual");
   CHECK(enum_name(LPAlgo::barrier) == "barrier");
+  CHECK(enum_name(LPAlgo::automatic) == "automatic");
 }
 
 TEST_CASE("LPAlgo enum_name - unknown value returns 'unknown'")  // NOLINT
@@ -657,6 +658,7 @@ TEST_CASE("parse_lp_algorithm - accepts algorithm names")  // NOLINT
   CHECK(parse_lp_algorithm("primal") == LPAlgo::primal);
   CHECK(parse_lp_algorithm("dual") == LPAlgo::dual);
   CHECK(parse_lp_algorithm("barrier") == LPAlgo::barrier);
+  CHECK(parse_lp_algorithm("automatic") == LPAlgo::automatic);
 }
 
 TEST_CASE("parse_lp_algorithm - accepts numeric strings")  // NOLINT
@@ -665,6 +667,7 @@ TEST_CASE("parse_lp_algorithm - accepts numeric strings")  // NOLINT
   CHECK(parse_lp_algorithm("1") == LPAlgo::primal);
   CHECK(parse_lp_algorithm("2") == LPAlgo::dual);
   CHECK(parse_lp_algorithm("3") == LPAlgo::barrier);
+  CHECK(parse_lp_algorithm("4") == LPAlgo::automatic);
 }
 
 TEST_CASE(
@@ -676,7 +679,7 @@ TEST_CASE(
   // "Barrier" (mixed case) is now accepted because enum_from_name is
   // ASCII case-insensitive — use a genuinely unknown token instead.
   CHECK_THROWS_AS(throws("bogus"), cli::parse_error);
-  CHECK_THROWS_AS(throws("4"), cli::parse_error);
+  CHECK_THROWS_AS(throws("5"), cli::parse_error);
   CHECK_THROWS_AS(throws("-1"), cli::parse_error);
   CHECK_THROWS_AS(throws("abc"), cli::parse_error);
 }
@@ -690,6 +693,7 @@ TEST_CASE("parse_lp_algorithm - accepts mixed-case names")  // NOLINT
   CHECK(parse_lp_algorithm("PRIMAL") == parse_lp_algorithm("primal"));
   CHECK(parse_lp_algorithm("Dual") == parse_lp_algorithm("dual"));
   CHECK(parse_lp_algorithm("Default") == parse_lp_algorithm("default"));
+  CHECK(parse_lp_algorithm("Automatic") == LPAlgo::automatic);
 }
 
 // ---- Tests for parse_aperture_chunk_size ----

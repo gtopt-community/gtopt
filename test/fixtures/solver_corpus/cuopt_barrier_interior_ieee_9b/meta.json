@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "id": "cuopt_barrier_interior_ieee_9b",
+  "class": "LP",
+  "kind": "gtopt",
+  "problem_ref": "cases/ieee_9b/ieee_9b.json",
+  "origin": "cases/ieee_9b (IEEE 9-bus, 24-hour dispatch with a solar profile)",
+  "symptom": "cuOpt lone barrier with crossover reports the barrier interior iterate: +1.12 USD (1.4e-6 relative) on cuOpt 26.10.1.",
+  "issues": [
+    "cuopt-barrier-interior-point"
+  ],
+  "args": [
+    "--set",
+    "solver_options.algorithm=barrier"
+  ],
+  "solver_env": {
+    "cuopt": {
+      "GTOPT_CUOPT_METHOD": "barrier"
+    }
+  },
+  "reference": {
+    "status": "optimal",
+    "objective": 794195.9999999992,
+    "rel_tol": 1e-09,
+    "abs_tol": 0.0001,
+    "source": "HiGHS 1.16.1 794195.9999999992, CPLEX 22.1.1 794196.0000000017, CBC/CLP agree to 1e-10 (gtopt 1.4.0, 2026-12-14)"
+  },
+  "known_failures": [
+    {
+      "solver": "cuopt",
+      "versions": [
+        "26.10"
+      ],
+      "outcome": "wrong_obj",
+      "issue": "cuopt-barrier-interior-point",
+      "note": "GTOPT_CUOPT_METHOD=barrier only. Measured 794197.1219 USD earlier and 794196.1122 USD (+0.112 USD, rel 1.4e-7) with the 1.4.0 batch build 5f91acebdc on an NVIDIA A40, 2026-12-14."
+    }
+  ]
+}

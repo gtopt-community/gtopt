@@ -92,6 +92,13 @@ documented with the option.
 | `parse_name_values(text, type, ...)` | parses `NAME=VALUE` text (from a config file, a state file or an old list value) |
 | `closest_names`, `UnknownElementError` | suggestions for unknown names, and the error they raise |
 
+**Reserve pricing.**  Reserve provision costs follow the availability
+convention by default (cost per MW·h held, up and down, ≥ 0, no
+expected-activation term); operator formulations such as the CEN PCP
+activation pricing stay behind `--reserve-pricing cen` /
+`--legacy-profile cen` (see
+[plexos2gtopt](plexos2gtopt.md#reserve-pricing---reserve-pricing-availabilitycen)).
+
 ## 2. Syntax for the plpmanqeco ecological flows (feat/plp-manqeco)
 
 Branch feat/plp-manqeco has `--eco-flow-mode
@@ -169,6 +176,7 @@ Implementation on that branch:
 | plexos2gtopt | `--strict-names` | — | new |
 | gasnet2gtopt | `--plant-pmin GEN=BAR` | repeatable; a missing `=` gave a traceback; silent | `ElementValueAction` (comma pairs, patterns, argparse error on a bad pair); WARN; `--strict-names` |
 | tcheby2gtopt | `--commitment-period NAME=H` | repeatable; a missing `=` gave a traceback; silent | same as gasnet |
+| almeida2gtopt | — | — | global options only (no per-element option yet) |
 
 plexos2gtopt checks the names once, on the finished planning
 (`plexos2gtopt/element_names.py`), because its extractors look the names

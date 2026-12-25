@@ -13,14 +13,16 @@
 
 #pragma once
 
-#include <memory>
-#include <string>
+#if GTOPT_USE_ARROW
 
-#include <arrow/io/file.h>
-#include <arrow/result.h>
-#include <arrow/status.h>
-#include <fcntl.h>
-#include <gtopt/path_sandbox.hpp>
+#  include <memory>
+#  include <string>
+
+#  include <arrow/io/file.h>
+#  include <arrow/result.h>
+#  include <arrow/status.h>
+#  include <fcntl.h>
+#  include <gtopt/path_sandbox.hpp>
 
 namespace gtopt
 {
@@ -53,3 +55,5 @@ sandbox_open_output(const std::string& path, bool append = false)
 }
 
 }  // namespace gtopt
+
+#endif  // GTOPT_USE_ARROW

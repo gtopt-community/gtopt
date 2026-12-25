@@ -2,6 +2,7 @@
 
 #include <daw/json/daw_json_link.h>
 #include <gtopt/json/json_field_sched.hpp>
+#include <gtopt/json/json_flow_ramp.hpp>
 #include <gtopt/json/json_single_id.hpp>
 #include <gtopt/turbine.hpp>
 
@@ -41,7 +42,8 @@ struct json_data_contract<Turbine>
       json_string_null<"regulation_cycle", OptName>,
       json_number_null<"regulation_energy", OptReal>,
       json_string_null<"regulation_source", OptName>,
-      json_number_null<"regulation_hours", OptReal>>;
+      json_number_null<"regulation_hours", OptReal>,
+      json_class_null<"flow_ramp", std::optional<gtopt::FlowRamp>>>;
 
   constexpr static auto to_json_data(Turbine const& turbine)
   {
@@ -71,7 +73,8 @@ struct json_data_contract<Turbine>
                                  turbine.regulation_cycle,
                                  turbine.regulation_energy,
                                  turbine.regulation_source,
-                                 turbine.regulation_hours);
+                                 turbine.regulation_hours,
+                                 turbine.flow_ramp);
   }
 };
 }  // namespace daw::json

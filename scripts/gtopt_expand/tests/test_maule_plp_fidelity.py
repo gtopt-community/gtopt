@@ -75,8 +75,20 @@ def _cfg(**overrides: Any) -> dict[str, Any]:
             {"name": "RieMelado", "percentage": 12.65, "has_slack": True},
         ],
     }
+    # These fixtures pin the PLP-era items whose agreement default moved
+    # in r3 (2026-12-22): zone thresholds (curve2025 default) and the
+    # Invernada relaxation (elastic default).  Tests of the new defaults
+    # pass the item explicitly.
+    options = {**_PINNED_ITEMS, **(overrides.pop("irrigation_options", None) or {})}
     cfg.update(overrides)
+    cfg["irrigation_options"] = options
     return cfg
+
+
+_PINNED_ITEMS: dict[str, str] = {
+    "maule_zone_thresholds": "plp",
+    "invernada_relaxation": "plp",
+}
 
 
 def _stages(months: list[int], year: int = 1) -> _Stages:
@@ -505,13 +517,21 @@ class TestRes105ShortfallPricing:
     shortfall was a net profit; the shortfall must also forfeit the
     reward on the undelivered share."""
 
-    def test_shortfall_cost_cancels_reward(self):
-        names = _by_name(MauleAgreement(_cfg()).flow_rights)
+    @pytest.mark.parametrize(
+        ("mode", "reward"), [("deficit_capped", 1000.0), ("plp", 1100.0)]
+    )
+    def test_shortfall_cost_cancels_reward(self, mode, reward):
+        names = _by_name(
+            MauleAgreement(
+                _cfg(irrigation_options={"maule_reward_mode": mode})
+            ).flow_rights
+        )
         deficit = names["deficit_Melado"]
-        assert deficit["uvalue"] == pytest.approx(-(1000.0 + 1100.0))
+        assert names["maule_resolucion_105"]["uvalue"] == pytest.approx(reward)
+        assert deficit["uvalue"] == pytest.approx(-(1000.0 + reward))
         # The marginal value of booking one unit of qa105 entirely as
         # shortfall must be a cost, never a profit.
-        assert 1100.0 + deficit["uvalue"] < 0.0
+        assert reward + deficit["uvalue"] < 0.0
 
     def test_no_reward_keeps_plain_shortfall_cost(self):
         names = _by_name(MauleAgreement(_cfg(valor_riego_res105=0.0)).flow_rights)

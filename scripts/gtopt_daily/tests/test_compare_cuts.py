@@ -140,13 +140,19 @@ def _write_long(path: Path, rows: dict[str, list[object]]) -> None:
     pq.write_table(pa.table(rows), path)
 
 
-def test_compare_end_to_end_on_fake_runs(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("phase0_stages", "last"), [("week", 1), ("day", 7)])
+def test_compare_end_to_end_on_fake_runs(
+    tmp_path: Path, phase0_stages: str, last: int
+) -> None:
     import json  # pylint: disable=import-outside-toplevel
     from datetime import date  # pylint: disable=import-outside-toplevel
 
     from gtopt_daily.builder import (  # pylint: disable=import-outside-toplevel
         BuildOptions,
         build_case,
+    )
+    from gtopt_daily.calendar import (  # pylint: disable=import-outside-toplevel
+        LayoutOptions,
     )
     from gtopt_daily.compare import compare  # pylint: disable=import-outside-toplevel
     from gtopt_daily.tests.synth import (  # pylint: disable=import-outside-toplevel
@@ -158,15 +164,20 @@ def test_compare_end_to_end_on_fake_runs(tmp_path: Path) -> None:
     write_pcp(tmp_path / "pcp", date(2026, 1, 5))
     daily = tmp_path / "daily"
     build_case(
-        tmp_path / "base", daily, date(2026, 1, 5), tmp_path / "pcp", BuildOptions()
+        tmp_path / "base",
+        daily,
+        date(2026, 1, 5),
+        tmp_path / "pcp",
+        BuildOptions(layout=LayoutOptions(phase0_stages=phase0_stages)),
     )
-    # consistent run: end of phase 0 (stage 7) volume 500 hm3 in both scenes
+    # consistent run: end of phase 0 (stage *last*) volume 500 hm3 in both
+    # scenes; the next stage (phase 1) is a decoy
     res = tmp_path / "res"
     _write_long(
         res / "Reservoir" / "efin_sol.parquet",
         {
             "scene": [1, 2, 1],
-            "stage": [7, 7, 6],
+            "stage": [last, last, last + 1],
             "uid": [1, 1, 1],
             "value": [500.0, 500.0, 9.0],
         },
@@ -176,7 +187,7 @@ def test_compare_end_to_end_on_fake_runs(tmp_path: Path) -> None:
         {
             "scene": [1, 2],
             "phase": [1, 1],
-            "stage": [7, 7],
+            "stage": [last, last],
             "uid": [1, 1],
             "value": [750.0, 750.0],
         },

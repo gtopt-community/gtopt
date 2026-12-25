@@ -74,3 +74,11 @@ param machicura_prod_factor = {{ machicura_prod_factor | default(0.327) }};
 
 # Machicura daily-cycle flag (1 = true / battery-like, no state variable)
 param machicura_daily_cycle = 1;
+{% if maule_riego_entregado | default(false) %}
+
+# irrigation_sign_form = balance_cost: carrier of qmnr + qmor whose
+# shortfall below the 1947 art. 2 curve carries the ValorRiegoMaule
+# reward as a cost (the constant is in maule_sign_form.json).
+constraint maule_riego_servido "balance_cost: carrier of qmnr + qmor (shortfall below the art. 2 curve)":
+  flow_right('maule_gasto_normal_riego').flow + flow_right('maule_gasto_ordinario_riego').flow = flow_right('maule_riego_entregado').flow;
+{% endif %}

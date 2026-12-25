@@ -98,6 +98,7 @@ struct json_data_contract<gtopt::StatusApertureSummary>
                                 json_link<"infeasible", int>,
                                 json_link<"failed", int>,
                                 json_link<"dropped_last_iteration", int>,
+                                json_link<"fcuts_last_iteration", int>,
                                 json_link<"fcuts", int>,
                                 json_link<"fcut_fallbacks", int>,
                                 json_link<"fcut_switched", int>,
@@ -111,12 +112,34 @@ struct json_data_contract<gtopt::StatusApertureSummary>
                                  v.infeasible,
                                  v.failed,
                                  v.dropped_last_iteration,
+                                 v.fcuts_last_iteration,
                                  v.fcuts,
                                  v.fcut_fallbacks,
                                  v.fcut_switched,
                                  v.lb_cuts,
                                  v.skipped_cuts,
                                  v.renormalised_cuts);
+  }
+};
+
+template<>
+struct json_data_contract<gtopt::StatusRiskMeasure>
+{
+  using type = json_member_list<json_link<"measure", std::string>,
+                                json_link<"alpha", double>,
+                                json_link<"weight", double>,
+                                json_link<"lower_bound", std::string>,
+                                json_link<"upper_bound", std::string>,
+                                json_link<"stop_rule", std::string>>;
+
+  [[nodiscard]] static auto to_json_data(gtopt::StatusRiskMeasure const& v)
+  {
+    return std::forward_as_tuple(v.measure,
+                                 v.alpha,
+                                 v.weight,
+                                 v.lower_bound,
+                                 v.upper_bound,
+                                 v.stop_rule);
   }
 };
 
@@ -324,6 +347,7 @@ struct json_data_contract<gtopt::SolverStatusDocument>
       json_link<"lp_task_stats", std::optional<gtopt::StatusLpTaskStats>>,
       json_link<"aperture_summary",
                 std::optional<gtopt::StatusApertureSummary>>,
+      json_link<"risk_measure", std::optional<gtopt::StatusRiskMeasure>>,
       json_array_null<"history",
                       std::optional<std::vector<gtopt::StatusHistoryEntry>>>,
       json_link<"phase_grid", std::optional<gtopt::StatusPhaseGrid>>,
@@ -364,6 +388,7 @@ struct json_data_contract<gtopt::SolverStatusDocument>
                                  v.async,
                                  v.lp_task_stats,
                                  v.aperture_summary,
+                                 v.risk_measure,
                                  v.history,
                                  v.phase_grid,
                                  v.pool_memory_percent,

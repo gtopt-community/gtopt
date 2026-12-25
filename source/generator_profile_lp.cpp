@@ -13,6 +13,8 @@
  * - Output solution processing
  */
 
+#include <algorithm>
+
 #include <gtopt/aperture_data_cache.hpp>
 #include <gtopt/generator_profile_lp.hpp>
 #include <gtopt/linear_interface.hpp>
@@ -20,7 +22,9 @@
 #include <gtopt/logging.hpp>
 #include <gtopt/lp_build_error.hpp>
 #include <gtopt/output_context.hpp>
+#include <gtopt/reserve_provision_lp.hpp>
 #include <gtopt/system_context.hpp>
+#include <gtopt/system_lp.hpp>  // sc.elements<> needs the full definition
 
 namespace gtopt
 {
@@ -67,6 +71,23 @@ bool GeneratorProfileLP::add_to_lp(const SystemContext& sc,
             });
   }
 
+  // A generator that offers UP reserve keeps the spillover column (slack
+  // form, `g + s = p·C`) even without a spillover cost: its up reserve is
+  // held from the resource it does not use, `r_up ≤ s`
+  // (`ReserveProvisionLP::UprofileName`).  Without it the reserve
+  // headroom row `g + r_up ≤ pmax` (or `≤ capainst`) ignored the profile,
+  // and a PV plant at night (p = 0) sold its whole capacity as up
+  // reserve.  The slack column is aperture-safe: `update_aperture` moves
+  // the profile row and the slack bound, so the reserve bound follows.
+  auto mode = generator_profile_lp_mode;
+  const auto gen_index = sc.element_index(generator_sid());
+  if (std::ranges::any_of(sc.elements<ReserveProvisionLP>(),
+                          [&](const ReserveProvisionLP& rp)
+                          { return rp.offers_up_from(gen_index); }))
+  {
+    mode.allow_slack_free = false;
+  }
+
   return add_profile_to_lp(Element::class_name.full_name(),
                            scenario,
                            stage,
@@ -75,7 +96,7 @@ bool GeneratorProfileLP::add_to_lp(const SystemContext& sc,
                            generation_cols,
                            capacity_col,
                            stage_capacity,
-                           generator_profile_lp_mode);
+                           mode);
 }
 
 bool GeneratorProfileLP::add_to_output(OutputContext& out) const

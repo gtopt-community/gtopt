@@ -475,11 +475,12 @@ TEST_CASE("PAMPL doc section 2: rejected non-linear forms")  // NOLINT
   constexpr const char* kProfileTimesSum =
       "[1, 2] * (generator('G1').generation + generator('G2').generation) "
       "<= 100";
+  constexpr const char* kSumTimesSum =
+      "(generator('G1').generation + 1) * (generator('G2').generation + 1) "
+      "<= 100";
   for (const std::string_view e :
        {
-           "generator('G1').generation * generator('G2').generation <= 100",
-           "a * generator('G1').generation * line('L1').flow <= 100",
-           "generator('G1').pmax * generator('G1').generation <= 100",
+           kSumTimesSum,
            "stage.month * generator('G1').generation <= 100",
            "options.scale_objective * generator('G1').generation <= 100",
            "block.duration * block.duration * generator('G1').generation <= 1",
@@ -503,12 +504,38 @@ TEST_CASE("PAMPL doc section 2: rejected non-linear forms")  // NOLINT
   }
   CHECK(parse_error("generator('G1').generation / (2 - 2) <= 1")
             .contains("Division by zero"));
+  // A product of two single element references parses (either may be an
+  // element parameter); the LP build rejects it when both are variables.
+  for (const std::string_view e :
+       {
+           "generator('G1').generation * generator('G2').generation <= 100",
+           "a * generator('G1').generation * line('L1').flow <= 100",
+       })
+  {
+    CAPTURE(e);
+    CHECK(parse_error(e).empty());
+    const auto lp_err = build_error(std::format("constraint nl: {};", e));
+    CHECK(lp_err.contains("non-linear product"));
+  }
+  // An element parameter is a coefficient: G1.gcost = 10.
+  {
+    const DocLp lp(
+        "constraint pm: generator('G1').gcost * "
+        "generator('G1').generation <= 1000;");
+    for (const auto& [st, b] : kStageBlock) {
+      CAPTURE(b);
+      check_row(lp,
+                row_at(lp, "pm", st, b),
+                {{col("generator_generation", 1, st, b), 10.0}});
+    }
+  }
   // The documented caret diagnostic of section 11.
   const auto err = parse_error(
-      "generator('G1').generation * generator('G2').generation <= 100");
+      "(generator('G1').generation + 1) * (generator('G2').generation + 1) "
+      "<= 100");
   INFO(err);
-  CHECK(err.contains("Parse error at column 28"));
-  CHECK(err.contains("\n" + std::string(29, ' ') + "^\n"));
+  CHECK(err.contains("Parse error at column 34"));
+  CHECK(err.contains("\n" + std::string(35, ' ') + "^\n"));
   CHECK(
       err.contains("hint: at least one operand of '*' must be a constant "
                    "or a param"));

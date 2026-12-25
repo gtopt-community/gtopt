@@ -337,6 +337,7 @@ private:
     /// `coeff_profile` holds the bracketed values; the multiplicative fold
     /// in `multiply_terms` then attaches it to a single variable term.
     [[nodiscard]] std::vector<ConstraintTerm> parse_coeff_profile();
+    [[nodiscard]] std::vector<ConstraintTerm> parse_interp_expr();
     [[nodiscard]] ElementRef parse_element_ref(std::string type_name);
     [[nodiscard]] ConstraintTerm parse_sum_expr();
     /// Parse `sum{ idx in window } [dur[idx] *] inner_expr` (piece-4 step 2):

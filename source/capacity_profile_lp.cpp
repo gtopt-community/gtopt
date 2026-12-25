@@ -7,6 +7,7 @@
  *            see LICENSING.md
  */
 
+#include <algorithm>
 #include <format>
 #include <stdexcept>
 #include <type_traits>
@@ -15,7 +16,9 @@
 #include <gtopt/capacity_profile_traits.hpp>
 #include <gtopt/logging.hpp>
 #include <gtopt/lp_build_error.hpp>
+#include <gtopt/reserve_provision_lp.hpp>
 #include <gtopt/system_context.hpp>
+#include <gtopt/system_lp.hpp>  // sc.elements<> needs the full definition
 
 namespace gtopt
 {
@@ -100,6 +103,32 @@ bool CapacityProfileLP::add_to_lp(const SystemContext& sc,
                   });
         }
 
+        // A generator that offers UP reserve keeps the spillover column:
+        // its up reserve is bounded by the unused resource, `r_up ≤ s`
+        // (ReserveProvisionLP::UprofileName; see GeneratorProfileLP).
+        const auto mode = [&] -> ProfileLPMode
+        {
+          if constexpr (std::is_same_v<OwnerLP, GeneratorLP>) {
+            const auto gen_index = sc.element_index(Traits::sid(p));
+            const bool offers_up =
+                std::ranges::any_of(sc.elements<ReserveProvisionLP>(),
+                                    [&](const ReserveProvisionLP& rp)
+                                    { return rp.offers_up_from(gen_index); });
+            auto gen_mode = Traits::lp_mode;
+            gen_mode.allow_slack_free = !offers_up && gen_mode.allow_slack_free;
+            return gen_mode;
+          } else {
+            return Traits::lp_mode;
+          }
+        }();
+
+        const BIndexHolder<ColIndex>* fail_cols = nullptr;
+        if constexpr (std::is_same_v<OwnerLP, DemandLP>) {
+          if (owner.load_profile(sc, scenario, stage).profile == this) {
+            fail_cols = &owner.lookup_fail_cols(scenario, stage);
+          }
+        }
+
         return add_profile_to_lp(Traits::output_class_name.full_name(),
                                  scenario,
                                  stage,
@@ -108,7 +137,8 @@ bool CapacityProfileLP::add_to_lp(const SystemContext& sc,
                                  element_cols,
                                  capacity_col,
                                  stage_capacity,
-                                 Traits::lp_mode);
+                                 mode,
+                                 fail_cols);
       });
 }
 

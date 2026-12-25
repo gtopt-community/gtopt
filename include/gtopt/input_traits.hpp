@@ -34,7 +34,7 @@ namespace gtopt
 template<typename T>
 struct ArrowSchedValues
 {
-  std::shared_ptr<arrow::Array> owner {};
+  ArrowArray owner {};
   std::span<const T> values {};
 
   [[nodiscard]] constexpr auto Value(std::int64_t i) const -> T

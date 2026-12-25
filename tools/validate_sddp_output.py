@@ -36,7 +36,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import sys
 from collections.abc import Callable
@@ -179,6 +178,32 @@ def validate_solver_status(output_dir: Path, max_iterations: int) -> list[str]:
     return errors
 
 
+def validate_lb_le_ub(
+    output_dir: Path, *, rel_tol: float = 1.0e-6, abs_tol: float = 1.0e-6
+) -> list[str]:
+    """Check the SDDP status file: ``lower_bound <= upper_bound`` within tol.
+
+    A lower bound above the upper bound beyond the solver tolerance means a
+    cut over-estimates the cost-to-go (an invalid cut), whatever the golden.
+    """
+    status_file = output_dir / "solver_status.json"
+    if not status_file.is_file():
+        status_file = output_dir / "sddp_status.json"
+    if not status_file.is_file():
+        return [f"--lb-le-ub: no solver_status.json under {output_dir}"]
+    with status_file.open() as fh:
+        status = json.load(fh)
+    lb = status.get("lower_bound")
+    ub = status.get("upper_bound")
+    if not isinstance(lb, (int, float)) or not isinstance(ub, (int, float)):
+        return [f"{status_file.name}: lower_bound / upper_bound not numeric"]
+    if lb > ub + rel_tol * max(1.0, abs(ub)) + abs_tol:
+        return [
+            f"{status_file.name}: lower_bound {lb} > upper_bound {ub} (invalid cut)"
+        ]
+    return []
+
+
 def validate_solution_csv(output_dir: Path, *, allow_nonoptimal: bool) -> list[str]:
     """Check ``solution.csv``: structure + at least one optimal row + finite obj."""
     path = output_dir / "solution.csv"
@@ -244,13 +269,6 @@ def _long_form_values_for_uid(
     if sub.empty:
         return None
     return sub["value"].dropna()
-
-
-def _scalar_bound(value: object, fallback: float) -> float:
-    """Return *value* as a float, or *fallback* when it is not a scalar."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return fallback
-    return float(value)
 
 
 def validate_reservoir_efin(
@@ -763,6 +781,11 @@ def main() -> int:
         help="Accept solution.csv with no optimal rows (relaxed smoke check).",
     )
     parser.add_argument(
+        "--lb-le-ub",
+        action="store_true",
+        help="Also require lower_bound <= upper_bound (within 1e-6 relative) in the status file.",
+    )
+    parser.add_argument(
         "--golden-json",
         type=Path,
         default=None,
@@ -832,6 +855,8 @@ def main() -> int:
     errors += validate_reservoir_efin(args.output_dir, reservoirs, strict_emin)
     errors += validate_generator_generation(args.output_dir, generators)
     errors += validate_demand_fail(args.output_dir)
+    if args.lb_le_ub:
+        errors += validate_lb_le_ub(args.output_dir)
     if args.golden_json is not None:
         if args.solver in FIRST_ORDER_SOLVERS:
             # First-order (GPU) solvers such as cuOpt return an interior /

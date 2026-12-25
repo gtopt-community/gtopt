@@ -1,0 +1,93 @@
+{
+  "_source": "Acuerdo de Ahorro y Devolucion JVRM - Pehuenche - Colbun 2025-2035 (29 Aug 2025), in force 1 Sep 2025 - 31 Aug 2035 (s8). Built-in default of --maule-savings-agreement a2025 when no --maule-agreements file is given. Volumes hm3, flows m3/s.",
+  "_assumptions": "return_pct = 1.0: the yearly return percentage is set by the parties before 31 Aug each year (s4.a); without it only the Res. 105 curve bounds the return. volume 250 = the s4.a maximum.",
+  "savings_2025": {
+    "enabled": true,
+    "res105_curve": {
+      "sep": 60,
+      "oct": 140,
+      "nov": 180,
+      "dec": 200,
+      "jan": 200,
+      "feb": 180,
+      "mar": 120,
+      "apr": 80
+    },
+    "loss_factor": 0.98,
+    "max_volume": 250,
+    "room_guarantee": 50,
+    "expiry_month": "may",
+    "seasons": {
+      "default": {
+        "volume": 250,
+        "return_pct": 1.0,
+        "saving_months": [
+          "sep",
+          "oct",
+          "nov"
+        ],
+        "return_months": [
+          "jan",
+          "feb",
+          "mar",
+          "apr"
+        ]
+      }
+    },
+    "spill_deduction": true,
+    "deficit_caps": {
+      "enabled": true,
+      "trigger_volume": 800,
+      "caps": {
+        "oct": 100,
+        "nov": 130,
+        "dec": 170,
+        "jan": 170,
+        "feb": 150,
+        "mar": 100,
+        "apr": 60
+      },
+      "above_trigger": "convenio",
+      "stages": "auto"
+    },
+    "colbun_level": {
+      "enabled": true,
+      "month": "sep",
+      "elevation_volume_curve": {
+        "coefficients": [
+          0.00400727923,
+          -4.58737517,
+          1763.09318,
+          -227293.316
+        ],
+        "h_min": 397.0,
+        "h_max": 437.0,
+        "unit": "V hm3, h m.s.n.m.",
+        "source": "CEN IPLP20261006_casomensual.xlsm: cached outputs of the add-in Vol_COLBUN(cota) (397 -> 381.6243, 423 -> 979.46, 423.628115 -> 1000.5295, 423.740561 -> 1004.3433, 423.884538 -> 1009.2451, 424 -> 1013.1914, 435.95 -> 1501.974, 436 -> 1504.382, 437 -> 1553.246 hm3); this cubic fits all 9 within 0.0004 hm3. V(422.3) = 956.44 hm3."
+      }
+    },
+    "pehuenche": {
+      "enabled": true,
+      "shares": {
+        "melado": 0.1265,
+        "cmna": 0.1097
+      },
+      "factors": {
+        "sep": 0.7,
+        "oct": 0.7,
+        "nov": 0.7,
+        "dec": 0.7,
+        "jan": 1.0,
+        "feb": 1.0,
+        "mar": 1.0,
+        "apr": 1.0
+      },
+      "low_level_factor": 1.6,
+      "low_level_months": [
+        "mar",
+        "apr"
+      ],
+      "complement_from_lmaule": true
+    }
+  }
+}

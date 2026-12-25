@@ -42,6 +42,8 @@ The reference objectives are in `expected.json` (rtol 1e-6):
 | `orero_nodelay` | no delays (`travel_time` unset) | 904 180.47 |
 | `orero_outlet` | 0, delays on turbine outlets and spills | 928 221.21 |
 | `orero_outlet_q0` | steady Q_min, delays on turbine outlets and spills | 904 180.47 |
+| `orero_periodic` | one periodic day (`Stage.periodic`), lags wrapped around the day | 904 180.47 |
+| `orero_periodic_outlet` | same, delays on turbine outlets and spills | 904 180.47 |
 
 The `orero_outlet*` variants build the same LP through the other two
 delayed links:
@@ -62,5 +64,12 @@ downstream reservoirs. With delays and empty channels at t = 0, the
 cascade has less water in the horizon. With the steady Q_min history,
 the water arriving at the start matches what the end leaves in transit,
 so the objective returns to the no-delay value.
+
+The `orero_periodic*` variants put the 24 hours in ONE periodic stage
+(a typical day) and the reference LP wraps the lag,
+`Q(m, (t − τ_m) mod 24)` (`model_options.periodic_water_travel = true`).  No water is lost in the channels (unlike `orero_lag`), and
+the large downstream reservoirs absorb the shift in timing, so the
+optimum equals the no-delay one; the variant checks the wrapped rows
+and their mass balance against the independent LP.
 
 Regenerate with `python3 tools/water_travel_orero.py`.

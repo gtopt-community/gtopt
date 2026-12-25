@@ -8,6 +8,7 @@
  */
 
 #include <filesystem>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -18,6 +19,7 @@
 #include <gtopt/planning_method.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/run_control.hpp>
+#include <gtopt/sddp_forward_crossover.hpp>
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/solver_registry.hpp>
 
@@ -72,17 +74,22 @@ namespace
   sddp_opts.stationary_tol = options.sddp_stationary_tol();
   sddp_opts.stationary_window = options.sddp_stationary_window();
   sddp_opts.convergence_confidence = options.sddp_convergence_confidence();
-  sddp_opts.stationary_gap_ceiling = options.sddp_stationary_gap_ceiling();
+  sddp_opts.stationary_lb_tol = options.sddp_stationary_lb_tol();
+  sddp_opts.stationary_stop_with_fcuts =
+      options.sddp_stationary_stop_with_fcuts();
   sddp_opts.stationary_gap_floor = options.sddp_stationary_gap_floor();
   sddp_opts.stationary_bound = options.sddp_stationary_bound();
   sddp_opts.stationary_ub_best_filter =
       options.sddp_stationary_ub_best_filter();
+  sddp_opts.stationary_ub_best_filter_user_set =
+      options.sddp_stationary_ub_best_filter_is_set();
   sddp_opts.stationary_ub_best_max_gap =
       options.sddp_stationary_ub_best_max_gap();
   sddp_opts.stationary_window_scope = options.sddp_stationary_window_scope();
   sddp_opts.cut_audit_oracle = options.sddp_cut_audit_oracle();
   sddp_opts.cut_sharing_sync = options.sddp_cut_sharing_sync();
   sddp_opts.exchangeability_check = options.sddp_exchangeability_check();
+  sddp_opts.shared_root_phase = options.sddp_shared_root_phase();
   sddp_opts.terminal_failure_threshold =
       options.sddp_terminal_failure_threshold();
   sddp_opts.forward_fail_stop = options.sddp_forward_fail_stop();
@@ -94,6 +101,7 @@ namespace
   sddp_opts.multi_cut_projection = options.sddp_multi_cut_projection();
   sddp_opts.fcut_deepen = options.sddp_fcut_deepen();
   sddp_opts.fcut_skip_implied = options.sddp_fcut_skip_implied();
+  sddp_opts.cut_sign_check = options.sddp_cut_sign_check();
   sddp_opts.fcut_box_check = options.sddp_fcut_box_check();
   sddp_opts.elastic_algorithm = options.sddp_elastic_algorithm();
   sddp_opts.elastic_second_pass = options.sddp_elastic_second_pass();
@@ -117,6 +125,12 @@ namespace
       options.sddp_forward_infeas_rollback_scope();
   sddp_opts.backward_resolve_target = options.sddp_backward_resolve_target();
   sddp_opts.aperture_cut_resolve = options.sddp_aperture_cut_resolve();
+  // Nested mean-CVaR of the backward pass (`risk_measure = cvar`,
+  // experimental; `include/gtopt/sddp_nested_cvar.hpp`).  The default
+  // `expected` keeps every cut as before.
+  sddp_opts.risk_measure = options.risk_measure();
+  sddp_opts.cvar_alpha = options.cvar_alpha();
+  sddp_opts.cvar_weight = options.cvar_weight();
 
   // Simulation mode: forward-only evaluation, no training, no cut saving
   const bool simulation_mode = options.sddp_simulation_mode();
@@ -137,6 +151,7 @@ namespace
   sddp_opts.apertures = options.sddp_apertures();
   sddp_opts.num_apertures = options.sddp_num_apertures();
   sddp_opts.aperture_selection_mode = options.sddp_aperture_selection_mode();
+  sddp_opts.aperture_quantile = options.sddp_aperture_quantile();
   sddp_opts.aperture_solve_order = options.sddp_aperture_solve_order();
   sddp_opts.dependent_hydrology_mode = options.sddp_dependent_hydrology_mode();
   sddp_opts.aperture_timeout = options.sddp_aperture_timeout();
@@ -165,6 +180,7 @@ namespace
   sddp_opts.aperture_failure_dump_max =
       options.sddp_aperture_failure_dump_max();
   sddp_opts.aperture_rescue = options.sddp_aperture_rescue();
+  sddp_opts.aperture_timeout_retry = options.sddp_aperture_timeout_retry();
   sddp_opts.aperture_fcut_cell_cut = options.sddp_aperture_fcut_cell_cut();
   sddp_opts.aperture_failure_value = options.sddp_aperture_failure_value();
   sddp_opts.aperture_fcut_eps = options.sddp_aperture_fcut_eps();
@@ -184,36 +200,50 @@ namespace
       options.sddp_aperture_fcut_reduced_iterations();
   sddp_opts.feasibility_cut_links = options.sddp_feasibility_cut_links();
   sddp_opts.basis_cross_mode = options.sddp_basis_cross_mode();
-  // HiGHS-conditional default (perf/highs-hotstart, issue #1076): with
-  // `off`, every SDDP pass re-solves cold — HiGHS "choose" picks
-  // IPM+crossover (~2 s per phase cell on guatemala sddp_plp) — while a
-  // cross-pass seed turns the same solve into a warm dual re-solve.
-  // Measured 2026-12-12 (gtopt 1.4 + HiGHS 1.16.1, same binary A/B):
-  // solver time -30..-32 % and simplex iterations -29..-33 % on
-  // unit_study_demo (24 phases x 3 scenes, 8 iterations) and
-  // emin_ramp inflow_sddp, with identical convergence.  The `off` default
-  // stays for every other backend: on CPLEX + a national 2y case the
-  // forward->forward seeds cost ~7.8k dual pivots (1.4.0 CHANGELOG).
-  // Only an UNSET option is overridden — an explicit value (even `off`)
-  // always wins.  With no pin, consult the registry default (GTOPT_SOLVER
-  // env / priority); `available_solvers()` guards the unit-test case of
-  // no solver plugins loaded at all (`default_solver()` would throw).
+  // Backend-conditional default (`solver_defaults_to_full_cross`): an
+  // UNSET value resolves to `full_cross` on the backends with basis
+  // save/restore.  HiGHS (perf/highs-hotstart, issue #1076): with `off`
+  // every pass re-solves cold (`choose` -> IPM+crossover) while a seed
+  // makes it a warm dual re-solve, -30..-32 % solver time with identical
+  // convergence (gtopt 1.4 + HiGHS 1.16.1).  CPLEX (2026-12-19): since
+  // the backward chain start is seeded from the forward basis whatever the
+  // mode (`backward_seed_source = auto`), the only difference left is the
+  // forward solve itself, and a dual simplex off the backward basis
+  // (`forward_param_profile = warm`) beats a cold barrier + crossover on
+  // a national 2y case with the same bounds (perf/sddp-cplex-forward-
+  // full-cross).  Every other backend keeps `off`.  Only an UNSET option
+  // is overridden -- an explicit value (even `off`) always wins.  With no
+  // pin, consult the registry default (GTOPT_SOLVER env / priority);
+  // `available_solvers()` guards the unit-test case of no solver plugins
+  // loaded at all (`default_solver()` would throw).
   if (!options.sddp_basis_cross_mode_raw().has_value()) {
-    const auto& pinned = options.lp_solver_name();
-    const bool highs_is_default = pinned.empty()
-        && !SolverRegistry::instance().available_solvers().empty()
-        && SolverRegistry::instance().default_solver() == "highs";
-    if (pinned == "highs" || highs_is_default) {
+    const std::string_view pinned = options.lp_solver_name();
+    auto& registry = SolverRegistry::instance();
+    const std::string_view backend =
+        (pinned.empty() && !registry.available_solvers().empty())
+        ? registry.default_solver()
+        : pinned;
+    if (solver_defaults_to_full_cross(backend)) {
       sddp_opts.basis_cross_mode = BasisCrossMode::full_cross;
     }
   }
   sddp_opts.forward_param_profile = options.sddp_forward_param_profile();
+  sddp_opts.forward_warm_fallback_ratio =
+      options.sddp_forward_warm_fallback_ratio();
+  sddp_opts.backward_seed_source = options.sddp_backward_seed_source();
+  sddp_opts.backward_warm_fallback_ratio =
+      options.sddp_backward_warm_fallback_ratio();
+  sddp_opts.aperture_timeout_barrier_factor =
+      options.sddp_aperture_timeout_barrier_factor();
+  sddp_opts.aperture_barrier_after_timeouts =
+      options.sddp_aperture_barrier_after_timeouts();
+  sddp_opts.aperture_timeout_floor = options.sddp_aperture_timeout_floor();
+  sddp_opts.aperture_barrier_reset = options.sddp_aperture_barrier_reset();
   sddp_opts.forward_crossover_with_simulation =
       options.sddp_forward_crossover_with_simulation();
   sddp_opts.algorithm_switch_iteration =
       options.sddp_algorithm_switch_iteration();
   sddp_opts.algorithm_after_switch = options.sddp_algorithm_after_switch();
-  sddp_opts.simulation_state_mode = options.sddp_simulation_state_mode();
   sddp_opts.simulation_ub_check = options.sddp_simulation_ub_check();
   sddp_opts.max_cuts_per_phase = options.sddp_max_cuts_per_phase();
   sddp_opts.cut_prune_interval = options.sddp_cut_prune_interval();
@@ -229,6 +259,8 @@ namespace
   sddp_opts.low_memory_mode = options.sddp_low_memory();
   sddp_opts.memory_codec = options.sddp_memory_codec();
   sddp_opts.memory_checksum = options.sddp_memory_checksum();
+  sddp_opts.basis_storage =
+      options.basis_storage(sddp_opts.low_memory_mode, sddp_opts.memory_codec);
   sddp_opts.scale_alpha = options.sddp_scale_alpha();
 
   // Cut sharing and files.  Place the cuts directory inside the output
@@ -402,6 +434,13 @@ std::unique_ptr<PlanningMethod> make_planning_method(
       // Per-cascade extension: gather cascade-level options.
       CascadeOptions cascade_opts;
       cascade_opts.sddp_options = options.cascade_sddp_options();
+      // gtopt 1.5.0: a cascade level's `num_apertures` selects `strata`
+      // (subsets never drier than the whole hydrology, as plain SDDP) unless a
+      // selection rule is set by hand (globally, cascade-wide or on the level).
+      if (const auto mode = options.cascade_default_aperture_selection_mode()) {
+        cascade_opts.sddp_options.aperture_selection_mode =
+            OptName {std::string {enum_name(*mode)}};
+      }
       cascade_opts.write_level_outputs =
           OptBool {options.cascade_write_level_outputs()};
       cascade_opts.reenter_changed_levels =

@@ -53,7 +53,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
 #include <format>
 #include <limits>
 #include <map>
@@ -62,7 +61,6 @@
 #include <optional>
 #include <ranges>
 #include <span>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -71,8 +69,10 @@
 #include <variant>
 #include <vector>
 
+#if GTOPT_USE_ARROW
+#  include <arrow/api.h>
+#endif
 #include <gtopt/array_index_traits.hpp>
-#include <gtopt/arrow_input_guards.hpp>
 #include <gtopt/arrow_types.hpp>
 #include <gtopt/battery_charge_source.hpp>
 #include <gtopt/cycle_close.hpp>
@@ -80,11 +80,13 @@
 #include <gtopt/logging.hpp>
 #include <gtopt/planning.hpp>
 #include <gtopt/planning_options_lp.hpp>
+#include <gtopt/slack_mode.hpp>
 #include <gtopt/storage_state_defaults.hpp>
 #include <gtopt/turbine.hpp>
 #include <gtopt/utils.hpp>
 #include <gtopt/validate_planning.hpp>
 #include <gtopt/validation/check_runner.hpp>
+#include <gtopt/validation/input_table.hpp>
 
 namespace gtopt
 {
@@ -126,40 +128,6 @@ struct BoundTable
       | static_cast<std::uint32_t>(block);
 }
 
-/// Numeric values of an Arrow column as doubles (nulls → NaN).
-/// `nullopt` for a non-numeric column.  Integer columns are int32 here:
-/// the table is normalised when it is loaded.
-[[nodiscard]] std::optional<std::vector<double>> column_values(
-    const ArrowChunkedArray& col)
-{
-  std::vector<double> out;
-  out.reserve(static_cast<std::size_t>(col->length()));
-  const auto append = [&out]<typename ArrayT>(const arrow::Array& chunk)
-  {
-    const auto& arr = static_cast<const ArrayT&>(chunk);
-    for (int64_t i = 0; i < arr.length(); ++i) {
-      out.push_back(arr.IsNull(i) ? std::nan("")
-                                  : static_cast<double>(arr.Value(i)));
-    }
-  };
-  for (const auto& chunk : col->chunks()) {
-    switch (chunk->type_id()) {
-      case arrow::Type::INT32:
-        append.operator()<arrow::Int32Array>(*chunk);
-        break;
-      case arrow::Type::FLOAT:
-        append.operator()<arrow::FloatArray>(*chunk);
-        break;
-      case arrow::Type::DOUBLE:
-        append.operator()<arrow::DoubleArray>(*chunk);
-        break;
-      default:
-        return std::nullopt;
-    }
-  }
-  return out;
-}
-
 /// Index a long-layout table; `nullopt` when it is not usable here.
 [[nodiscard]] std::optional<BoundTable> index_table(const ArrowTable& table)
 {
@@ -168,8 +136,8 @@ struct BoundTable
   {
     return std::nullopt;
   }
-  const auto uids = column_values(table->GetColumnByName("uid"));
-  const auto values = column_values(table->GetColumnByName("value"));
+  const auto uids = numeric_column_values(table->GetColumnByName("uid"));
+  const auto values = numeric_column_values(table->GetColumnByName("value"));
   if (!uids || !values) {
     return std::nullopt;
   }
@@ -177,14 +145,14 @@ struct BoundTable
   std::optional<std::vector<double>> blocks;
   BoundTable out;
   if (const auto col = table->GetColumnByName("stage")) {
-    stages = column_values(col);
+    stages = numeric_column_values(col);
     if (!stages) {
       return std::nullopt;
     }
     out.has_stage = true;
   }
   if (const auto col = table->GetColumnByName("block")) {
-    blocks = column_values(col);
+    blocks = numeric_column_values(col);
     if (!blocks) {
       return std::nullopt;
     }
@@ -293,7 +261,7 @@ public:
     m_input_dir_ = std::string(opts.input_directory());
     m_parquet_first_ = opts.input_format() == "parquet";
     m_input_options_ = opts.input_options();
-    m_max_bytes_ = opts.resource_limits().effective_max_input_file_size();
+    m_max_bytes_ = opts.resource_limits().input_file_cap();
     const auto& sim = planning.simulation;
     const auto nblocks = sim.block_array.size();
     std::size_t first_phase_end = sim.stage_array.size();
@@ -431,31 +399,16 @@ private:
 
   [[nodiscard]] std::optional<BoundTable> load(const std::string& path) const
   {
-    const auto max_bytes = m_max_bytes_;
-    const std::filesystem::path fpath {path};
-    const bool parquet_first = m_parquet_first_;
-    const auto& input = m_input_options_;
-    auto table = parquet_first ? parquet_read_table(fpath, {}, max_bytes)
-                               : csv_read_table(fpath, {}, max_bytes, input);
-    if (!table) {
-      table = parquet_first ? csv_read_table(fpath, {}, max_bytes, input)
-                            : parquet_read_table(fpath, {}, max_bytes);
-    }
+    // Every integer column of any width becomes int32 (range-checked),
+    // as for the schedule reader; an out-of-range index skips the check.
+    const auto table = read_validation_table(
+        path, m_parquet_first_, m_max_bytes_, m_input_options_);
     if (!table) {
       SPDLOG_DEBUG(
           "Bound check: cannot read '{}': {} (skipped)", path, table.error());
       return std::nullopt;
     }
-    // Every integer column of any width becomes int32 (range-checked),
-    // as for the schedule reader; an out-of-range index skips the check.
-    ArrowTable normalized;
-    try {
-      normalized = normalize_integer_columns_to_int32(*table, path);
-    } catch (const std::runtime_error& e) {
-      SPDLOG_DEBUG("Bound check: '{}': {} (skipped)", path, e.what());
-      return std::nullopt;
-    }
-    auto indexed = index_table(normalized);
+    auto indexed = index_table(*table);
     if (!indexed) {
       SPDLOG_DEBUG(
           "Bound check: '{}' is not a (stage, block) long table (skipped)",
@@ -675,6 +628,7 @@ public:
     m_auto_relax_close_ = opts.auto_relax_unchargeable_close();
     m_periodic_storage_ = opts.periodic_storage();
     m_battery_loss_ = opts.battery_annual_standing_loss();
+    m_lossless_ = opts.lossless();
   }
 
   /// Number of elements of @p cls.
@@ -1310,8 +1264,15 @@ private:
       const auto hi =
           upper_of(emax, cap, last, stages.size() - 1, lb, cls, "emax");
       if (hi.value) {
-        // `vol_end >= efin` is hard unless `efin_cost > 0` (soft slack).
-        const bool hard = s.efin_cost.value_or(0.0) <= 0.0;
+        // `vol_end >= efin` is hard unless `efin_mode` resolves to soft
+        // (slack_mode.hpp; an invalid pair is reported by `slack_modes`).
+        const bool hard =
+            !resolve_slack(cls,
+                           {.mode = "efin_mode", .cost = "efin_cost"},
+                           s.efin_mode,
+                           s.efin_cost)
+                 .value_or(ResolvedSlack {})
+                 .is_soft();
         pair_check(
             elem,
             std::format(
@@ -1479,7 +1440,8 @@ private:
       }
       const auto mode = cycle_close_at(bat.cycle_close, t);
       const auto lv = loss.at(st, t, 0);
-      const double loss_v = lv.value_or(m_battery_loss_);
+      // `model_options.lossless` switches the self-discharge off (StorageLP).
+      const double loss_v = m_lossless_ ? 0.0 : lv.value_or(m_battery_loss_);
       // Energy-balance time scale (StorageLP `dc_stage_scale`).
       double dur = 0.0;
       for (const auto d : st.durations) {
@@ -1703,6 +1665,7 @@ private:
   bool m_auto_relax_close_ {false};
   bool m_periodic_storage_ {false};
   double m_battery_loss_ {0.0};
+  bool m_lossless_ {false};
   Findings m_out_ {};
 };
 

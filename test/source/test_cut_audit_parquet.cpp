@@ -684,6 +684,10 @@ TEST_CASE("cut_audit splice: hot-start plan")  // NOLINT
     s.coefficient_unit = std::format("{}/{}", same_units.currency, s.unit);
   }
   same_units.rhs_scale = 1.0;
+  // The same case as gtopt writes it since cut schema v5: rows at unit
+  // probability.  (The fixture manifest is probability_folded, whose
+  // source weight a splice divides out -- test_cut_audit.cpp.)
+  same_units.probability_folded = false;
   const auto hot = cuts::SpliceRole::hot_start;
 
   SUBCASE("same case: identity, every phase kept")

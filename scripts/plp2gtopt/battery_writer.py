@@ -102,7 +102,7 @@ def mloss_to_annual_standing_loss(mloss_pct: float) -> Optional[float]:
     Returns ``None`` when ``mloss <= 0``: PLP writes ``0`` both for "no
     loss" and "not specified", so the field is left ABSENT and gtopt's
     planning-wide battery default (``model_options.battery_annual_standing_loss``,
-    0.48 p.u./year = 4 %/month) applies.  ``mloss >= 100`` is clamped to
+    0.24 p.u./year = 2 %/month) applies.  ``mloss >= 100`` is clamped to
     a full drain within the month (annual_standing_loss = 12 · ln(100) cap).
     """
     if not mloss_pct > 0.0:
@@ -534,7 +534,7 @@ class BatteryWriter(BaseWriter):
             }
             # Self-discharge: emit only a nonzero PLP ``mloss`` (already
             # converted to p.u./year).  Absent → gtopt applies its
-            # lithium default (4 %/month, ``model_options.
+            # lithium default (2 %/month, ``model_options.
             # battery_annual_standing_loss``).
             annual_standing_loss = entry.get("annual_standing_loss")
             if annual_standing_loss is not None and annual_standing_loss > 0.0:

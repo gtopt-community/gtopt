@@ -51,8 +51,6 @@
         "annual_standing_loss": 0,
         "delivery": [30000, 0, 0],
         "delivery_cost": 30,
-        "spillway_cost": 5,
-        "spillway_capacity": 100000,
         "use_state_variable": true,
         "reserve_sustain_hours": 24,
         "generators": [

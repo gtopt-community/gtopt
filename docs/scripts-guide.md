@@ -37,11 +37,15 @@ preparing, converting, visualizing, and post-processing data for use with GTOpt.
     multi-carrier long-term energy balance
   - [ose2gtopt](scripts/ose2gtopt.md) — CNE OSE2000 hydrothermal databases
     (node-price process) → monthly SDDP case
+  - [almeida2gtopt](scripts/almeida2gtopt.md) — Brazilian hydro test systems
+    (IEEE DataPort 8pp1-dq41) → monthly stochastic hydrothermal SDDP case
   - [dlr2gtopt](scripts/dlr2gtopt.md) — dynamic line rating inputs (critical spans)
   - [gtopt_node_price](scripts/gtopt_node_price.md) — expected nodal marginal
     costs (and node prices) from a solved case
   - [osemosys2gtopt](scripts/osemosys2gtopt.md) — OSeMOSYS (GNU MathProg
     data) models → multi-carrier case
+  - [ameba2gtopt](scripts/ameba2gtopt.md) — AMEBA (SPEC) expansion cases
+    → gtopt expansion case, plus a comparison with AMEBA's results
   - [gtopt-wildfire](methods/wildfire-span-risk.md) — per-span wildfire
     risk (CONAF map x live fire weather) → PSPS `status_cost`
   - [infotec2gtopt](scripts/infotec2gtopt.md) — SEN AC network from CEN
@@ -51,6 +55,22 @@ preparing, converting, visualizing, and post-processing data for use with GTOpt.
     reserve benchmark
   - [mpdist2gtopt](scripts/mpdist2gtopt.md) — MATPOWER distribution
     reconfiguration benchmarks (LinDistFlow MIP, exact AC score)
+  - [pwxlsx2gtopt](scripts/pwxlsx2gtopt.md) — PowerWorld record-dump
+    workbooks (Iberian 217-bus), power-flow check and gtopt-dynamics inputs
+  - [ercsv2gtopt](scripts/ercsv2gtopt.md) — semicolon-CSV energy and
+    reserve day-ahead dispatch datasets (3-bus, IEEE-300-derived)
+  - [gilda2gtopt](scripts/gilda2gtopt.md) — gilda-opts home-energy (HEMS)
+    cases: demand, grid buy/sell, PV, home battery
+  - [pbcep2gtopt](scripts/pbcep2gtopt.md) — Power-Based Generation
+    Expansion Planning workbooks (modified IEEE 118-bus, Dutch 2040)
+  - [sc3002gtopt](scripts/sc3002gtopt.md) — 300-bus security-constrained
+    energy + reserve pricing dataset (IEEE DataPort `10.21227/fcqy-6y53`)
+  - [ccucpdf2gtopt](scripts/ccucpdf2gtopt.md) — CCUC PDF system-data
+    tables (IEEE 118-bus and RTS 24-bus, `10.21227/1pp0-9032`)
+  - [dcfreq2gtopt](scripts/dcfreq2gtopt.md) — islanded AI data-center
+    microgrid frequency reserve (Abilene / Calgary, `10.21227/sfpe-q376`)
+  - [pdftables2gtopt](scripts/pdftables2gtopt.md) — LNG tube-trailer
+    power-gas restoration case from its PDF tables (`10.21227/zda8-j670`)
   - [gridrecon2gtopt](scripts/gridrecon2gtopt.md) — distribution
     networks reconstructed from public data (SEC transformers, sales, OSM)
   - [re2gtopt](scripts/re2gtopt.md) — wind / PV profiles on the DLR
@@ -118,7 +138,12 @@ preparing, converting, visualizing, and post-processing data for use with GTOpt.
     [gtopt_timeseries_export](#gtopt_timeseries_export) ·
     [gtopt_pricing_uplift](#gtopt_pricing_uplift) ·
     [gtopt-wildfire](#gtopt-wildfire) ·
-    [gtopt-sealed-install](#gtopt-sealed-install-and-gtopt-verify-install)
+    [gtopt-sealed-install](#gtopt-sealed-install-and-gtopt-verify-install) ·
+    [gtopt_energy_balance](#gtopt_energy_balance) ·
+    [gtopt_lng_econ](#gtopt_lng_econ) ·
+    [cen_controles](#cen_controles) ·
+    [gtopt-seal / gtopt-rm-mapping](#gtopt-seal-and-gtopt-rm-mapping) ·
+    [gtopt-mcp](mcp.md)
   - [gtopt_field_extractor](#gtopt_field_extractor) (developer tool, `python -m`)
 - [Tool Comparison (gtopt vs PLP vs pandapower)](tools/comparison.md)
 - [Using with gtopt\_guisrv and gtopt\_websrv](#using-with-gtopt_guisrv-and-gtopt_websrv)
@@ -209,6 +234,7 @@ One line per console script installed by `pip install ./scripts`:
 | `gasnet2gtopt` | `*.gasnet.json` gas network + power system → gtopt JSON with native gas elements | [gasnet2gtopt](scripts/gasnet2gtopt.md) |
 | `leap2gtopt` | LEAP (SEI) Excel/CSV exports → multi-carrier final-energy case (electricity level 1, gas, H2) + balance report | [leap2gtopt](scripts/leap2gtopt.md) |
 | `gtopt_node_price` | solved case → expected nodal marginal cost per bus/stage/block (mean, std, energy); basic energy price, peak power price, market band | [gtopt_node_price](scripts/gtopt_node_price.md) |
+| `almeida2gtopt` | Brazilian hydro test systems of IEEE DataPort 8pp1-dq41 (SSE2, SSP4, SUL7, SSE15, SSE23; Cicconet & Almeida 2019) → monthly 12-stage stochastic hydrothermal case (one scene per historical year, SDDP apertures, head-dependent production) | [almeida2gtopt](scripts/almeida2gtopt.md) |
 | `ose2gtopt` | CNE OSE2000 database (node-price process, `Dat/` CSV tables) → monthly multi-bus hydrothermal SDDP case + published marginal costs as Parquet | [ose2gtopt](scripts/ose2gtopt.md) |
 | `pp2gtopt` | pandapower network → gtopt JSON | [pp2gtopt](scripts/pp2gtopt.md) |
 | `gtopt2pp` | gtopt JSON → pandapower network | [gtopt2pp](#gtopt2pp) |
@@ -216,11 +242,19 @@ One line per console script installed by `pip install ./scripts`:
 | `sienna2gtopt` | Sienna (PowerSimulations.jl) reference systems → gtopt JSON (`sienna_to_gtopt` is a deprecated alias) | [sienna2gtopt](scripts/sienna2gtopt.md) |
 | `cucdata2gtopt` | Clustered-UC benchmark (Morales-España & Tejada-Arango 2019, IEEE 39/118-bus) → gtopt IUC case | [cucdata2gtopt](scripts/cucdata2gtopt.md) |
 | `osemosys2gtopt` | OSeMOSYS GNU MathProg data file (e.g. UTOPIA) → gtopt multi-carrier expansion case (`CommodityNode` / `CarrierProcess`); `compare` checks a run against the OSeMOSYS result tables | [osemosys2gtopt](scripts/osemosys2gtopt.md) |
+| `ameba2gtopt` | AMEBA (SPEC) generation and transmission expansion package (element CSVs, series, `Time_config`) → gtopt expansion case; `compare` sets a run against AMEBA's investment, generation and price outputs | [ameba2gtopt](scripts/ameba2gtopt.md) |
 | `dlr2gtopt` | Towers + weather → IEEE 738 span ratings → critical spans (Matus et al. 2012) → `Line.dlr` input | [dlr2gtopt](scripts/dlr2gtopt.md) |
 | `infotec2gtopt` | CEN Infotécnica API → SEN AC network (R/X/B, taps, shunts, Q limits) + per-block operating points of a gtopt dispatch → pandapower AC power flow | [infotec2gtopt](scripts/infotec2gtopt.md) |
 | `tcheby2gtopt` | tcheby SQLite test systems → gtopt JSON (hourly block and Chebyshev point-stage cases) | [tcheby2gtopt](scripts/tcheby2gtopt.md) |
 | `rtsgmlc2gtopt` | RTS-GMLC test system → single-day gtopt dispatch case with emissions, reserves and inertia (`rts_gmlc_to_gtopt` is a deprecated alias) | [rtsgmlc2gtopt](scripts/rtsgmlc2gtopt.md) |
 | `mpdist2gtopt` | MATPOWER distribution reconfiguration benchmarks (`case33bw`, `case69`, `case136ma`) → gtopt LinDistFlow MIP, solved and scored with an exact AC flow | [mpdist2gtopt](scripts/mpdist2gtopt.md) |
+| `pwxlsx2gtopt` | PowerWorld record-dump xlsx (+ Pout report, + GAMS data blocks) → gtopt DC-OPF / power-flow check case and gtopt-dynamics GENCLS inputs | [pwxlsx2gtopt](scripts/pwxlsx2gtopt.md) |
+| `gilda2gtopt` | gilda-opts home-energy (HEMS) case JSON → gtopt single-stage dispatch (demand, grid buy/sell, PV, home battery); objective parity with gilda-opts | [gilda2gtopt](scripts/gilda2gtopt.md) |
+| `ercsv2gtopt` | Semicolon-CSV energy + reserve dispatch tables → gtopt day-ahead DC-OPF with up/down reserves, plus an independent reference LP | [ercsv2gtopt](scripts/ercsv2gtopt.md) |
+| `pbcep2gtopt` | Power-Based GEP workbooks (IEEE DataPort `10.21227/rekw-2362`) → gtopt multi-scenario generation/storage expansion + UC + reserve + CO2 case | [pbcep2gtopt](scripts/pbcep2gtopt.md) |
+| `sc3002gtopt` | 300-bus energy + reserve pricing workbook + MATPOWER `case300` → gtopt DC-OPF with N-1 generator reserve and optional LODF contingency screening, plus published-price reference CSV | [sc3002gtopt](scripts/sc3002gtopt.md) |
+| `ccucpdf2gtopt` | CCUC PDF system-data tables (`pdftotext -layout`) → gtopt 24-h UC + N-1 reserve + PWL line-loss case (IEEE 118-bus, RTS 24-bus) | [ccucpdf2gtopt](scripts/ccucpdf2gtopt.md) |
+| `dcfreq2gtopt` | Islanded AI data-center microgrid archive (ERA5 + measured 8-GPU telemetry) → gtopt 6-bus frequency-constrained UC + N-1 energy + swing-FFR + inertia + native BESS deliverability case | [dcfreq2gtopt](scripts/dcfreq2gtopt.md) |
 | `gtopt-wildfire` | Per-span, date- and weather-dependent wildfire risk (CONAF structural map × DMC / GWIS / Open-Meteo FWI fire danger) → `LineCommitment.status_cost` (PSPS) | [wildfire-span-risk](methods/wildfire-span-risk.md), [options](#gtopt-wildfire) |
 | `re2gtopt` | Wind / PV plant profiles (`GeneratorProfile`) on the hours of the `dlr2gtopt` typical year | [re2gtopt](scripts/re2gtopt.md) |
 | `gtopt_weather` | Consistent weather scenarios (ERA5 bias-corrected onto Explorador Solar) → block schedules for transmission and distribution studies | [gtopt_weather](scripts/gtopt_weather.md) |
@@ -296,7 +330,7 @@ may apply at once and an unsupported one is ignored with a warning.
 |-----------|--------|-----------|--------|---------------|-------------|
 | `plp2gtopt` | PLP Fortran `.dat` (known variants) | `CEN65`, `ESS`, `BESS`, `maule-agreement`, `laja-agreement`, `cenfi-legacy`, `cenfi-segmented`, `cuts-plpplaem`, `cuts-plpplem` | all | files present / layouts (`plpstrcen.dat` → unsupported `PLPv6.1-strcen`); several tags at once | log, `plp2gtopt_state.json` |
 | `sddp2gtopt` | PSR SDDP / NCP `.dat` | `16`, `17` | `16`, `17` | a `!Code,` CSV header → 17; else undetectable | log |
-| `psse2gtopt` | PSS®E RAW | `32`, `33` | `32`, `33` | `REV` field of the case-id line | log |
+| `psse2gtopt` | PSS®E RAW | `30` to `36` | `30` to `36` | `REV` field of the case-id line | log |
 | `pf2gtopt` | PowerFactory DGS | `5.0`, `6.0`, `7.0` | `5.0`, `7.0` | `$$General` `Version` row | log, `*.dyn.json` |
 | `pp2gtopt` | pandapower | `2.13`, `2.14`, `3.0`–`3.5` | `3.4`, `3.5` | `net.version` | log, `pp2gtopt_state.json` (time-series mode) |
 | `cen2gtopt` | CEN SIP API | `4` | `4` (recorded fixtures) | endpoint versions in a `--cache` fetch cache | log, `manifest.json` |
@@ -1557,6 +1591,14 @@ directory.  The dashboard, the stop
 request, the post-run report and the post-flight checks all use this
 directory.
 
+`run_gtopt ... --check-options [-- GTOPT_ARGS]` prints the effective
+options as JSON and exits without running: `gtopt_args` (the arguments
+after `--`) and `effective_solver` (a `--solver` after `--`, else
+`--solver`, else `$GTOPT_SOLVER`, else `auto`) included.  The arguments
+after `--` are validated by `gtopt --check-options` (rc 2 naming the bad
+one); a gtopt that cannot run that check without them (older than 1.5)
+leaves them unchecked, with a warning.
+
 ### Signed runs (`--sign-run`, `--sign-key`)
 
 ```bash
@@ -1850,6 +1892,8 @@ run_gtopt case.json --stage mip -- --solver cplex   # again, other solver
 | `--allow-resumed-cuts` | off | `mip`: accept the cuts of a resumed SDDP |
 | `--mip-keep-efin` | off | `mip`: keep `efin` / `efin_cost` |
 | `--mip-cut-sharing {per_scene,shared,multicut}` | `per_scene` | `mip`: `FutureCost.sharing` of the boundary cuts |
+| `--mip-boundary-mode {case,noload,separated,combined,phi_expectation,average}` | unset (gtopt: `separated`) | `mip`: `FutureCost.mode` of the imported SDDP cuts; `case` copies the case's own FutureCost mode (the end-of-horizon boundary), so one setting serves both boundary files |
+| `--mip-cut-filter {case,none,dominated}` | unset (gtopt: `none`) | `mip`: `FutureCost.cut_filter` of the imported cuts (`dominated` drops the cuts dominated on the state box); `case` copies the case's own value |
 | `--mip-solver-options {sddp,case}` | `sddp` | `mip`: solver options of the coupled SDDP forward pass, or the case's |
 | `--deterministic` | off | `solver_options.deterministic_parallel = true` (any stage) |
 
@@ -2275,15 +2319,15 @@ gtopt_check_output --init-config
   partitions with a negative cell and only for the elements at, incident
   to or looped near the negative buses.  The A / B / unattributed lines
   are part of the `run_gtopt` final validation
-- **Loss eps exposure** (`loss_eps_exposure`) — residual
+- **Loss thermal cost exposure** (`loss_thermal_cost_exposure`) — residual
   exposure of the default loss guard (`tangent_signed_flow` with
-  `loss_cost_eps` ε = 0.1 $/MWh).  A (line, block) cell is *exposed*
+  `loss_thermal_cost` c_th = 0.1 USD/MWh).  A (line, block) cell is *exposed*
   when either end bus has a negative LMP (or the dual sum is negative)
-  and `ε < ½·|λ_a + λ_b|`: there the guard does not rule out loss
+  and `c_th < ½·|λ_a + λ_b|`: there the guard does not rule out loss
   arbitrage or phantom flow.  `linear` / `piecewise_direct` count with
-  ε = 0 (no loss column); the SOS2 λ-form is never exposed.  Reports the
+  c_th = 0 (no loss column); the SOS2 λ-form is never exposed.  Reports the
   count and % of line-hours, a per-loss-mode breakdown, the worst lines
-  (worst `λ_a + λ_b` and the ε that would close it), and whether the
+  (worst `λ_a + λ_b` and the c_th that would close it), and whether the
   exposure is *realised*: loss above the physical `r·f²` (`r = R/V²`)
   beyond `1e-3 MW + 5 %` (plus the secant overstatement `r·(E/K)²/4` for
   the piecewise-family modes), idle-line loss, and phantom bidirectional
@@ -2294,7 +2338,7 @@ gtopt_check_output --init-config
   available`: `Bus/balance_dual` needs `dual` and the Line streams need
   `sol` in `--write-out` (both in the default); `Line/flown_sol`
   (phantom flow) is opt-in with `--write-out ...,extras:Line`.  Also in
-  the `run_gtopt` final validation; `--no-loss-eps-exposure` skips it
+  the `run_gtopt` final validation; `--no-loss-thermal-cost-exposure` skips it
 - **Battery simultaneity** (`battery_simultaneity`) — battery
   blocks that charge and discharge at once: `min(p_c, p_d) > tol`
   (`--battery-simultaneity-tol`, default `1e-4` MW) from
@@ -2311,12 +2355,12 @@ gtopt_check_output --init-config
   `--no-battery-simultaneity` skips it
 - **Cost breakdown** — dispatches by generator cost tier
 - **Loss arbitrage** — per-line phantom circulation, loss inflation and
-  idle-line loss, with a `loss_cost_eps` override snippet
+  idle-line loss, with a `loss_thermal_cost` override snippet
   (`--emit-overrides`)
-- **Loss eps acceptance** — `loss_cost_eps` (ε, default 0.1 $/MWh) keeps
+- **Loss thermal cost acceptance** — `loss_thermal_cost` (c_th, loss thermal cost, default 0.1 USD/MWh) keeps
   fictitious losses unprofitable only while every bus price stays at or
-  above `−ε`.  Each bus-hour below `−ε` of its lossy lines is a WARNING
-  `loss eps invalidated: bus B block H lambda=λ < -eps=-ε, excess loss X
+  above `−c_th`.  Each bus-hour below `−c_th` of its lossy lines is a WARNING
+  `loss thermal cost invalidated: bus B block H lambda=λ < -thermal_cost=-c, excess loss X
   MW on <lines>`, where `X` is the booked loss beyond `(R/V²)·f²`
 - **Transmission losses** — total losses estimated two ways (energy
   balance closure Σ generation − Σ load, and the sum of `Line/loss_sol`);
@@ -2418,7 +2462,7 @@ attribution are replayed term by term in that order.
   sealed-output context, folded back in check order, so redaction and
   the `SKIPPED` lines are unchanged.
 - **Partitions of the streaming checks: processes.**  The negative-dual
-  attribution, the loss eps exposure and the battery simultaneity read
+  attribution, the loss thermal cost exposure and the battery simultaneity read
   one (scene, phase) partition at a time; their per-partition work is
   pandas merges, groupbys and row loops that hold the GIL.  The
   partitions are cut into contiguous chunks, computed by worker
@@ -2446,7 +2490,7 @@ running, so with N workers more than N tasks can be busy for a while.
 | `--no-color` | off | Disable colored output |
 | `-q, --quiet` | off | Only show warnings and critical findings |
 | `-l, --log-level LEVEL` | `WARNING` | Verbosity: `DEBUG`, `INFO`, `WARNING`, `ERROR` |
-| `--emit-overrides [FILE]` | — | Write a `loss_cost_eps` override snippet for the lines flagged by the loss-arbitrage check (stdout without FILE); merge, re-solve and re-check |
+| `--emit-overrides [FILE]` | — | Write a `loss_thermal_cost` override snippet for the lines flagged by the loss-arbitrage check (stdout without FILE); merge, re-solve and re-check |
 | `--loss-tol TOL` | `1e-3` | Loss-arbitrage detection tolerance (MW per block) |
 | `--circulation-factor K` | `3.0` | Phantom circulation when `flow_p + flow_n > K·|net flow|` |
 | `--neg-dual-tol TOL` | `1e-6` | A bus dual is negative when below `-TOL` $/MWh |
@@ -2455,10 +2499,10 @@ running, so with N workers more than N tasks can be busy for a while.
 | `--neg-dual-top N` | `10` | Buses / scenario-stage groups listed |
 | `--no-neg-dual-stats` | off | Legacy: bare negative-LMP count in `lmp_stats` only |
 | `--no-neg-dual-attribution` | off | Skip the A (KVL) / B (other) split of the negative duals |
-| `--no-loss-eps-exposure` | off | Skip the residual `loss_cost_eps` exposure check |
+| `--no-loss-thermal-cost-exposure` | off | Skip the residual `loss_thermal_cost` exposure check |
 | `--no-battery-simultaneity` | off | Skip the battery simultaneous charge/discharge check |
 | `--battery-simultaneity-tol MW` | `1e-4` | `min(p_c, p_d)` above which a battery block is simultaneous |
-| `--summary-json FILE` | — | Write finding counts, per-check status and the `negative_duals` / `loss_eps_exposure` / `battery_simultaneity` / `sealed_outputs` indicators as JSON (sealed as `FILE.gtseal` under `encrypt_outputs`, see above) |
+| `--summary-json FILE` | — | Write finding counts, per-check status and the `negative_duals` / `loss_thermal_cost_exposure` / `battery_simultaneity` / `sealed_outputs` indicators as JSON (sealed as `FILE.gtseal` under `encrypt_outputs`, see above) |
 | `--decrypt-key-file FILE` | `$GTOPT_DECRYPT_KEY_FILE` | Operator secret key file of a confidential-market run: sealed outputs are decrypted in memory; without it those checks are `SKIPPED` |
 | `--workers N` | auto | Checks (threads) and the partitions of the streaming checks (processes; threads with a key) on N workers; `1` = serial; same output for every N (see [Parallel checks](#parallel-checks---workers)) |
 | `--config FILE` | `~/.gtopt.conf` | Config file path |
@@ -2505,6 +2549,20 @@ gtopt_check_solvers --test single_bus_lp --test kirchhoff_lp
 
 # Verbose output (show failure details)
 gtopt_check_solvers --verbose
+```
+
+### Solver corpus
+
+`--corpus` runs the small-case solver corpus
+(`test/fixtures/solver_corpus/`) and prints a case x solver matrix with
+xfail-style expectations (PASS / FAIL / XFAIL / XPASS / SKIP).  An XPASS
+means a recorded solver bug looks fixed.  See
+[Solver corpus](solver-corpus.md).
+
+```bash
+gtopt_check_solvers --corpus --solver all --json-out corpus.json
+gtopt_check_solvers --corpus --case mip_uc_small --solver cuopt
+gtopt_check_solvers --corpus --solver all --native   # + MPS cases via the solver CLIs too
 ```
 
 ### Built-in test cases
@@ -2703,7 +2761,7 @@ gtopt_check_fingerprint compare --actual actual.json --expected golden.json
 | `policy init` | `--policy-id ID` | required | Identifier of the policy |
 | `policy init` | `--description TEXT` | — | Free-text description |
 | `policy init` | `--expires-at TIME` | — | Expiry, `YYYY-MM-DDTHH:MM:SSZ` (UTC) |
-| `policy init` | `--pin-model-input` | off | Pin `model_input_hash` (the merged `gtopt_state.json`; it includes the output directory, so reruns must use the same paths) |
+| `policy init` | `--pin-model-input` | off | Pin `model_input_hash` (the merged `gtopt_state.json`; it includes the input and output directories, so reruns must use the same paths) |
 | `policy init` | `--min-input-verify {off,warn,strict}` | — | Add `integrity.min_input_verify`, the weakest accepted `integrity_options.input_verify` |
 | `policy init` | `--pin-case-keys` | off | Pin the keys that signed the run's case credentials; a credential signed by any other key is refused |
 | `policy init` | `-o, --output FILE` | stdout | Where to write the draft |
@@ -2773,9 +2831,6 @@ check_uid_uniqueness = true
 
 [gtopt_check_output]
 congestion_top_n = 10
-
-[run_gtopt]
-default_threads = 0
 ```
 
 The `[gtopt]` section provides default values for the C++ binary's command-line
@@ -2792,7 +2847,6 @@ an interactive setup wizard to create or update its section:
 gtopt_check_json --init-config
 gtopt_check_lp --init-config
 gtopt_check_output --init-config
-run_gtopt --init-config     # via run_gtopt --list-checks / --init-config
 ```
 
 ---
@@ -3164,7 +3218,9 @@ that are merged into a case.  The agreements are described in
 | `--water-fail-cost WATER_FAIL_COST` | — | explicit water-fail-cost anchor in $/MWh; overrides the auto-derived value when set (requires --plp-case-dir) |
 | `--plp-case-dir PLP_CASE_DIR` | — | path to a PLP case directory (containing plpcnfce.dat / plpcenre.dat); enables --auto-water-fail-cost / --water-fail-cost. When omitted, the auto-water-fail flags are no-ops (legacy PLP costs preserved). |
 | `--irrigation-model {agreement,plp,legacy}` | — | agreement (default) or plp (alias legacy): the variant of every mechanism whose PLP form differs from the agreement text; overrides irrigation_model in the input JSON |
-| `--irrigation-option ITEM=VALUE` | — | override one item (repeatable). Items: laja_reserve_economy = cancel\|carry (agreement: cancel, plp: cancel); laja_forced_flows = ignore\|apply (agreement: ignore, plp: apply); maule_reserve_ledger = reserve_start\|accrue (agreement: reserve_start, plp: reserve_start); invernada_rule = always\|plp_flags (agreement: always, plp: plp_flags); invernada_economy = upper_portion\|plp_flags\|none (agreement: upper_portion, plp: plp_flags); res105_shortfall = net\|plp (agreement: net, plp: plp); maule_flow_caps = agreement\|plp (agreement: agreement, plp: plp); anchor_spill = generation\|generation_spill (agreement: generation, plp: generation_spill); maule_zone_thresholds = plp\|design1947\|curve2025 (agreement: plp, plp: plp); maule_savings = model\|none (agreement: model, plp: none); maule_extraordinary_hm3 = <hm3> (top of the extraordinary reserve (lower portion) [hm3]); maule_ordinary_hm3 = <hm3> (size of the ordinary reserve (intermediate portion) [hm3]; upper boundary = extraordinary + ordinary); maule_upper_min_hm3 = <hm3> (upper / intermediate boundary [hm3] (bottom of the upper portion)) (repeatable) |
+| `--irrigation-option ITEM=VALUE` | — | override one item (repeatable). Items: laja_reserve_economy = cancel\|carry (agreement: cancel, plp: cancel); laja_forced_flows = ignore\|apply (agreement: ignore, plp: apply); laja_district_deficit = per_block\|stage_average (agreement: per_block, plp: stage_average); laja_districts = all\|plp (agreement: all, plp: plp); laja_mixed_generation = until_november\|riego_cap (agreement: until_november, plp: riego_cap); laja_electric_cost = none\|plp (agreement: none, plp: plp); maule_deficit_inflow = mean\|hydrology (agreement: hydrology, plp: hydrology); laja_qdefm_inflow = mean\|hydrology (agreement: hydrology, plp: hydrology); laja_primary_target = mean\|hydrology (agreement: hydrology, plp: hydrology); unused_rights = forfeit\|keep (agreement: forfeit, plp: keep); maule_reserve_rows = per_block\|stage_end (agreement: per_block, plp: stage_end); maule_reserve_ledger = reserve_start\|accrue (agreement: reserve_start, plp: reserve_start); invernada_rule = always\|plp_flags (agreement: always, plp: plp_flags); invernada_relaxation = elastic\|plp (agreement: elastic, plp: plp); invernada_economy = upper_portion\|plp_flags\|none (agreement: upper_portion, plp: plp_flags); res105_shortfall = net\|plp (agreement: net, plp: plp); maule_flow_caps = agreement\|plp (agreement: agreement, plp: plp); maule_monthly_electric = all_electric\|plp (agreement: all_electric, plp: plp); maule_irrigation_cap = deficit\|none (agreement: deficit, plp: none); maule_irrigation_cap_inflow = mean\|hydrology (agreement: hydrology, plp: mean); maule_reward_mode = deficit_capped\|plp (agreement: deficit_capped, plp: plp); res105_shape = per_block\|stage_uniform (agreement: per_block, plp: stage_uniform); maule_offtake_slack = plp\|sur123scdz\|all\|none (agreement: none, plp: plp); agreement_requirements = warning\|error (agreement: warning, plp: warning); anchor_spill = generation\|generation_spill (agreement: generation, plp: generation_spill); maule_zone_thresholds = plp\|design1947\|curve2025 (agreement: curve2025, plp: plp); maule_savings = model\|none (agreement: model, plp: none); maule_extraordinary_hm3 = <hm3> (top of the extraordinary reserve (lower portion) [hm3]); maule_ordinary_hm3 = <hm3> (size of the ordinary reserve (intermediate portion) [hm3]; upper boundary = extraordinary + ordinary); maule_upper_min_hm3 = <hm3> (upper / intermediate boundary [hm3] (bottom of the upper portion)); laja_electric_cost_usd_hm3 = <hm3> (uniform usage cost of the Laja electric right [USD/hm3], every month; wins over laja_electric_cost (default: unset = 0 under none)) (repeatable) |
+| `--irrigation-sign-form {balance_cost,legacy}` | — | balance_cost: every agreement state a remaining balance (reservoir sign) and every objective term a cost (rewards become shortfall costs, constants in <artifact>_sign_form.json); legacy: the earlier output. Unset: balance_cost when --method is a cascade, else legacy. Overrides irrigation_sign_form in the input JSON |
+| `--method METHOD` | — | planning method of the target case (picks the default --irrigation-sign-form: cascade -> balance_cost) |
 
 `gtopt_expand maule`:
 
@@ -3179,9 +3235,11 @@ that are merged into a case.  The agreements are described in
 | `--water-fail-cost WATER_FAIL_COST` | — | explicit water-fail-cost anchor in $/MWh; overrides the auto-derived value when set (requires --plp-case-dir) |
 | `--plp-case-dir PLP_CASE_DIR` | — | path to a PLP case directory (containing plpcnfce.dat / plpcenre.dat); enables --auto-water-fail-cost / --water-fail-cost. When omitted, the auto-water-fail flags are no-ops (legacy PLP costs preserved). |
 | `--irrigation-model {agreement,plp,legacy}` | — | agreement (default) or plp (alias legacy): the variant of every mechanism whose PLP form differs from the agreement text; overrides irrigation_model in the input JSON |
-| `--irrigation-option ITEM=VALUE` | — | override one item (repeatable). Items: laja_reserve_economy = cancel\|carry (agreement: cancel, plp: cancel); laja_forced_flows = ignore\|apply (agreement: ignore, plp: apply); maule_reserve_ledger = reserve_start\|accrue (agreement: reserve_start, plp: reserve_start); invernada_rule = always\|plp_flags (agreement: always, plp: plp_flags); invernada_economy = upper_portion\|plp_flags\|none (agreement: upper_portion, plp: plp_flags); res105_shortfall = net\|plp (agreement: net, plp: plp); maule_flow_caps = agreement\|plp (agreement: agreement, plp: plp); anchor_spill = generation\|generation_spill (agreement: generation, plp: generation_spill); maule_zone_thresholds = plp\|design1947\|curve2025 (agreement: plp, plp: plp); maule_savings = model\|none (agreement: model, plp: none); maule_extraordinary_hm3 = <hm3> (top of the extraordinary reserve (lower portion) [hm3]); maule_ordinary_hm3 = <hm3> (size of the ordinary reserve (intermediate portion) [hm3]; upper boundary = extraordinary + ordinary); maule_upper_min_hm3 = <hm3> (upper / intermediate boundary [hm3] (bottom of the upper portion)) (repeatable) |
+| `--irrigation-option ITEM=VALUE` | — | override one item (repeatable). Items: laja_reserve_economy = cancel\|carry (agreement: cancel, plp: cancel); laja_forced_flows = ignore\|apply (agreement: ignore, plp: apply); laja_district_deficit = per_block\|stage_average (agreement: per_block, plp: stage_average); laja_districts = all\|plp (agreement: all, plp: plp); laja_mixed_generation = until_november\|riego_cap (agreement: until_november, plp: riego_cap); laja_electric_cost = none\|plp (agreement: none, plp: plp); maule_deficit_inflow = mean\|hydrology (agreement: hydrology, plp: hydrology); laja_qdefm_inflow = mean\|hydrology (agreement: hydrology, plp: hydrology); laja_primary_target = mean\|hydrology (agreement: hydrology, plp: hydrology); unused_rights = forfeit\|keep (agreement: forfeit, plp: keep); maule_reserve_rows = per_block\|stage_end (agreement: per_block, plp: stage_end); maule_reserve_ledger = reserve_start\|accrue (agreement: reserve_start, plp: reserve_start); invernada_rule = always\|plp_flags (agreement: always, plp: plp_flags); invernada_relaxation = elastic\|plp (agreement: elastic, plp: plp); invernada_economy = upper_portion\|plp_flags\|none (agreement: upper_portion, plp: plp_flags); res105_shortfall = net\|plp (agreement: net, plp: plp); maule_flow_caps = agreement\|plp (agreement: agreement, plp: plp); maule_monthly_electric = all_electric\|plp (agreement: all_electric, plp: plp); maule_irrigation_cap = deficit\|none (agreement: deficit, plp: none); maule_irrigation_cap_inflow = mean\|hydrology (agreement: hydrology, plp: mean); maule_reward_mode = deficit_capped\|plp (agreement: deficit_capped, plp: plp); res105_shape = per_block\|stage_uniform (agreement: per_block, plp: stage_uniform); maule_offtake_slack = plp\|sur123scdz\|all\|none (agreement: none, plp: plp); agreement_requirements = warning\|error (agreement: warning, plp: warning); anchor_spill = generation\|generation_spill (agreement: generation, plp: generation_spill); maule_zone_thresholds = plp\|design1947\|curve2025 (agreement: curve2025, plp: plp); maule_savings = model\|none (agreement: model, plp: none); maule_extraordinary_hm3 = <hm3> (top of the extraordinary reserve (lower portion) [hm3]); maule_ordinary_hm3 = <hm3> (size of the ordinary reserve (intermediate portion) [hm3]; upper boundary = extraordinary + ordinary); maule_upper_min_hm3 = <hm3> (upper / intermediate boundary [hm3] (bottom of the upper portion)); laja_electric_cost_usd_hm3 = <hm3> (uniform usage cost of the Laja electric right [USD/hm3], every month; wins over laja_electric_cost (default: unset = 0 under none)) (repeatable) |
+| `--irrigation-sign-form {balance_cost,legacy}` | — | balance_cost: every agreement state a remaining balance (reservoir sign) and every objective term a cost (rewards become shortfall costs, constants in <artifact>_sign_form.json); legacy: the earlier output. Unset: balance_cost when --method is a cascade, else legacy. Overrides irrigation_sign_form in the input JSON |
+| `--method METHOD` | — | planning method of the target case (picks the default --irrigation-sign-form: cascade -> balance_cost) |
 | `--planning PLANNING_PATH` | — | path to the companion plp2gtopt planning JSON used to auto-detect the Machicura topology variant (embalse when MACHICURA appears in reservoir_array, pasada otherwise). When omitted, the CLI probes for gtopt.json / planning.json / system.json next to --input. Has no effect if cfg['machicura_model'] is already set in the input JSON. |
-| `--no-auto-detect-machicura` | on | disable the sibling-planning auto-detection for the Machicura variant (forces the 'pasada' default unless cfg['machicura_model'] is set). |
+| `--no-auto-detect-machicura` | off | disable the sibling-planning auto-detection for the Machicura variant (forces the 'pasada' default unless cfg['machicura_model'] is set). |
 
 `gtopt_expand lng`:
 
@@ -3243,6 +3301,8 @@ described in [gtopt-net hydro](scripts/gtopt_net_hydro.md).
 | `-K, --target-buses TARGET_BUSES` | — | target bus count after reduction (or use --bus-ratio) |
 | `--bus-ratio R` | — | target bus count as a fraction of the original bus count (0 < R <= 1); mutually exclusive with -K/--target-buses |
 | `--bus-group-regex REGEX` | — | fixed zonal reduction: group buses by a regex on the bus name (capture group 1, else the whole match), e.g. '^(CL\|PE)_' for a two-node Chile/Peru model; one reduced bus per group, inter-group lines aggregated, no clustering. Replaces -K/--bus-ratio |
+| `--retain {pricing-nodes}` | — | retained-bus reduction: `pricing-nodes` keeps exactly the pricing nodes (`Bus.pricing_node`, unset = true; CEN barras de transferencia), the full DC network of the market, and folds every other bus onto its electrically nearest pricing node (reactance shortest path); an element with a `pricing_node` moves to it.  Replaces -K/--bus-ratio |
+| `--pricing-node-priority {auto,on,off}` | `auto` | rank pricing nodes first among the retained buses of a -K / --bus-ratio reduction (voltage level, then injection; Quillota 220 kV, the CMg reference, always kept); `auto`: when some bus carries `pricing_node` / `pricing_node_key`; `off`: the injection-based anchors only |
 | `--bus-groups CSV` | — | fixed zonal reduction from a 'bus,group' CSV (bus = uid or name); same semantics as --bus-group-regex |
 | `--partition {hac,louvain-mincut}` | `hac` | partition backend: 'hac' (electrical-distance hierarchical clustering) or 'louvain-mincut' (NetworkX Louvain communities iteratively split at internal capacity min-cuts / merged by strongest coupling until exactly K clusters) |
 | `--nx-weight {capacity,susceptance}` | `capacity` | edge weight for --partition=louvain-mincut: mean directional capacity (congestion-oriented, default) or 1/X |
@@ -3266,7 +3326,7 @@ described in [gtopt-net hydro](scripts/gtopt_net_hydro.md).
 | `--skip-local-simplify` | off | skip parallel-merge + degree-2 elimination passes |
 | `--drop-lines-below-mw DROP_LINES_BELOW_MW` | — | drop equivalent lines with capacity below this threshold (MW) |
 | `--transport-only` | off | produce a transport-only (no-KVL) reduced case by setting options.use_kirchhoff=false; line capacities still bind, but flows are not constrained by reactance |
-| `--loss-mode {keep,linear,off,uplift,gen-lossfactor}` | `keep` | loss formulation in the reduced case: 'keep' (no change), 'linear' (loss_segments=1, one PWL segment per line; keeps two directional flow variables per line), 'off' (use_line_losses=false, no loss vars/rows, one signed flow variable per line), 'uplift' (losses off + per-demand lossfactor = pct/100: load coefficient becomes -(1+lf)), 'gen-lossfactor' (losses off + per-generator lossfactor = pct/100: injection coefficient becomes (1-lf) — the classic uninodal penalty factor; keeps demand/VoLL/reserves truthful) |
+| `--loss-mode {keep,linear,off,uplift,gen-lossfactor}` | `keep` | loss formulation in the reduced case: 'keep' (no change), 'linear' (loss_segments=1, one PWL segment per line; keeps two directional flow variables per line), 'off' (use_line_losses=false, no loss vars/rows, one signed flow variable per line), 'uplift' (losses off + per-demand lossfactor = pct/100: load coefficient becomes -(1+lf)), 'gen-lossfactor' (losses off + per-generator lossfactor = pct/100: injection coefficient becomes (1-lf) — the classic uninodal penalty factor; keeps demand/VoLL/reserves truthful).  For an SDDP cascade level whose cuts are inherited by a finer level use 'off': 'uplift' / 'gen-lossfactor' can make the reduced level costlier than the full network, so it is no relaxation and the inherited cuts over-tighten (#1107) |
 | `--loss-uplift-pct LOSS_UPLIFT_PCT` | `3.0` | percent loss factor for --loss-mode=uplift (demands) or gen-lossfactor (generators) (default: 3.0%) |
 | `--reduced-tag TAG` | — | when set, aggregate per-line parquet schedules from <input_dir>/Line/<field>.parquet into sibling <input_dir>/Line/<field>_<TAG>.parquet files and rewrite each reduced line's JSON field to the new stem. Aggregates active / tmax_ab / tmax_ba / voltage / reactance / resistance; other fields are warned + skipped. |
 | `--summary` | off | print before/after bus and line counts |
@@ -3381,6 +3441,12 @@ exact-reduced run):
 ## gtopt_results_summary
 
 Writes a KPI summary (JSON) of a gtopt output directory or results ZIP.
+Generation, load and unserved energy are expected energies (MW x block
+hours x scenario probability, MWh), the generation cost is the variable
+cost of that dispatch (`Generator/srmc_sol`, discounted, USD) and the mean
+LMP is weighted by hours and probability.  Hours and probabilities come
+from the `planning.json` gtopt writes in the output; without it
+`energy_in_mwh` is false and the totals are plain sums of MW.
 
 | Flag | Default | Description |
 |------|---------|-------------|
@@ -3405,7 +3471,10 @@ Exports a gtopt output directory or results ZIP to one Excel workbook
 
 Make-whole and lost-opportunity uplift and price statistics of solved
 unit-commitment runs, to compare `pricing_mode`s (see
-[Pricing modes](unit-commitment.md#111-pricing-modes)).
+[Pricing modes](unit-commitment.md#111-pricing-modes)).  In a mean-CVaR
+run the duals are first divided by the risk weight of their scenario
+(`risk_measure.csv`); a scenario without weight is an error, because its
+prices are not determined.
 
 | Flag | Default | Description |
 |------|---------|-------------|
@@ -3511,6 +3580,86 @@ of transmission lines -> gtopt ``LineCommitment.status_cost`` (PSPS).
 | `--uid-base UID_BASE` | `1` | first commitment uid |
 | `--gtopt-line GTOPT_LINE` | — | RISK_LINE=GTOPT_LINE name map (repeat) (repeatable) |
 | `-o, --out-dir OUT_DIR` | required | Output directory |
+
+## gtopt_energy_balance
+
+Energy balance of a solved case in the IEA / BNE layout (supply,
+transformation, final consumption per product), with the statistical
+difference checked against `--tol`:
+`gtopt_energy_balance PLANNING [flags]`.
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `-o, --output-dir OUTPUT_DIR` | — | gtopt output directory (default `<case dir>/output`) |
+| `-r, --report-dir REPORT_DIR` | — | where to write the report (default `<output>/energy_balance`) |
+| `--mapping MAPPING` | — | JSON overrides `{'<array>:<name>': {flow, sector, process, product}}`; a refinery supply also takes `efficiency`, `crude_flow` and `crude_product` |
+| `--basis {ncv,gcv}` | `ncv` | heating values: `ncv` = IPCC net (IEA), `gcv` = BNE gross |
+| `--energy-unit {TJ,Tcal,ktoe}` | `TJ` | unit of the reported energy |
+| `--columns {iea,bne,gtopt}` | `iea` | pivot columns: IEA product, BNE energético or the gtopt product |
+| `--lang {en,es}` | `en` | language of the flow labels |
+| `--stage-periods STAGE_PERIODS` | — | map stages to periods, e.g. `1=2027,2=2027` |
+| `--tol TOL` | `1e-06` | maximum relative \|statistical difference\| before exit code 1 |
+| `--by-node` | off | also write `energy_balance_by_node.{csv,parquet}`: one balance per bus, fuel node and heat node |
+
+## gtopt_lng_econ
+
+The LNG economics cases (`cases/lng_econ_*`, see
+[LNG economics](methods/lng-economics.md)): `write`, `list`, `table`,
+`recovery`, `degeneracy`, `check CELL OUTDIR`, `marginal`, `goldens`
+and `cmake` subcommands.
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--only [CELL ...]` | — | `write` / `goldens`: only these cells |
+| `--planning PLANNING` | — | `check`: the planning JSON of the run (default: the cell's) |
+| `--cell CELL` | — | `marginal`: LMEF of one cell from a gtopt run |
+| `--outdir OUTDIR` | — | `marginal`: gtopt output dir of that run |
+| `--tol TOL` | `0.001` | `marginal`: LMEF tolerance [tCO2e/MWh] |
+| `--workdir WORKDIR` | `lng_econ_runs` | `goldens`: directory of the gtopt runs |
+| `--solver SOLVER` | `highs` | `goldens`: solver of the runs |
+
+## cen_controles
+
+Census of the SEN generating-unit controllers (AVR / governor / PSS)
+from the public CEN Infotécnica API: `fetch` (technical sheets and
+control annexes, cached), `rank` (units by MW, JSON) and `census`
+(offline: classify, merge the hand review, write CSV + Parquet).  The
+fetched data stay in the local data directory, never in the repository.
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `-v, --verbose` | off | debug logging |
+| `--data-dir DATA_DIR` | `~/data/fuentes/cen_infotecnica/controles` | local data directory |
+| `--api API` | `https://api-infotecnica.coordinador.cl/v1` | Infotécnica API base URL |
+| `--pause PAUSE` | `2.0` | seconds between requests |
+| `--group {sync,ibr,all}` | `sync` | units: synchronous, inverter-based or all |
+| `--top TOP` | `0` | units to process (0 = all) |
+| `--skip SKIP` | `0` | skip the first N units |
+| `--max-kb MAX_KB` | `80000.0` | `fetch`: annex size cap [kB] |
+| `--offline` | off | `rank`: from the cache only |
+| `--out-dir OUT_DIR` | — | `census`: output directory (default `DATA/census`) |
+| `--review REVIEW` | — | `census`: hand review CSV (default `OUT/review.csv`) |
+| `--dgs DGS` | — | `census`: DGS export to match the machines |
+| `--jobs JOBS` | `4` | `census`: parallel text extraction |
+
+## gtopt-seal and gtopt-rm-mapping
+
+`gtopt-seal` seals and opens the encrypted reserve-market inputs
+([encrypted inputs](security/encrypted-inputs.md)): `keygen`, `pubkey`,
+`encrypt`, `decrypt`, `signkey`, `sign` and `inspect`.
+`gtopt-rm-mapping` checks the plaintext mapping of a case (`check`) or
+prints a `configuration_array` skeleton (`template`), see
+[reserve market](reserve-market.md).
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--role ROLE` | — | `gtopt-seal encrypt`: role (default: from the file path); `decrypt`: refuse a file sealed with another role |
+| `-o, --output OUTPUT` | — | `encrypt` / `decrypt`: output path |
+| `--force` | off | `encrypt`: overwrite an existing output |
+| `--stdout` | off | `decrypt`: write the content to stdout |
+| `--json` | off | `gtopt-seal inspect` / `gtopt-rm-mapping check`: JSON report |
+| `--input-directory INPUT_DIRECTORY` | — | `gtopt-rm-mapping check`: input directory of the case |
+| `--market MARKET` | `mk` | `gtopt-rm-mapping template`: market name |
 
 ## gtopt-sealed-install and gtopt-verify-install
 

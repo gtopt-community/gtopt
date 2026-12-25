@@ -652,6 +652,13 @@ class SddpWriter:
             if p is None:
                 self.warn(f"flow {f.get('name')}: no junction; dropped")
                 continue
+            if f.get("fcost") is not None:
+                # A priced Flow is the slack band [0, discharge] the LP
+                # draws from at fcost (#1161), not an inflow.
+                self.warn(
+                    f"flow {f.get('name')}: priced inflow slack (fcost) is not exported"
+                )
+                continue
             direction = int(f.get("direction", 1) or 1)
             q = np.nan_to_num(c.field("Flow", f, "discharge", default=0.0), nan=0.0)
             if direction < 0:

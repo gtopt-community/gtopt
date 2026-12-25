@@ -62,3 +62,24 @@ def test_dangling_references_for_every_kind() -> None:
     ):
         assert expected in joined, expected
     assert "bat1_gen" not in joined  # synthetic battery generator is valid
+
+
+def test_pricing_node_references() -> None:
+    planning = {
+        "system": {
+            "bus_array": [{"uid": 1, "name": "b1"}, {"uid": 2, "name": "b2"}],
+            "generator_array": [
+                {"uid": 1, "name": "g1", "bus": 1, "pricing_node": "b2"},
+                {"uid": 2, "name": "g2", "bus": 1, "pricing_node": 9},
+            ],
+            "demand_array": [{"uid": 1, "name": "d1", "bus": 1, "pricing_node": 2}],
+            "datacenter_array": [
+                {"uid": 1, "name": "dc", "bus": 1, "pricing_node": "nobus"}
+            ],
+        }
+    }
+    msgs = [f.message for f in check_element_references(planning)]
+    bad = [m for m in msgs if "pricing_node" in m]
+    assert len(bad) == 2
+    assert any("Generator 'g2'" in m for m in bad)
+    assert any("DataCenter 'dc'" in m for m in bad)

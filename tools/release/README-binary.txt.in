@@ -14,6 +14,20 @@ Documentation:   https://github.com/gtopt-community/gtopt/tree/v@VERSION@/docs
 Requirements
 ------------
 
+@if bundle_gcc_runtime
+* Linux x86_64 with glibc >= @GLIBC@ and OpenSSL 3.  Tested on Ubuntu
+  24.04 LTS and newer; Debian 13 and other distributions with the same
+  or newer glibc should work.  Ubuntu 22.04 and older are NOT supported
+  by this binary (build from source instead, see BUILDING.md).
+* Apache Arrow/Parquet, HiGHS, COIN-OR CBC/CLP, spdlog, jemalloc, the
+  GCC C++ runtime this binary was built with (libstdc++.so.6 with
+  GLIBCXX_@GLIBCXX@, libgcc_s.so.1) and their dependencies are bundled
+  in lib/, so the system's libstdc++ version does not matter.  The only
+  system libraries used are glibc (libc, libm, ...) and OpenSSL 3
+  (libssl.so.3), which stays a system library so it keeps receiving
+  security updates.  On a minimal container image install it with:
+      apt-get install libssl3t64   # Ubuntu 24.04+, Debian 13
+@else
 * Linux x86_64 with glibc >= @GLIBC@ and libstdc++ providing
   GLIBCXX_@GLIBCXX@.  Tested on Ubuntu 24.04 LTS and
   newer; Debian 13 and other distributions with the same or newer glibc
@@ -25,6 +39,7 @@ Requirements
   (libssl.so.3), which every supported system has installed.  On a
   minimal container image install them with:
       apt-get install libstdc++6 libgcc-s1 libssl3t64   # Ubuntu 24.04+, Debian 13
+@endif
 
 
 Install
@@ -55,7 +70,7 @@ Run
     gtopt --version
     gtopt --solvers              # lists the available LP/MIP backends
 
-    cp -r share/gtopt/examples/c0 /tmp/c0 && cd /tmp/c0
+    d=$(mktemp -d) && cp -r share/gtopt/examples/c0 "$d/" && cd "$d/c0"
     gtopt system_c0.json --solver highs --set output_directory=out
     cat out/solution.csv         # status "optimal", obj_value ~ 23163.42
 
@@ -68,6 +83,33 @@ Solvers
 Included (open source):  HiGHS (libgtopt_solver_highs.so) and COIN-OR
 CLP/CBC (libgtopt_solver_osi.so).  The default backend is chosen
 automatically; select one with `--solver highs|clp|cbc`.
+
+The bundled lib/libhighs.so.1 is the gtopt fork of HiGHS,
+https://github.com/gtopt-community/HiGHS-dse tag gtopt-1.16.1-dse.8
+(commit b82917cea8ae), MIT like upstream: HiGHS 1.16.1
+(https://github.com/ERGO-Code/HiGHS) plus DSE weight carry-over and the
+MIP user interrupt forwarded to the inner LP solves.  Its licence is in
+third_party/.
+@if hipo
+
+HiGHS is built with HiPO, its parallel interior-point solver
+(lib/libhighs_extras.so, with OpenBLAS linked into it).  It is
+the default barrier of the monolithic method; SDDP and cascade use IPX.
+To solve with it:
+
+    gtopt case.json --solver highs \
+      --set solver_options.algorithm=barrier \
+      --set solver_options.barrier_solver=hipo
+
+The log then says "HiGHS barrier: HiPO (parallel interior point)".
+@endif
+
+`gtopt --version` ends with the open-source solver libraries it runs, e.g.
+
+    highs      HiGHS 1.16.1 (gtopt-community/HiGHS-dse gtopt-1.16.1-dse.8, githash b82917cea, HiPO)
+
+(the fork, the githash of the loaded libhighs, HiPO or not); quote it in
+bug reports.
 
 Commercial solvers (CPLEX, Gurobi, MindOpt) and the GPU solver cuOpt are
 NOT included.  Their plugins must be built from source against your own
@@ -102,4 +144,6 @@ later (LICENSE), with the solver-plugin exception in
 LICENSE-EXCEPTION.md; see LICENSING.md for the full picture and
 LICENSE-COMMERCIAL.md for the commercial option.  Third-party components
 are listed in THIRD_PARTY_NOTICES.md; the copyright and licence files of
-the bundled shared libraries are in share/doc/gtopt/third_party/.
+the bundled shared libraries and of the libraries compiled into gtopt
+(spdlog, DAW JSON Link, strong_type, xxHash, gtopt-lu, ...) are in
+share/doc/gtopt/third_party/.

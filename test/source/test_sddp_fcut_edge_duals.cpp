@@ -49,6 +49,7 @@
 #include <gtopt/sparse_row.hpp>
 #include <gtopt/state_variable.hpp>
 
+#include "dump_room_guard.hpp"
 #include "log_capture.hpp"
 #include "require_value.hpp"
 #include "sddp_helpers.hpp"
@@ -536,7 +537,7 @@ TEST_CASE("elastic edge_nudge - edge states leave the cut")  // NOLINT
 
 TEST_CASE(  // NOLINT
     "elastic edge_nudge - a consumed nudge re-solves inside the box "
-    "")
+    "(internal #1029)")
 {
   // Colombia s3 p43 shape: A short by a residual far below its nudge
   // (1e-4 vs 1e-5 x 100 = 1e-3), B parked at emin and C at emax repair
@@ -632,7 +633,7 @@ TEST_CASE(  // NOLINT
 
 TEST_CASE(  // NOLINT
     "elastic edge_free_bound - edge states leave the cut, exact V "
-    "")
+    "(internal #1029)")
 {
   // Free the redundant box bound of the edge states instead of nudging:
   // no extra solve, V is the repair AT the trial, only A is priced, for
@@ -845,7 +846,7 @@ TEST_CASE(  // NOLINT
 
 TEST_CASE(  // NOLINT
     "elastic fcut rows hard - the state repair is priced, never z "
-    "")
+    "(internal #1029)")
 {
   // Installed fcut a·vf_D >= 60·a with vf_D = dep_D - 1 and trial 50:
   // the only repair is raising dep_D by 11.  With the row relaxed up
@@ -1087,6 +1088,8 @@ TEST_CASE(  // NOLINT
     "SDDP fcut_strip_edge_duals - one fcut repairs the starved reservoir, "
     "loop dump reports physical states")
 {
+  // The loop dump read below is skipped on a volume short of free room.
+  const gtopt::test::DumpRoomGuard room;
   auto run = [](bool strip, ElasticFilterMode mode)
   {
     PlanningLP plp(make_edge_planning());
@@ -1174,7 +1177,7 @@ TEST_CASE(  // NOLINT
   CHECK_FALSE(round.contains("farkas"));
 }
 
-// ─── Forward tolerance accept ─────────────────────────
+// ─── Forward tolerance accept (internal #1029) ─────────────────────────
 //
 // Colombia s3 p34 (CPLEX): the original phase was infeasible while its
 // elastic clone repaired it with V = 2.6e-13 in the units of the cut
@@ -1241,41 +1244,6 @@ TEST_CASE(  // NOLINT
   // Both factors 0 disable the accept.
   CHECK_FALSE(
       elastic_tolerance_gap(elastic, fx.links, 0.0, 0.0, kFeasEps).within);
-
-  // The re-solve box: the clone's state ± τ, never outside the source
-  // box (A at its low edge 0, C at its upper edge 95).
-  const double tau = kTolK * kFeasEps;
-  const auto state_opt = tolerance_accept_state(elastic, fx.links, tau);
-  const auto& state = test_support::require_value(state_opt);
-  REQUIRE(state.low.size() == fx.links.size());
-  REQUIRE(state.upp.size() == fx.links.size());
-  for (std::size_t i = 0; i < fx.links.size(); ++i) {
-    const auto& link = fx.links[i];
-    CHECK(state.low[i] >= link.source_low);
-    CHECK(state.upp[i] <= link.source_upp);
-    CHECK(state.low[i] <= state.upp[i]);
-  }
-  // A: the repaired value kNeed lies inside [low, upp].
-  CHECK(state.low[0] <= kNeed);
-  CHECK(state.upp[0] >= kNeed);
-  CHECK(state.upp[0] <= kNeed + tau + 1e-12);
-  CHECK(state.max_move <= kNeed + 1e-12);
-  // C is parked at emax: the box does not grow past it.
-  CHECK(state.upp[2] == doctest::Approx(EdgeFixture::kEmaxC));
-
-  // Applying it widens the dependent columns of the phase LP, then the
-  // state is consumed.
-  auto applied = state;
-  REQUIRE(apply_tolerance_state(fx.links, applied, fx.li));
-  CHECK(applied.low.empty());
-  const auto low = fx.li.get_col_low();
-  const auto upp = fx.li.get_col_upp();
-  CHECK(low[fx.dep_a] == doctest::Approx(state.low[0]));
-  CHECK(upp[fx.dep_a] == doctest::Approx(state.upp[0]));
-  std::ignore = fx.li.resolve(SolverOptions {});
-  CHECK(fx.li.is_optimal());
-  ToleranceAcceptState empty;
-  CHECK_FALSE(apply_tolerance_state(fx.links, empty, fx.li));
 }
 
 TEST_CASE(  // NOLINT

@@ -90,7 +90,11 @@ an opt-in, because these flags steer security switches
 (`source/closed_runtime.cpp::parse_env_flag`, shared by
 `$GTOPT_ALLOW_EXTERNAL_PLUGINS`, `$GTOPT_STRICT_LOADER`,
 `$GTOPT_SOLVER_FALLBACK_ON_REFUSED`, `$GTOPT_<SOLVER>_ALLOW_UNPINNED`,
-`$GTOPT_SANDBOX_NO_SYMLINKS` and `$GTOPT_SEALED_REQUIRE_SIGNATURE`).
+`$GTOPT_SANDBOX_NO_SYMLINKS`).  `$GTOPT_SEALED_REQUIRE_SIGNATURE` is the
+one opt-OUT among them: a sealed install requires a verified install
+manifest signature when it is unset, empty or unparsable (fail closed,
+since 1.5.0, #1214 H11), and only `0` / `false` / `no` / `off` accepts an
+unsigned or untrusted manifest, with a warning.
 Before 1.4.0 anything but `""` and `0` counted as on, so
 `GTOPT_STRICT_LOADER=false` enabled strict mode.  `$GTOPT_VERIFY_BINARY`
 and `$GTOPT_JSON_LENIENT` accept the same true-spellings and treat
@@ -178,7 +182,9 @@ What it does not cover:
   temporary directories.
 - Files a solver library opens on its own behalf (for example a HiGHS
   options file naming further files).  gtopt confines the `param_file` it
-  hands to the plugin, not what the solver does with its contents.
+  hands to the plugin and drops the entries that name files or servers
+  from every parameter file of the case (see
+  [Solver parameter files](#solver-parameter-files)).
 - Process isolation.  The sandbox confines the paths gtopt opens; run each
   tenant under its own user, container or namespace for isolation of CPU,
   memory and the rest of the file system.
@@ -193,6 +199,8 @@ SHA-256, units, state identity) and a minisign signature of that manifest
 manifest, whose cuts do not match the manifest's payload hash, or whose
 signature does not verify against a key in the trust directory
 (`cut_trust_dir`, `$GTOPT_CUT_TRUST_DIR`, `/etc/gtopt/cut_keys.d`).
+Neither this directory nor `case_trust_dir` can come from the planning
+JSON (ignored with a warning): use `--set` or the environment.
 Group/world-writable key files, or key files owned by another user, are
 ignored.  The default `warn` logs the same findings and loads the file.
 
@@ -231,6 +239,10 @@ ignored.  The default `warn` logs the same findings and loads the file.
   process.
 
 ## Case credentials and run certificates
+
+The credential, its signature and the files it certifies are read through
+the [path sandbox](#path-sandbox---sandbox-root), must be regular files,
+and the credential is limited to 64 MiB (the signature to 64 KiB).
 
 Converters write a case credential `gtopt_case.cred.json` that
 lists the SHA-256 of every input file and its provenance; gtopt checks it
@@ -364,7 +376,8 @@ symlink.
   people and agents (writes the request, waits for the terminal status,
   removes the request).
 
-### Audit (2026-12-08)
+### Audit (2026-12-08, #1008)
+
 Line numbers refer to the code before the fixes (`wip/all-int`
 d9a76076ca).
 
@@ -424,6 +437,8 @@ all merged fixes; none changes how a legitimate case runs.
   explicit `<= 0` as unlimited.  Past the cap the read fails with a
   capacity error naming the limit and how to raise it.  See
   [ResourceLimits Fields](planning-options.md#resourcelimits-fields).
+  `gtopt --solve-mps` (`.mps.gz` / `.mps.zst`, new in 1.5.0) applies the
+  same 8 GiB cap to the decompressed model (`fio::read_file_decompressed`).
 - **SDDP cut files.**  A cut Parquet file is capped at 1 GiB of bytes
   and the materialised table at 50 million rows before a byte reaches
   the decoder; the Parquet magic sniff and the CSV text reads go through
@@ -562,6 +577,13 @@ in `solver_status.json` (`solver_plugins`: name, path, `sha256`,
 
 Two opt-in controls tighten this for production:
 
+They cover every plugin kind gtopt loads, not only the LP/MIP solvers:
+the NLP (`libgtopt_nlp_*`), sparse-LU and stability-oracle plugins go
+through the same `strict` owner / mode rule, the same allow-list and the
+signed run policy's `plugin_sha256` before `dlopen` (1.5.0,
+internal #1214; before, they only refused a world-writable file or
+directory).
+
 | CLI flag | Environment variable | Effect |
 |----------|----------------------|--------|
 | `--plugin-trust strict` | `GTOPT_PLUGIN_TRUST=strict` | Load plugins only from the pinned directory; refuse a plugin whose file or directory is not owned by root or the running user, or is group- or world-writable; drop file-naming solver parameters from every parameter file (below) |
@@ -637,8 +659,10 @@ Three P1 findings of the 2026-12 audit are fixed in the loader itself:
   library.  (The sealed loader gets the same fix; residual: macOS has no
   dlopen-able `/proc/self/fd` equivalent — its by-path `dlopen` keeps
   the historic window.)
-- **Plugin→host POD writes.**  `gtopt_solver_build_info` and
-  `gtopt_solver_version_pin` take the HOST's struct size
+- **Plugin→host POD writes.**  `gtopt_solver_build_info`,
+  `gtopt_solver_version_pin` and `gtopt_solver_library_detail` (its
+  text fields are fixed arrays the host reads only up to their size)
+  take the HOST's struct size
   (`int out_size`) and write at most that many bytes
   (`versioned_pod_write`); the host accepts only the `struct_version`
   values it knows.  A plugin built against newer headers can no longer
@@ -690,9 +714,9 @@ The default policy mode (no `$GTOPT_PLUGIN_TRUST`, or
 parameter files only**: a file resolved against the case
 `input_directory` (including an auto-discovered
 `<input_directory>/solvers/<solver>.prm`) or any sibling a plugin derives
-from it (`highs_warmstart.opts`, `cuopt.cfg`, ...).  Parameter files that
-are the operator's own — absolute paths outside `input_directory`, the
-working-directory fallback — are applied unchanged.  The classification
+from it (`highs_warmstart.opts`, `cuopt.cfg`, ...).  Without a path sandbox,
+parameter files outside `input_directory` (absolute paths, the
+working-directory fallback) are the user's own and are applied unchanged.  The classification
 is recorded in `$GTOPT_CASE_SOLVER_PARAM_DIRS` during option resolution
 and read by the solver plugins.
 
@@ -709,7 +733,13 @@ and read by the solver plugins.
   for a case that needs one specific file parameter.  An allow-list that
   cannot be read drops every entry.
 - Under a [path sandbox](#path-sandbox---sandbox-root) the `param_file`
-  itself must lie inside the sandbox.
+  itself, and the siblings the plugins read next to it, must lie inside
+  the sandbox, and every parameter file is case data, however the planning
+  JSON names it (relative, absolute, found through the working directory,
+  or in a cascade level).  The one exception is a file the operator names
+  with `--set <...>.param_file=` or in `.gtopt.conf` that lies outside
+  both the read-write root and `input_directory`, i.e. under a
+  `--sandbox-read-root`: the case cannot write there.
 
 ## cuOpt remote execution
 
@@ -741,12 +771,19 @@ CI stays light (HiGHS only); the sanitizer and fuzzing stages are local.
 
 - GitHub Actions are pinned by commit SHA; CPM source dependencies are
   pinned by commit SHA (`python tools/generate_sbom.py --check-pins`
-  enforces it); the pinned HiGHS release is checked against its commit
-  after the clone (CI and `install.sh`); Python dependencies come from
+  enforces it); the shipped HiGHS, the gtopt fork
+  [gtopt-community/HiGHS-dse](https://github.com/gtopt-community/HiGHS-dse)
+  tag `gtopt-1.16.1-dse.8`, is pinned in one place (`tools/highs_pin.sh`;
+  `install.sh` carries a tested copy) and checked against its commit
+  after the clone (CI, the release, the sealed dependencies and
+  `install.sh`); the release smoke test checks that the packaged
+  `libhighs.so.1` carries that commit; Python dependencies come from
   hash-pinned lock files.
 - `python tools/generate_sbom.py [--build-dir build] -o gtopt.cdx.json`
   writes a CycloneDX 1.5 SBOM: the pinned source dependencies with their
-  commits, HiGHS, the Python lock entries with hashes and, with a build
+  commits, HiGHS (component `HiGHS-dse`: fork tag, commit, MIT, with
+  upstream ERGO-Code HiGHS as its pedigree ancestor), the Python lock
+  entries with hashes and, with a build
   directory, the system library versions and the SHA-256 of `gtopt` and
   every solver plugin.  The output is deterministic (`SOURCE_DATE_EPOCH`).
   CI attaches it to the binary artifact.
@@ -766,9 +803,12 @@ CI stays light (HiGHS only); the sanitizer and fuzzing stages are local.
 
 A pushed version tag (`v*`) on the public repository runs
 `.github/workflows/release.yml`.  It builds gtopt with the
-pinned HiGHS plugin, packs `gtopt-<tag>-linux-x86_64.tar.zst` and
-`.tar.gz`, writes the CycloneDX SBOM `gtopt.cdx.json`
-(`tools/generate_sbom.py`, also listed in `SHA256SUMS`), and then:
+HiGHS plugin against the pinned HiGHS fork (with HiPO), packs `gtopt-<tag>-linux-x86_64.tar.gz`, writes the
+SBOM `gtopt.cdx.json`, relinks the same objects into the sealed variant
+`gtopt-<tag>-linux-x86_64-sealed.tar.zst` (install tree with a
+minisign-signed install manifest when the key is set;
+[security/sealed-install.md](security/sealed-install.md#36-published-variants)),
+and then:
 
 1. `tools/sign_release.sh` writes `SHA256SUMS` over the assets and, when
    the signing key is configured, a [minisign](https://jedisct1.github.io/minisign/)
@@ -921,8 +961,8 @@ gtopt_check_fingerprint policy verify policy.json --pubkey approver.pub
 The draft pins the solver, the fingerprint level and the SHA-256 of
 every input file, solver plugin and the gtopt binary of the reference
 run.  `--pin-model-input` also pins `gtopt_state.json` (the whole
-merged model, which includes the output directory).  `--min-input-verify
-strict` adds `integrity.min_input_verify` (every run must verify its case
+merged model, which includes the absolute input and output directories).
+`--min-input-verify strict` adds `integrity.min_input_verify` (every run must verify its case
 credential strictly) and `--pin-case-keys` pins the keys that signed the
 reference run's case credentials (`case_signing_keys`).  The trusted comment
 (`-t`) is signed too; it is shown in the logs and the manifest.

@@ -119,6 +119,14 @@ public:
     return turbine().drain.value_or(false);
   }
 
+  /// @return Power per unit of turbined flow [MW/(m³/s)] in the stage
+  /// (efficiency × production factor), as the conversion row uses it.
+  [[nodiscard]] auto stage_conversion_rate(StageUid tuid) const -> Real
+  {
+    return efficiency.at(tuid).value_or(1.0)
+        * production_factor.at(tuid).value_or(1.0);
+  }
+
   /// @return The turbine efficiency [p.u.] for the given stage (default 1.0)
   [[nodiscard]] auto stage_efficiency(StageUid tuid) const -> Real
   {
@@ -150,14 +158,23 @@ public:
 
   /// Resolved travel-time model of the built-in outlet (``none`` unless
   /// the turbine uses junctions, has ``junction_b`` and ``travel_time >
-  /// 0`` with ``use_water_travel_time`` on).
-  [[nodiscard]] WaterTravelMode travel_mode(const SystemContext& sc) const;
+  /// 0`` with ``use_water_travel_time`` on)
+  /// on @p stage (``none`` on the non-periodic stages of SDDP /
+  /// cascade; see resolve_water_travel_mode).
+  [[nodiscard]] WaterTravelMode travel_mode(const SystemContext& sc,
+                                            const StageLP& stage) const;
 
   /// Routing of the built-in outlet `junction_a → junction_b` (empty
   /// unless a travel time is active).
   [[nodiscard]] const WaterTravelRoute& route() const noexcept
   {
     return m_route_;
+  }
+
+  /// Flow-ramp rows of `Turbine.flow_ramp` (empty when unset).
+  [[nodiscard]] const FlowRampRows& flow_ramp_rows() const noexcept
+  {
+    return m_flow_ramp_;
   }
 
   /// Access conversion-rate constraint row indices for a (scenario, stage)
@@ -204,6 +221,7 @@ private:
   STBIndexHolder<RowIndex> capacity_rows;
   STBIndexHolder<ColIndex> flow_cols;
   WaterTravelRoute m_route_;
+  FlowRampRows m_flow_ramp_;
 
   /// Built-in outlet in service on `stage` (turbine and both junctions).
   [[nodiscard]] bool outlet_active(const SystemContext& sc,

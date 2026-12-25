@@ -31,7 +31,7 @@
 [2026-11-25 17:23:21.920] [info]   scale_objective    : 1
 [2026-11-25 17:23:21.920] [info]   scale_theta        : auto (1/(3·median X/V²))
 [2026-11-25 17:23:21.920] [info]   scale_loss_link    : auto (median R/V²)
-[2026-11-25 17:23:21.920] [info]   loss_cost_eps      : 0 (default; no per-MWh loss cost)
+[2026-11-25 17:23:21.920] [info]   loss_thermal_cost      : 0 (default; no per-MWh loss cost)
 [2026-11-25 17:23:21.920] [info]   equilibration      : row_max (default)
 [2026-11-25 17:23:21.920] [info]   demand_fail_cost   : 1000
 [2026-11-25 17:23:21.920] [info]   input_directory    : (default)

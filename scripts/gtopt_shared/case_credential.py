@@ -161,7 +161,16 @@ def tool_version(base: str | None = None) -> str:
     git = shutil.which("git")
     try:
         desc = subprocess.run(  # noqa: S603 - fixed argument list, no shell
-            [git or "git", "describe", "--always", "--dirty", "--tags"],
+            # --dirty refreshes the index under index.lock; killed by the
+            # timeout it would leave the lock behind and block the checkout.
+            [
+                git or "git",
+                "--no-optional-locks",
+                "describe",
+                "--always",
+                "--dirty",
+                "--tags",
+            ],
             cwd=Path(__file__).resolve().parent,
             capture_output=True,
             text=True,
@@ -219,7 +228,7 @@ def add_case_credential_arguments(parser: argparse.ArgumentParser) -> None:
         metavar="PATH",
         default=None,
         help=(
-            "Unencrypted minisign secret key (gtopt-cuts keygen): sign the "
+            "Unencrypted minisign secret key (gtopt-case keygen): sign the "
             "case credential (status 'certified').  Without it the "
             "credential is written unsigned.  Never commit the key."
         ),

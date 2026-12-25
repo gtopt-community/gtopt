@@ -25,7 +25,9 @@ for the COIN-OR solver components.
 * ``Arrow`` and ``Parquet``, the major gtopt was built with (the audited
   pin in ``tools/dep_audit.lock`` unless the build used
   ``GTOPT_ALLOW_UNPINNED_ARROW``): the library links their versioned
-  sonames, so another major cannot load it
+  sonames, so another major cannot load it.  Only when gtopt was built
+  with ``GTOPT_USE_ARROW=ON``; the OFF build (issue #1053) has no
+  Arrow/Parquet dependency at all
 * ``Boost`` (≥ 1.70, component: ``container``)
 * ``ZLIB``
 * ``strong_type`` v15 and ``daw_json_link`` 3.31.0 (with gtopt's patch):
@@ -37,6 +39,7 @@ for the COIN-OR solver components.
 * libsodium, lz4 and snappy (when gtopt was built with it): linked by
   their library paths recorded at gtopt's configure time
 * ``dl`` (``libdl``, for runtime plugin loading via ``dlopen``)
+* ``Threads`` (``Threads::Threads``, linked PUBLIC by gtopt-lu)
 
 Solver back-ends (CLP, CBC, CPLEX, HiGHS) are loaded as dynamic plugins
 at runtime.  No solver library needs to be linked directly against gtopt.
@@ -58,11 +61,18 @@ include(CMakeFindDependencyMacro)
 # ---- Standard dependencies ----
 
 find_dependency(spdlog REQUIRED)
-find_dependency(Arrow @GTOPT_ARROW_REQUIRED_MAJOR@ REQUIRED)
-find_dependency(Parquet @GTOPT_ARROW_REQUIRED_MAJOR@ REQUIRED)
+# Arrow/Parquet are linked only when gtopt was built with GTOPT_USE_ARROW=ON
+# (issue #1053: the no-Arrow build's table backend is native CSV).
+set(_gtopt_use_arrow @GTOPT_USE_ARROW@)
+if(_gtopt_use_arrow)
+  find_dependency(Arrow @GTOPT_ARROW_REQUIRED_MAJOR@ REQUIRED)
+  find_dependency(Parquet @GTOPT_ARROW_REQUIRED_MAJOR@ REQUIRED)
+endif()
 find_dependency(Boost REQUIRED COMPONENTS container)
 find_dependency(ZLIB REQUIRED)
 find_dependency(zstd REQUIRED)
+# gtopt-lu links Threads::Threads PUBLIC (its shared thread pool)
+find_dependency(Threads REQUIRED)
 
 # ---- Bundled header-only dependencies (include/gtopt-deps) ----
 set(_gtopt_headers_installed "@GTOPT_INSTALL_HEADERS@")
@@ -124,19 +134,21 @@ if(NOT TARGET gtopt::gtopt)
   # spdlog, daw, strong_type: resolved by find_dependency calls above.
   # COIN-OR: resolved by Solver.cmake above (sets COIN_OSI_LIBRARIES /
   #   SOLVER_LIBRARIES as plain library paths on the consumer machine).
-  # Arrow, Parquet, Boost, ZLIB: resolved by find_dependency calls above.
+  # Arrow, Parquet, Boost, ZLIB: Arrow/Parquet resolved by the
+  # find_dependency calls above (only when gtopt was built with Arrow).
   set(_gtopt_link_libs
       spdlog::spdlog
       daw::daw-json-link
       strong_type::strong_type
-      Arrow::arrow_shared
-      Parquet::parquet_shared
       Boost::container
       ZLIB::ZLIB
       @GTOPT_CONFIG_EXTRA_LIBS@
       ${CMAKE_DL_LIBS}
       m
   )
+  if(_gtopt_use_arrow)
+    list(APPEND _gtopt_link_libs Arrow::arrow_shared Parquet::parquet_shared)
+  endif()
   if(TARGET zstd::libzstd_shared)
     list(APPEND _gtopt_link_libs zstd::libzstd_shared)
   elseif(TARGET zstd::libzstd_static)
@@ -150,6 +162,32 @@ if(NOT TARGET gtopt::gtopt)
   if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT APPLE)
     list(APPEND _gtopt_link_libs stdc++)
   endif()
+
+  # gtopt-lu (libgtlu.a): the sparse LU library, installed with gtopt
+  # unless the consumer brings its own gtopt-lu::gtlu.
+  if(NOT TARGET gtopt-lu::gtlu)
+    if(WIN32)
+      set(_gtopt_gtlu_file "${_gtopt_libdir}/gtlu.lib")
+    else()
+      set(_gtopt_gtlu_file "${_gtopt_libdir}/libgtlu.a")
+    endif()
+    add_library(gtopt-lu::gtlu STATIC IMPORTED)
+    set_target_properties(
+      gtopt-lu::gtlu
+      PROPERTIES
+        IMPORTED_LOCATION "${_gtopt_gtlu_file}"
+        INTERFACE_LINK_LIBRARIES Threads::Threads
+        INTERFACE_COMPILE_FEATURES "cxx_std_26"
+    )
+    if(_gtopt_headers_installed)
+      set_and_check(_gtopt_gtlu_inc "@PACKAGE_CMAKE_INSTALL_INCLUDEDIR@")
+      set_property(TARGET gtopt-lu::gtlu APPEND
+                   PROPERTY INTERFACE_INCLUDE_DIRECTORIES "${_gtopt_gtlu_inc}")
+      unset(_gtopt_gtlu_inc)
+    endif()
+    unset(_gtopt_gtlu_file)
+  endif()
+  list(APPEND _gtopt_link_libs gtopt-lu::gtlu)
 
   # gtopt_core (libgtopt_core.a): the shared infrastructure, also usable
   # alone (gtopt-stability).  It carries the third-party dependencies;

@@ -30,6 +30,7 @@ from gtopt_config import add_log_level_argument, configure_logging
 from gtopt_shared.case_csv import add_compress_csv_argument
 from gtopt_shared.case_csv import configure as configure_compress_csv
 from gtopt_shared.case_csv import store_csv
+from gtopt_shared.check_options import parse_args_checked
 from leap2gtopt import __version__
 from leap2gtopt.area import LeapAreaError, inspect_area, require_readable
 from leap2gtopt.balance import compare, read_balance
@@ -93,7 +94,9 @@ def make_parser() -> argparse.ArgumentParser:
     conv.add_argument(
         "inputs", nargs="+", type=Path, help="workbooks, CSVs or directories"
     )
-    conv.add_argument("-o", "--output-dir", type=Path, required=True)
+    conv.add_argument(
+        "-o", "--output-dir", type=Path, required=True, help="output case directory"
+    )
     add_compress_csv_argument(conv)
     conv.add_argument(
         "--scenario", default=None, help="LEAP scenario (default: base year only)"
@@ -116,7 +119,13 @@ def make_parser() -> argparse.ArgumentParser:
     conv.add_argument(
         "--load-shape", type=Path, default=None, help="JSON {slice: share}"
     )
-    conv.add_argument("--electricity-level", type=int, choices=[1], default=1)
+    conv.add_argument(
+        "--electricity-level",
+        type=int,
+        choices=[1],
+        default=1,
+        help="electricity model level; only 1 exists and it is not read yet (default: %(default)s)",
+    )
     conv.add_argument(
         "--sheets", nargs="*", default=None, help="only these sheet names"
     )
@@ -129,16 +138,44 @@ def make_parser() -> argparse.ArgumentParser:
         default=None,
         help="JSON {demand branch: key-assumption branch}",
     )
-    conv.add_argument("--no-auto-links", action="store_true")
-    conv.add_argument("--default-energy-unit", default=None)
+    conv.add_argument(
+        "--no-auto-links",
+        action="store_true",
+        help="do not take a branch's activity from the Key Assumption named after it",
+    )
+    conv.add_argument(
+        "--default-energy-unit",
+        default=None,
+        help="energy unit of branches whose export has no units (default: "
+        "such branches are skipped)",
+    )
     conv.add_argument(
         "--name", default=None, help="case name (default: output dir name)"
     )
-    conv.add_argument("--discount-rate", type=float, default=0.0)
-    conv.add_argument("--demand-fail-cost", type=float, default=1000.0)
+    conv.add_argument(
+        "--discount-rate",
+        type=float,
+        default=0.0,
+        help="options.annual_discount_rate (default: %(default)s)",
+    )
+    conv.add_argument(
+        "--demand-fail-cost",
+        type=float,
+        default=1000.0,
+        help="unserved-demand penalty [$/MWh] (default: %(default)s)",
+    )
     conv.add_argument("--backstop-cost", type=float, default=200.0, help="$/MWh")
-    conv.add_argument("--gas-gj-per-km3", type=float, default=37.3)
-    conv.add_argument("--no-expansion", action="store_true")
+    conv.add_argument(
+        "--gas-gj-per-km3",
+        type=float,
+        default=37.3,
+        help="natural-gas heating value [GJ/km3] of the GasDemands (default: %(default)s)",
+    )
+    conv.add_argument(
+        "--no-expansion",
+        action="store_true",
+        help="no capacity expansion of the generation processes",
+    )
 
     bal = sub.add_parser("balance", help="gtopt output -> national balance")
     bal.add_argument("case_dir", type=Path)
@@ -280,7 +317,7 @@ def _inspect(args: argparse.Namespace) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point; returns the process exit code."""
-    args = make_parser().parse_args(argv)
+    args = parse_args_checked(make_parser(), argv)
     configure_compress_csv(args)
     configure_logging(args, fmt="%(levelname)s %(name)s: %(message)s")
     try:

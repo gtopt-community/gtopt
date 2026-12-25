@@ -69,11 +69,15 @@ def test_real_case_solves(
     json_file.write_text(json.dumps(planning), encoding="utf-8")
     out_dir = tmp_path / "out"
 
+    # -q, not "-l ERROR": gtopt's -l is --lp-file (it wrote ERROR.lp.zst
+    # into the cwd, the source tree).
     subprocess.run(
-        [gtopt_bin, "-s", str(json_file), "-d", str(out_dir), "-l", "ERROR"],
+        [gtopt_bin, "-s", str(json_file), "-d", str(out_dir), "-q"],
         check=True,
         timeout=120,
+        cwd=tmp_path,
     )
+    assert not list(tmp_path.glob("*.lp*")), "gtopt wrote an LP file"
 
     status = json.loads((out_dir / "solver_status.json").read_text(encoding="utf-8"))
     assert status["status"] == "done"

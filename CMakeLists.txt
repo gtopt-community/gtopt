@@ -15,7 +15,7 @@ project(
 # carries `VERSION X.Y.0` plus the suffix "-dev" (scripts/pyproject.toml:
 # "X.Y.0.dev0").  A release has an empty suffix; release.yml checks it.
 # See docs/releasing.md.
-set(GTOPT_VERSION_SUFFIX "-dev")
+set(GTOPT_VERSION_SUFFIX "")
 
 # ---- Ninja job pools (limit parallelism to avoid OOM) ----
 # cmake -j still controls the *default* pool; these pools cap the maximums.
@@ -70,6 +70,14 @@ set(CPPCHECK_ARGS
 )
 
 include(cmake/CPM.cmake)
+
+# A fetch interrupted between clone and checkout leaves a cache entry that
+# CPM takes as populated (empty tree, "is dirty"); set such entries aside
+# before the CPMAddPackage calls below (cmake_local/CpmCacheGuard.cmake).
+include(cmake_local/CpmCacheGuard.cmake)
+gtopt_cpm_cache_guard(
+  spdlog daw daw_header_libraries daw_utf_range strong_type xxhash rapidcsv gtopt_lu
+)
 
 # ---- ccache ----
 include(Ccache)
@@ -248,8 +256,8 @@ endif()
 CPMAddPackage(
   NAME strong_type
   GITHUB_REPOSITORY rollbear/strong_type
-  VERSION 15
-  GIT_TAG 8a2b339474904887cbb9820c48cbe28d8d9af538 # v15
+  VERSION 16
+  GIT_TAG 04195f8e0b4bb58fdf51edd3c66298bab47051d5 # v16
   SYSTEM YES
   EXCLUDE_FROM_ALL YES
 )
@@ -269,14 +277,136 @@ set(CPM_USE_LOCAL_PACKAGES OFF)
 CPMAddPackage(
   NAME xxhash
   GITHUB_REPOSITORY Cyan4973/xxHash
-  VERSION 0.8.3
-  GIT_TAG e626a72bc2321cd320e953a0ccf1584cad60f363 # v0.8.3
+  VERSION 0.8.4
+  GIT_TAG c87183a77d67f7d37e3d2d1b7eaac5e7c695e4f0 # v0.8.4
   DOWNLOAD_ONLY YES
 )
 set(CPM_USE_LOCAL_PACKAGES "${_gtopt_save_cpm_local}")
 unset(_gtopt_save_cpm_local)
 if(NOT EXISTS "${xxhash_SOURCE_DIR}/xxhash.h")
   message(FATAL_ERROR "xxHash: xxhash.h not found in '${xxhash_SOURCE_DIR}'")
+endif()
+
+# fast_float (Apache-2.0 OR MIT, dual-licensed), header-only: the exact,
+# correctly-rounded float parser of gtopt's own CSV layer
+# (include/gtopt/csv_reader.hpp, issue #1053).  Pinned by commit like
+# every CPM dependency; DOWNLOAD_ONLY like xxhash (no library to build).
+# Used in every configuration — the native CSV layer is compiled (and
+# fuzzed) with Arrow ON too, so an Arrow build never silently breaks it.
+CPMAddPackage(
+  NAME fast_float
+  GITHUB_REPOSITORY fastfloat/fast_float
+  VERSION 9.0.0
+  GIT_TAG 1ac4be29ae9c54c483732d7284cb14ad892314a0 # v9.0.0
+  DOWNLOAD_ONLY YES
+)
+if(NOT EXISTS "${fast_float_SOURCE_DIR}/include/fast_float/fast_float.h")
+  message(FATAL_ERROR
+    "fast_float: fast_float.h not found in '${fast_float_SOURCE_DIR}'")
+endif()
+
+# rapidcsv (BSD-3-Clause), header-only: splits, unquotes and writes the
+# CSV of gtopt's layer without Arrow (source/csv_reader.cpp,
+# source/csv_writer.cpp, issue #1053).  Pinned by commit and compiled in
+# every configuration, like fast_float.  Always the pinned download, never
+# a system package (see xxhash).
+set(_gtopt_save_cpm_local "${CPM_USE_LOCAL_PACKAGES}")
+set(CPM_USE_LOCAL_PACKAGES OFF)
+CPMAddPackage(
+  NAME rapidcsv
+  GITHUB_REPOSITORY d99kris/rapidcsv
+  VERSION 9.09
+  GIT_TAG 2114a1aa0fc29c152717d4660d885a9dc42c10a3 # v9.09
+  DOWNLOAD_ONLY YES
+)
+set(CPM_USE_LOCAL_PACKAGES "${_gtopt_save_cpm_local}")
+unset(_gtopt_save_cpm_local)
+if(NOT EXISTS "${rapidcsv_SOURCE_DIR}/src/rapidcsv.h")
+  message(FATAL_ERROR
+    "rapidcsv: rapidcsv.h not found in '${rapidcsv_SOURCE_DIR}'")
+endif()
+
+# gtopt-lu: the sparse LU library (namespace gtlu, MIT OR Apache-2.0),
+# extracted from gtopt.  gtopt keeps the adapter <gtopt/sparse_lu.hpp>,
+# the KLU / SuperLU plugins and their loader (source/sparse_lu.cpp).
+# Pinned by commit (tags can move; keep the tag in the comment).
+# -DGTOPT_LU_SOURCE_DIR=<checkout> builds a local gtopt-lu checkout
+# instead (CPM's CPM_gtopt_lu_SOURCE override).  Its strict index types
+# are gtopt's (include/gtopt/strict_index.hpp, index_vector.hpp).
+# GTLU_WARNINGS_AS_ERRORS stays OFF here (gtopt-lu's own default for a
+# consumer): a dependency's -Werror would break gtopt's build on a newer
+# compiler's new warning; gtopt-lu's CI builds it with -Werror.
+# GTOPT_TEST_GTLU builds gtopt-lu's own doctest suite (GTLU_BUILD_TESTS,
+# off for a consumer by default) and labels its ctest entries `gtlu`, so
+# gtopt's ctest runs the exact tests of the PINNED gtopt-lu commit: a
+# repin that breaks them fails gtopt's CI.  Default: on when gtopt's own
+# tests are built (`cmake -S all`, GTOPT_BUILD_TESTS), off otherwise
+# (install.sh, a consumer of the library project).
+# Off under ThreadSanitizer / MemorySanitizer: gtlu_band_alloc_test defines
+# its own operator new, which those runtimes define too (duplicate symbol).
+if(GTOPT_BUILD_TESTS AND NOT USE_SANITIZER MATCHES "[Tt]hread|[Mm]emory")
+  set(_gtopt_test_gtlu_default ON)
+else()
+  set(_gtopt_test_gtlu_default OFF)
+endif()
+option(GTOPT_TEST_GTLU "Build and register gtopt-lu's own test suite (ctest -L gtlu)" ${_gtopt_test_gtlu_default})
+unset(_gtopt_test_gtlu_default)
+option(GTOPT_SPARSE_LU_EIGEN "Compile the Eigen SparseLU backend of gtopt-lu in (opt-in; needs libeigen3-dev)" OFF)
+set(GTOPT_LU_SOURCE_DIR "" CACHE PATH
+    "Local gtopt-lu checkout to build instead of the pinned commit")
+if(GTOPT_LU_SOURCE_DIR)
+  set(CPM_gtopt_lu_SOURCE "${GTOPT_LU_SOURCE_DIR}")
+endif()
+CPMAddPackage(
+  NAME gtopt_lu
+  GIT_REPOSITORY https://github.com/gtopt-community/gtopt-lu.git
+  VERSION 0.4.0
+  GIT_TAG fb7e9ba1a6b67b76cd49b128f973e667fc54143b # v0.4.0
+  OPTIONS "GTLU_BUILD_TESTS ${GTOPT_TEST_GTLU}" "GTLU_BUILD_BENCH OFF"
+          "GTLU_INSTALL OFF" "GTLU_WARNINGS_AS_ERRORS OFF"
+          "GTLU_EIGEN ${GTOPT_SPARSE_LU_EIGEN}"
+)
+if(NOT TARGET gtopt-lu::gtlu)
+  message(FATAL_ERROR "gtopt-lu: target gtopt-lu::gtlu not found "
+                      "(GTOPT_LU_SOURCE_DIR='${GTOPT_LU_SOURCE_DIR}')")
+endif()
+if(GTOPT_TEST_GTLU AND NOT gtopt_lu_SOURCE_DIR)
+  message(WARNING "GTOPT_TEST_GTLU: gtopt-lu was not built from source "
+                  "(an installed package?): its tests are not registered")
+elseif(GTOPT_TEST_GTLU)
+  # gtopt-lu registers its tests in its own directory (gtlu_tests, the
+  # allocation and isolated-process executables; their data paths are
+  # compiled in from its source / build dirs): run there by gtopt's
+  # ctest, labelled `gtlu`.  Only the full doctest suite `gtlu_tests`
+  # (about 115 s) is also `slow` (the label means above 60 s, see
+  # integration_test/CMakeLists.txt); the allocation, isolated-process and
+  # `gtlu_svd_lapack_check` (about 23 s) executables stay in the fast
+  # gate.  The names are gtopt-lu's own (all `gtlu_*`), not re-registered
+  # under another name, so each runs once.
+  get_property(_gtlu_tests DIRECTORY "${gtopt_lu_SOURCE_DIR}" PROPERTY TESTS)
+  if(NOT _gtlu_tests)
+    message(FATAL_ERROR "GTOPT_TEST_GTLU: gtopt-lu registered no test "
+                        "(GTLU_BUILD_TESTS not honoured?)")
+  endif()
+  set_tests_properties(${_gtlu_tests} DIRECTORY "${gtopt_lu_SOURCE_DIR}"
+                       PROPERTIES LABELS "gtlu")
+  if("gtlu_tests" IN_LIST _gtlu_tests)
+    set_tests_properties(gtlu_tests DIRECTORY "${gtopt_lu_SOURCE_DIR}"
+                         PROPERTIES LABELS "gtlu;slow")
+  endif()
+  list(LENGTH _gtlu_tests _gtlu_ntests)
+  message(STATUS "GTOPT_TEST_GTLU: ${_gtlu_ntests} gtopt-lu test(s) "
+                 "(ctest -L gtlu): ${_gtlu_tests}")
+  # Under `cmake -S all` this project is a CPM subproject without
+  # enable_testing(), so no CTestTestfile chains gtopt-lu's build dir to
+  # the top: ctest silently saw 0 gtlu tests.  Include it from the top.
+  if(NOT PROJECT_IS_TOP_LEVEL)
+    set_property(DIRECTORY "${CMAKE_SOURCE_DIR}" APPEND
+                 PROPERTY TEST_INCLUDE_FILES
+                          "${gtopt_lu_BINARY_DIR}/CTestTestfile.cmake")
+  endif()
+  unset(_gtlu_tests)
+  unset(_gtlu_ntests)
 endif()
 
 # Runtime CPU dispatch of XXH3 (xxHash's xxh_x86dispatch.c, compiled via
@@ -305,12 +435,24 @@ message(STATUS "xxHash XXH3 runtime dispatch: ${GTOPT_XXHASH_DISPATCH_ACTIVE} "
 # all managed inside cmake_local/Solver.cmake.
 include(cmake_local/Solver.cmake)
 
-# ---- External packages ----
+# ---- Apache Arrow / Parquet ----
+# ON (default): the full table I/O stack of gtopt (Parquet + Arrow CSV).
+# OFF (issue #1053, small platforms: Raspberry/arm64, future riscv64):
+# Arrow and Parquet are neither searched nor linked; every table gtopt
+# writes or reads (cuts, profiles, solutions, audits, ...) goes through
+# the native CSV backend (include/gtopt/table.hpp, csv_reader/writer) and
+# a build asks for a Parquet file with a clear error.  With Arrow OFF the
+# dependency audit rows for arrow/parquet are not checked either.
+option(GTOPT_USE_ARROW
+       "Use Apache Arrow/Parquet for table I/O (OFF = native CSV only, no Arrow/Parquet)"
+       ON)
 
-# Arrow/Parquet at the audited major (tools/dep_audit.lock): any other
-# version fails the configure unless -DGTOPT_ALLOW_UNPINNED_ARROW=ON.
-include(cmake_local/ArrowPin.cmake)
-gtopt_find_pinned_arrow()
+if(GTOPT_USE_ARROW)
+  # Arrow/Parquet at the audited major (tools/dep_audit.lock): any other
+  # version fails the configure unless -DGTOPT_ALLOW_UNPINNED_ARROW=ON.
+  include(cmake_local/ArrowPin.cmake)
+  gtopt_find_pinned_arrow()
+endif()
 
 # Hard-require snappy support in the Arrow build that gtopt links to.
 # Snappy is the parquet spec default codec — any parquet file produced
@@ -320,8 +462,9 @@ gtopt_find_pinned_arrow()
 # "Arrow can't open file …" path-fallback message.  ArrowOptions.cmake
 # (shipped by Arrow under <prefix>/lib/cmake/Arrow/) records each
 # `ARROW_WITH_<CODEC>` boolean from Arrow's own configure step, so we
-# can check it directly here.
-if(NOT ARROW_WITH_SNAPPY)
+# can check it directly here.  Only with Arrow ON: without Arrow there
+# is no parquet to read (CSV backend, issue #1053).
+if(GTOPT_USE_ARROW AND NOT ARROW_WITH_SNAPPY)
   message(FATAL_ERROR
     "The Arrow library at '${ARROW_INSTALL_PREFIX}' was built WITHOUT "
     "snappy support (ARROW_WITH_SNAPPY=OFF in ArrowOptions.cmake).  "
@@ -337,7 +480,7 @@ find_package(zstd REQUIRED)
 
 # In-memory compression codecs for low_memory mode AND parquet I/O.
 # LZ4 is required (preferred codec for in-memory LP snapshots).
-# Snappy is required:
+# Snappy is required with Arrow ON only:
 #   * It's the parquet spec default (apache/parquet-format), so any
 #     parquet file produced by the wider ecosystem (pyarrow, pandas,
 #     plp2gtopt without an explicit `-c <codec>` override on a snappy-
@@ -349,16 +492,20 @@ find_package(zstd REQUIRED)
 #     was itself built with snappy support (otherwise reads of any
 #     snappy parquet fail with "Arrow can't open file …").
 # Install: `apt install libsnappy-dev` (Ubuntu/Debian).
+# Without Arrow (issue #1053) there is no parquet I/O, so snappy is not
+# searched at all.
 find_package(PkgConfig QUIET)
 if(PkgConfig_FOUND)
   pkg_check_modules(LZ4 REQUIRED IMPORTED_TARGET liblz4)
   # Not REQUIRED: Homebrew's snappy ships only a CMake package config
   # (SnappyConfig.cmake), no snappy.pc, so fall back below.
-  pkg_check_modules(SNAPPY QUIET IMPORTED_TARGET snappy)
-  if(NOT SNAPPY_FOUND)
-    find_package(Snappy CONFIG QUIET)
-    if(Snappy_FOUND)
-      set(SNAPPY_FOUND TRUE)
+  if(GTOPT_USE_ARROW)
+    pkg_check_modules(SNAPPY QUIET IMPORTED_TARGET snappy)
+    if(NOT SNAPPY_FOUND)
+      find_package(Snappy CONFIG QUIET)
+      if(Snappy_FOUND)
+        set(SNAPPY_FOUND TRUE)
+      endif()
     endif()
   endif()
 else()
@@ -370,7 +517,7 @@ else()
     message(FATAL_ERROR "LZ4 not found. Install liblz4-dev (required for in-memory compression).")
   endif()
 endif()
-if(NOT SNAPPY_FOUND)
+if(GTOPT_USE_ARROW AND NOT SNAPPY_FOUND)
   find_library(SNAPPY_LIBRARY NAMES snappy)
   find_path(SNAPPY_INCLUDE_DIR NAMES snappy.h)
   if(SNAPPY_LIBRARY AND SNAPPY_INCLUDE_DIR)
@@ -609,18 +756,22 @@ set(GTOPT_INSTALL_SIGN_KEY "" CACHE FILEPATH
 # Provenance.cmake); the solver plugins record theirs in plugins/.
 include(cmake_local/Provenance.cmake)
 foreach(_gtopt_cpm IN ITEMS spdlog daw daw_header_libraries daw_utf_range
-                            strong_type xxhash)
+                            strong_type xxhash fast_float rapidcsv)
   gtopt_provenance_dependency(${_gtopt_cpm}
                               SOURCE_DIR "${${_gtopt_cpm}_SOURCE_DIR}")
 endforeach()
 unset(_gtopt_cpm)
-gtopt_provenance_dependency(arrow VERSION_VARS Arrow_VERSION ARROW_VERSION)
-gtopt_provenance_dependency(parquet VERSION_VARS Parquet_VERSION PARQUET_VERSION)
+if(GTOPT_USE_ARROW)
+  gtopt_provenance_dependency(arrow VERSION_VARS Arrow_VERSION ARROW_VERSION)
+  gtopt_provenance_dependency(parquet VERSION_VARS Parquet_VERSION PARQUET_VERSION)
+endif()
 gtopt_provenance_dependency(boost VERSION_VARS Boost_VERSION_STRING Boost_VERSION)
 gtopt_provenance_dependency(zlib VERSION_VARS ZLIB_VERSION ZLIB_VERSION_STRING)
 gtopt_provenance_dependency(zstd VERSION_VARS zstd_VERSION ZSTD_VERSION)
 gtopt_provenance_dependency(lz4 VERSION_VARS LZ4_VERSION lz4_VERSION)
-gtopt_provenance_dependency(snappy VERSION_VARS SNAPPY_VERSION Snappy_VERSION)
+if(GTOPT_USE_ARROW)
+  gtopt_provenance_dependency(snappy VERSION_VARS SNAPPY_VERSION Snappy_VERSION)
+endif()
 gtopt_provenance_dependency(libsodium VERSION_VARS SODIUM_VERSION)
 configure_file(
   "${CMAKE_CURRENT_SOURCE_DIR}/include/gtopt/defaults_file_hash.hpp.in"
@@ -826,6 +977,8 @@ target_include_directories(
 add_library(${PROJECT_NAME} ${headers} ${sources})
 add_dependencies(${PROJECT_NAME} gtopt_git_revision)
 target_link_libraries(${PROJECT_NAME} PUBLIC gtopt_core)
+# the sparse LU library: the strict index types of every gtopt header
+target_link_libraries(gtopt_core PUBLIC gtopt-lu::gtlu)
 # 32-bit platforms (armv7, i386): 64-bit atomics live in libatomic; Arrow
 # and std::atomic<std::int64_t> reference __atomic_*_8 symbols. PUBLIC so
 # every consumer (standalone, solver plugins, tests) links -latomic after
@@ -899,14 +1052,31 @@ target_include_directories(
 target_include_directories(
   ${PROJECT_NAME} SYSTEM PRIVATE "$<BUILD_INTERFACE:${xxhash_SOURCE_DIR}>"
 )
+# fast_float: the CSV layer's float parser (header-only, PUBLIC: the
+# native CSV reader is a public header).
+target_include_directories(
+  gtopt_core SYSTEM PUBLIC "$<BUILD_INTERFACE:${fast_float_SOURCE_DIR}/include>"
+)
+# rapidcsv: an implementation detail of csv_reader.cpp / csv_writer.cpp.
+target_include_directories(
+  gtopt_core SYSTEM PRIVATE "$<BUILD_INTERFACE:${rapidcsv_SOURCE_DIR}/src>"
+)
 
+if(GTOPT_USE_ARROW)
+  if(GTOPT_STATIC_BUILD)
+    # Sealed build: the static Arrow / Parquet / zstd archives.
+    set(_gtopt_arrow_libs Arrow::arrow_static Parquet::parquet_static)
+  else()
+    set(_gtopt_arrow_libs Arrow::arrow_shared Parquet::parquet_shared)
+  endif()
+else()
+  # No Arrow/Parquet (issue #1053): table I/O is the native CSV backend.
+  set(_gtopt_arrow_libs "")
+endif()
 if(GTOPT_STATIC_BUILD)
-  # Sealed build: the static Arrow / Parquet / zstd archives.
-  set(_gtopt_arrow_libs Arrow::arrow_static Parquet::parquet_static)
   set(_gtopt_zstd_lib
       $<IF:$<TARGET_EXISTS:zstd::libzstd_static>,zstd::libzstd_static,zstd::libzstd_shared>)
 else()
-  set(_gtopt_arrow_libs Arrow::arrow_shared Parquet::parquet_shared)
   set(_gtopt_zstd_lib
       $<IF:$<TARGET_EXISTS:zstd::libzstd_shared>,zstd::libzstd_shared,zstd::libzstd_static>)
 endif()
@@ -922,6 +1092,18 @@ target_link_libraries(
          ${CMAKE_DL_LIBS}
          m
 )
+# GTOPT_USE_ARROW selects the table backend in the public headers
+# (arrow_types.hpp): 1 = Apache Arrow/Parquet, 0 = the native CSV table
+# layer (include/gtopt/table.hpp).  PUBLIC: every consumer (standalone,
+# plugins, tests) compiles against the same backend.
+if(GTOPT_USE_ARROW)
+  target_compile_definitions(gtopt_core PUBLIC GTOPT_USE_ARROW=1)
+  message(STATUS "Table backend: Apache Arrow/Parquet (GTOPT_USE_ARROW=ON)")
+else()
+  target_compile_definitions(gtopt_core PUBLIC GTOPT_USE_ARROW=0)
+  message(STATUS "Table backend: native CSV, no Arrow/Parquet "
+                 "(GTOPT_USE_ARROW=OFF, issue #1053)")
+endif()
 
 # Imported targets are directory-scoped: without IMPORTED_GLOBAL the
 # standalone / plugin directories do not see them, and
@@ -1106,34 +1288,6 @@ if(GTOPT_SHA256_SHANI)
   set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/source/sha256.cpp"
                APPEND PROPERTY COMPILE_DEFINITIONS GTOPT_SHA256_SHANI=1)
 endif()
-# ---- Sparse LU layer: optional Eigen backend (compiled in) ----
-# Opt-in (-DGTOPT_SPARSE_LU_EIGEN=ON): the builtin LU is the `auto`
-# choice and matched or beat the external backends in the bake-off.
-# Eigen is header-only (MPL-2.0): when ON, source/sparse_lu_eigen.cpp
-# is compiled with it, standalone and without the PCH; when OFF the
-# file only reports the backend as unavailable.  ON without Eigen is a
-# configure error.  KLU and SuperLU are dlopen'd plugins
-# (plugins/sparse_lu), opt-in the same way.
-option(GTOPT_SPARSE_LU_EIGEN "Compile the Eigen SparseLU backend in (opt-in; needs libeigen3-dev)" OFF)
-set(_slu_eigen "${CMAKE_CURRENT_SOURCE_DIR}/source/sparse_lu_eigen.cpp")
-if(GTOPT_SPARSE_LU_EIGEN)
-  find_path(GTOPT_EIGEN_INCLUDE_DIR Eigen/SparseLU PATH_SUFFIXES eigen3)
-  if(NOT GTOPT_EIGEN_INCLUDE_DIR)
-    message(FATAL_ERROR
-      "GTOPT_SPARSE_LU_EIGEN=ON but Eigen 3 (Eigen/SparseLU) was not "
-      "found: install libeigen3-dev (or set GTOPT_EIGEN_INCLUDE_DIR), or "
-      "configure with -DGTOPT_SPARSE_LU_EIGEN=OFF (a build dir configured "
-      "before the default became OFF keeps ON in its cache)")
-  endif()
-  message(STATUS "Sparse LU: Eigen backend enabled (${GTOPT_EIGEN_INCLUDE_DIR})")
-  set_source_files_properties("${_slu_eigen}" PROPERTIES
-    SKIP_UNITY_BUILD_INCLUSION ON SKIP_PRECOMPILE_HEADERS ON
-    COMPILE_DEFINITIONS "GTOPT_HAS_EIGEN=1"
-    COMPILE_OPTIONS "-isystem;${GTOPT_EIGEN_INCLUDE_DIR}")
-else()
-  message(STATUS "Sparse LU: Eigen backend not built (opt-in: -DGTOPT_SPARSE_LU_EIGEN=ON)")
-endif()
-
 # xxHash dispatch TU: standalone (its XXH_INLINE_ALL copy of xxhash.h
 # must not share a unity batch with memory_compress.cpp), no PCH; empty
 # unless GTOPT_XXHASH_DISPATCH_ACTIVE.
@@ -1229,7 +1383,7 @@ package_target(
   SameMajorVersion
   DEPENDENCIES
   "spdlog 1.17.0"
-  "strong_type 15"
+  "strong_type 16"
   "daw 3.31.0"
 )
 
@@ -1241,17 +1395,26 @@ if(GTOPT_INSTALL_LIBRARY)
           LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
           ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
           RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+  # gtopt-lu (libgtlu.a + <gtlu/...>): gtopt_core links it and every
+  # gtopt header with an index type includes it; gtoptConfig.cmake makes
+  # gtopt-lu::gtlu from it unless the consumer has its own.
+  install(TARGETS gtlu
+          LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+          ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+          RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
   if(GTOPT_INSTALL_HEADERS)
     # Configure-generated headers (kappa_mode_default.hpp, names_builtin,
     # ...): public headers include them.
     install(DIRECTORY "${PROJECT_BINARY_DIR}/generated/gtopt/"
             DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/gtopt"
             FILES_MATCHING PATTERN "*.hpp")
+    install(DIRECTORY "${gtopt_lu_SOURCE_DIR}/include/gtlu"
+            DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
     # The header-only dependencies gtopt was compiled with, at their
     # pinned versions: daw_json_link 3.31.0 WITH gtopt's patch (the
     # public gtopt/json/ headers instantiate it, so a consumer must use
     # the same copy) + daw_header_libraries + daw_utf_range, and
-    # strong_type v15.  gtoptConfig.cmake makes daw::daw-json-link and
+    # strong_type v16.  gtoptConfig.cmake makes daw::daw-json-link and
     # strong_type::strong_type from them unless the consumer has them.
     set(_gtopt_deps_dir "${CMAKE_INSTALL_INCLUDEDIR}/gtopt-deps")
     foreach(_gtopt_dep_inc IN ITEMS "${daw_SOURCE_DIR}/include"

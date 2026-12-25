@@ -25,10 +25,11 @@ import numpy as np
 import pandas as pd
 
 from gtopt_shared import output_reader
+from gtopt_shared.case_files import load_case_planning
 from gtopt_shared.case_reader import TimeGrid
 from gtopt_shared.results_reader import GtoptResults
 from gtopt_shared.results_writer import find_planning_json
-from gtopt_shared.json_input import load_json
+from gtopt_shared.solution_csv import method_of, total_objective
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +70,7 @@ def array_of(cls: str) -> str:
 
 def _load_planning(path: Path) -> dict[str, Any] | None:
     try:
-        data = load_json(path)
+        data = load_case_planning(path)
     except (OSError, ValueError) as exc:
         logger.warning("%s: unreadable planning (%s)", path, exc)
         return None
@@ -261,12 +262,7 @@ class Run:
         return float(hours)
 
     def objective(self) -> float | None:
-        """Expected total cost: Σ ``obj_value`` of the first-phase cells.
-
-        ``solution.csv`` holds one row per (scene, phase); a phase's
-        objective includes the cost-to-go of the later phases, so the rows
-        of the first phase add up to the expected total.
-        """
+        """Expected total cost (:func:`total_objective`)."""
         path = self.out_dir / "solution.csv"
         if not path.is_file():
             return None
@@ -276,6 +272,4 @@ class Run:
             return None
         if "obj_value" not in df.columns or df.empty:
             return None
-        if "phase" in df.columns:
-            df = df[df["phase"] == df["phase"].min()]
-        return float(pd.to_numeric(df["obj_value"], errors="coerce").fillna(0).sum())
+        return total_objective(df.to_dict("records"), method_of(self.planning))

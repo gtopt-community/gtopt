@@ -19,7 +19,10 @@
 
 #pragma once
 
+#include <optional>
+
 #include <gtopt/capacity_object_lp.hpp>
+#include <gtopt/carrier_arc.hpp>
 #include <gtopt/carrier_converter.hpp>
 #include <gtopt/storage_lp.hpp>
 
@@ -82,12 +85,30 @@ public:
   }
   /// @}
 
+  /// Lossless mode: the arc of a one-input, one-output conversion (unset
+  /// otherwise) and its columns in a cell, read by `CarrierLoop`.
+  [[nodiscard]] const std::optional<CarrierArc>& loop_arc() const noexcept
+  {
+    return m_loop_arc_;
+  }
+  [[nodiscard]] const BIndexHolder<CarrierLoopColumn>* find_loop_columns(
+      const ScenarioLP& scenario, const StageLP& stage) const noexcept
+  {
+    const auto it = m_loop_columns_.find({scenario.uid(), stage.uid()});
+    return it != m_loop_columns_.end() ? &it->second : nullptr;
+  }
+
 private:
   OptTBRealSched efficiency;
   OptTBRealSched ocost;
 
   STBIndexHolder<ColIndex> input_cols;
   STBIndexHolder<RowIndex> capacity_rows;
+
+  bool m_lossless_ {false};  ///< `model_options.lossless`
+  std::optional<CarrierArc> m_loop_arc_ {};
+  STBIndexHolder<CarrierLoopColumn> m_loop_columns_ {};
+  STBIndexHolder<CarrierLoopFold> m_loop_folds_ {};
 };
 
 static_assert(CarrierConverterLP::Element::class_name

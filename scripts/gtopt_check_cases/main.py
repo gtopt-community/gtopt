@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any
 
 from gtopt_shared.gtopt_binary import find_gtopt_binary, not_found_hint
+from gtopt_shared.check_options import parse_args_checked
 
 from .checks import (
     RunSpec,
@@ -112,7 +113,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    args = parse_args_checked(build_parser(), argv)
     repo = args.repo.expanduser().resolve()
     if not (repo / "catalog.json").is_file():
         print(f"{repo}: no catalog.json", file=sys.stderr)

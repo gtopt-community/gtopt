@@ -1,0 +1,129 @@
+{
+ "options": {
+  "annual_discount_rate": 0.0,
+  "output_format": "csv",
+  "output_compression": "uncompressed",
+  "model_options": {
+   "use_single_bus": true,
+   "scale_objective": 1000,
+   "demand_fail_cost": 1000
+  }
+ },
+ "simulation": {
+  "block_array": [
+   {
+    "uid": 1,
+    "duration": 1
+   }
+  ],
+  "stage_array": [
+   {
+    "uid": 1,
+    "first_block": 0,
+    "count_block": 1,
+    "chronological": true
+   }
+  ],
+  "scenario_array": [
+   {
+    "uid": 1,
+    "probability_factor": 1
+   }
+  ]
+ },
+ "system": {
+  "name": "gas_pipe_bidirectional",
+  "bus_array": [
+   {
+    "uid": 1,
+    "name": "b1"
+   }
+  ],
+  "gas_node_array": [
+   {
+    "uid": 1,
+    "name": "A",
+    "pmin": 30,
+    "pmax": 60
+   },
+   {
+    "uid": 2,
+    "name": "B",
+    "pmin": 30,
+    "pmax": 60
+   },
+   {
+    "uid": 3,
+    "name": "C",
+    "pmin": 30,
+    "pmax": 60
+   },
+   {
+    "uid": 4,
+    "name": "D",
+    "pmin": 30,
+    "pmax": 60
+   }
+  ],
+  "gas_supply_array": [
+   {
+    "uid": 1,
+    "name": "LNG_B",
+    "gas_node": "B",
+    "fmax": 1000,
+    "cost": 100
+   }
+  ],
+  "gas_demand_array": [
+   {
+    "uid": 1,
+    "name": "DA",
+    "gas_node": "A",
+    "load": 30,
+    "fail_cost": 1000
+   },
+   {
+    "uid": 2,
+    "name": "DC",
+    "gas_node": "C",
+    "load": 40,
+    "fail_cost": 1000
+   },
+   {
+    "uid": 3,
+    "name": "DD",
+    "gas_node": "D",
+    "load": 20,
+    "fail_cost": 1000
+   }
+  ],
+  "gas_pipe_array": [
+   {
+    "uid": 1,
+    "name": "P_AB",
+    "gas_node_a": "A",
+    "gas_node_b": "B",
+    "weymouth_mode": "none",
+    "bidirectional": true,
+    "fmax": 300
+   },
+   {
+    "uid": 2,
+    "name": "P_BC",
+    "gas_node_a": "B",
+    "gas_node_b": "C",
+    "weymouth_mode": "none",
+    "fmax": 300
+   },
+   {
+    "uid": 3,
+    "name": "P_DC",
+    "gas_node_a": "D",
+    "gas_node_b": "C",
+    "weymouth_mode": "none",
+    "bidirectional": true,
+    "fmax": 300
+   }
+  ]
+ }
+}

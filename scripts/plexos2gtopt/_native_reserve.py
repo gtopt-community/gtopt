@@ -50,9 +50,14 @@ native plane-based requirement (``ReserveZone.urreq_planes`` /
   scenario) leaves the zone HARD, and the case is marked
   ``hard_reserves`` so the writer emits no global shortage cost
   (``--soft-unpenalised-constraints P`` softens them at ``P``); a
-  non-zero cost on the
-  requirement DV (PLEXOS charges 10 $/MW of requirement) is kept through
-  a one-term link row ``R_dv = reserve_zone(Z).up``;
+  non-zero cost on the requirement DV (PLEXOS charges 10 $/MW of
+  requirement) is dropped by default: the planes already hold the
+  requirement, and the cost only adds ``10 · coef`` to the price of every
+  term of a plane.  ``--reserve-requirement-cost plexos`` keeps it through
+  a one-term link row ``R_dv = reserve_zone(Z).up``.  The cost of the
+  contingency DVs (``MaxLoad_SEN``, ``MaxInjection_SEN``) is dropped by
+  default too, their bounds stay (``--reserve-contingency-cost plexos``
+  keeps it);
 * pure provision-sum rows (``Σ c_g·r_g [+ VoRS] >= RHS``, e.g.
   ``CSF_UpMinProvision`` / ``CTF_*MinProvision``) become fixed-requirement
   zones (``urreq`` / ``drreq`` = RHS, cost = the row penalty).
@@ -81,6 +86,7 @@ from pathlib import Path
 from typing import Any
 
 from .entities import (
+    DecisionVariableSpec,
     InertiaCreditSpec,
     InertiaProvisionSpec,
     InertiaZoneSpec,
@@ -105,6 +111,13 @@ RESERVE_LOAD_TERMS = ("exogenous", "endogenous")
 #: ``"exogenous"`` (``system_inertia`` = must-run H·S, data) and
 #: ``"endogenous"`` (PLEXOS-compat dispatch provision, reconciliation).
 RESERVE_INERTIA_TERMS = ("commitment", "exogenous", "endogenous")
+#: ``--reserve-requirement-cost`` / ``--reserve-contingency-cost`` choices:
+#: ``"off"`` (cost 0) or ``"plexos"`` (the Objective Function Coefficient of
+#: the PLEXOS Decision Variable).
+RESERVE_DV_COST_MODES = ("off", "plexos")
+#: Default of each option: neither cost is part of the reserve model.
+DEFAULT_RESERVE_REQUIREMENT_COST = "off"
+DEFAULT_RESERVE_CONTINGENCY_COST = "off"
 #: Inertia terms that read ``I`` from the ``Inertia_SEN`` InertiaZone.
 _ZONE_INERTIA_TERMS = ("commitment", "endogenous")
 #: Default ``--reserve-load-factor``.  (Gen − BESS charge)/demand has median
@@ -204,6 +217,12 @@ class NativeReserveOptions:
     #: requirement is ``>=``, its excess free (the surplus slack is a
     #: PLEXOS device, not part of the reserve model).
     surplus_equality: bool = False
+    #: Cost of the ``*_Requirement`` DVs (CEN: 10 $/MW), see
+    #: :data:`RESERVE_DV_COST_MODES`.
+    requirement_cost: str = DEFAULT_RESERVE_REQUIREMENT_COST
+    #: Cost of the contingency DVs of the planes (CEN: ``MaxLoad_SEN``
+    #: 1000 $/MW, ``MaxInjection_SEN`` 0.01 $/MW).
+    contingency_cost: str = DEFAULT_RESERVE_CONTINGENCY_COST
 
     @property
     def endogenous(self) -> bool:
@@ -222,6 +241,16 @@ class NativeReserveOptions:
             raise ValueError(f"unknown reserve_model {model!r}")
         if load_term not in RESERVE_LOAD_TERMS:
             raise ValueError(f"unknown reserve_load_term {load_term!r}")
+        dv_costs = {
+            key: str(options.get(key) or default)
+            for key, default in (
+                ("reserve_requirement_cost", DEFAULT_RESERVE_REQUIREMENT_COST),
+                ("reserve_contingency_cost", DEFAULT_RESERVE_CONTINGENCY_COST),
+            )
+        }
+        for key, mode in dv_costs.items():
+            if mode not in RESERVE_DV_COST_MODES:
+                raise ValueError(f"unknown {key} {mode!r}")
         factor = options.get("reserve_load_factor")
         load_factor = DEFAULT_RESERVE_LOAD_FACTOR if factor is None else float(factor)
         if load_factor <= 0.0:
@@ -254,6 +283,8 @@ class NativeReserveOptions:
                 else None
             ),
             surplus_equality=bool(options.get("reserve_surplus_equality")),
+            requirement_cost=dv_costs["reserve_requirement_cost"],
+            contingency_cost=dv_costs["reserve_contingency_cost"],
         )
 
 
@@ -721,6 +752,10 @@ class _Builder:  # pylint: disable=too-many-instance-attributes
         #: Every slack DV read from a replaced row, classified (see
         #: :class:`SlackRecord`).
         self.slacks: list[SlackRecord] = []
+        #: ``{requirement DV: (zone, "up" | "dn")}`` of the native zones.
+        self.requirement_zones: dict[str, tuple[str, str]] = {}
+        #: Contingency DVs read by the planes of the native zones.
+        self.contingency_dvs: set[str] = set()
 
     # -- discovery ---------------------------------------------------------
     def requirement_dvs(self) -> dict[str, Row]:
@@ -1237,22 +1272,8 @@ class _Builder:  # pylint: disable=too-many-instance-attributes
         for row in zone.calc_rows:
             self.replaced[row.spec.name] = f"ReserveZone '{zone.name}' plane"
         self.replaced[zone.prov_row.spec.name] = f"ReserveZone '{zone.name}'"
-        req_spec = self.dvs.get(zone.req_dv)
-        if req_spec is not None and req_spec.cost != 0.0:
-            attr = "up" if up else "dn"
-            self.extra_ucs.append(
-                UserConstraintSpec(
-                    name=f"{zone.name}_RequirementCost",
-                    expression=(
-                        f'1 * decision_variable("{zone.req_dv}").value - 1 * '
-                        f'reserve_zone("{zone.name}").{attr} = 0'
-                    ),
-                    description=(
-                        f"{_NOTE}: carries the PLEXOS cost of {zone.req_dv} "
-                        f"({req_spec.cost:g} $/MW) onto the native requirement"
-                    ),
-                )
-            )
+        self.requirement_zones[zone.req_dv] = (zone.name, "up" if up else "dn")
+        self.contingency_dvs |= zone.contingency_dvs
 
     def _nonnegative_contingency(self, plane: ReservePlaneSpec) -> ReservePlaneSpec:
         """Drop a ``contingency_coef`` with a negative value.
@@ -1795,7 +1816,72 @@ class _Builder:  # pylint: disable=too-many-instance-attributes
                 )
             )
         out.extend(self.extra_ucs)
+        out.extend(self._requirement_links())
         return tuple(out)
+
+    def _requirement_links(self) -> list[UserConstraintSpec]:
+        """``R_dv = reserve_zone(Z).up`` rows of the priced requirements.
+
+        A requirement DV without a cost needs the link only when a row that
+        stays active still reads it (else the DV would float free there).
+        """
+        links: list[UserConstraintSpec] = []
+        for dv, (zone, attr) in self.requirement_zones.items():
+            spec = self.dvs.get(dv)
+            if spec is None:
+                continue
+            keep_cost = self.opts.requirement_cost == "plexos" and spec.cost != 0.0
+            readers = [
+                r.spec.name
+                for r in self.rows.values()
+                if r.spec.name not in self.replaced
+                and r.spec.active is not False
+                and dv in r.dvs()
+            ]
+            if keep_cost:
+                why = f"carries the PLEXOS cost of {dv} ({spec.cost:g} $/MW)"
+                name = f"{zone}_RequirementCost"
+            elif readers:
+                why = f"{dv} is still read by {', '.join(sorted(readers))}: tied"
+                name = f"{zone}_RequirementLink"
+            else:
+                continue
+            links.append(
+                UserConstraintSpec(
+                    name=name,
+                    expression=(
+                        f'1 * decision_variable("{dv}").value - 1 * '
+                        f'reserve_zone("{zone}").{attr} = 0'
+                    ),
+                    description=f"{_NOTE}: {why} onto the native requirement",
+                )
+            )
+        return links
+
+    def decision_variables(self) -> tuple[DecisionVariableSpec, ...]:
+        """Decision variables without the costs the options switch off."""
+        free: set[str] = set()
+        if self.opts.requirement_cost == "off":
+            free |= self.requirement_zones.keys()
+        if self.opts.contingency_cost == "off":
+            free |= self.contingency_dvs
+        dropped = [
+            d for d in self.case.decision_variables if d.name in free and d.cost != 0.0
+        ]
+        if not dropped:
+            return self.case.decision_variables
+        logger.info(
+            "%s: PLEXOS cost dropped from %s (bounds kept; "
+            "--reserve-requirement-cost / --reserve-contingency-cost plexos "
+            "keeps it)",
+            _NOTE,
+            ", ".join(f"{d.name} ({d.cost:g} $/MW)" for d in dropped),
+        )
+        names = {d.name for d in dropped}
+        return tuple(
+            replace(d, cost=0.0) if d.name in names else d
+            for d in self.case.decision_variables
+        )
 
 
 def _same_units(units: Sequence[Term], definition: Mapping[str, float]) -> bool:
@@ -1940,4 +2026,5 @@ def apply_native_reserve(
         inertia_zones=case.inertia_zones + tuple(builder.inertia_zones),
         inertia_provisions=case.inertia_provisions + tuple(builder.inertia_provisions),
         user_constraints=builder.user_constraints(),
+        decision_variables=builder.decision_variables(),
     )

@@ -14,11 +14,13 @@ terminal value) and both end states evaluated on the same FCF (the
 consistent model's phase-0 cuts); states the operator model lacks take
 the consistent model's end value (reported).
 
-Cut convention (gtopt cut parquet, schema v4): a cut row is
+Cut convention (gtopt cut parquet, schema v5): a cut row is
 ``sum_i val_i x_i + sum_a val_a alpha_a >= rhs`` with the alpha columns
 in class ``Sddp``; for one alpha column with coefficient 1 this is
 ``alpha >= rhs - sum_i val_i x_i`` and the water value of x_i at the
-active cut is ``val_i``.
+active cut is ``val_i``.  Rows are at UNIT probability (gtopt divides a
+scene's cut by its probability on export), so :func:`expected_fcf`
+weighs each scene's FCF by its probability exactly once.
 """
 
 from __future__ import annotations
@@ -36,7 +38,7 @@ import pyarrow.parquet as pq
 from gtopt_daily.base import find_case_json
 from gtopt_daily.names import load_aliases, match_names
 from gtopt_shared import output_reader
-from gtopt_shared.json_input import load_json
+from gtopt_shared.case_files import load_case_planning
 from gtopt_shared.committed_csv import open_csv_text, resolve_csv_path
 
 StateKey = tuple[str, str, int]
@@ -267,8 +269,8 @@ def compare(
     *published* maps PCP storage names to the published PLEXOS end-of-week
     volume (PCP units), e.g. from :func:`published_end_volumes`.
     """
-    dj = load_json(find_case_json(Path(daily_case)))
-    pj = load_json(find_case_json(Path(pcp_case)))
+    dj = load_case_planning(find_case_json(Path(daily_case)))
+    pj = load_case_planning(find_case_json(Path(pcp_case)))
     d_res = {r["name"]: r for r in dj["system"].get("reservoir_array", [])}
     p_res = list(pj["system"].get("reservoir_array", []))
     rmap = match_names(

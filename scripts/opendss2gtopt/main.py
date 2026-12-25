@@ -11,6 +11,7 @@ from pathlib import Path
 
 from gtopt_config import add_color_argument
 from gtopt_shared.json_planning import write_planning
+from gtopt_shared.check_options import parse_args_checked
 
 from .buscoords import (
     apply_bus_positions,
@@ -19,9 +20,11 @@ from .buscoords import (
     read_buscoords,
 )
 from .convert import NETWORK_MODELS, TIME_MODES, build_planning
-from .dss_parser import parse_dss
+from .csv_feeder import is_csv_feeder, read_csv_feeder, to_dss
+from .dss_parser import DssParser, parse_dss
 from .dss_values import DssValueError
 from .network import SCALINGS, TIE_SWITCHES, Network, build_network
+from .phase_split import IMPEDANCES, split_phases
 from .reduce import reduce_series
 from .vad_time import TIME_MODES as VAD_TIME_MODES
 from .vad_time import DEFAULT_DAYS, expand_time, load_days_csv, year_levels
@@ -50,6 +53,14 @@ equivalent: Line/LineCode/LineGeometry -> Line (positive-sequence ohm,
 (tap_ratio), RegControl -> optimised taps, Load -> Demand, Generator/
 PVSystem -> Generator, Storage -> Battery, Capacitor -> Capacitor.
 The per-phase data is written to <name>_phases.json for later use.
+--phase-model per-phase writes one decoupled network per phase instead
+(unbalanced low-voltage feeders, see opendss2gtopt.phase_split);
+--phase-model coupled adds the mutual impedance between the phase
+conductors (three-phase LinDistFlow, ldf_phase_model = coupled).
+
+The input may also be a directory of CSV/xlsx tables in the IEEE
+European LV Test Feeder layout (LineCodes, Lines, Loads, LoadShapes,
+Source, Transformer): it is converted to an OpenDSS script first.
 
 --network-model lindistflow writes the distribution fields (bus voltage
 limits, reactive power, taps, capacitors) for gtopt's LinDistFlow
@@ -61,6 +72,8 @@ Examples:
   opendss2gtopt --info IEEE13Nodeckt.dss
   opendss2gtopt IEEE13Nodeckt.dss -o ieee13 --network-model lindistflow
   opendss2gtopt IEEE123Master.dss -o ieee123 --time-mode daily
+  opendss2gtopt European_LV_CSV/ -o eulv --network-model lindistflow \
+      --phase-model coupled
 """
 
 
@@ -77,10 +90,14 @@ def make_parser() -> argparse.ArgumentParser:
         nargs="?",
         type=Path,
         default=None,
-        help="OpenDSS master .dss script (alternative to -i)",
+        help="OpenDSS master .dss script or CSV feeder directory (alternative to -i)",
     )
     parser.add_argument(
-        "-i", "--input", type=Path, default=None, help="OpenDSS master .dss script"
+        "-i",
+        "--input",
+        type=Path,
+        default=None,
+        help="OpenDSS master .dss script or CSV feeder directory",
     )
     parser.add_argument(
         "-o",
@@ -104,6 +121,23 @@ def make_parser() -> argparse.ArgumentParser:
         default="phase-count",
         help="n-phase branch impedance scaling (default: "
         "phase-count = 3/n x Z1; pos-seq = Z1)",
+    )
+    parser.add_argument(
+        "--phase-model",
+        choices=("balanced", "per-phase", "coupled"),
+        default="balanced",
+        help="balanced (default): positive-sequence equivalent; per-phase: "
+        "one decoupled network per phase below the source voltage "
+        "(single-phase loads on their phase); coupled: per-phase plus the "
+        "mutual impedance of the line codes (three-phase LinDistFlow, "
+        "ldf_phase_model = coupled)",
+    )
+    parser.add_argument(
+        "--phase-impedance",
+        choices=IMPEDANCES,
+        default="self",
+        help="per-phase branch impedance: self (default; (2 Z1 + Z0)/3 for "
+        "sequence data) or pos-seq (Z1)",
     )
     parser.add_argument(
         "--time-mode",
@@ -424,13 +458,22 @@ def run(args: argparse.Namespace) -> int:
         )
         return 2
     try:
-        circuit = parse_dss(src)
+        if is_csv_feeder(Path(src)):
+            circuit = DssParser().parse_text(to_dss(read_csv_feeder(Path(src))))
+        else:
+            circuit = parse_dss(src)
         net = build_network(
             circuit,
             scaling=args.scaling,
             line_charging=not args.no_line_charging,
             tie_switches=args.tie_switches,
         )
+        if args.phase_model in ("per-phase", "coupled"):
+            net = split_phases(
+                net,
+                impedance=args.phase_impedance,
+                coupled=args.phase_model == "coupled",
+            )
     except (FileNotFoundError, ValueError, DssValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -440,6 +483,13 @@ def run(args: argparse.Namespace) -> int:
     if args.line_rating != "norm":
         for br in net.branches:
             br.rating_mva = br.emerg_mva if args.line_rating == "emerg" else None
+    if args.reduce_series and args.phase_model == "coupled":
+        print(
+            "error: --reduce-series does not keep the mutual coupling of "
+            "--phase-model coupled",
+            file=sys.stderr,
+        )
+        return 2
     if args.reduce_series:
         logging.getLogger(__name__).info(
             "series reduction removed %d buses", reduce_series(net)
@@ -579,7 +629,7 @@ def _export_sink(args: argparse.Namespace) -> bool:
 
 def main(argv: list[str] | None = None) -> None:
     """Parse arguments and run."""
-    args = make_parser().parse_args(argv)
+    args = parse_args_checked(make_parser(), argv)
     logging.basicConfig(
         level=getattr(logging, args.log_level), format="%(levelname)s %(message)s"
     )

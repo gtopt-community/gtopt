@@ -1,0 +1,1 @@
+{"system":{"name":"n","bus_array":[{"uid":1,"name":"b1"}],"generator_array":[{"uid":1,"name":"g1","bus":"b1","pmax":-0,"gcost":-0.0}]}}

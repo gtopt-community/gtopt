@@ -17,6 +17,7 @@ from gtopt_lng_econ import MMBTU_PER_M3_LNG
 from gtopt_lng_econ.cells import Cell
 from gtopt_lng_econ.checks import chain_recovery, lmp_floor, violations
 from gtopt_lng_econ.lp_ref import Result, solve
+from gtopt_lng_econ.marginal import marginal, readme_lines
 from gtopt_lng_econ.model import Case, to_planning
 
 
@@ -214,6 +215,8 @@ def readme(cell: Cell) -> str:
             "Plausibility (`gtopt_lng_econ.checks`): "
             + ("all rules hold" if not bad else "; ".join(bad))
             + f"; LMP floor {_fmt(lmp_floor(case), 4)} USD/MWh.",
+            "",
+            *readme_lines(case, marginal(case)),
         ]
     lines += ["", "## Files and run", ""]
     lines.append(f"- `{cell.name}.json`: monolithic (e2e input).")

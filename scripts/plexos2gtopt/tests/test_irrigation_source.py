@@ -206,18 +206,26 @@ def test_unknown_reference_fails(tmp_path: Path) -> None:
 
 # -- --irrigation-topology physical --------------------------------------------
 
-#: sha256 of the plexos-mode projection of ``_planning()`` (planning JSON with
-#: sorted keys + every written file).  Equal to the output of the code BEFORE
-#: the physical topology existed (0cc2d9c618): ``plexos`` mode must stay
-#: byte-identical.  Only update together with an intended plexos-mode change.
-_PLEXOS_MODE_SHA = "2ec34ed0defaaa510eff0fb1bf1efcbab9063642d2c22ebc0bc534eb65bf631f"
+#: sha256 of the plexos-mode projection of ``_planning()``: planning JSON with
+#: sorted keys + every written file, the PAMPL without comments and blank
+#: lines.  The ``physical`` topology must not change it.  2026-12-24: updated
+#: for the agreement rules of 1.5.0 (2025 level-volume curve, ledgers, deficit
+#: cap, savings account, stage rows).  Only update with an intended change.
+_PLEXOS_MODE_SHA = "0b2e9b17f063920085246b3e8c01fe414aa92f730aa35cbda7b9915096849bdf"
 
 
 def _digest(p: dict[str, Any], out: Path) -> str:
     h = hashlib.sha256(json.dumps(p, sort_keys=True).encode())
     for f in sorted(out.iterdir()):
         h.update(f.name.encode())
-        h.update(f.read_bytes())
+        data = f.read_bytes()
+        if f.suffix == ".pampl":  # the rules, not their comments and spacing
+            data = b"\n".join(
+                line
+                for line in data.splitlines()
+                if line.strip() and not line.lstrip().startswith(b"#")
+            )
+        h.update(data)
     return h.hexdigest()
 
 
@@ -235,6 +243,45 @@ def test_plexos_mode_byte_identical(tmp_path: Path) -> None:
     assert _digest(p, tmp_path) == _PLEXOS_MODE_SHA
     s = p["system"]
     assert not {"Armerillo", "BPretilCol"} & {j["name"] for j in s["junction_array"]}
+
+
+@pytest.mark.parametrize("topology", ["plexos", "physical"])
+@pytest.mark.parametrize("model", ["agreement", "plp"])
+def test_rules_read_existing_flows(tmp_path: Path, topology: str, model: str) -> None:
+    """Every rule of every right names Flow elements of the PLEXOS case."""
+    p = _planning()
+    if topology == "physical":  # the inflows the physical map points at
+        p["system"]["flow_array"] += [
+            {"uid": 91, "name": "inflow_Armerillo", "junction": "COLBUN"},
+            {"uid": 92, "name": "inflow_Rio_Melado", "junction": "PEHUENCHE"},
+        ]
+    apply_irrigation_source(
+        p,
+        {
+            "irrigation_source": str(_PLP),
+            "irrigation_topology": topology,
+            "irrigation_model": model,
+        },
+        tmp_path,
+    )
+    flows = {f["name"] for f in p["system"]["flow_array"]}
+    read = {
+        name
+        for fr in p["system"]["flow_right_array"]
+        for key in ("bound_rule", "fmin_rule", "fmax_rule")
+        if isinstance(fr.get(key), dict)
+        for name in fr[key].get("flows") or []
+    }
+    assert read <= flows
+    # The deficit of each hydrology needs every inflow of the basin.
+    assert bool(read) == (topology == "physical")
+
+
+def test_rule_with_unknown_inflow_rejected() -> None:
+    proj = IrrigationProjector(_planning(), {})
+    rule = {"axis": "inflow", "flows": ["NOPE"], "segments": []}
+    with pytest.raises(ValueError, match="no PLEXOS Flow.*NOPE"):
+        proj.translate_entity({"name": "a", "fmax_rule": rule})
 
 
 def test_bad_topology_rejected() -> None:

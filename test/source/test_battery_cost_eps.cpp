@@ -3,7 +3,7 @@
 // Battery throughput cost ε_b (`model_options.battery_cost_eps`,
 // `Battery.cost_eps`): ε_b·Δ on BOTH the charge (finp) and
 // the discharge (fout) column, the battery analogue of the line
-// `loss_cost_eps`.
+// `loss_thermal_cost`.
 //
 // Threshold: cycling x MWh in and η_rt·x out within one block withdraws
 // (1 − η_rt)·x from the bus (earning −π·(1 − η_rt)·x at bus price π) and

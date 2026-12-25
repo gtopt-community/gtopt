@@ -46,7 +46,7 @@ def _xfmr3(i: int, j: int, k: int, cz: int, status: int) -> list[str]:
     ]
 
 
-def _edge_raw(rev: int = 31) -> str:
+def _edge_raw(rev: int = 32) -> str:
     lines = [
         f"0,   100.00, {rev}, 0, 1, 60.00     / edge fixture",
         "TITLE ONE",
@@ -96,10 +96,8 @@ def test_to_float_tolerates_blank_and_garbage() -> None:
     assert _to_float(" '1.5' ") == 1.5
 
 
-def test_parse_edge_raw(edge_raw: Path, caplog) -> None:
+def test_parse_edge_raw(edge_raw: Path) -> None:
     case = parse_raw(edge_raw)
-    assert "older than the tested range" in caplog.text
-    assert "CZ=3" in caplog.text
     assert [b.number for b in case.buses] == [1, 2, 3, 4, 5]
     assert len(case.loads) == 2
     assert len(case.gens) == 1

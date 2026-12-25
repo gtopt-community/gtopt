@@ -16,6 +16,7 @@ from typing import Any
 
 from gtopt_config import add_color_argument
 from gtopt_shared.case_csv import add_compress_csv_argument
+from gtopt_shared.cyclic_reservoirs import add_daily_cycle_argument
 from gtopt_shared.element_options import ElementListAction, add_strict_names_argument
 from gtopt_shared.case_csv import configure as configure_compress_csv
 from gtopt_shared.cli_flags import (
@@ -24,7 +25,7 @@ from gtopt_shared.cli_flags import (
     add_lift_line_caps_argument,
     add_line_losses_mode_argument,
     add_line_losses_pwl_argument,
-    add_loss_cost_eps_argument,
+    add_loss_thermal_cost_argument,
     add_loss_secant_segments_argument,
     add_no_lift_lines_argument,
     add_scale_theta_argument,
@@ -53,7 +54,11 @@ from gtopt_shared.state_snapshot import (
     write_state_snapshot,
 )
 from gtopt_shared.source_versions import add_source_version_argument
+from gtopt_shared.check_options import parse_args_checked
 
+from ._uc_simplify import AUXILIARY_UC_MODES
+from ._battery_self_discharge import BATTERY_SELF_DISCHARGE_MODES
+from ._bess_reserve import BESS_ENERGY_USAGE_MODES
 from ._aux_use import (
     DEFAULT_GENERATION_AUX_RATING,
     DEFAULT_GENERATION_AUX_USE,
@@ -61,6 +66,9 @@ from ._aux_use import (
     GENERATION_AUX_USE_MODES,
 )
 from ._commitment_policy import UC_RELAX_MODES
+from ._commitment_pmin import DEFAULT_DOCUMENTED, DEFAULT_SMALL_PMIN_MW
+from ._trivial_commitments import UC_TRIVIAL_MODES
+from ._fuel_variants import UC_CONFIG_STARTUP_MODES, UC_FUEL_VARIANT_MODES
 from ._contingency import (
     CONTINGENCY_MODES,
     CONTINGENCY_RATINGS,
@@ -77,6 +85,7 @@ from ._provision_cost import (
 from ._horizon import BOUNDARY_CUT_MODES, END_TARGET_MODES, parse_constraint_rules
 from ._plexos_versions import SOURCE_FORMAT, versions_help
 from ._provision_off import PROVISION_OFF_MODES
+from ._reserve_pricing import RESERVE_PRICING_MODES
 from ._drop_reserves import DEGENERATE_CHOICES
 from ._reserve_ucs import RESERVE_UC_MODES, RESERVE_UC_SCOPES
 from ._renewable_floor import RENEWABLE_FLOOR_MODES
@@ -88,12 +97,16 @@ from ._rhs_period import RHS_PERIOD_RESOLUTION_MODES
 from .plexos_xml import ROW_RESOLUTION_MODES
 from .auto_lift_lines import DEFAULT_THRESHOLD
 from ._native_reserve import (
+    DEFAULT_RESERVE_CONTINGENCY_COST,
     DEFAULT_RESERVE_LOAD_FACTOR,
+    DEFAULT_RESERVE_REQUIREMENT_COST,
+    RESERVE_DV_COST_MODES,
     RESERVE_INERTIA_TERMS,
     RESERVE_LOAD_TERMS,
     RESERVE_MODELS,
 )
 from ._gas_tanks import GAS_TANK_MODES, GAS_USABLE_MODES
+from ._prohibited_zones import PROHIBITED_ZONE_MODES
 from ._lng_inflexible import (
     DEFAULT_LNG_INFLEXIBLE_MODE,
     DEFAULT_LNG_VALUE_SOURCE,
@@ -102,6 +115,7 @@ from ._lng_inflexible import (
 )
 from .info_display import display_plexos_info
 from .parsers import (
+    BATTERY_SCHEDULE_MODES,
     BESS_SIMULTANEOUS_MODES,
     DEFAULT_BESS_SIMULTANEOUS_MODE,
     EL0_LINES_MODES,
@@ -154,6 +168,27 @@ PLEXOS_LEGACY_PROFILES: dict[str, tuple[LegacyToggle, ...]] = {
             ("--reserve-provision-cost",),
         ),
         LegacyToggle(
+            "reserve_pricing",
+            "cen",
+            "reserve cost = CEN formulation: Offer + (CPU+CV+CC)*gamma up, "
+            "(PCO-CV+CC+Offer)*gamma down (expected activation priced; "
+            "negative down cost for thermal units)",
+            ("--reserve-pricing",),
+        ),
+        LegacyToggle(
+            "reserve_requirement_cost",
+            "plexos",
+            "cost of the CPF *_Requirement variables kept (10 $/MW)",
+            ("--reserve-requirement-cost",),
+        ),
+        LegacyToggle(
+            "reserve_contingency_cost",
+            "plexos",
+            "cost of the CPF contingency variables kept (MaxLoad_SEN "
+            "1000 $/MW, MaxInjection_SEN 0.01 $/MW)",
+            ("--reserve-contingency-cost",),
+        ),
+        LegacyToggle(
             "el0_lines",
             "unenforced",
             "EL=0 / below-threshold line ratings never enforced",
@@ -171,6 +206,12 @@ PLEXOS_LEGACY_PROFILES: dict[str, tuple[LegacyToggle, ...]] = {
             "-Slack surplus (CPF5mUp_Slack 1 $/MW) instead of '>='",
         ),
         LegacyToggle(
+            "daily_cycle_reservoirs",
+            "none",
+            "every Storage keeps its volume state and end target (PANGUE too)",
+            ("--daily-cycle-reservoirs",),
+        ),
+        LegacyToggle(
             "no_plp_embalses",
             True,
             "no PLP embalses.csv cross-reference patch",
@@ -184,11 +225,53 @@ PLEXOS_LEGACY_PROFILES: dict[str, tuple[LegacyToggle, ...]] = {
             ("--renewable-floors",),
         ),
         LegacyToggle(
+            "prohibited_zones",
+            "model",
+            "rough-running (prohibited) zones only where the run Model's "
+            "Scenarios activate them (PLEXOS ForbiddenZonesActivation)",
+            ("--prohibited-zones",),
+        ),
+        LegacyToggle(
+            "auxiliary_ucs",
+            "keep",
+            "helper decision variables and never-binding rows of the user "
+            "constraints written as in PLEXOS",
+            ("--auxiliary-ucs",),
+        ),
+        LegacyToggle(
+            "battery_schedules",
+            "fixed",
+            "the operator's fixed battery programs (GEN_BAT_* / LOAD_BAT_* "
+            "hourly Data-File rows) kept",
+            ("--battery-schedules",),
+        ),
+        LegacyToggle(
+            "battery_self_discharge",
+            "plexos",
+            "batteries without a PLEXOS Self Discharge Rate are lossless "
+            "(the PLEXOS default; the fixed programs are written for it)",
+            ("--battery-self-discharge",),
+        ),
+        LegacyToggle(
+            "bess_energy_usage",
+            "file",
+            "expected deployment of the BESS reserves (CF_*_COMP) moves the "
+            "state of charge (only with --bess-reserve native)",
+            ("--bess-energy-usage",),
+        ),
+        LegacyToggle(
             "plexos_aux_batteries",
             "keep",
             "rows of the auxiliary batteries kept (AUX term redirected "
             "to the main battery)",
             ("--plexos-aux-batteries",),
+        ),
+        LegacyToggle(
+            "line_losses_pwl",
+            "tangent",
+            "signed-flow loss rows as tangents (underestimate the loss), not "
+            "the P2L pieces",
+            ("--line-losses-pwl",),
         ),
     ),
 }
@@ -419,6 +502,34 @@ def _add_reserve_arguments(parser: argparse.ArgumentParser) -> None:
         ),
     )
     parser.add_argument(
+        "--reserve-requirement-cost",
+        choices=RESERVE_DV_COST_MODES,
+        default=DEFAULT_RESERVE_REQUIREMENT_COST,
+        help=(
+            "Cost of the PLEXOS requirement variables of the native planes "
+            "(CPF10s_Requirement, CPF5mUp_Requirement, "
+            "CPF5mDown_Requirement; CEN PCP: 10 $/MW).  'off' (default): "
+            "no cost; the planes hold the requirement, and only the "
+            "provision is paid.  'plexos' (--legacy-profile cen): kept "
+            "through the <zone>_RequirementCost link rows; it adds "
+            "10 x coefficient to the price of every plane term."
+        ),
+    )
+    parser.add_argument(
+        "--reserve-contingency-cost",
+        choices=RESERVE_DV_COST_MODES,
+        default=DEFAULT_RESERVE_CONTINGENCY_COST,
+        help=(
+            "Cost of the PLEXOS largest-contingency variables of the native "
+            "planes (CEN PCP: MaxLoad_SEN 1000 $/MW since 2026-11, "
+            "MaxInjection_SEN 0.01 $/MW).  'off' (default): no cost, the "
+            "bounds stay; a larger contingency is covered by more reserve "
+            "through the planes.  'plexos' (--legacy-profile cen): kept; "
+            "1000 $/MW holds the charge of the monitored batteries at the "
+            "200 MW lower bound."
+        ),
+    )
+    parser.add_argument(
         "--reserve-load-factor",
         type=reserve_load_factor_arg,
         default=None,
@@ -470,8 +581,8 @@ DEFAULT_LINE_LOSSES_MODE = "tangent_signed_flow"
 def _note_unused_line_losses_pwl(args: argparse.Namespace) -> None:
     """Say so when ``line_losses_pwl`` is set but not written.
 
-    gtopt reads it only under ``tangent_signed_flow``; e.g. the cen
-    profile's ``centered`` together with ``--line-losses-mode piecewise``.
+    gtopt reads it only under ``tangent_signed_flow``, not under e.g.
+    ``--line-losses-mode piecewise``.
     """
     pwl = getattr(args, "line_losses_pwl", None)
     mode = getattr(args, "line_losses_mode", None)
@@ -550,11 +661,48 @@ def _add_hydro_network_arguments(parser: argparse.ArgumentParser) -> None:
         default=None,
         help=(
             "write model_options.use_water_travel_time = true / false "
-            "(default: not written, i.e. gtopt's default false).  Only "
+            "(default: not written, i.e. gtopt's default false: the "
+            "travel times are unvalidated, own calculations).  Only "
             "this option changes; the travel-time data is always in the "
             "JSON.  Equivalent at run time: gtopt <case>.json --set "
             "model_options.use_water_travel_time=true"
         ),
+    )
+    group.add_argument(
+        "--flow-ramp",
+        dest="flow_ramp",
+        metavar="NAME:KEY=VAL,...",
+        action="append",
+        default=None,
+        help=(
+            "attach a hydro flow ramp (Turbine/Waterway flow_ramp) to the "
+            "turbine (or waterway) NAME, e.g. "
+            "'RALCO_U1:ramp_up=40,ramp_down=25'.  Keys: ramp_up, ramp_down "
+            "[m3/s per h], daily_band, initial_flow [m3/s], soft, penalty, "
+            "energy_factor.  Repeatable (default: none).  The PCP "
+            "RALCOramp_max_e* rows are daily energy budgets, not ramps: they "
+            "stay user constraints"
+        ),
+    )
+    group.add_argument(
+        "--ralco-budget-spill",
+        dest="ralco_budget_spill",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "count the Ralco spill in the PCP daily energy budget rows "
+            "(RALCOramp_max_e*), at the energy the same water would give in "
+            "the turbines, so spilling cannot bypass the limit (default: off, "
+            "generation only, as PLEXOS writes the rows)"
+        ),
+    )
+    add_daily_cycle_argument(
+        group,
+        "reservoirs that turbine their usable volume in less than one day: "
+        "no volume state, no given start or end volume; the level at the "
+        "end of the stage (the PCP week) equals its start, and the spill "
+        "goes only to their own river (the PLEXOS Vert_ arc); 'none' keeps "
+        "every Storage as PLEXOS has it. (default: %(default)s)",
     )
     group.add_argument(
         "--regulation-ponds-table",
@@ -1002,9 +1150,9 @@ def make_parser() -> argparse.ArgumentParser:
         default="capacity",
         help=(
             "Leftover a gas tank's future value applies to.  Each tank whose "
-            "gas outlives the horizon gets its own future-cost variable "
-            "alpha_gas_<tank> >= g*(V_usable - T), >= 0 (separate from the "
-            "hydro boundary cut).  'capacity' (default): V_usable = min(emax "
+            "gas outlives the horizon gets its own shortage variable "
+            "gas_short_<tank> >= V_usable - T, >= 0, at cost g (separate from "
+            "the hydro boundary cut).  'capacity' (default): V_usable = min(emax "
             "at the horizon end, units' burn rate x hours until the "
             "deadline / gas-week end) — gas that cannot be burnt in time is "
             "worth 0.  'full': V_usable = emax (no saturation)."
@@ -1191,6 +1339,31 @@ def make_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--reserve-pricing",
+        choices=RESERVE_PRICING_MODES,
+        default=RESERVE_PRICING_MODES[0],
+        help=(
+            "how the provision cost enters the dispatch: 'availability' "
+            "(DEFAULT, clean; the convention of capacity-reserve markets and "
+            "of planning/SDDP studies) = the --reserve-provision-cost "
+            "availability cost per MW-h, up and down, >= 0, no expected "
+            "activation term; 'cen' (--legacy-profile cen) = CEN PCP minute "
+            "GM-DPRO 05-2026: Offer + (CPU+CV+CC)*gamma up, "
+            "(PCO-CV+CC+Offer)*gamma down, gamma from Activation_Factors.csv "
+            "(negative down cost for thermal units)"
+        ),
+    )
+    parser.add_argument(
+        "--reserve-cen-charge-cost",
+        type=float,
+        default=0.0,
+        metavar="USD_PER_MWH",
+        help=(
+            "CC of --reserve-pricing cen: next-day charging cost of storage "
+            "providers [USD/MWh] (default 0: not in the PLEXOS bundle)"
+        ),
+    )
+    parser.add_argument(
         "--reserve-theta-file",
         default=None,
         metavar="CSV",
@@ -1362,12 +1535,12 @@ def make_parser() -> argparse.ArgumentParser:
             "line_losses.cpp seg_geom docstring)."
         ),
     )
-    # ``loss_cost_eps``: UNSET by default — gtopt's built-in 0.1 $/MWh
+    # ``loss_thermal_cost``: UNSET by default — gtopt's built-in 0.1 $/MWh
     # applies (breaks the PWL-loss bidirectional-flow degeneracy and acts
     # as the internal v-pin the tangent_signed_flow L-secant bracket needs
     # when loss_secant_segments > 1 without SOS2).  An explicit value,
-    # including ``--loss-cost-eps 0`` to disable, is emitted.
-    add_loss_cost_eps_argument(parser, dialect="plexos")
+    # including ``--loss-thermal-cost 0`` to disable, is emitted.
+    add_loss_thermal_cost_argument(parser, dialect="plexos")
     # ``loss_secant_segments`` default: UNSET (gtopt resolves S=1, the
     # single-secant chord).  Extra secants are inert in pure LP (the
     # chord is inactive at benign optima; the arbitrage ceiling is
@@ -1387,12 +1560,21 @@ def make_parser() -> argparse.ArgumentParser:
     # sized per line by the adaptive cube-root rule, capped by
     # `--nseg-losses=10` below.
     add_line_losses_mode_argument(parser, default=DEFAULT_LINE_LOSSES_MODE)
-    # PWL shape of the tangent_signed_flow rows (``tangent`` / ``secant``
-    # / ``centered``).  Unset by default: no key is written and gtopt's
-    # own default (``tangent``) applies; the cen source profile sets
-    # ``centered``.  Emitted only when the loss mode is
+    # PWL shape of the tangent_signed_flow rows.  Default ``mean_value``
+    # with quadratic nodes (P2L), written only when the loss mode is
     # tangent_signed_flow (the only mode that reads it).
-    add_line_losses_pwl_argument(parser, default=None)
+    add_line_losses_pwl_argument(parser, default="mean_value")
+    parser.add_argument(
+        "--line-losses-secant-nodes",
+        dest="line_losses_secant_nodes",
+        choices=["uniform", "quadratic"],
+        default=None,
+        help=(
+            "breakpoints of the secant-family loss pieces, emitted as "
+            "model_options.line_losses_secant_nodes (default: quadratic with "
+            "--line-losses-pwl mean_value, else not set)"
+        ),
+    )
     parser.add_argument(
         "--emin-eod-day1",
         dest="emin_eod_day1",
@@ -1471,15 +1653,25 @@ def make_parser() -> argparse.ArgumentParser:
         action="store_true",
         default=False,
         help=(
-            "emit the converter's SYNTHETIC default annual self-discharge / "
-            "evaporation loss on storage that PLEXOS leaves unset: batteries "
-            "21.5%%/yr (2%%/month Li-ion, BU/NREL/IEA) and reservoirs 4%%/yr "
-            "(ICOLD/World Bank Andean mid-range).  Default OFF: batteries "
-            "without a PLEXOS Self Discharge Rate are written lossless "
-            "(annual_standing_loss 0, the PLEXOS default) and reservoirs "
-            "stay lossless.  Enable to "
-            "gently regularise the storage-balance chain (LP conditioning) "
-            "and document the physical loss explicitly."
+            "emit the converter's SYNTHETIC default evaporation / seepage "
+            "loss, 3%%/yr, on reservoirs that PLEXOS leaves unset.  Default "
+            "OFF: reservoirs stay lossless.  Enable to gently regularise the "
+            "storage-balance chain (LP conditioning).  Batteries: see "
+            "--battery-self-discharge."
+        ),
+    )
+    parser.add_argument(
+        "--battery-self-discharge",
+        choices=BATTERY_SELF_DISCHARGE_MODES,
+        default=BATTERY_SELF_DISCHARGE_MODES[0],
+        help=(
+            "self-discharge of a battery without a PLEXOS Self Discharge "
+            "Rate: 'lithium' (default) leaves it to gtopt's 2%%/month "
+            "(model_options.battery_annual_standing_loss), except on a "
+            "battery that a hard row holds at a SoC the loss does not allow "
+            "(0 there, with a warning); 'plexos' writes the PLEXOS default 0 "
+            "(set by --legacy-profile cen).  A shipped rate, 0 included, is "
+            "always kept; pumped storage has none"
         ),
     )
     # Global hard/soft reservoir-floor toggle shared with plp2gtopt.  When
@@ -1534,7 +1726,7 @@ def make_parser() -> argparse.ArgumentParser:
             "PIECEWISE/secant concern only.  The current default loss mode "
             "``tangent_signed_flow`` (Coffrin) uses LOWER tangents, exact at "
             "their touch points and never over-stating loss, and "
-            "``loss_cost_eps`` removes the loss-arbitrage that made the secant "
+            "``loss_thermal_cost`` removes the loss-arbitrage that made the secant "
             "bias bite — so a wider envelope costs no accuracy under the "
             "default mode.  Meanwhile OFF makes the loss-PWL domain double as a "
             "flow ceiling at the ORIGINAL rating, stranding demand behind "
@@ -2047,12 +2239,15 @@ def make_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--bess-energy-usage",
-        choices=("file", "static"),
-        default="file",
+        choices=BESS_ENERGY_USAGE_MODES,
+        default=BESS_ENERGY_USAGE_MODES[0],
         help=(
-            "--bess-reserve native: BESS reserve deployment energy "
-            "(ur/dr_energy_usage) from the CF_*_COMP Provision Coefficient. "
-            "'file' (DEFAULT) = the hourly values of its timeslice-pattern "
+            "--bess-reserve native: expected deployment energy of the BESS "
+            "reserves (ur/dr_energy_usage) from the CF_*_COMP Provision "
+            "Coefficient.  'off' (DEFAULT) = none: a reserve only holds "
+            "energy (Battery.reserve_sustain_hours), it moves no state of "
+            "charge and no bus balance.  For comparison with PLEXOS: "
+            "'file' = the hourly values of its timeslice-pattern "
             "Data File (ReserveUsageTxCompensation.csv); 'static' = the "
             "former t_data placeholder (0.3 CSF, 0 CPF/CTF)"
         ),
@@ -2119,7 +2314,7 @@ def make_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         default=None,
         help=(
-            "Unencrypted minisign secret key (gtopt-cuts keygen): sign the "
+            "Unencrypted minisign secret key (gtopt-case keygen): sign the "
             "boundary_cuts.csv manifest, status 'imported').  "
             "Without it the cut is written unsigned ('uncertified') with a "
             "warning.  Never commit the key."
@@ -2491,6 +2686,31 @@ def make_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--pricing-nodes",
+        dest="pricing_nodes",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "write the CEN pricing-node metadata (pure metadata, no LP "
+            "effect): pricing_node_key (BARRA_TRANSF) on the buses the map "
+            "names, pricing_node false on its auxiliary / fictitious / "
+            "collector buses; every other bus stays a pricing node by "
+            "default (default: enabled)"
+        ),
+    )
+    parser.add_argument(
+        "--pricing-node-map",
+        dest="pricing_node_map",
+        type=str,
+        default=None,
+        metavar="CSV",
+        help=(
+            "pricing-node map CSV (model_bus, pricing_node_key, status, "
+            "...) instead of the bundled gtopt_shared/data/"
+            "cen_pricing_nodes.csv"
+        ),
+    )
+    parser.add_argument(
         "--plexos-drop-empty-uc",
         dest="plexos_drop_empty_uc",
         action=argparse.BooleanOptionalAction,
@@ -2529,6 +2749,48 @@ def make_parser() -> argparse.ArgumentParser:
             "remove the decision variables that only the dropped user "
             "constraints referenced (count logged).  Default: on; "
             "--no-plexos-prune-orphan-dv keeps them"
+        ),
+    )
+    parser.add_argument(
+        "--prohibited-zones",
+        choices=PROHIBITED_ZONE_MODES,
+        default=PROHIBITED_ZONE_MODES[0],
+        help=(
+            "PLEXOS Generator 'Rough Running Point' / 'Rough Running Range' "
+            "-> Commitment.prohibited_zones (the unit never runs inside "
+            "(point, point + range) MW).  'all' (default): every zone, "
+            "whatever its Scenario tag (the zones are physical; CEN tags "
+            "them ForbiddenZonesActivation, not always in the Definitivo "
+            "model).  'model': only zones the run Model's Scenarios "
+            "activate, as PLEXOS (set by --legacy-profile cen).  'off': none"
+        ),
+    )
+    parser.add_argument(
+        "--battery-schedules",
+        choices=BATTERY_SCHEDULE_MODES,
+        default=BATTERY_SCHEDULE_MODES[0],
+        help=(
+            "The operator's fixed battery programs: a constraint with one "
+            "battery charge or discharge term and an hourly Data-File RHS "
+            "(PLEXOS GEN_BAT_* / LOAD_BAT_*), detected by shape.  'free' "
+            "(default): not formulated, the optimisation decides the "
+            "battery (a fixed program charges or discharges whatever the "
+            "price, and it cannot hold in the lossless mode).  'fixed': kept "
+            "as PLEXOS does (set by --legacy-profile cen)"
+        ),
+    )
+    parser.add_argument(
+        "--auxiliary-ucs",
+        choices=AUXILIARY_UC_MODES,
+        default=AUXILIARY_UC_MODES[0],
+        help=(
+            "PLEXOS helper variables and guard rows of the user "
+            "constraints.  'eliminate' (default): cost-free decision "
+            "variables used only by hard rows are projected out, rows that "
+            "the ratings and bounds already satisfy are dropped, and the "
+            "'no limit' hours (10000 / 100000) of an hourly RHS come down "
+            "to the row's own size; the optimum does not change.  'keep': "
+            "written as in PLEXOS (set by --legacy-profile cen)"
         ),
     )
     parser.add_argument(
@@ -2578,6 +2840,113 @@ def make_parser() -> argparse.ArgumentParser:
             "only the PLEXOS Linear-Relaxation units.  'none': every "
             "commitment integer.  Forced blocks (Gen_Commit) stay pinned "
             "either way.  See docs/scripts/plexos2gtopt.md"
+        ),
+    )
+    parser.add_argument(
+        "--uc-trivial",
+        choices=UC_TRIVIAL_MODES,
+        default="drop",
+        help=(
+            "minimum-technical commitment rule.  'drop' (default): a unit "
+            "with a minimum technical (PLEXOS Min Stable Level, or "
+            "--commitment-pmin-table, see --uc-small-pmin-mw) gets an "
+            "INTEGER commitment (overrides the --uc-relax cost-free / "
+            "PLEXOS-linear relaxation; not under --lp-relax); a unit with no "
+            "minimum and no cost or dynamics (start-up / "
+            "shut-down / no-load cost, min up / down, ramps, start limits, "
+            "must_run) has no commitment: it is declared available — "
+            "forced-OFF Gen_Commit blocks with capacity become pmax = 0 and "
+            "commitment(...).status in user constraints becomes the per-block "
+            "availability (1 where pmax > 0, else 0) on the row rhs.  Units "
+            "with costs / dynamics keep their commitment.  'keep': the output "
+            "before this option, byte for byte.  "
+            "See docs/scripts/plexos2gtopt.md"
+        ),
+    )
+    parser.add_argument(
+        "--commitment-pmin-documented",
+        default=str(DEFAULT_DOCUMENTED),
+        metavar="CSV|none",
+        help=(
+            "minimums documented and accepted by the CEN (MT reports, "
+            "acceptance letters), CSV unit,pmin_mw,source,url with units "
+            "'<GENERATOR> U<n>' (default: the shipped "
+            "data/commitment_pmin_documented.csv).  Priority 1 over "
+            "--commitment-pmin-table, for inertia / SSCC units without a "
+            "PLEXOS Min Stable Level; applied with --uc-trivial drop even "
+            "without a table.  'none' disables it"
+        ),
+    )
+    parser.add_argument(
+        "--commitment-pmin-technologies",
+        default="hydro,thermal",
+        metavar="LIST|all",
+        help=(
+            "technologies whose minimum is filled from "
+            "--commitment-pmin-table / --commitment-pmin-documented, by "
+            "Generator.type (PLEXOS category + fuel + name): thermal, hydro, "
+            "solar, wind, geothermal, ... (default %(default)s).  'all' also "
+            "fills solar / wind from Infotécnica 11.1.7.  Units of other "
+            "technologies have a minimum only when PLEXOS declares a Min "
+            "Stable Level"
+        ),
+    )
+    parser.add_argument(
+        "--uc-small-pmin-mw",
+        type=float,
+        default=DEFAULT_SMALL_PMIN_MW,
+        metavar="MW",
+        help=(
+            "with --commitment-pmin-table: a machine minimum below MW "
+            "(default %(default)s) is treated as 0 — the unit stays as the "
+            "PCP has it (commitment minimum 0, so --uc-trivial drop declares "
+            "it available); at or above MW it becomes Commitment.pmin and an "
+            "integer commitment.  Units WITH a PLEXOS Min Stable Level always "
+            "keep their commitment.  0 disables it"
+        ),
+    )
+    parser.add_argument(
+        "--commitment-pmin-table",
+        metavar="CSV",
+        default=None,
+        help=(
+            "machine minimums (CSV: generator, pmin_mw, source, note; built "
+            "from Infotécnica by 'python -m plexos2gtopt.infotecnica_pmin') "
+            "for the units that provide inertia or SSCC and have no PLEXOS "
+            "Min Stable Level: sets their Commitment.pmin.  A unit with "
+            "pmin_mw 0 stays without a minimum (declared available under "
+            "--uc-trivial drop)"
+        ),
+    )
+    parser.add_argument(
+        "--uc-fuel-variants",
+        choices=UC_FUEL_VARIANT_MODES,
+        default="merge",
+        help=(
+            "fuel / contract variants of one thermal unit (NEHUENCO_1_TG_DIE, "
+            "_GNL_A, _GNL_B: same stem without the fuel suffix, same bus).  "
+            "'merge' (default): ONE configuration commitment per unit "
+            "(Commitment.members: one integer status, a continuous share "
+            "per variant, each with its own pmin band); min up / down = max "
+            "over the variants, start-up cost per --uc-config-startup; Σ "
+            "status <= 1 rows implied by the configuration are dropped and "
+            ".startup / .shutdown references are rewritten onto the "
+            "configuration (a start of only some variants stays a member "
+            "start).  Pinned variants keep their own commitment.  'keep': "
+            "the output before this option, byte for byte.  See "
+            "docs/scripts/plexos2gtopt.md"
+        ),
+    )
+    parser.add_argument(
+        "--uc-config-startup",
+        choices=UC_CONFIG_STARTUP_MODES,
+        default="member",
+        help=(
+            "start-up cost of a --uc-fuel-variants merge configuration.  "
+            "'member' (default): each variant keeps its own start-up cost "
+            "(Commitment startup_cost_mode = member: a start burning fuel k "
+            "pays c_k).  'min': one start-up cost per configuration, the "
+            "minimum over its variants"
         ),
     )
     parser.add_argument(
@@ -2664,21 +3033,18 @@ def _resolve_bundle(args: argparse.Namespace) -> Path | None:
     return positional
 
 
-def main(argv: list[str] | None = None) -> None:
-    """Parse arguments and dispatch to the right action."""
-    install_termination_handlers()
+def _resolve_args(
+    parser: argparse.ArgumentParser, args: argparse.Namespace, cli_argv: list[str]
+) -> argparse.Namespace:
+    """``--from-state PATH`` reload, then the ``--legacy-profile`` toggles.
 
-    parser = make_parser()
-    add_compress_csv_argument(parser)
-    args = parser.parse_args(argv)
-    configure_compress_csv(args)
-
-    # ``--from-state PATH`` reload: rebuild args from a prior snapshot
-    # so the current invocation reproduces the original byte-for-byte
-    # (modulo any explicit overrides on the current CLI line).  The
-    # snapshot file is written at the START of every plexos2gtopt run
-    # to ``<output_dir>/plexos2gtopt_state.json`` — see the per-output
-    # ``README.md`` for the format.
+    The reload rebuilds args from a prior snapshot so the current
+    invocation reproduces the original byte-for-byte (modulo any
+    explicit overrides on the current CLI line).  The snapshot file is
+    written at the START of every plexos2gtopt run to
+    ``<output_dir>/plexos2gtopt_state.json`` — see the per-output
+    ``README.md`` for the format.
+    """
     if args.from_state is not None:
         from gtopt_shared.state_snapshot import (  # noqa: PLC0415
             apply_state_to_args,
@@ -2690,22 +3056,34 @@ def main(argv: list[str] | None = None) -> None:
         except (FileNotFoundError, ValueError) as exc:
             parser.error(f"--from-state: {exc}")
         else:
-            args = apply_state_to_args(
-                parser,
-                payload["args"],
-                list(argv) if argv is not None else sys.argv[1:],
-            )
-
-    logging.basicConfig(
-        level=getattr(logging, args.log_level),
-        format="%(asctime)s %(levelname)s %(message)s",
-    )
+            args = apply_state_to_args(parser, payload["args"], cli_argv)
     apply_legacy_profile(
         args,
         PLEXOS_LEGACY_PROFILES,
         alias_dest="plexos_legacy",
         alias_flag="--plexos-legacy",
-        argv=list(argv) if argv is not None else sys.argv[1:],
+        argv=cli_argv,
+    )
+    return args
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Parse arguments and dispatch to the right action."""
+    install_termination_handlers()
+
+    parser = make_parser()
+    add_compress_csv_argument(parser)
+    cli_argv = list(argv) if argv is not None else sys.argv[1:]
+    # --from-state and --legacy-profile resolve inside parse_args_checked
+    # so that --check-options prints the options the run would use.
+    args = parse_args_checked(
+        parser, argv, resolve=lambda a: _resolve_args(parser, a, cli_argv)
+    )
+    configure_compress_csv(args)
+
+    logging.basicConfig(
+        level=getattr(logging, args.log_level),
+        format="%(asctime)s %(levelname)s %(message)s",
     )
 
     bundle = _resolve_bundle(args)
@@ -2754,11 +3132,12 @@ def main(argv: list[str] | None = None) -> None:
         "loss_error_pct": args.loss_error_pct,
         "loss_extend_overload": args.loss_extend_overload,
         "loss_pwl_layout": args.loss_pwl_layout,
-        "loss_cost_eps": args.loss_cost_eps,
+        "loss_thermal_cost": args.loss_thermal_cost,
         "loss_secant_segments": args.loss_secant_segments,
         "spill_om_cost": getattr(args, "spill_om_cost", None),
         "line_losses_mode": args.line_losses_mode,
         "line_losses_pwl": getattr(args, "line_losses_pwl", None),
+        "line_losses_secant_nodes": getattr(args, "line_losses_secant_nodes", None),
         # Forwarded to ``options.write_out`` (see
         # ``gtopt_writer.build_options``).  ``getattr`` with the canonical
         # default keeps in-tree fixtures that build a minimal Namespace
@@ -2808,7 +3187,9 @@ def main(argv: list[str] | None = None) -> None:
         "el1_soft_caps": getattr(args, "el1_soft_caps", False),
         "gas_maxopday_window": getattr(args, "gas_maxopday_window", "gas-day"),
         "gas_maxopday_last_day": getattr(args, "gas_maxopday_last_day", "prorate"),
-        "bess_energy_usage": getattr(args, "bess_energy_usage", "file"),
+        "bess_energy_usage": getattr(
+            args, "bess_energy_usage", BESS_ENERGY_USAGE_MODES[0]
+        ),
         "infeasible_schedule": getattr(args, "infeasible_schedule", "drop"),
         "renewable_floors": getattr(args, "renewable_floors", "free"),
         "horizon_mode": args.horizon_mode,
@@ -2823,6 +3204,17 @@ def main(argv: list[str] | None = None) -> None:
         "lp_relax": args.lp_relax,
         "uc_relax": getattr(args, "uc_relax", "auto"),
         "uc_cycle": getattr(args, "uc_cycle", "none"),
+        "uc_trivial": getattr(args, "uc_trivial", "drop"),
+        "commitment_pmin_table": getattr(args, "commitment_pmin_table", None),
+        "commitment_pmin_technologies": getattr(
+            args, "commitment_pmin_technologies", "hydro,thermal"
+        ),
+        "commitment_pmin_documented": getattr(
+            args, "commitment_pmin_documented", str(DEFAULT_DOCUMENTED)
+        ),
+        "uc_small_pmin_mw": getattr(args, "uc_small_pmin_mw", DEFAULT_SMALL_PMIN_MW),
+        "uc_fuel_variants": getattr(args, "uc_fuel_variants", "merge"),
+        "uc_config_startup": getattr(args, "uc_config_startup", "member"),
         "long_transition": getattr(args, "long_transition", None),
         "plexos_model": getattr(args, "plexos_model", None),
         "plexos_start_date": getattr(args, "plexos_start_date", None),
@@ -2834,6 +3226,8 @@ def main(argv: list[str] | None = None) -> None:
         "plexos_row_resolution": getattr(args, "plexos_row_resolution", "plexos"),
         "plexos_data_dirs": tuple(getattr(args, "plexos_data_dir", None) or ()),
         "plexos_drop_empty_uc": getattr(args, "plexos_drop_empty_uc", True),
+        "pricing_nodes": bool(getattr(args, "pricing_nodes", True)),
+        "pricing_node_map": getattr(args, "pricing_node_map", None),
         "plexos_reserve_classification": getattr(
             args, "plexos_reserve_classification", RESERVE_CLASSIFICATION_MODES[0]
         ),
@@ -2841,6 +3235,14 @@ def main(argv: list[str] | None = None) -> None:
         "plexos_aux_batteries": getattr(
             args, "plexos_aux_batteries", AUX_BATTERY_MODES[0]
         ),
+        "auxiliary_ucs": getattr(args, "auxiliary_ucs", AUXILIARY_UC_MODES[0]),
+        "battery_schedules": getattr(
+            args, "battery_schedules", BATTERY_SCHEDULE_MODES[0]
+        ),
+        "battery_self_discharge": getattr(
+            args, "battery_self_discharge", BATTERY_SELF_DISCHARGE_MODES[0]
+        ),
+        "prohibited_zones": getattr(args, "prohibited_zones", PROHIBITED_ZONE_MODES[0]),
         "reserves": getattr(args, "reserves", "keep"),
         "reserves_degenerate": getattr(
             args, "reserves_degenerate", DEGENERATE_CHOICES[0]
@@ -2849,6 +3251,8 @@ def main(argv: list[str] | None = None) -> None:
         "plexos_sd_limits": getattr(args, "plexos_sd_limits", None),
         "reserve_provision_cost": getattr(args, "reserve_provision_cost", "physical"),
         "ctf_offline": getattr(args, "ctf_offline", "native"),
+        "reserve_pricing": getattr(args, "reserve_pricing", RESERVE_PRICING_MODES[0]),
+        "reserve_cen_charge_cost": getattr(args, "reserve_cen_charge_cost", 0.0),
         "reserve_theta_file": getattr(args, "reserve_theta_file", None),
         "reserve_ceiling_margin": getattr(args, "reserve_ceiling_margin", 0.0),
         "reserve_offers": getattr(args, "reserve_offers", "none"),
@@ -2868,6 +3272,9 @@ def main(argv: list[str] | None = None) -> None:
         "hydro_map": getattr(args, "hydro_map", None),
         "travel_time_table": getattr(args, "travel_time_table", None),
         "use_water_travel_time": getattr(args, "use_water_travel_time", None),
+        "flow_ramp": list(getattr(args, "flow_ramp", None) or []),
+        "ralco_budget_spill": bool(getattr(args, "ralco_budget_spill", False)),
+        "daily_cycle_reservoirs": getattr(args, "daily_cycle_reservoirs", None),
         "regulation_ponds_table": getattr(args, "regulation_ponds_table", None),
         "regulation_default_hours": getattr(args, "regulation_default_hours", 4.0),
         "regulation_default_scope": getattr(args, "regulation_default_scope", "named"),
@@ -2898,6 +3305,12 @@ def main(argv: list[str] | None = None) -> None:
         "reserve_model": getattr(args, "reserve_model", "native"),
         "reserve_load_term": getattr(args, "reserve_load_term", "exogenous"),
         "reserve_inertia_term": getattr(args, "reserve_inertia_term", "commitment"),
+        "reserve_requirement_cost": getattr(
+            args, "reserve_requirement_cost", DEFAULT_RESERVE_REQUIREMENT_COST
+        ),
+        "reserve_contingency_cost": getattr(
+            args, "reserve_contingency_cost", DEFAULT_RESERVE_CONTINGENCY_COST
+        ),
         # ``None`` = not given (the default 1.05 applies; no "ignored" warning).
         "reserve_load_factor": getattr(args, "reserve_load_factor", None),
         "reserve_system_load": getattr(args, "reserve_system_load", None),

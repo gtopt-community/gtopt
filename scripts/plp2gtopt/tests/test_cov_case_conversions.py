@@ -105,8 +105,14 @@ def test_convert_irrigation_agreements(
     assert data["system"]["flow_right_array"]
 
 
-def test_convert_maule_agreements_2025(tmp_path: Path) -> None:
-    """``--maule-agreements`` in-process: Colbún data injected, rows emitted."""
+@pytest.mark.parametrize("sign_form", ["legacy", "balance_cost"])
+def test_convert_maule_agreements_2025(tmp_path: Path, sign_form: str) -> None:
+    """``--maule-agreements`` in-process: Colbún data injected, rows emitted.
+
+    The default method (cascade) resolves to ``balance_cost``, which
+    drops the 50 hm3 room row (non-monotone in Colbún) and adds the
+    balance floor of the hard return; ``legacy`` keeps the room row.
+    """
     src = _copy_case("plp_min_irrigation", tmp_path / "plp", ("plplajam.dat",))
     agr = tmp_path / "agreements.json"
     agr.write_text(
@@ -135,11 +141,17 @@ def test_convert_maule_agreements_2025(tmp_path: Path) -> None:
             "--expand-water-rights",
             "--maule-agreements",
             str(agr),
+            "--irrigation-sign-form",
+            sign_form,
         ]
     )
     pampl = (out / "maule.pampl").read_text(encoding="utf-8")
-    # Colbún emax (1550) - min(50, 250) of room, from the case's reservoir.
-    assert "energy <= 1500.0" in pampl
+    if sign_form == "legacy":
+        # Colbún emax (1550) - min(50, 250) of room, from the reservoir.
+        assert "energy <= 1500.0" in pampl
+    else:
+        assert "maule_ahorro_cupo_colbun" not in pampl
+        assert "maule_ahorro_resguardo_devolucion_1" in pampl
     assert "reservoir('COLBUN').drain" in pampl  # Colbún has a spill column
     assert "maule_ahorro_tope_deficit_" in pampl
     assert "maule_doh_enel_uso_mixto_s11" in pampl

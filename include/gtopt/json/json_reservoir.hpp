@@ -21,7 +21,7 @@ struct json_data_contract<Reservoir>
   /// Folds the trailing deprecated `mean_production_factor` key into
   /// `energy_equivalent_factor` (member 20 of the list below).
   using constructor_t =
-      gtopt::TrailingAliasConstructor<Reservoir, 20, canonical_key, alias_key>;
+      gtopt::TrailingAliasConstructor<Reservoir, 22, canonical_key, alias_key>;
   static constexpr gtopt::OptReal no_alias {};
   using type = json_member_list<
       json_number<"uid", Uid>,
@@ -35,6 +35,7 @@ struct json_data_contract<Reservoir>
       json_number_null<"spillway_cost", OptReal>,
       json_number_null<"spill_om_cost", OptReal>,
       json_string_null<"spill_mode", OptName>,
+      json_string_null<"spill_profile", OptName>,
       json_number_null<"spill_crest", OptReal>,
       json_variant_null<"capacity", OptTRealFieldSched, jvtl_TRealFieldSched>,
       json_variant_null<"annual_standing_loss",
@@ -46,6 +47,7 @@ struct json_data_contract<Reservoir>
       json_number_null<"eini", OptReal>,
       json_number_null<"efin", OptReal>,
       json_number_null<"efin_cost", OptReal>,
+      json_string_null<"efin_mode", OptName>,
       json_number_null<"energy_equivalent_factor", OptReal>,
       json_variant_null<"soft_emin",
                         OptTBRealFieldSched,
@@ -81,6 +83,7 @@ struct json_data_contract<Reservoir>
       json_number_null<"spill_travel_buffers", OptInt>,
       json_number_null<"spill_initial_transit_flow", OptReal>,
       json_number_null<"cycle_window", OptReal>,
+      json_string_null<"no_spill_reason", OptName>,
       // Deprecated alias of `energy_equivalent_factor` (folded by the
       // constructor; never emitted).
       json_number_null<"mean_production_factor", OptReal>>;
@@ -98,6 +101,7 @@ struct json_data_contract<Reservoir>
                                  reservoir.spillway_cost,
                                  reservoir.spill_om_cost,
                                  reservoir.spill_mode,
+                                 reservoir.spill_profile,
                                  reservoir.spill_crest,
                                  reservoir.capacity,
                                  reservoir.annual_standing_loss,
@@ -107,6 +111,7 @@ struct json_data_contract<Reservoir>
                                  reservoir.eini,
                                  reservoir.efin,
                                  reservoir.efin_cost,
+                                 reservoir.efin_mode,
                                  reservoir.energy_equivalent_factor,
                                  reservoir.soft_emin,
                                  reservoir.soft_emin_cost,
@@ -132,6 +137,7 @@ struct json_data_contract<Reservoir>
                                  reservoir.spill_travel_buffers,
                                  reservoir.spill_initial_transit_flow,
                                  reservoir.cycle_window,
+                                 reservoir.no_spill_reason,
                                  no_alias);
   }
 };

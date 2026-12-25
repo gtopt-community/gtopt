@@ -382,7 +382,7 @@ def test_wecc_240_invalid_sizes_raise():
     "build",
     [build_hvdc, build_monitored_line, build_cascading_hydro],
 )
-def test_variants_omit_loss_cost_eps_by_default(build):
-    """``loss_cost_eps`` is left to gtopt's default (0.1 $/MWh): not
+def test_variants_omit_loss_thermal_cost_by_default(build):
+    """``loss_thermal_cost`` is left to gtopt's default (0.1 $/MWh): not
     emitted in model_options nor on any line."""
-    assert '"loss_cost_eps"' not in json.dumps(build(_case()))
+    assert '"loss_thermal_cost"' not in json.dumps(build(_case()))

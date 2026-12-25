@@ -33,17 +33,30 @@ if(NOT TARGET gtopt::gtopt)
   CPMAddPackage(NAME gtopt SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/..")
 endif()
 
+# fast_float is the CSV layer's float parser in every configuration
+# (Arrow ON and OFF), so its standalone/in-memory fuzzer is always built.
 set(GTOPT_FUZZ_TARGETS
     planning_json
+    enum_from_name
+    planning_json_roundtrip
+    json_number
     validate_planning
     pampl
     constraint_expr
     table_csv
-    table_parquet
     basis
     config
     solver_params
-    elf_identity)
+    elf_identity
+    fast_float)
+
+# The no-Arrow CSV layer is fuzzed on every build; the
+# Parquet input reader exists only with Arrow ON.
+if(GTOPT_USE_ARROW)
+  list(APPEND GTOPT_FUZZ_TARGETS table_parquet)
+else()
+  list(APPEND GTOPT_FUZZ_TARGETS csv_native)
+endif()
 
 # fuzz_solver_options_apply links a real HiGHS and applies the fuzzed
 # (name, value) pairs to it (issue #1079): the option-APPLICATION
@@ -70,6 +83,9 @@ if(NOT GTOPT_BUILD_FUZZERS)
     add_executable(fuzz_replay_${_t} "${CMAKE_CURRENT_LIST_DIR}/fuzz_${_t}.cpp"
                                      "${CMAKE_CURRENT_LIST_DIR}/replay_main.cpp")
     target_link_libraries(fuzz_replay_${_t} PRIVATE gtopt::gtopt)
+    if(_t STREQUAL "fast_float")
+      target_compile_definitions(fuzz_replay_${_t} PRIVATE GTOPT_FUZZ_IN_TREE=1)
+    endif()
     add_test(NAME fuzz.${_t}.replay
              COMMAND fuzz_replay_${_t} "${CMAKE_CURRENT_LIST_DIR}/corpus/${_t}")
     set_tests_properties(fuzz.${_t}.replay PROPERTIES LABELS fuzz TIMEOUT 300)
@@ -83,6 +99,14 @@ if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
                   "compiler is ${CMAKE_CXX_COMPILER_ID} — no fuzz targets")
   return()
 endif()
+
+# The targets this configure defines, one per line: tools/run_fuzzers.sh
+# builds and runs these, never a fuzz_<t>.cpp left out here (e.g.
+# solver_options_apply without HiGHS; nightly 2026-12-18: "ninja: error:
+# unknown target 'fuzz_solver_options_apply'").
+list(JOIN GTOPT_FUZZ_TARGETS "\n" _gtopt_fuzz_targets_text)
+file(WRITE "${CMAKE_BINARY_DIR}/gtopt_fuzz_targets.txt"
+     "${_gtopt_fuzz_targets_text}\n")
 
 # Coverage instrumentation of the library itself, so libFuzzer is guided
 # by the parser code and not only by the harness.
@@ -99,6 +123,9 @@ endif()
 foreach(_t IN LISTS GTOPT_FUZZ_TARGETS)
   add_executable(fuzz_${_t} "${CMAKE_CURRENT_LIST_DIR}/fuzz_${_t}.cpp")
   target_link_libraries(fuzz_${_t} PRIVATE gtopt::gtopt)
+  if(_t STREQUAL "fast_float")
+    target_compile_definitions(fuzz_${_t} PRIVATE GTOPT_FUZZ_IN_TREE=1)
+  endif()
   if(NOT GTOPT_FUZZ_ENGINE)
     target_compile_options(fuzz_${_t} PRIVATE -fsanitize=fuzzer)
     target_link_options(fuzz_${_t} PRIVATE -fsanitize=fuzzer)

@@ -1,0 +1,26 @@
+unit,pmin_mw,source,url
+PALMUCHO,15,Homologation report EE-EN-2018-0653 (Anexo 1) + DIA Central Hidroeléctrica Palmucho,https://api-infotecnica.coordinador.cl/v1/unidades-generadoras/546/documentos/385288/
+QUELTEHUES U1,0,"Informe MT Queltehues 1, 2018-01-03",https://api-infotecnica.coordinador.cl/v1/unidades-generadoras/248/documentos/98924/
+QUELTEHUES U2,0,"Informe MT Queltehues, 2018 (U1/U2 same machine)",https://api-infotecnica.coordinador.cl/v1/unidades-generadoras/248/documentos/98924/
+QUELTEHUES U3,0.7,"CEN letter DE 04874-26, MT acceptance HP Queltehues U3",https://api-infotecnica.coordinador.cl/v1/unidades-generadoras/5284/documentos/541729/
+CHAPIQUINA U1,0.5,"Start/stop parameter declaration to CDEC-SING, 2019-02-20",https://api-infotecnica.coordinador.cl/v1/centrales/380/documentos/197768/
+CHAPIQUINA U2,0.5,"Start/stop parameter declaration to CDEC-SING, 2019-02-20",https://api-infotecnica.coordinador.cl/v1/centrales/380/documentos/197768/
+LICAN U1,2.88,CEN letter DE 02874-26 (MT verification),https://api-infotecnica.coordinador.cl/v1/centrales/107/documentos/524995/
+LICAN U2,2.88,CEN letter DE 02874-26 (MT verification),https://api-infotecnica.coordinador.cl/v1/centrales/107/documentos/524995/
+GUAYACAN,0,PyD technical report EC-IT-11-18,https://api-infotecnica.coordinador.cl/v1/unidades-generadoras/771/documentos/317593/
+PULLINQUE U1,0,"Enel MT report Central Pullinque U1-U3, 2017",https://api-infotecnica.coordinador.cl/v1/centrales/108/documentos/361628/
+PULLINQUE U2,0,"Enel MT report Central Pullinque U1-U3, 2017",https://api-infotecnica.coordinador.cl/v1/centrales/108/documentos/361628/
+PULLINQUE U3,0,"Enel MT report Central Pullinque U1-U3, 2017",https://api-infotecnica.coordinador.cl/v1/centrales/108/documentos/361628/
+EL_PASO U1,5,HydroChile report HYC 201811-31,https://api-infotecnica.coordinador.cl/v1/centrales/327/documentos/324718/
+EL_PASO U2,5,HydroChile report HYC 201811-31,https://api-infotecnica.coordinador.cl/v1/centrales/327/documentos/324718/
+EL_PASO U3,5,HydroChile report HYC 201811-31,https://api-infotecnica.coordinador.cl/v1/centrales/327/documentos/324718/
+LAJA_I U1,6.2,"MT report Central Laja 1 U1 (EMR 2018, ID2534)",https://api-infotecnica.coordinador.cl/v1/centrales/292/documentos/317243/
+LAJA_I U2,6.2,"MT report Central Laja 1 (EMR 2018, ID2534)",https://api-infotecnica.coordinador.cl/v1/centrales/292/documentos/317243/
+SAN_ANDRES U1,5,CEN letter DE 07335-26 (supersedes May 2026 0.7 / 1.285),https://api-infotecnica.coordinador.cl/v1/centrales/246/documentos/546958/
+SAN_ANDRES U2,5,CEN letter DE 07335-26 (supersedes May 2026 0.7 / 1.285),https://api-infotecnica.coordinador.cl/v1/centrales/246/documentos/546958/
+MAMPIL U1,8,Infotécnica 11.1.7 + SCADA + Sulzer turbine data,https://api-infotecnica.coordinador.cl/v1/centrales/164/documentos/1353/
+MAMPIL U2,8,Infotécnica 11.1.7 + SCADA + Sulzer turbine data,https://api-infotecnica.coordinador.cl/v1/centrales/164/documentos/1353/
+ANCOA U1,2.45,"High-head runner, CEN letter DE 01162-18 (owner choice over the official 1.18)",https://api-infotecnica.coordinador.cl/v1/centrales/477/documentos/52679/
+ANCOA U2,2.45,"High-head runner, CEN letter DE 01162-18 (owner choice over the official 1.18)",https://api-infotecnica.coordinador.cl/v1/centrales/477/documentos/52679/
+LOS_MOLLES U1,2,Informe Mínimo Técnico Unidad 1 Central Los Molles,https://api-infotecnica.coordinador.cl/v1/centrales/124/documentos/436943/
+LOS_MOLLES U2,3,Informe Mínimo Técnico Unidad 2 Central Los Molles,https://api-infotecnica.coordinador.cl/v1/centrales/124/documentos/436943/

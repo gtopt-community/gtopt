@@ -73,12 +73,7 @@ using namespace gtopt;
 // (issue #1079), never to the $GTOPT_TEST_THREADS budget that ctest sets.
 [[nodiscard]] auto expected_threads(int requested) -> int
 {
-  const int machine = std::max({
-      1,
-      static_cast<int>(std::thread::hardware_concurrency()),
-      static_cast<int>(gtopt::detected_physical_concurrency()),
-  });
-  return std::min(requested, machine);
+  return clamp_explicit_threads(requested);
 }
 
 /// Return a fresh HiGHS backend, or nullptr if the plugin is unavailable.
@@ -824,6 +819,109 @@ TEST_CASE(  // NOLINT
   CHECK(backend->get_threads() == lp_threads);
 }
 
+// ─── SolverOptions::mip_speed_profile → run-scoped fork MIP options ─────────
+//
+// The profile writes the measured fastest MIP root / cut-loop options
+// right before a MIP run() and restores them right after it; options the
+// loaded libhighs lacks (upstream HiGHS, a fork without the IPM root fix,
+// no HiPO) are skipped silently.  Visible from outside: the same optimum,
+// and the native options before and after a solve are identical.
+
+namespace
+{
+constexpr std::array<std::string_view, 7> kMipProfileOptions {
+    "mip_lp_solver",
+    "mip_ipm_solver",
+    "ipm_cleanup_simplex_strategy",
+    "ipm_cleanup_near_optimal_max_primal_infeasibility",
+    "carry_over_dse_weights_when_adding_rows",
+    "carry_over_dse_weights_when_deleting_rows",
+    "carry_over_dse_weights_when_setting_identical_basis",
+};
+
+[[nodiscard]] auto mip_profile_snapshot(const SolverBackend& backend)
+{
+  std::vector<std::string> values;
+  values.reserve(kMipProfileOptions.size());
+  for (const auto name : kMipProfileOptions) {
+    values.push_back(solver_test::native_text(backend.get_native_option(name)));
+  }
+  return values;
+}
+}  // namespace
+
+TEST_CASE(
+    "HiGHS mip_speed_profile is run-scoped and keeps the optimum")  // NOLINT
+{
+  auto backend = make_highs_or_skip();
+  if (!backend) {
+    return;
+  }
+  // min x + y  s.t.  x + y >= 2.5, x, y >= 0: LP 2.5, MIP (x integer,
+  // y integer) 3.
+  HighsTrivialLP2 model {backend->infinity()};
+  model.rowlb[0] = 2.5;
+
+  const auto solve = [&](std::optional<bool> profile, bool mip)
+  {
+    SolverOptions opts;
+    opts.threads = 1;
+    opts.mip_speed_profile = profile;
+    backend->apply_options(opts);
+    model.load_into(*backend);
+    if (mip) {
+      backend->set_integer(0);
+      backend->set_integer(1);
+    }
+    const auto before = mip_profile_snapshot(*backend);
+    backend->initial_solve();
+    REQUIRE(backend->is_proven_optimal());
+    CHECK(mip_profile_snapshot(*backend) == before);
+    return backend->obj_value();
+  };
+
+  SUBCASE("MIP: same optimum, options restored after the run")
+  {
+    CHECK(solve(std::nullopt, true) == doctest::Approx(3.0));
+    CHECK(solve(true, true) == doctest::Approx(3.0));
+    CHECK(solve(false, true) == doctest::Approx(3.0));
+  }
+
+  SUBCASE("LP: the profile never applies")
+  {
+    CHECK(solve(true, false) == doctest::Approx(2.5));
+  }
+
+  SUBCASE("resolve of a MIP restores the options too")
+  {
+    CHECK(solve(true, true) == doctest::Approx(3.0));
+    const auto before = mip_profile_snapshot(*backend);
+    backend->resolve();
+    REQUIRE(backend->is_proven_optimal());
+    CHECK(backend->obj_value() == doctest::Approx(3.0));
+    CHECK(mip_profile_snapshot(*backend) == before);
+  }
+
+  SUBCASE("the root LP stays the caller's mip_lp_algorithm")
+  {
+    SolverOptions opts;
+    opts.threads = 1;
+    opts.mip_speed_profile = true;
+    opts.mip_lp_algorithm = LPAlgo::dual;
+    backend->apply_options(opts);
+    model.load_into(*backend);
+    backend->set_integer(0);
+    backend->set_integer(1);
+    CHECK(solver_test::native_text(backend->get_native_option("mip_lp_solver"))
+          == "simplex");
+    backend->initial_solve();
+    REQUIRE(backend->is_proven_optimal());
+    CHECK(backend->obj_value() == doctest::Approx(3.0));
+    CHECK(solver_test::native_text(backend->get_native_option("mip_lp_solver"))
+          == "simplex");
+  }
+}
+
 // ─── small_matrix_value: HiGHS must not drop what gtopt keeps ─────────────
 //
 // HiGHS treats |a| <= small_matrix_value (default 1e-9) as zero in
@@ -1035,7 +1133,7 @@ TEST_CASE("HiGHS options survive load_problem (Highs::clear)")  // NOLINT
 // HiGHS 1.16.1 (HConst.h SimplexScaleStrategy): 0 = off, 1 = choose,
 // 2 = equilibration (the default), 3 = forced equilibration, 4 = max
 // value.  `automatic` must be HiGHS's own default and `aggressive` forced
-// equilibration (the old mapping wrote 4 and 1).
+// equilibration (the old mapping wrote 4 and 1, #1076).
 
 TEST_CASE("HiGHS scaling maps to simplex_scale_strategy")  // NOLINT
 {
@@ -1112,11 +1210,7 @@ TEST_CASE("HiGHS threads clamp is the machine, not the budget")  // NOLINT
     return std::stoi(
         solver_test::native_text(backend->get_native_option("threads")));
   };
-  const int hw = std::max({
-      1,
-      static_cast<int>(std::thread::hardware_concurrency()),
-      static_cast<int>(detected_physical_concurrency()),
-  });
+  const int hw = machine_max_threads();
 
   SUBCASE("an absurd value is clamped to the hardware (issue #1079)")
   {
@@ -1134,5 +1228,256 @@ TEST_CASE("HiGHS threads clamp is the machine, not the budget")  // NOLINT
     so.threads = hw;
     backend->apply_options(so);
     CHECK(threads() == hw);
+  }
+
+  SUBCASE("small fixed requests (1, 2) are kept as given")
+  {
+    // Whatever the machine or the $GTOPT_TEST_THREADS budget: 1 and 2 never
+    // exceed a machine (2 only when it has two CPUs, as every CI runner does).
+    for (const int n : {1, 2}) {
+      if (n > hw) {
+        continue;
+      }
+      CAPTURE(n);
+      SolverOptions so;
+      so.threads = n;
+      backend->apply_options(so);
+      CHECK(threads() == n);
+      CHECK(backend->get_threads() == n);
+    }
+  }
+}
+
+// ─── SolverOptions::dse_carry_over → fork carry_over_dse_weights_* ──────────
+//
+// The pinned gtopt HiGHS fork (gtopt-community/HiGHS-dse) adds three
+// carry-over options that upstream HiGHS lacks; `dse_carry_over` maps one
+// gtopt flag onto all three.  On upstream HiGHS the native read-back is
+// <unset> and every subcase below skips: the flag is a documented no-op
+// there (the plugin probes before writing).
+
+TEST_CASE("HiGHS dse_carry_over maps to the fork carry-over options")  // NOLINT
+{
+  auto backend = make_highs_or_skip();
+  if (!backend) {
+    return;
+  }
+  constexpr std::array<std::string_view, 3> kForkOptions {
+      "carry_over_dse_weights_when_adding_rows",
+      "carry_over_dse_weights_when_adding_cols",
+      "carry_over_dse_weights_when_setting_identical_basis",
+  };
+  if (!backend->get_native_option(kForkOptions.front())) {
+    MESSAGE("upstream HiGHS (no DSE fork options): skipping");
+    return;
+  }
+
+  const auto value_of = [&](std::string_view name) -> std::optional<bool>
+  {
+    const auto v = backend->get_native_option(name);
+    if (!v || !std::holds_alternative<bool>(*v)) {
+      return std::nullopt;
+    }
+    return std::get<bool>(*v);
+  };
+
+  SUBCASE("true lands on all three fork options")
+  {
+    SolverOptions so;
+    so.dse_carry_over = true;
+    backend->apply_options(so);
+    for (const auto name : kForkOptions) {
+      CAPTURE(name);
+      CHECK(value_of(name) == std::optional<bool> {true});
+    }
+  }
+
+  SUBCASE("unset restores the fork default (off) via reset_native_params")
+  {
+    {
+      SolverOptions so;
+      so.dse_carry_over = true;
+      backend->apply_options(so);
+    }
+    {
+      SolverOptions so;
+      backend->apply_options(so);
+      for (const auto name : kForkOptions) {
+        CAPTURE(name);
+        CHECK(value_of(name) == std::optional<bool> {false});
+      }
+    }
+  }
+
+  SUBCASE("reset_native_params = false keeps the earlier bundle's value")
+  {
+    {
+      SolverOptions so;
+      so.dse_carry_over = true;
+      backend->apply_options(so);
+    }
+    {
+      SolverOptions so;
+      so.reset_native_params = false;
+      backend->apply_options(so);
+      for (const auto name : kForkOptions) {
+        CAPTURE(name);
+        CHECK(value_of(name) == std::optional<bool> {true});
+      }
+    }
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "HiGHS reset_native_params restores mip_feasibility_tolerance "
+    "(#1214)")
+{
+  auto backend = make_highs_or_skip();
+  if (!backend) {
+    return;
+  }
+  const auto tol = [&]
+  {
+    return solver_test::native_num(
+        backend->get_native_option("mip_feasibility_tolerance"));
+  };
+  const double highs_default = tol();
+  REQUIRE(highs_default == doctest::Approx(1e-6));
+
+  {
+    SolverOptions so;
+    so.integrality_tolerance = 1e-9;
+    backend->apply_options(so);
+    CHECK(tol() == doctest::Approx(1e-9));
+  }
+  SUBCASE("the next bundle without it is back at the HiGHS default")
+  {
+    SolverOptions so;
+    backend->apply_options(so);
+    CHECK(tol() == doctest::Approx(highs_default));
+  }
+  SUBCASE("reset_native_params = false keeps the earlier value")
+  {
+    SolverOptions so;
+    so.reset_native_params = false;
+    backend->apply_options(so);
+    CHECK(tol() == doctest::Approx(1e-9));
+  }
+}
+
+namespace
+{
+
+/// Balanced n x n transportation LP (supply = demand = 1 per node), big
+/// enough that a cold solve takes measurable time.
+struct HighsTransportLP
+{
+  int n;
+  std::vector<int> matbeg;
+  std::vector<int> matind;
+  std::vector<double> matval;
+  std::vector<double> collb;
+  std::vector<double> colub;
+  std::vector<double> obj;
+  std::vector<double> rowlb;
+  std::vector<double> rowub;
+
+  HighsTransportLP(int size, double inf)
+      : n(size)
+  {
+    const auto nn = static_cast<std::size_t>(size) * size;
+    matbeg.reserve(nn + 1);
+    matbeg.push_back(0);
+    for (int i = 0; i < size; ++i) {
+      for (int j = 0; j < size; ++j) {
+        matind.push_back(i);  // supply row i
+        matind.push_back(size + j);  // demand row j
+        matval.push_back(1.0);
+        matval.push_back(1.0);
+        matbeg.push_back(static_cast<int>(matind.size()));
+        obj.push_back(1.0
+                      + static_cast<double>(((i * 7919) + (j * 104729)) % 97));
+      }
+    }
+    collb.assign(nn, 0.0);
+    colub.assign(nn, inf);
+    rowlb.assign(2 * static_cast<std::size_t>(size), 1.0);
+    rowub.assign(2 * static_cast<std::size_t>(size), 1.0);
+  }
+
+  void load_into(SolverBackend& b) const
+  {
+    b.load_problem(n * n,
+                   2 * n,
+                   matbeg.data(),
+                   matind.data(),
+                   matval.data(),
+                   collb.data(),
+                   colub.data(),
+                   obj.data(),
+                   rowlb.data(),
+                   rowub.data());
+  }
+};
+
+}  // namespace
+
+TEST_CASE(  // NOLINT
+    "HiGHS time_limit bounds each solve, not the object's lifetime")
+{
+  // HiGHS checks `time_limit` against its run clock, which accumulates over
+  // every run() of a Highs object.  On the CEN PCP week MIP start (one
+  // backend: relaxation 1328 s, elastic LP 13073 s) every later solve with
+  // time_limit = 14400 s stopped at once ("Time limit reached") although it
+  // had not run at all.  The plugin restarts the clock per solve.
+  auto backend = make_highs_or_skip();
+  if (!backend) {
+    return;
+  }
+  const double inf = backend->infinity();
+  SolverOptions cold;
+  cold.algorithm = LPAlgo::dual;
+  cold.threads = 1;
+  cold.log_level = 0;
+  backend->apply_options(cold);
+
+  // Accumulate run-clock time on this object with cold solves of a
+  // transportation LP (load_problem drops the basis, so each one presolves
+  // and solves from scratch).
+  constexpr double kSpent = 0.4;  // s of HiGHS run time to accumulate
+  constexpr double kLimit = 0.15;  // s, per-solve limit below kSpent
+  const HighsTransportLP big {60, inf};
+  double spent = 0.0;
+  for (int k = 0; k < 2000 && spent < kSpent; ++k) {
+    big.load_into(*backend);
+    backend->initial_solve();
+    REQUIRE(backend->is_proven_optimal());
+    spent += backend->last_solve_effort().seconds;
+  }
+  if (spent < kSpent) {
+    MESSAGE("HiGHS solves too fast to accumulate run time; skipped");
+    return;
+  }
+
+  // A trivial LP with a per-solve limit far above its own solve time, but
+  // below the time the object has already spent.
+  SolverOptions limited = cold;
+  limited.time_limit = kLimit;
+  backend->apply_options(limited);
+  HighsTrivialLP2 small {inf};
+  small.load_into(*backend);
+
+  SUBCASE("initial_solve")
+  {
+    backend->initial_solve();
+    CHECK(backend->is_proven_optimal());
+    CHECK(backend->obj_value() == doctest::Approx(2.0));
+    CHECK(backend->last_solve_effort().seconds < kLimit);
+  }
+  SUBCASE("resolve")
+  {
+    backend->resolve();
+    CHECK(backend->is_proven_optimal());
+    CHECK(backend->obj_value() == doctest::Approx(2.0));
   }
 }

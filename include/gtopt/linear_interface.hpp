@@ -25,11 +25,13 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include <gtopt/approx_bytes.hpp>
 #include <gtopt/cut_coeff_filter.hpp>
 #include <gtopt/error.hpp>
 #include <gtopt/file_io.hpp>
@@ -337,16 +339,52 @@ public:
 
   /// Diagnostic resident-byte breakdown for the memory-accounting pass.
   /// Read-only; sums the retainers this interface holds between solves.
+  /// Shared payloads (scales, label metadata, dedup bases) count 1/k in
+  /// each of their k holders, so per-cell sums are the real footprint.
   struct DiagResidentBytes
   {
     std::size_t cache_bytes {};  ///< col_sol + col_cost + row_dual vectors
+    /// Clamp bounds of the solution cache (col_low + col_upp); 0 when
+    /// parked (then inside `cache_bytes`, packed).
+    std::size_t cache_bounds_bytes {};
     std::size_t compressed_bytes {};  ///< persistent compressed flat-LP buffer
+    /// Column / row scale and cost-scale-type vectors (`ScalingState`).
+    std::size_t scale_bytes {};
+    /// Label store: label metadata (live, post-flatten, compressed), the
+    /// string pool and the index-to-name vectors.
+    std::size_t label_bytes {};
+    /// The flat-LP snapshot outside its compressed buffer: the numeric
+    /// arrays while decompressed (`flat_resident`), plus the side arrays
+    /// the codec never packs (SOS2 sets, fast-start columns, cost-scale
+    /// types, names, row-type statistics).
+    std::size_t flat_bytes {};
+    /// Cut / dynamic-row replay journal and pending updates
+    /// (`LpReplayBuffer::approx_heap_bytes`).
+    std::size_t replay_bytes {};
     std::size_t active_cuts {};  ///< accumulated cut rows (count, a proxy)
     bool flat_resident {};  ///< decompressed flat LP currently held (≈0 normal)
+    /// A solver backend (its own, unaccounted memory) is loaded.
+    bool backend_live {};
+
+    /// Bytes of the byte-valued items (the cut count is not a byte size).
+    [[nodiscard]] constexpr std::size_t total_bytes() const noexcept
+    {
+      return cache_bytes + cache_bounds_bytes + compressed_bytes + scale_bytes
+          + label_bytes + flat_bytes + replay_bytes;
+    }
   };
   [[nodiscard]] DiagResidentBytes diag_resident_bytes() const noexcept
   {
     constexpr std::size_t kDbl = sizeof(double);
+    // A payload shared by k holders counts 1/k here.
+    const auto shared_bytes = [](const auto& ptr, std::size_t elem) noexcept
+    {
+      if (ptr == nullptr) {
+        return std::size_t {0};
+      }
+      return (ptr->capacity() * elem)
+          / static_cast<std::size_t>(std::max(ptr.use_count(), 1L));
+    };
     DiagResidentBytes r {};
     // Parked (`solution_cache_storage`): the packed copy held in RAM.
     r.cache_bytes = m_cache_.parked()
@@ -354,6 +392,29 @@ public:
         : (m_cache_.col_sol_size() + m_cache_.col_cost_size()
            + m_cache_.row_dual_size())
             * kDbl;
+    r.cache_bounds_bytes = m_cache_.parked()
+        ? 0
+        : (m_cache_.col_low_size() + m_cache_.col_upp_size()) * kDbl;
+    r.scale_bytes = shared_bytes(m_scaling_.col_scales, kDbl)
+        + shared_bytes(m_scaling_.row_scales, kDbl)
+        + shared_bytes(m_scaling_.col_cost_scale_types,
+                       sizeof(ConstraintScaleType))
+        + shared_bytes(m_scaling_.row_cost_scale_types,
+                       sizeof(ConstraintScaleType));
+    r.label_bytes =
+        shared_bytes(m_labels_.col_labels_meta, sizeof(SparseColLabel))
+        + shared_bytes(m_labels_.row_labels_meta, sizeof(SparseRowLabel))
+        + (m_labels_.post_flatten_col_labels_meta.capacity()
+           * sizeof(SparseColLabel))
+        + (m_labels_.post_flatten_row_labels_meta.capacity()
+           * sizeof(SparseRowLabel))
+        + m_labels_.col_labels_meta_compressed.data.capacity()
+        + m_labels_.row_labels_meta_compressed.data.capacity()
+        + shared_bytes(m_labels_.col_index_to_name, sizeof(std::string))
+        + shared_bytes(m_labels_.row_index_to_name, sizeof(std::string));
+    for (const auto& str : m_labels_.label_string_pool) {
+      r.label_bytes += sizeof(std::string) + str.capacity();
+    }
     const auto& snap = m_snapshot_holder_.snapshot();
     r.compressed_bytes = snap.compressed_lp.data.size();
     // Amortised share of a cross-scene dedup base (held by every cell of
@@ -362,8 +423,38 @@ public:
       r.compressed_bytes += base->data.size()
           / static_cast<std::size_t>(std::max(base.use_count(), 1L));
     }
+    const auto& flp = snap.flat_lp;
+    r.flat_bytes = gtopt::approx_heap_bytes(flp.matbeg)
+        + gtopt::approx_heap_bytes(flp.matind)
+        + gtopt::approx_heap_bytes(flp.matval)
+        + gtopt::approx_heap_bytes(flp.collb)
+        + gtopt::approx_heap_bytes(flp.colub)
+        + gtopt::approx_heap_bytes(flp.objval)
+        + gtopt::approx_heap_bytes(flp.rowlb)
+        + gtopt::approx_heap_bytes(flp.rowub)
+        + gtopt::approx_heap_bytes(flp.colint)
+        + gtopt::approx_heap_bytes(flp.col_scales)
+        + gtopt::approx_heap_bytes(flp.row_scales)
+        + gtopt::approx_heap_bytes(flp.sos2_sets)
+        + gtopt::approx_heap_bytes(flp.fast_start_cols)
+        + gtopt::approx_heap_bytes(flp.col_cost_scale_types)
+        + gtopt::approx_heap_bytes(flp.row_cost_scale_types)
+        + gtopt::approx_heap_bytes(flp.row_type_stats);
+    // Short strings live inline (libstdc++ SSO, 15 chars).
+    constexpr std::size_t kInlineChars = 15;
+    for (const auto* names : {&flp.colnm, &flp.rownm}) {
+      r.flat_bytes += names->capacity() * sizeof(std::string);
+      for (const auto& n : *names) {
+        r.flat_bytes += n.capacity() > kInlineChars ? n.capacity() + 1 : 0;
+      }
+    }
+    r.flat_bytes += (flp.colmp.size() + flp.rowmp.size())
+        * (sizeof(std::string_view) + sizeof(FlatLinearProblem::index_t)
+           + sizeof(void*));
+    r.replay_bytes = m_replay_.approx_heap_bytes();
     r.active_cuts = m_replay_.active_cuts_size();
-    r.flat_resident = !snap.flat_lp.matbeg.empty();
+    r.flat_resident = !flp.matbeg.empty();
+    r.backend_live = m_backend_ != nullptr;
     return r;
   }
 
@@ -1418,7 +1509,9 @@ public:
     // validity-preservingly before the row reaches the backend, so the
     // installed row and the replay record agree.
     const auto settings = cut_coeff_filter_settings();
-    if (eps > 0.0 || settings.rel_eps > 0.0) {
+    if (eps > 0.0 || settings.rel_eps > 0.0
+        || m_scaling_.cut_coeff_raw_rel_eps > 0.0)
+    {
       SparseRow filtered = row;
       std::ignore = filter_cut_row(filtered, eps);
       const auto idx = add_row(filtered, eps);
@@ -1437,7 +1530,14 @@ public:
    * @brief Drop the negligible terms of a cut row in place, against this
    *        LP's physical column bounds (`filter_cut_coefficients`, the
    *        process-wide `cut_coeff_filter_settings()` and @p eps as the
-   *        absolute threshold).
+   *        absolute threshold) and, after scaling, against this LP's
+   *        column scales (`cut_coeff_raw_rel_eps`, the LP-raw rule).
+   *
+   * The LP-raw rule is decided here, on the physical row, so the row the
+   * caller installs and records for replay (`record_cut_row`) is the
+   * filtered one: a replay never re-decides.  It is exact: the installed
+   * row is (a_j s_j) / c with one row factor c, so the ratio of two
+   * installed coefficients is the ratio of their a_j s_j.
    */
   CutCoeffFilterStats filter_cut_row(SparseRow& row, double eps)
   {
@@ -1484,11 +1584,14 @@ public:
         },
         eps,
         settings.rel_eps,
-        settings.safe_drop);
+        settings.safe_drop,
+        [this](ColIndex col) noexcept { return get_col_scale(col); },
+        m_scaling_.cut_coeff_raw_rel_eps);
+    m_cut_filter_totals_.note(stats);
     // Remember the box each relaxation was computed over (invariant in
     // `cut_coeff_filter.hpp`): a later bound that widens past it is
     // logged by `set_col_bounds_raw`.
-    if (stats.dropped_abs + stats.dropped_rel > 0) {
+    if (stats.dropped_abs + stats.dropped_rel + stats.dropped_raw > 0) {
       for (const auto col : nonzero_cols) {
         const auto c = static_cast<std::size_t>(col);
         if (!row.cmap.contains(col) && c < low_raw.size() && c < upp_raw.size())
@@ -1512,6 +1615,19 @@ public:
       it->second.second = std::min(it->second.second, hi);
     }
   }
+
+  /// Totals of `filter_cut_row` over this LP's lifetime (every cut
+  /// install that went through it).
+  [[nodiscard]] const CutCoeffFilterTotals& cut_filter_totals() const noexcept
+  {
+    return m_cut_filter_totals_;
+  }
+
+  /// LP-raw coefficient range of the active cut rows
+  /// (`active_cuts()`), composed exactly as `add_row` installs them
+  /// (column scales, `scale_objective`, row equilibration).  Not part of
+  /// the flatten-time `lp_stats_*`, which never see cut rows.
+  [[nodiscard]] CutRawCoeffStats cut_rows_raw_stats() const;
 
   /// Number of columns whose box is watched because a cut term on them
   /// was dropped (`note_cut_drop_box`).
@@ -2240,6 +2356,14 @@ private:
                                                std::span<const double>& col_up,
                                                bool note_drops);
 
+  /// Composite row scale of a post-flatten physical row whose
+  /// coefficients are already multiplied by the column scales
+  /// (@p scaled): `row.scale × scale_objective × norm`, norm the pivot or
+  /// row-max magnitude under equilibration (step 2 of
+  /// `compose_physical_row`).
+  [[nodiscard]] double composite_row_scale(
+      const SparseRow& row, const SparseRow::cmap_t& scaled) const noexcept;
+
   /// Append/update the col-label metadata for a freshly-added column.
   /// Called by `add_col(SparseCol)` and `add_col_raw` after the col
   /// index is known.  Resizes `m_labels_.col_labels_meta` so `m[col_idx]`
@@ -2657,6 +2781,25 @@ public:
   fix_integers_and_resolve(const SolverOptions& opts = {});
 
   /**
+   * @brief `fix_integers_and_resolve` with the discrete decisions given.
+   *
+   * Pins every integer column to `round(values[j])` (and every SOS member
+   * to `values[j]`) instead of reading the backend's MIP incumbent, so it
+   * works without a MIP solve: the verified MIP start of a skipped MIP
+   * (`mip_start.skip_proven`), or a MIP whose incumbent has the start's
+   * integers.  @p warm_basis (optional, sized to this LP) is installed on
+   * the fixed LP, which is then re-solved by dual simplex from it
+   * (`mip_start.reuse_verify_basis`).  Same outcome / bail / post-fix
+   * contracts as `fix_integers_and_resolve`; a bail republishes
+   * @p values as the primal.  Delegates to
+   * `SolverBackend::fix_mip_at_and_resolve_duals`.
+   */
+  [[nodiscard]] std::expected<FixIntegersOutcome, Error>
+  fix_integers_at_and_resolve(std::span<const double> values,
+                              const SolverOptions& opts,
+                              const Basis* warm_basis = nullptr);
+
+  /**
    * @brief Outcome of `polish_mip` (the post-MIP fixed-integer LP).
    *
    * - `attempted`: the LP had discrete structure and an incumbent, so the
@@ -2674,6 +2817,9 @@ public:
    * - `incumbent_obj` / `polished_obj`: physical objective of the MIP
    *   incumbent and of the polished LP (`polished_obj` valid iff
    *   `polished`).
+   * - `no_crossover`: `polished`, `mip_polish_crossover = none` was asked,
+   *   and the fixed LP ended at a barrier point without a basis (its
+   *   duals are interior, not vertex duals).
    */
   struct MipPolishOutcome
   {
@@ -2682,6 +2828,7 @@ public:
     bool bailed {false};
     bool no_incumbent {false};
     bool mip_optimal {false};
+    bool no_crossover {false};
     double incumbent_obj {0.0};
     double polished_obj {0.0};
     Index fixed_columns {0};
@@ -2705,6 +2852,43 @@ public:
    */
   [[nodiscard]] std::expected<MipPolishOutcome, Error> polish_mip(
       const SolverOptions& opts);
+
+  /**
+   * @brief `polish_mip` at given discrete decisions.
+   *
+   * Runs `fix_integers_at_and_resolve(values, opts, warm_basis)`; when the
+   * warm pass bails, retries it cold (`warm_basis = nullptr`).  Records the
+   * outcome in `last_mip_polish()` with @p incumbent_obj and
+   * @p mip_optimal as given (the caller knows whether a MIP proved the
+   * decisions optimal within its gap, or the relaxation bound did).
+   */
+  [[nodiscard]] std::expected<MipPolishOutcome, Error> polish_mip_at(
+      std::span<const double> values,
+      double incumbent_obj,
+      bool mip_optimal,
+      const SolverOptions& opts,
+      const Basis* warm_basis = nullptr);
+
+  /**
+   * @brief Publish the solution of the fixed-integer LP solved elsewhere.
+   *
+   * Same published state as a successful `polish_mip_at` without solving:
+   * installs the optimal primal-dual point of the LP with its integers
+   * fixed (`install_solution`, raw LP units) and records it in
+   * `last_mip_polish()`.  The backend keeps its problem (integrality and
+   * bounds untouched).  The caller guarantees the optimality
+   * (`mip_start.reuse_verify_solution`).
+   * @return the outcome, or nullopt (nothing changed) when a size does not
+   *         match, a value is not finite, or the LP has no integer column.
+   */
+  [[nodiscard]] std::optional<MipPolishOutcome> publish_fixed_solution(
+      std::span<const double> col_sol_raw,
+      std::span<const double> col_cost_raw,
+      std::span<const double> row_dual_raw,
+      double obj_value_raw,
+      double incumbent_obj,
+      bool mip_optimal,
+      bool interior);
 
   /// Outcome of the last `polish_mip` since the last solve (default /
   /// not attempted when none ran).
@@ -2766,6 +2950,37 @@ public:
    */
   void install_pricing_duals(PricingDuals pricing);
 
+  /**
+   * @brief Install an optimal solution of this LP computed elsewhere.
+   *
+   * Used by the SDDP numerical accept (`elastic_accept_solve`): the LP
+   * was declared infeasible by the solver, but its real-cost elastic
+   * clone (this LP plus penalised state slacks, solved at a repair V
+   * within the tolerance floor) holds a solution of THIS LP up to the
+   * solver's feasibility tolerance.  The primal @p col_sol_raw, reduced
+   * costs @p col_cost_raw and row duals @p row_dual_raw (raw LP units,
+   * exactly `get_numcols()` / `get_numrows()` entries) and the raw
+   * objective @p obj_value_raw are written to the LI solution cache,
+   * which every reader consults first; `is_optimal()` is true and
+   * `get_status()` 0 until the next solve entry point or structural
+   * mutation drops them (under `LowMemoryMode::off` a deliberate,
+   * accept-scoped exception to I6, like `install_pricing_duals`).
+   * The backend's own (infeasible) solution is never read again: the
+   * fresh-solution flag is cleared so `release_backend()` keeps the
+   * installed vectors.  Returns false (nothing installed) when a size
+   * does not match or a value is not finite.
+   */
+  [[nodiscard]] bool install_solution(std::span<const double> col_sol_raw,
+                                      std::span<const double> col_cost_raw,
+                                      std::span<const double> row_dual_raw,
+                                      double obj_value_raw);
+
+  /// True while a solution installed by `install_solution` is served.
+  [[nodiscard]] bool solution_installed() const noexcept
+  {
+    return m_solution_installed_;
+  }
+
   /// Outcome of the last pricing pass (reset at every solve entry point).
   [[nodiscard]] const PricingOutcome& last_pricing() const noexcept
   {
@@ -2793,7 +3008,8 @@ public:
   [[nodiscard]] bool has_mip_incumbent() const;
 
   /// True when the last solve left a solution worth writing: optimal, a
-  /// polished MIP incumbent, or a MIP incumbent of a stopped solve.  False
+  /// polished MIP incumbent, a MIP incumbent whose polish bailed (primal
+  /// kept in the LI cache), or a MIP incumbent of a stopped solve.  False
   /// for a solve interrupted (or failed) before any feasible point, and
   /// for a never-solved problem.
   [[nodiscard]] bool has_usable_solution() const;
@@ -2803,6 +3019,21 @@ public:
   /// Used to gate the fix-integers dual-recovery pass so pure-LP solves
   /// pay nothing.
   [[nodiscard]] bool has_integer_cols() const;
+
+  /// True when the last solve was a MIP whose verdict no algorithm
+  /// fallback can change: the MIP solver proved it infeasible or
+  /// unbounded (status 2), or it stopped at a limit holding an incumbent.
+  /// The fallback cycle only switches the root-LP algorithm (and turns
+  /// presolve off), so for such a MIP every attempt re-ran the whole
+  /// branch and bound to the same verdict, slower (internal #1115).
+  [[nodiscard]] bool mip_verdict_is_final() const;
+
+  /// True when the last solve PROVED primal infeasibility (or
+  /// unboundedness) with a backend whose verdict is conclusive
+  /// (`infeasibility_verdict_conclusive`).  Only such a proof ends the
+  /// algorithm fallback cycle early (`confirm_infeasibility`); unknown,
+  /// numerical error, limits, `INF_OR_UNBD` and cuOpt verdicts keep it.
+  [[nodiscard]] bool infeasibility_is_proven() const;
 
   /// Number of SOS2 sets pushed to the backend during ``load_flat``.
   /// Read directly from the source ``FlatLinearProblem::sos2_sets``
@@ -2865,6 +3096,12 @@ public:
   {
     return m_duals_unavailable_;
   }
+
+  /// Latch `duals_unavailable()` for the current solution: the caller
+  /// keeps a MIP incumbent that was never polished (a limit stop with
+  /// `mip_polish = false`), so no LP duals / reduced costs exist for it
+  /// (#1131).  Cleared like the bail latch, at the next solve entry point.
+  void mark_duals_unavailable() noexcept { m_duals_unavailable_ = true; }
 
   /**
    * @brief Sets a time limit for the solver
@@ -3425,6 +3662,28 @@ public:
     m_scaling_.equilibration_method = method;
   }
 
+  /// Whether the default `SolverScaling::auto_equilibrated` may turn the
+  /// solver's own scaling off on this LP (solver_scaling_policy.hpp).
+  /// Set by `SystemLP` from the planning method: true only for
+  /// `monolithic` (SDDP / cascade phase LPs are not fully equilibrated:
+  /// cut rows, `pin_scale` rows).  Default false, so an LP built outside
+  /// `SystemLP` keeps the solver's scaling.  Copied to clones.
+  void set_solver_scaling_skip_allowed(bool allowed) noexcept
+  {
+    m_solver_scaling_skip_allowed_ = allowed;
+  }
+
+  [[nodiscard]] constexpr bool solver_scaling_skip_allowed() const noexcept
+  {
+    return m_solver_scaling_skip_allowed_;
+  }
+
+  /// True when the LP holds rows added after the structural build
+  /// (recorded cuts, or rows past `base_numrows()`): SDDP / boundary cuts
+  /// are not equilibrated by design, so the auto scaling keeps the
+  /// solver's own scaling.
+  [[nodiscard]] bool has_post_build_rows() const;
+
   /// `LpMatrixOptions::pin_logic_rows` recorded for this LP (set by
   /// `load_flat`): while true, `add_row` / `add_rows` keep
   /// `SparseRow::pin_scale` rows at row factor 1.
@@ -3456,6 +3715,20 @@ public:
     m_scaling_.drop_tiny_cut_coeffs = drop;
   }
 
+  /// `LpMatrixOptions::cut_coeff_raw_rel_eps` recorded for this LP (set
+  /// by `load_flat`): the LP-raw relative floor of `filter_cut_row`.
+  [[nodiscard]] constexpr double cut_coeff_raw_rel_eps() const noexcept
+  {
+    return m_scaling_.cut_coeff_raw_rel_eps;
+  }
+
+  /// Override `cut_coeff_raw_rel_eps` (0 = off; unit tests, or an LP
+  /// built without `load_flat`).
+  void set_cut_coeff_raw_rel_eps(double eps) noexcept
+  {
+    m_scaling_.cut_coeff_raw_rel_eps = eps;
+  }
+
   /**
    * @brief Gets the global objective scaling factor.
    *
@@ -3482,6 +3755,15 @@ public:
     return m_last_solver_options_;
   }
 
+  /// `SolverOptions::fallback_attempt` of the last option bundle the last
+  /// `initial_solve` / `resolve` applied: 0 when the first attempt was the
+  /// last one, k after the k-th algorithm-fallback retry.  Diagnostics /
+  /// tests.
+  [[nodiscard]] constexpr int last_fallback_attempt() const noexcept
+  {
+    return m_last_fallback_attempt_;
+  }
+
   /// `SolverBackend::param_stats` of the live backend (zeros when the
   /// backend is released).  Diagnostics / tests: how often a solve
   /// actually wrote solver parameters.
@@ -3500,6 +3782,29 @@ public:
       return std::nullopt;
     }
     return m_backend_->native_int_param(name);
+  }
+
+  /// `SolverBackend::raw_status` of the live backend: the solver-native
+  /// termination code and name of the last solve (e.g. cuOpt
+  /// {6, "numerical error"}); {-1, "n/a"} when the backend is released or
+  /// does not report one.  For messages that must name the real outcome.
+  [[nodiscard]] std::pair<int, std::string> raw_solver_status() const
+  {
+    if (m_backend_ == nullptr || m_backend_released_) {
+      return {-1, "n/a"};
+    }
+    return m_backend_->raw_status();
+  }
+
+  /// `SolverBackend::solution_quality` of the live backend: measured
+  /// residuals of the point the last LP solve returned; nullopt when the
+  /// backend is released, reports none, or holds no point.
+  [[nodiscard]] std::optional<SolutionQuality> solution_quality() const
+  {
+    if (m_backend_ == nullptr || m_backend_released_) {
+      return std::nullopt;
+    }
+    return m_backend_->solution_quality();
   }
 
   /// VariableScaleMap moved from FlatLinearProblem during load_flat().
@@ -3836,6 +4141,16 @@ public:
   /// @}
 
 private:
+  /// Shared body of `fix_integers_and_resolve` (@p values empty: pin the
+  /// backend's incumbent) and `fix_integers_at_and_resolve`.
+  [[nodiscard]] std::expected<FixIntegersOutcome, Error> fix_integers_impl(
+      const SolverOptions& opts,
+      std::span<const double> values,
+      const Basis* warm_basis);
+
+  /// `MipPolishOutcome::no_crossover` of a polish run with @p opts.
+  [[nodiscard]] bool polish_skipped_crossover(const SolverOptions& opts) const;
+
   /// @name Legacy column/row helpers (used internally and by tests)
   /// @{
   [[nodiscard]] ColIndex add_col(const std::string& name);
@@ -3942,6 +4257,8 @@ private:
   /// DblMax bounds *before* the backend is repopulated.
   double m_cached_infinity_ {DblMax};
   SolverOptions m_last_solver_options_ {};  ///< Options from last solve
+  /// See `last_fallback_attempt`.
+  int m_last_fallback_attempt_ {0};
   /// True once the current solve's kappa has been read from the backend
   /// (and cached); reset at the start of every solve.  Keeps kappa to
   /// ONE backend query per solve (`query_solve_kappa`).
@@ -3976,6 +4293,8 @@ private:
   /// decide whether incoming rows are cut-phase (physical + equilibration)
   /// or structural-build-phase (LP-space pass-through).
   bool m_base_numrows_set_ {false};
+  /// See `set_solver_scaling_skip_allowed`.
+  bool m_solver_scaling_skip_allowed_ {false};
 
   double m_scale_objective_ {1.0};  ///< Global objective divisor (from flatten)
   /// Number of SOS2 sets pushed to the backend during ``load_flat``.
@@ -4011,6 +4330,11 @@ private:
   /// `LowMemoryMode::off`, where the cache is otherwise unused).
   bool m_pricing_installed_ {false};
 
+  /// True while the LI cache serves a solution installed by
+  /// `install_solution` (dropped at the next solve entry point and on
+  /// any structural mutation).
+  bool m_solution_installed_ {false};
+
   /// Latched by a BAILED `fix_integers_and_resolve` (see
   /// `FixIntegersOutcome::bailed` / `duals_unavailable()`): the MIP
   /// primal was preserved but no duals exist for it, so the dual /
@@ -4022,6 +4346,17 @@ private:
 
   /// Outcome of the last `polish_mip` (reset at every solve entry point).
   MipPolishOutcome m_last_mip_polish_ {};
+
+  /// Resolve `effective.scaling` for one solve (the default
+  /// `SolverScaling::auto_equilibrated`, solver_scaling_policy.hpp).
+  /// @p user is the caller's scaling before the overlay, @p
+  /// backend_default the backend's `optimal_options().scaling`.  Returns
+  /// true when the auto mode chose `none` (a fallback retry then resets
+  /// it to `automatic`).
+  [[nodiscard]] bool resolve_solve_scaling(
+      SolverOptions& effective,
+      std::optional<SolverScaling> user,
+      std::optional<SolverScaling> backend_default) const;
 
   /// Reset the bail latch above before a new solve supersedes it; also
   /// drops the incumbent primal that the bail republished through the
@@ -4043,6 +4378,13 @@ private:
         m_cache_.clear_all_solution_vectors();
       }
       m_pricing_installed_ = false;
+    }
+    // An installed (numerical accept) solution is never the next
+    // solve's: drop it in every mode.
+    if (m_solution_installed_) {
+      m_cache_.clear_all_solution_vectors();
+      m_cache_.set_is_optimal(/*v=*/false);
+      m_solution_installed_ = false;
     }
   }
 
@@ -4267,6 +4609,8 @@ private:
   /// that widens past it.  Not carried to clones or replays.
   std::unordered_map<int, std::pair<double, double>> m_cut_drop_boxes_ {};
   int m_cut_drop_widen_count_ {0};
+  /// `filter_cut_row` totals (`cut_filter_totals`).
+  CutCoeffFilterTotals m_cut_filter_totals_ {};
 };
 
 /// RAII guard that decompresses a LinearInterface's flat LP on construction

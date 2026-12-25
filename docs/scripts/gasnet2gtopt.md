@@ -66,7 +66,7 @@ Top level: `name`, `profiles` (named per-block lists), optional
 | `gas_transfer_array` | `gas_pipe_array` with `weymouth_mode: none` | Capacity-only arc (no transfer cost natively) |
 | `compressor_station_array` | `gas_compressor_array` | `node_in`/`node_out`, `role` → `type`, `rating_mw` → `power_max`, `bidirectional` valves |
 | `gas_source_array` | `gas_supply_array` | `node`, `fmax` (number, season dict or profile name), `cost`, `type`, `volume` (`type` and `volume` copied when set) |
-| `gas_source_array` with `type: lng_regas` and `tank` | `lng_terminal_array` (attached to `node`) | Tank fields (`emin`, `emax`, `eini`, `efin`, `annual_standing_loss`, `delivery`, `delivery_mode`, `delivery_cost`, `sendout_min`/`sendout_max`, `spot_*`, `spillway_cost`, `regas_factor`); `sendout_max` defaults to `fmax / regas_factor`, `delivery_cost` to `cost · regas_factor` |
+| `gas_source_array` with `type: lng_regas` and `tank` | `lng_terminal_array` (attached to `node`) | Tank fields (`emin`, `emax`, `eini`, `efin`, `annual_standing_loss`, `delivery`, `delivery_mode`, `delivery_cost`, `sendout_min`/`sendout_max`, `spot_*`, `surplus_mode`, `flare_cost` / `flare_capacity`, `diversion_cost` / `diversion_value` / `diversion_max`, `boil_off_handling_cost`, `regas_fuel_share`, `regas_factor`); `sendout_max` defaults to `fmax / regas_factor`, `delivery_cost` to `cost · regas_factor` |
 | `gas_demand_array` | `gas_demand_array` | `node`, `load` (profile), `fail_cost` |
 | `generator_gas_link_array` | `gas_turbine_array` | `generator`, `gas_node`, `heat_rate`, `min_pressure`, `pressure_band`, `derate_nominal_factor`, `derate_min_output` |
 
@@ -88,8 +88,11 @@ with `type: "lng_regas"`.
   `sendout_max = fmax / regas_factor` [m³/h] and the source `cost`
   [\$/km³] the cargo price `delivery_cost = cost · regas_factor`
   [\$/m³] (both overridable in `tank`): the gas is paid on the ship,
-  the send-out is free, and the tank is never vented unless
-  `tank.spillway_cost` is set.  A stage `volume` is rejected next to a
+  the send-out is free, and the surplus is never flared or rerouted
+  unless `tank.surplus_mode` says so (the flare burns vapour at the
+  terminal's node, `flare_cost` in \$/km³ of gas).  The former
+  `tank.spillway_cost` [\$/m³ LNG] still reads as `surplus_mode:
+  "flare"` with `flare_cost = spillway_cost / regas_factor`.  A stage `volume` is rejected next to a
   tank.  `--legacy` cannot express a tank and stops with an error.
 
   ```json

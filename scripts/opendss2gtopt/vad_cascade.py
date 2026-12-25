@@ -36,6 +36,7 @@ import logging
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
+from gtopt_shared.check_options import parse_args_checked
 
 logger = logging.getLogger(__name__)
 
@@ -47,22 +48,30 @@ DEFAULT_DAYS: tuple[tuple[str, float, float, float], ...] = (
     ("normal", 335.0, 0.75, 0.3),
 )
 
-#: Level model options of the cascade presets.
+#: Level model options of the cascade presets.  The lossless relaxation
+#: levels also set ``lossless = true`` (no fictitious electrical / network
+#: losses: battery efficiencies and standing losses, converters; water
+#: losses such as seepage stay); the levels that keep the line losses
+#: (``ldf_lp``, ``mip``) get the case's ``lossless`` in
+#: :func:`cascade_options` (``false`` unless the case is lossless).
 TRANSPORT_LP = {
     "network_model": "dc",
     "use_kirchhoff": False,
     "line_losses_mode": "none",
     "continuous_phases": "all",
+    "lossless": True,
 }
 LDF_LOSSLESS_LP = {
     "network_model": "lindistflow",
     "use_kirchhoff": True,
     "line_losses_mode": "none",
     "continuous_phases": "all",
+    "lossless": True,
 }
 # Level model options are cumulative (each level merges onto the
 # previous level's effective options), so the finer levels restate
-# every option a coarser level changed.
+# every option a coarser level changed (``lossless`` included: stated by
+# :func:`cascade_options`).
 LDF_LP = {
     "network_model": "lindistflow",
     "use_kirchhoff": True,
@@ -275,13 +284,23 @@ def cascade_options(
     reduced_file: str | None = None,
     max_iterations: int = 60,
     inherit: int = -1,
+    lossless: bool = False,
 ) -> dict[str, Any]:
-    """``options.cascade_options`` of *preset* (:data:`CASCADE_PRESETS`)."""
+    """``options.cascade_options`` of *preset* (:data:`CASCADE_PRESETS`).
+
+    Every level states ``model_options.lossless`` (levels inherit
+    ``model_options`` cumulatively): ``true`` on the lossless relaxation
+    levels, *lossless* (the case's value, ``false`` by default) on the
+    levels that keep the line losses.
+    """
     if preset not in CASCADE_PRESETS:
         raise ValueError(f"unknown cascade preset '{preset}'")
     levels: list[dict[str, Any]] = []
     for name, mo, reduced in CASCADE_PRESETS[preset]:
-        lv: dict[str, Any] = {"name": name, "model_options": dict(mo)}
+        lv: dict[str, Any] = {
+            "name": name,
+            "model_options": {"lossless": lossless, **mo},
+        }
         if reduced:
             if not reduced_file:
                 raise ValueError(f"preset '{preset}' needs a reduced system file")
@@ -341,7 +360,7 @@ def make_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point."""
-    args = make_parser().parse_args(argv)
+    args = parse_args_checked(make_parser(), argv)
     planning = json.loads(args.input.read_text(encoding="utf-8"))
     expand_years(
         planning,
@@ -368,6 +387,7 @@ def main(argv: list[str] | None = None) -> int:
             args.cascade,
             reduced_file=reduced_file,
             max_iterations=args.max_iterations,
+            lossless=bool(opts.get("model_options", {}).get("lossless", False)),
         )
     args.output.write_text(json.dumps(planning, indent=1), encoding="utf-8")
     return 0

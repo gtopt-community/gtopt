@@ -16,7 +16,7 @@ Synthetic data with realistic magnitudes (LNG 10 USD/MMBtu = 214 USD/m³, CCGT
   m³/MWh
 - line `l1` lng–b1: 220.0 kV, R 5.0 Ω, X 40.0 Ω, 400 MW
 - line `l2` lng–b1: 220.0 kV, R 5.0 Ω, X 40.0 Ω, 400 MW
-- loss options: `{"line_losses_mode": "adaptive", "loss_cost_eps": 1.0}`
+- loss options: `{"line_losses_mode": "adaptive", "loss_thermal_cost": 1.0}`
 
 ## Hand solution
 
@@ -27,7 +27,7 @@ The CCGT (VOM 0 in the worst-case variants, 3 in ``_vom3``) at bus
 marginal unit, prices at 0 + 0.3 · (−1.1) = -0.33 USD/MWh
 (lossless reference).  With losses, each extra MWh of loss burns 0.3 m³
 the room needs out anyway, worth 0.330 USD/MWh: **phantom losses
-pay when the loss ε is below 0.330 USD/MWh** (``_eps01``,
+pay when the loss thermal cost is below 0.330 USD/MWh** (``_eps01``,
 0.1 USD/MWh) and not with ε = 1 USD/MWh (main file).  With a realistic
 VOM of 3 USD/MWh (``_vom3``) the LMP stays at 3 − 0.330 > 0 and no
 loss can pay.  Assertion on every lossy run: line loss ≤ the physical
@@ -50,6 +50,45 @@ Objective 5 355 368.00 USD.
 
 Plausibility (`gtopt_lng_econ.checks`): all rules hold; LMP floor -0.3300
 USD/MWh.
+
+## Marginal price and marginal emissions
+
+LMEF = accounted emissions of one more MWh at the bus (finite difference of the
+scipy cost dispatch, emissions not priced, the optimum nearest the base one);
+the dual rule is what `gtopt_marginal_units` computes from the LMPs, the
+dispatch and the tank value (`python -m gtopt_lng_econ marginal --cell <name>
+--outdir output` on a gtopt run; — = no marginal unit or a tank value that
+matches no outlet).  λ = emissions of one more m³ of LNG in the tank at the
+stage's first block.  Factors: combustion 1.268 tCO2/m³, flare 1.47134 tCO2e/m³
+(98 %; 91 %: 2.26423), regas 0.00222 tCO2e/m³ (fugitive methane), coal 0.95 and
+diesel 0.75 tCO2/MWh, GWP100 29.8.
+
+| block | bus | LMP [USD/MWh] | marginal unit | LMEF [tCO2e/MWh] | LMEF dual rule [tCO2e/MWh] | LMEF flare 91 % [tCO2e/MWh] | λ gnl [tCO2e/m³] |
+|---|---|---|---|---|---|---|---|
+| 1 | b1 | -0.3300 | ccgt | -0.0610 | -0.0610 | -0.2989 | +1.4736 |
+| 2 | b1 | 0.0000 | ccgt | +0.3811 | +0.3811 | +0.3811 | +0.0000 |
+| 3 | b1 | 0.0000 | ccgt | +0.3811 | +0.3811 | +0.3811 | +0.0000 |
+| 1 | lng | -0.3300 | ccgt | -0.0610 | -0.0610 | -0.2989 | +1.4736 |
+| 2 | lng | 0.0000 | ccgt | +0.3811 | +0.3811 | +0.3811 | +0.0000 |
+| 3 | lng | 0.0000 | ccgt | +0.3811 | +0.3811 | +0.3811 | +0.0000 |
+
+- b1: one more MWh comes from `ccgt` and emits -0.0610 tCO2e/MWh: negative, the
+  tank-fed plant burns gas the terminal would otherwise flare (the flare emits
+  more CO2e per m³ than the plant) (block 1 and alike).
+- b1: one more MWh comes from `ccgt` and emits +0.3811 tCO2e/MWh: the tank-fed
+  CCGT's own combustion + regas, its gas replaces a purchase, stays in stock or
+  leaves the system (block 2 and alike).
+- lng: one more MWh comes from `ccgt` and emits -0.0610 tCO2e/MWh: negative, the
+  tank-fed plant burns gas the terminal would otherwise flare (the flare emits
+  more CO2e per m³ than the plant) (block 1 and alike).
+- lng: one more MWh comes from `ccgt` and emits +0.3811 tCO2e/MWh: the tank-fed
+  CCGT's own combustion + regas, its gas replaces a purchase, stays in stock or
+  leaves the system (block 2 and alike).
+- stage 1, `gnl`: one more m³ is flared (98 % destruction).
+- stage 2, `gnl`: one more m³ is replaces a purchase, leaves the system or stays
+  in the tank.
+- stage 3, `gnl`: one more m³ is replaces a purchase, leaves the system or stays
+  in the tank.
 
 ## Files and run
 

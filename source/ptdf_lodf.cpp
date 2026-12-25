@@ -18,6 +18,7 @@
 
 #include <gtopt/ptdf_lodf.hpp>
 #include <gtopt/sparse_lu.hpp>
+#include <gtopt/sparse_lu_dump.hpp>
 #include <gtopt/std_compat.hpp>
 
 namespace gtopt::ptdf
@@ -294,6 +295,9 @@ std::expected<PtdfNetwork, std::string> PtdfNetwork::build(
                                        sym.error().message));
   }
   im.numeric.emplace(*sym);
+  if (sparse_lu::dump_enabled()) {
+    sparse_lu::dump_matrix((*sym)->pattern(), val, "ptdf_reduced_b");
+  }
   if (auto f = im.numeric->factor(val); !f) {
     return std::unexpected(
         std::format("PTDF: the reduced susceptance matrix is singular ({})",

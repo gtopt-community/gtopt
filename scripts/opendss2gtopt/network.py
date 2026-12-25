@@ -88,6 +88,10 @@ class NetBranch:
     length_m: float | None = None
     members: list[str] = field(default_factory=list)
     normally_open: bool = False  # a tie kept under tie_switches="switchable"
+    # Three-phase coupling (phase_split coupled=True): the phase conductor
+    # ("a"/"b"/"c") and (partner branch, mutual ohm r, x) per other phase.
+    phase: str | None = None
+    mutuals: list[tuple[str, float, float]] = field(default_factory=list)
 
 
 @dataclass
@@ -264,6 +268,7 @@ def _add_branches(
     tie_switches: str = "drop",
 ) -> None:
     w = 2 * math.pi * net.freq
+    unrated: list[str] = []
     lines_pd: list[dict[str, Any]] = []
     opened = open_lines(circuit)
     for line in circuit.of("line").values():
@@ -280,6 +285,8 @@ def _add_branches(
         z1 = imp.z1() * _scale(n, scaling)
         c1 = imp.c1()
         is_switch = to_bool(line.get("switch") or "n")
+        if not imp.rated and not is_switch:
+            unrated.append(line.name)
         br = NetBranch(
             name=line.name,
             kind="switch" if is_switch else "line",
@@ -315,6 +322,14 @@ def _add_branches(
             }
         )
     net.phase_data["lines"] = lines_pd
+    if unrated:
+        _warn(
+            net,
+            f"{len(unrated)} line(s) without normamps in the script "
+            f"({', '.join(unrated[:3])}{', ...' if len(unrated) > 3 else ''}): "
+            "limited to OpenDSS's default, 400 A; if the case then sheds load, "
+            "state the real normamps or use --line-rating none",
+        )
 
     groups: dict[tuple[str, str], list[NetBranch]] = defaultdict(list)
     xf_pd: list[dict[str, Any]] = []

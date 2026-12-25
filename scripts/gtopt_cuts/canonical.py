@@ -122,7 +122,11 @@ def parse_cut_csv(text: str) -> CutTable:
             continue
         if header is None:
             header = fields
-            for i, name in enumerate(header):
+            # A leading ``name`` column (cut identifier) is ignored, as
+            # the C++ boundary-cut loader and cut audit do.
+            first = 1 if header and header[0] == "name" else 0
+            nmeta = first
+            for i, name in enumerate(header[first:], start=first):
                 if name in _META and name not in meta:
                     meta[name] = i
                     nmeta = i + 1
@@ -131,7 +135,7 @@ def parse_cut_csv(text: str) -> CutTable:
             if "rhs" not in meta:
                 raise CutFormatError(
                     "cut CSV: the header must start with the metadata "
-                    "columns [phase,][iteration,][scene,]rhs"
+                    "columns [name,][phase,][iteration,][scene,]rhs"
                 )
             table.has_phase = "phase" in meta
             table.has_iteration = "iteration" in meta

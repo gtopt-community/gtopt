@@ -9,7 +9,7 @@ smallest hydro topology that exercises both irrigation agreements:
   zone 129..581), `CIPRESES`, `PEHUENCHE`, `COLBUN` (+ two `plpextrac.dat`
   extractions to `CHIBURGO`, used by the cota-425 rule), `ARMERILLO` and
   the Res. 105 district chain `RieCMNA .. RieMolinosOtros`.
-- One bus, 900 MW demand, one 100 $/MWh thermal and a 1500 $/MWh failure
+- One bus, 900 MW demand, one 100 \$/MWh thermal and a 1500 \$/MWh failure
   unit.
 
 `plplajam.dat` and `plpmaulen.dat` are copied verbatim from the CEN

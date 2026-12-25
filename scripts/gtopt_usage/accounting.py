@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -119,22 +120,46 @@ def stage_years(run: Run, hours_per_year: float = HOURS_PER_YEAR) -> np.ndarray:
     return out
 
 
-def _probability(run: Run, df: pd.DataFrame) -> np.ndarray:
-    """Normalised scenario probability of every cell of ``df``."""
+def stage_periods(run: Run) -> np.ndarray:
+    """Typical periods each stage represents: duration / ``period_hours``.
+
+    1 for a stage without ``period_hours`` (it is its own period).
+    """
+    hours = np.asarray(run.grid.durations, dtype=float)
+    raw = {
+        int(st["uid"]): st.get("period_hours")
+        for st in run.planning.get("simulation", {}).get("stage_array", [])
+        if "uid" in st
+    }
+    out = np.ones(run.grid.n_stages, dtype=float)
+    for k, st in enumerate(run.grid.stages):
+        period = raw.get(int(st.uid))
+        if period is not None and float(period) > 0:
+            out[k] = float(hours[list(st.blocks)].sum()) / float(period)
+    return out
+
+
+def _count_weight(run: Run, df: pd.DataFrame) -> np.ndarray:
+    """Weight of an event count: probability x periods the stage represents."""
     probs: np.ndarray = np.asarray(run.weights, dtype=float)
-    return np.asarray(probs[df["s"].to_numpy(dtype=int)], dtype=float)
+    return np.asarray(
+        probs[df["s"].to_numpy(dtype=int)]
+        * stage_periods(run)[df["k"].to_numpy(dtype=int)],
+        dtype=float,
+    )
 
 
 def _agg(run: Run, cls: str, fld: str, per_hour: bool = True) -> pd.Series:
     """``Σ value · weight`` of a stream by ``(name, k)``.
 
     ``per_hour``: weight = block hours x probability (energies, hours);
-    else probability only (counts: starts, mileage).
+    else probability x typical periods of the stage (counts: starts,
+    mileage; the streams hold ONE period of a ``period_hours`` stage).
     """
     df = run.cells(cls, fld)
     if df.empty:
         return pd.Series(dtype=float)
-    w = df["weight"].to_numpy() if per_hour else _probability(run, df)
+    w = df["weight"].to_numpy() if per_hour else _count_weight(run, df)
     return df.assign(v=df["value"].to_numpy() * w).groupby(["name", "k"])["v"].sum()
 
 
@@ -327,6 +352,78 @@ def per_year(df: pd.DataFrame) -> pd.DataFrame:
     keys = ["name", "kind", "technology", "year"]
     num = [c for c in USAGE_COLUMNS if c not in (*keys, "k", "stage")]
     return df.groupby(keys, as_index=False)[num].sum()
+
+
+#: Running totals of :func:`counter_table`.
+COUNTER_COLUMNS = ("hours", "starts", "energy_mwh", "efc")
+
+
+def counter_table(
+    run: Run,
+    *,
+    initial: Mapping[str, Mapping[str, float]] | None = None,
+    hours_per_year: float = HOURS_PER_YEAR,
+) -> pd.DataFrame:
+    """Operating counters of every unit at the END of every stage.
+
+    One row per unit and stage with the stage usage (``hours``, ``starts``,
+    ``energy_mwh``, ``efc``) and its running total ``*_total``, starting at
+    ``initial[unit][column]`` (default 0).  Output only: nothing resets the
+    counters and the LP never sees them.  A unit idle in a stage keeps its
+    total, so every unit has one row per stage.
+    """
+    use = usage_table(run, hours_per_year=hours_per_year)
+    start = initial or {}
+    units = use.drop_duplicates("name").set_index("name")
+    unknown = sorted(set(start) - set(units.index))
+    if unknown:
+        raise ValueError(f"initial counters of unknown unit(s): {', '.join(unknown)}")
+    years = stage_years(run, hours_per_year)
+    hours = np.asarray(run.grid.durations, dtype=float)
+    ends = np.cumsum([hours[list(st.blocks)].sum() for st in run.grid.stages])
+    cells = use.set_index(["name", "k"])
+    rows: list[dict[str, Any]] = []
+    for name, unit in units.iterrows():
+        total = {
+            c: float(start.get(str(name), {}).get(c, 0.0)) for c in COUNTER_COLUMNS
+        }
+        for k, st in enumerate(run.grid.stages):
+            row: dict[str, Any] = {
+                "name": name,
+                "technology": unit["technology"],
+                "stage": st.uid,
+                "year": int(years[k]),
+                "end_h": float(ends[k]),
+            }
+            for c in COUNTER_COLUMNS:
+                val = float(cells.at[(name, k), c]) if (name, k) in cells.index else 0.0
+                total[c] += val
+                row[c] = val
+                row[f"{c}_total"] = total[c]
+            rows.append(row)
+    cols = ["name", "technology", "stage", "year", "end_h"]
+    for c in COUNTER_COLUMNS:
+        cols += [c, f"{c}_total"]
+    return pd.DataFrame(rows, columns=cols)
+
+
+def read_counter_csv(path: str | Path) -> dict[str, dict[str, float]]:
+    """``unit`` + any of :data:`COUNTER_COLUMNS` -> initial counters."""
+    df = pd.read_csv(path)
+    bad = sorted(set(df.columns) - {"unit", *COUNTER_COLUMNS})
+    if "unit" not in df.columns or bad:
+        raise ValueError(
+            f"{path}: columns must be unit, {', '.join(COUNTER_COLUMNS)}"
+            + (f" (unknown: {', '.join(bad)})" if bad else "")
+        )
+    cols = [c for c in COUNTER_COLUMNS if c in df.columns]
+    out: dict[str, dict[str, float]] = {}
+    for rec in df.to_dict("records"):
+        vals = {c: float(rec[c]) for c in cols if pd.notna(rec[c])}
+        if any(v < 0 for v in vals.values()):
+            raise ValueError(f"{path}: negative counter of {rec['unit']!r}")
+        out[str(rec["unit"])] = vals
+    return out
 
 
 # ── reserve held and known reserve costs per service ───────────────────

@@ -176,11 +176,12 @@ TEST_CASE("auto_scale_power_areas is linear on a 50k-line feeder")  // NOLINT
   const double secs =
       std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
           .count();
-  // the user's entry, 2 source-generator columns, 13 line columns (loss
-  // is the user's) and 2 columns per demand; the
+  // the user's entry, 2 source-generator columns, 14 line columns (loss
+  // is the user's; the #1044 boundary `bndpin` is the 14th) and 2
+  // columns per demand; the
   // O(N²) scan took hours here, the index well under a second even at
   // -O0: a minute is a generous, non-flaky ceiling.
   const auto& vs = p.options.variable_scales;
-  CHECK(vs.size() == 1 + 2 + (13 * n) + (2 * (n / 2)));
+  CHECK(vs.size() == 1 + 2 + (14 * n) + (2 * (n / 2)));
   CHECK(secs < 60.0);
 }

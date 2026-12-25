@@ -230,8 +230,8 @@ def test_warn_invalid_forward_sampling_mode(tmp_path: Path):
 
 
 def test_valid_forward_sampling_modes_pass(tmp_path: Path):
-    """Both valid forward_sampling_mode spellings pass untouched."""
-    for mode in ("persistent", "resampled"):
+    """Every valid forward_sampling_mode spelling passes untouched."""
+    for mode in ("persistent", "resampled", "apertures"):
         p = _write_plan(
             tmp_path / f"plan_{mode}.json",
             {"sddp_options": {"forward_sampling_mode": mode}},
@@ -850,7 +850,13 @@ def test_future_cost_conflict_and_bad_mode_reported(tmp_path: Path, caplog):
                 },
                 "system": {
                     "future_cost_array": [
-                        {"uid": 1, "name": "fcf", "cuts_file": "a.csv", "mode": "x"}
+                        {
+                            "uid": 1,
+                            "name": "fcf",
+                            "cuts_file": "a.csv",
+                            "mode": "x",
+                            "cut_filter": "y",
+                        }
                     ]
                 },
                 "simulation": {},
@@ -861,6 +867,7 @@ def test_future_cost_conflict_and_bad_mode_reported(tmp_path: Path, caplog):
         sanitize_json(p)
     assert "conflicting values" in caplog.text
     assert "mode='x'" in caplog.text
+    assert "cut_filter='y'" in caplog.text
 
 
 def test_compression_set_when_case_has_none(tmp_path: Path):

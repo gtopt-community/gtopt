@@ -32,7 +32,7 @@ def _options(**extra: Any) -> dict[str, Any]:
         "demand_fail_cost": 10000,
         "scale_objective": 1,
         # lossless storage: the hand / closed-form objectives assume no
-        # battery self-discharge (gtopt's Li-ion default is 0.48 p.u./yr)
+        # battery self-discharge (gtopt's Li-ion default is 0.24 p.u./yr)
         "battery_annual_standing_loss": 0.0,
     }
     mo.update(extra)

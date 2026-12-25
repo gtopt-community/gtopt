@@ -1,21 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
 //
-// test_line_losses_flow_abs_cost.cpp — the ``loss_flow_abs_cost`` option:
-// the per-MWh pin on the ``tangent_signed_flow`` abs-flow proxy columns
-// ``v_l`` (``Σ v_l ≥ |f|``).
+// test_line_losses_flow_abs_cost.cpp — the OPT-IN ``loss_flow_abs_cost``
+// option: the ``tangent_signed_flow`` abs-flow proxy columns ``v_l``
+// (``Σ v_l ≥ |f|``, the L-secant chord ``ℓ ≤ Σ c·w·(2l−1)·v_l``) and the
+// cost on ``Σ v_l``.
 //
-// The pin used to be an internal constant (1e-6 $/MWh, i.e. 1e-9 in the
-// LP after ``scale_objective = 1000``: below solver dual tolerances).  It
-// is now a user option in real $/MWh, default 0.001 (1e-6 in the LP).
+// This is the ONE test file that sets the option.  Semantics:
+//   * UNSET (the default; there is no default value): no ``v`` column,
+//     abs row or ``v`` chord on any line, for any L — one signed flow per
+//     line, ``ℓ`` capped by its column bound ``c·F²``;
+//   * SET to any value ≥ 0: the proxy is built (any L, no SOS2) with that
+//     cost on every ``v_l`` — ``0`` means the proxy is present at zero
+//     cost, which differs from unset.
 // These tests pin:
-//   * option resolution (default, global, per-line override, JSON);
-//   * the stamped objective coefficient = option value (block_ecost);
-//   * 0 disables the pin, and so does ``loss_cost_eps = 0`` (gating);
+//   * option resolution (no default, global, per-line override, JSON);
+//   * unset: no ``flow_abs`` column or row for L = 1, 3, 5;
+//   * set 0 / 0.001 / explicit: v + abs rows present, stamped cost = the
+//     value (block_ecost), independent of ``loss_thermal_cost``;
 //   * 1e-6 reproduces the legacy LP (identical except the v cost);
-//   * ``Σ v_l = |f|`` at the optimum with the default, on a meshed ring
-//     with L = 1 and L = 4 secant segments (pure LP, no SOS2);
-//   * the objective rises by exactly ``pin · Σ|f|`` and every LMP
-//     difference moves by at most ``pin`` per lossy line vs pin = 0.
+//   * ``Σ v_l = |f|`` at the optimum with a positive pin, on a meshed
+//     ring with L = 3 / 4 secant segments (pure LP, no SOS2);
+//   * the objective rises by exactly ``pin · Σ|f|`` and every LMP moves
+//     by at most ``pin`` per lossy line vs the unset default.
 //
 // Fixture: a 4-bus KVL ring 1—2—3—4—1 (equal R, X; no binding limit,
 // so every LMP is positive and no loss-arbitrage channel is open):
@@ -64,7 +70,7 @@ struct Knobs
   std::optional<double> pin {};
   /// Per-line override on line 1 (l12) only; nullopt = unset.
   std::optional<double> line1_pin {};
-  double loss_cost_eps = 0.1;
+  double loss_thermal_cost = 0.1;
   int loss_secant_segments = 1;
 };
 
@@ -169,7 +175,7 @@ private:
     opts.model_options.use_kirchhoff = true;
     opts.model_options.scale_objective = kScaleObjective;
     opts.model_options.demand_fail_cost = 1000.0;
-    opts.model_options.loss_cost_eps = k.loss_cost_eps;
+    opts.model_options.loss_thermal_cost = k.loss_thermal_cost;
     opts.model_options.loss_flow_abs_cost = k.pin;
     return PlanningOptionsLP(opts);
   }
@@ -278,13 +284,11 @@ using flow_abs_cost_test::solve;
 
 TEST_CASE("loss_flow_abs_cost option resolution")  // NOLINT
 {
-  SUBCASE("unset resolves to the 0.001 $/MWh default")
+  SUBCASE("unset stays unset (no default value)")
   {
     const PlanningOptions opts;
     const PlanningOptionsLP options(opts);
-    CHECK(PlanningOptionsLP::default_loss_flow_abs_cost
-          == doctest::Approx(0.001));
-    CHECK(options.loss_flow_abs_cost() == doctest::Approx(0.001));
+    CHECK_FALSE(options.loss_flow_abs_cost().has_value());
     CHECK(PlanningOptionsLP::legacy_loss_flow_abs_cost
           == doctest::Approx(1e-6));
   }
@@ -293,10 +297,11 @@ TEST_CASE("loss_flow_abs_cost option resolution")  // NOLINT
   {
     PlanningOptions opts;
     opts.model_options.loss_flow_abs_cost = 0.05;
-    CHECK(PlanningOptionsLP(opts).loss_flow_abs_cost()
+    CHECK(PlanningOptionsLP(opts).loss_flow_abs_cost().value_or(-1.0)
           == doctest::Approx(0.05));
     opts.model_options.loss_flow_abs_cost = 0.0;
-    CHECK(PlanningOptionsLP(opts).loss_flow_abs_cost() == 0.0);
+    CHECK(PlanningOptionsLP(opts).loss_flow_abs_cost().has_value());
+    CHECK(PlanningOptionsLP(opts).loss_flow_abs_cost().value_or(-1.0) == 0.0);
   }
 
   SUBCASE("model_options JSON round-trip and merge")
@@ -311,6 +316,9 @@ TEST_CASE("loss_flow_abs_cost option resolution")  // NOLINT
     ModelOptions base;
     base.merge(mo);
     CHECK(base.loss_flow_abs_cost.value_or(-1.0) == doctest::Approx(0.002));
+
+    const auto none = daw::json::from_json<ModelOptions>(R"({})");
+    CHECK_FALSE(none.loss_flow_abs_cost.has_value());
   }
 
   SUBCASE("Line JSON round-trip")
@@ -327,7 +335,59 @@ TEST_CASE("loss_flow_abs_cost option resolution")  // NOLINT
   }
 }
 
-TEST_CASE("loss_flow_abs_cost stamps the abs-flow pin")  // NOLINT
+TEST_CASE("loss_flow_abs_cost: proxy only when set")  // NOLINT
+{
+  // Abs rows of the proxy (``Σ v_l ≥ ±f``) carry the name ``flow_abs``.
+  const auto n_abs_rows = [](const LinearInterface& li)
+  {
+    std::size_t n = 0;
+    for (const auto& [name, idx] : li.row_name_map()) {
+      if (name.contains("flow_abs")) {
+        ++n;
+      }
+    }
+    return n;
+  };
+  const auto per_line = [](int nsec)
+  {
+    return static_cast<std::size_t>(kNumLines) * static_cast<std::size_t>(nsec);
+  };
+
+  for (const int nsec : {1, 3, 5}) {
+    CAPTURE(nsec);
+    {
+      // Unset (default): no proxy at all.
+      RingFixture fix(Knobs {.loss_secant_segments = nsec});
+      CHECK(cols_with(fix.lp(), "flow_abs").empty());
+      CHECK(n_abs_rows(fix.lp()) == 0);
+    }
+    for (const double pin : {0.0, 0.001}) {
+      CAPTURE(pin);
+      // Set (0 included): v + two abs rows per two-sided line-block.
+      RingFixture fix(Knobs {.pin = pin, .loss_secant_segments = nsec});
+      auto& li = fix.lp();
+      const auto v = cols_with(li, "line_flow_abs_");
+      REQUIRE(v.size() == per_line(nsec));
+      CHECK(n_abs_rows(li) == static_cast<std::size_t>(kNumLines) * 2U);
+      const auto obj = li.get_obj_coeff();
+      for (const auto i : v) {
+        CHECK(obj[i] == doctest::Approx(pin / kScaleObjective).epsilon(1e-12));
+      }
+    }
+  }
+
+  SUBCASE("v_l bounds: the envelope share F/L")
+  {
+    RingFixture fix(Knobs {.pin = 0.001, .loss_secant_segments = 4});
+    auto& li = fix.lp();
+    const auto upp = li.get_col_upp();
+    for (const auto i : cols_with(li, "line_flow_abs_")) {
+      CHECK(upp[i] == doctest::Approx(flow_abs_cost_test::kTmax / 4.0));
+    }
+  }
+}
+
+TEST_CASE("loss_flow_abs_cost stamps the cost on v")  // NOLINT
 {
   // duration 1 h, probability 1, no discount: the LP coefficient is
   // pin / scale_objective.
@@ -343,75 +403,62 @@ TEST_CASE("loss_flow_abs_cost stamps the abs-flow pin")  // NOLINT
     return out;
   };
 
-  for (const int nsec : {1, 4}) {
-    CAPTURE(nsec);
-    const auto n_v =
-        static_cast<std::size_t>(kNumLines) * static_cast<std::size_t>(nsec);
-
-    SUBCASE("default 0.001 $/MWh → 1e-6 in the LP")
-    {
-      const auto c = v_costs(Knobs {.loss_secant_segments = nsec});
-      REQUIRE(c.size() == n_v);
-      for (const double x : c) {
-        CHECK(x == doctest::Approx(0.001 / kScaleObjective).epsilon(1e-12));
-      }
+  SUBCASE("explicit value is stamped verbatim")
+  {
+    const auto c = v_costs(Knobs {.pin = 0.25, .loss_secant_segments = 4});
+    REQUIRE(c.size() == static_cast<std::size_t>(kNumLines) * 4U);
+    for (const double x : c) {
+      CHECK(x == doctest::Approx(0.25 / kScaleObjective).epsilon(1e-12));
     }
+  }
 
-    SUBCASE("explicit value is stamped verbatim")
-    {
-      const auto c = v_costs(Knobs {.pin = 0.25, .loss_secant_segments = nsec});
-      REQUIRE(c.size() == n_v);
-      for (const double x : c) {
-        CHECK(x == doctest::Approx(0.25 / kScaleObjective).epsilon(1e-12));
-      }
-    }
-
-    SUBCASE("0 disables the pin")
-    {
-      const auto c = v_costs(Knobs {.pin = 0.0, .loss_secant_segments = nsec});
-      REQUIRE(c.size() == n_v);
-      for (const double x : c) {
-        CHECK(x == 0.0);
-      }
-    }
-
-    SUBCASE("loss_cost_eps = 0 keeps the pin off (legacy gating)")
-    {
-      const auto c = v_costs(
-          Knobs {.pin = 0.5, .loss_cost_eps = 0.0, .loss_secant_segments = 1});
-      REQUIRE(c.size() == static_cast<std::size_t>(kNumLines));
-      for (const double x : c) {
-        CHECK(x == 0.0);
-      }
+  SUBCASE("loss_thermal_cost = 0 does not gate a set cost")
+  {
+    const auto c = v_costs(Knobs {
+        .pin = 0.5, .loss_thermal_cost = 0.0, .loss_secant_segments = 4});
+    REQUIRE(c.size() == static_cast<std::size_t>(kNumLines) * 4U);
+    for (const double x : c) {
+      CHECK(x == doctest::Approx(0.5 / kScaleObjective).epsilon(1e-12));
     }
   }
 
   SUBCASE("per-line value beats the global one")
   {
-    RingFixture fix(Knobs {.pin = 0.002, .line1_pin = 0.0});
+    RingFixture fix(
+        Knobs {.pin = 0.002, .line1_pin = 0.0, .loss_secant_segments = 4});
     auto& li = fix.lp();
     const auto obj = li.get_obj_coeff();
+    REQUIRE(cols_with(li, "line_flow_abs_1_").size() == 4U);
     for (const auto i : cols_with(li, "line_flow_abs_1_")) {
       CHECK(obj[i] == 0.0);
     }
+    REQUIRE(cols_with(li, "line_flow_abs_2_").size() == 4U);
     for (const auto i : cols_with(li, "line_flow_abs_2_")) {
       CHECK(obj[i] == doctest::Approx(0.002 / kScaleObjective));
     }
+  }
+
+  SUBCASE("per-line value alone opts that line in")
+  {
+    RingFixture fix(Knobs {.line1_pin = 0.001, .loss_secant_segments = 3});
+    auto& li = fix.lp();
+    CHECK(cols_with(li, "line_flow_abs_1_").size() == 3U);
+    CHECK(cols_with(li, "line_flow_abs_2_").empty());
   }
 }
 
 TEST_CASE(
     "loss_flow_abs_cost = 1e-6 reproduces the legacy LP, only the v cost "
-    "differs from the default")  // NOLINT
+    "differs from 0.001")  // NOLINT
 {
   for (const int nsec : {1, 4}) {
     CAPTURE(nsec);
     RingFixture legacy(
         Knobs {.pin = PlanningOptionsLP::legacy_loss_flow_abs_cost,
                .loss_secant_segments = nsec});
-    RingFixture dflt(Knobs {.loss_secant_segments = nsec});
+    RingFixture other(Knobs {.pin = 0.001, .loss_secant_segments = nsec});
     auto& a = legacy.lp();
-    auto& b = dflt.lp();
+    auto& b = other.lp();
     REQUIRE(a.get_numrows() == b.get_numrows());
     REQUIRE(a.get_numcols() == b.get_numcols());
 
@@ -455,12 +502,12 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "loss_flow_abs_cost default: Σ v_l = |f| at the optimum on a meshed "
+    "loss_flow_abs_cost = 0.001: Σ v_l = |f| at the optimum on a meshed "
     "ring")  // NOLINT
 {
-  for (const int nsec : {1, 4}) {
+  for (const int nsec : {3, 4}) {
     CAPTURE(nsec);
-    RingFixture fix(Knobs {.loss_secant_segments = nsec});
+    RingFixture fix(Knobs {.pin = 0.001, .loss_secant_segments = nsec});
     auto& li = fix.lp();
     const auto rc = li.resolve();
     REQUIRE(rc.has_value());
@@ -483,10 +530,10 @@ TEST_CASE(
 TEST_CASE(
     "loss_flow_abs_cost: Σ v_l − |f| slack per pin value (informative)")  // NOLINT
 {
-  // Not asserted: reports how far Σ v_l drifts above |f| with the pin
-  // off, at the legacy 1e-6 $/MWh (1e-9 in the LP) and at the default,
-  // for the active solver.  Run with -s to see the MESSAGE lines.
-  for (const int nsec : {1, 4}) {
+  // Not asserted: reports how far Σ v_l drifts above |f| at zero cost, at
+  // the legacy 1e-6 $/MWh (1e-9 in the LP) and at 0.001, for the active
+  // solver.  Run with -s to see the MESSAGE lines.
+  for (const int nsec : {4}) {
     for (const double pin :
          {0.0, PlanningOptionsLP::legacy_loss_flow_abs_cost, 0.001})
     {
@@ -506,21 +553,22 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "loss_flow_abs_cost: objective and LMP shift vs pin = 0 are bounded "
-    "by the pin")  // NOLINT
+    "loss_flow_abs_cost: objective and LMP shift vs the unset default are "
+    "bounded by the pin")  // NOLINT
 {
-  for (const int nsec : {1, 4}) {
+  for (const int nsec : {1, 3, 5}) {
     CAPTURE(nsec);
-    for (const double pin : {0.001, 0.01}) {
+    const auto off = solve(Knobs {.loss_secant_segments = nsec});
+    for (const double pin : {0.0, 0.001, 0.01}) {
       CAPTURE(pin);
-      const auto off = solve(Knobs {.pin = 0.0, .loss_secant_segments = nsec});
       const auto on = solve(Knobs {.pin = pin, .loss_secant_segments = nsec});
 
-      // Dispatch is unchanged (the pin is far below every price gap),
-      // so the objective rises by exactly pin · Σ|f| (Σ v = |f|).
+      // The v chord is inactive (the tangents bind first) and the pin is
+      // far below every price gap, so dispatch is unchanged and the
+      // objective rises by exactly pin · Σ|f| (Σ v = |f|).
       CHECK(on.sum_abs_flow == doctest::Approx(off.sum_abs_flow).epsilon(1e-6));
       CHECK(on.obj - off.obj
-            == doctest::Approx(pin * on.sum_abs_flow).epsilon(1e-3));
+            == doctest::Approx(pin * on.sum_abs_flow).epsilon(1e-3).scale(1.0));
 
       // Each LMP moves by at most pin per lossy line on the path from
       // the marginal unit (≤ 2 lines in a 4-ring; bound with all 4).

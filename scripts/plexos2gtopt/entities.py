@@ -623,9 +623,9 @@ class BatterySpec:
     emax_profile: tuple[float, ...] = field(default_factory=tuple)
     # Self-discharge [p.u./year] for gtopt ``Battery.annual_standing_loss``:
     # PLEXOS ``Self Discharge Rate`` (%/h) × 87.6.  ``None`` ⇒ the bundle ships
-    # no rate ⇒ the writer emits the PLEXOS default 0 (or the opt-in
-    # ``--default-storage-loss`` figure), never gtopt's 4 %/month lithium
-    # default.  Pumped storage rewritten as a Battery sets ``0.0``.
+    # no rate ⇒ ``--battery-self-discharge``: the field stays unset (gtopt's
+    # 2 %/month lithium default) or gets the PLEXOS default 0.  Pumped storage
+    # rewritten as a Battery sets ``0.0``.
     annual_standing_loss: float | None = None
     # Optional gtopt ``Battery.type`` tag (``""`` ⇒ writer default).
     storage_type: str = ""
@@ -638,6 +638,10 @@ class BatterySpec:
     # ``exclusive_charge_discharge``; ``"envelope"`` ⇒
     # ``model_options.battery_energy_envelope``.
     exclusive_mode: str = ""
+    # Co-located plant bounding the charge (gtopt ``Battery.charge_source``,
+    # ``charge ≤ generation`` per block): the PLEXOS ``CRCA_<battery>`` row
+    # and the 2024 hydro-emulated BESS charge source.  ``""`` = none.
+    charge_source: str = ""
 
 
 @dataclass(frozen=True)
@@ -661,6 +665,11 @@ class ReservoirSpec:
     # `spillway_capacity = 0` so water can leave only through turbines.  It
     # does NOT touch `efin` pricing.
     never_drain: bool = False
+    # Why the reservoir has no spill route ON PURPOSE (CEN: ELTORO = Lago
+    # Laja), from ``gtopt_shared/data/hydro_network/no_spill_by_design.csv``;
+    # set only on a ``never_drain`` reservoir.  The writer emits it as
+    # ``Reservoir.no_spill_reason`` (metadata, no LP effect).  "" = none.
+    no_spill_reason: str = ""
     # HARD positive spill capacity [m³/s] from a `Vert_<name>` spillway with
     # Max Flow Penalty -1 and a finite Max Flow; `None` = unbounded.
     spillway_capacity: float | None = None
@@ -1055,6 +1064,9 @@ class DecisionVariableSpec:
     # no cost (CEN ``*_VoRS`` reserve-shortage switches are tagged only to
     # the ``CPF_VoRS_ON`` scenario, inactive in ``PRGdia_Full_Definitivo``).
     active: bool = True
+    # gtopt ``DecisionVariable.cost_type``; ``None`` = the C++ default
+    # ``raw`` (face value, no probability / discount / duration).
+    cost_type: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1082,6 +1094,14 @@ class PlantSpec:
     n_units: int | None = None
     commit_coeffs: tuple[float, ...] = ()
     uniq_mutex: bool = False
+    # Plant ramp limits [MW/h] on the members' total generation
+    # (``Plant.ramp_up`` / ``ramp_down``), from the PLEXOS pure ramp user
+    # constraints (``ANGOSTURAmaxramp``, :mod:`._uc_native`).  ``None`` =
+    # unset; a per-hour profile (length n_days × 24) wins over the scalar.
+    ramp_up: float | None = None
+    ramp_down: float | None = None
+    ramp_up_profile: tuple[float, ...] = ()
+    ramp_down_profile: tuple[float, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1168,6 +1188,10 @@ class UserConstraintSpec:
     # provision split (:mod:`._provision_split`) applies these instead.
     # Never written to the JSON.
     provision_kind_coeffs: tuple[tuple[str, str, str, float], ...] = ()
+    # ``"soft"`` for a PLEXOS ``Penalty Price`` written as a literal 0: a
+    # FREE slack (gtopt ``penalty_mode: soft, penalty: 0``, #1104).  Empty
+    # = the mode follows ``penalty`` (> 0 soft, else hard).
+    penalty_mode: str = ""
 
 
 @dataclass(frozen=True)
@@ -1274,11 +1298,11 @@ class CommitmentSpec:
     min_up_time: float = 0.0
     min_down_time: float = 0.0
     initial_status: float = 0.0  # 1 = online at t=0, 0 = offline
-    initial_hours: float = 0.0  # signed: + hours up, - hours down
+    initial_hours: float = 0.0  # hours already in initial_status (>= 0)
     # Raw PLEXOS ``Gen_IniHoursUp.csv`` / ``Gen_IniHoursDown.csv``
     # values [h] — non-negative.  ``initial_status`` / ``initial_hours``
-    # above is the collapsed view (signed, picking whichever of the
-    # two pairs is the "active" side at t=0); these raw fields keep
+    # above is the collapsed view (the hours of whichever of the two
+    # is the "active" side at t=0); these raw fields keep
     # the original pair so the converter round-trips PLEXOS input
     # faithfully.  ``None`` ⇒ CSV not present / no entry for this
     # generator (distinct from 0.0 which means "explicit zero hours").
@@ -1374,6 +1398,11 @@ class CommitmentSpec:
     # Read by :mod:`plexos2gtopt._commitment_policy`: a Linear-Relaxation
     # unit ships ``Commitment.relax = true``.
     uc_optimality: int | None = None
+    # PLEXOS ``Rough Running Point`` / ``Rough Running Range`` (per band):
+    # prohibited operating zones ``(lower, upper)`` [MW], ``upper = point +
+    # range``.  Emitted as gtopt ``Commitment.prohibited_zones``; empty =
+    # none (see :mod:`plexos2gtopt._prohibited_zones`).
+    prohibited_zones: tuple[tuple[float, float], ...] = ()
     # Where this commitment comes from.  ``"generator"``: the unit's own
     # PLEXOS UC parameters (``extract_commitments``).  ``"hydro_min_max"``:
     # synthesised from a PLEXOS ``<plant>min`` / ``<plant>max`` Constraint

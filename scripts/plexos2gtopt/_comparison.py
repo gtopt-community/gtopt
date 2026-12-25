@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from gtopt_check_json._info import SystemCounts
+from gtopt_shared.case_files import load_case_planning
 from gtopt_shared.json_utils import strip_internal_keys
 
 from .entities import PlexosCase, fuel_transport_per_mwh, generator_has_fuel_cost
@@ -127,10 +128,14 @@ _INPUT_FILE_INDICATORS: tuple[tuple[str, str, str], ...] = (
     ),
     ("Gen_IniGeneration.csv", "Commitment.initial_power", "initial gen power (Σ MW)"),
     ("Gen_IniUnits.csv", "Commitment.initial_status", "units initially on (#)"),
-    ("Gen_IniHoursUp.csv", "Commitment.initial_hours (+)", "initial commit hours (Σ)"),
+    (
+        "Gen_IniHoursUp.csv",
+        "Commitment.initial_hours (ON units)",
+        "initial commit hours (Σ)",
+    ),
     (
         "Gen_IniHoursDown.csv",
-        "Commitment.initial_hours (−)",
+        "Commitment.initial_hours (OFF units)",
         "initial commit hours (Σ)",
     ),
     ("Gen_Commit.csv", "commit gating (relax/forced)", "committable units (#)"),
@@ -1670,7 +1675,6 @@ def compare_plexos_bundle(options: dict[str, Any]) -> int:
     PLEXOS side is freshly parsed.  Returns the number of CRITICAL findings.
     """
     import dataclasses  # noqa: PLC0415
-    import json  # noqa: PLC0415
 
     from .parsers import extract_case  # noqa: PLC0415
     from .plexos_loader import locate_bundle  # noqa: PLC0415
@@ -1682,8 +1686,8 @@ def compare_plexos_bundle(options: dict[str, Any]) -> int:
             "compare_plexos_bundle requires 'input_bundle' and 'compare_json'"
         )
     json_file = Path(json_path)
-    with json_file.open("r", encoding="utf-8") as fh:
-        planning = json.load(fh)
+    # the case as gtopt reads it: system_files fragments merged
+    planning = load_case_planning(json_file)
     with locate_bundle(Path(raw_input)) as bundle:
         case = extract_case(bundle)
     # The conversion path attaches the PLEXOS block layout (from the .accdb) to

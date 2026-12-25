@@ -119,6 +119,14 @@ the full derivation.
    `K_g` column and pins the same `n*` to every stage.  Per-stage
    staggered builds are the documented remainder.
 
+Transmission candidates (`Line` with `expcap`/`expmod` and no
+installed capacity) under Kirchhoff need
+`model_options.candidate_line_kvl_disjunctive = true`: with the default
+`false` an unbuilt candidate keeps the plain KVL equality, ties its end
+angles and blocks any existing circuit in parallel with it
+(`validate_planning` warns unless you set it explicitly); see
+[formulation §Candidate-line KVL](../formulation/mathematical-formulation.md#candidate-line-kvl-new-corridors).
+
 ## 5. Objective: AC validation in the investment loop
 
 The investment master is one of the expansion processes that the AC

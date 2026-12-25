@@ -1,0 +1,28 @@
+# Minimum versions of host libraries that tools/release/package_linux.sh
+# may copy into a release tarball's lib/ (checked by
+# tools/release/check_bundled_libs.py).  A bundled library never receives
+# the distribution's security updates, so a release built on a host with a
+# vulnerable library would ship the hole to every user.
+#
+# Columns: <soname prefix> <dpkg codename or *> <minimum version> <why>
+#   - on a dpkg host the row of the build host's VERSION_CODENAME is
+#     compared with the owning package's Debian version
+#     (dpkg --compare-versions); without such a row the `*` row applies to
+#     that same Debian version (an upstream floor: 1.6.0 accepts 1.6.0-1,
+#     refuses 1.5.7+dfsg-1build2);
+#   - without dpkg the `*` row is compared with the version the library
+#     reports itself (ZSTD_versionNumber for libzstd).
+# A bundled library that matches a soname here and has no applicable row,
+# or whose version cannot be read, is refused: add the row after checking
+# the distribution's tracker.
+#
+# libzstd: CVE-2026-124851 (streaming decompression of malformed input can
+# expose uninitialised memory; Arrow/Parquet decodes user Parquet with it).
+# Fixed upstream in 1.6.0; Ubuntu tracker 2026-12-16: noble
+# 1.5.5+dfsg2-2ubuntu0.1, resolute 1.5.7+dfsg-3ubuntu0.1, stonking
+# 1.5.7+dfsg-4ubuntu0.1; jammy and older not affected.
+libzstd.so  noble     1.5.5+dfsg2-2ubuntu0.1  CVE-2026-124851
+libzstd.so  resolute  1.5.7+dfsg-3ubuntu0.1   CVE-2026-124851
+libzstd.so  stonking  1.5.7+dfsg-4ubuntu0.1   CVE-2026-124851
+libzstd.so  jammy     0                       CVE-2026-124851 (not affected)
+libzstd.so  *         1.6.0                   CVE-2026-124851

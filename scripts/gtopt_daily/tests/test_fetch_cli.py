@@ -214,12 +214,12 @@ def test_cli_build_and_errors(
     )
     assert rc == 0
     text = capsys.readouterr().out
-    assert "phase  0 uc_day" in text and "map generator" in text
+    assert "phase  0 uc_week" in text and "map generator" in text
     assert (out / "daily_20260105.json").exists()
     levels = json.loads((out / "daily_20260105.json").read_text())["options"][
         "cascade_options"
     ]["level_array"]
-    assert [lv["sddp_options"]["max_iterations"] for lv in levels[:-1]] == [4] * 4
+    assert [lv["sddp_options"]["max_iterations"] for lv in levels[:-1]] == [4] * 5
     assert "max_iterations" not in levels[-1]["sddp_options"]
     rc = main(
         [
@@ -265,12 +265,15 @@ def test_cli_fetch(
     monkeypatch.setattr(
         F, "fetch_day", lambda *a, **k: F.FetchResult("2026-11-03", [rec], ["no key"])
     )
-    assert (
-        main(["fetch", "--date", "2026-11-03", "--root", str(tmp_path), "--no-portal"])
-        == 0
-    )
+    # [regresión] a partial failure (one file, one problem) returned 0
+    argv = ["fetch", "--date", "2026-11-03", "--root", str(tmp_path)]
+    assert main([*argv, "--no-portal"]) == 1
     io = capsys.readouterr()
     assert "p  0.0 MB" in io.out and "PROBLEM: no key" in io.err
+    monkeypatch.setattr(
+        F, "fetch_day", lambda *a, **k: F.FetchResult("2026-11-03", [rec])
+    )
+    assert main(argv) == 0
     monkeypatch.setattr(F, "fetch_day", lambda *a, **k: F.FetchResult("2026-11-03"))
     assert main(["fetch", "--date", "2026-11-03", "--root", str(tmp_path)]) == 1
 

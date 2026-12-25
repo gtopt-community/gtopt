@@ -315,14 +315,14 @@ def test_sos2_epsilon_rely_matches_lambda_form(tmp_path):
         raise AssertionError(f"no L=2 row in: {proc.stdout}")
 
     obj_sos2, loss_sos2 = _run([])  # default: lambda-form SOS2
-    obj_eps, loss_eps = _run(["--epsilon-rely"])  # regime B
+    obj_eps, loss_thermal_cost = _run(["--epsilon-rely"])  # regime B
 
     assert abs(obj_eps - obj_sos2) <= 1e-3 * max(1.0, abs(obj_sos2)), (
         f"ε-rely obj {obj_eps:.4f} differs from lambda-form SOS2 "
         f"obj {obj_sos2:.4f} by {abs(obj_eps - obj_sos2):.4f} > 0.1 %.  "
         "Both regimes should produce the same LP optimum."
     )
-    assert abs(loss_eps - loss_sos2) <= 1e-3 * max(1.0, abs(loss_sos2)), (
-        f"ε-rely loss {loss_eps:.4f} differs from lambda-form SOS2 "
+    assert abs(loss_thermal_cost - loss_sos2) <= 1e-3 * max(1.0, abs(loss_sos2)), (
+        f"ε-rely loss {loss_thermal_cost:.4f} differs from lambda-form SOS2 "
         f"loss {loss_sos2:.4f} by more than 0.1 %.  Same equivalence."
     )

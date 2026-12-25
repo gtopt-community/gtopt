@@ -11,7 +11,9 @@ one whose top-level object holds both ``system`` and ``simulation``.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
+from gtopt_shared.case_files import load_case_planning
 from gtopt_shared.json_input import json_files_in, load_json, logical_json_path
 
 #: name endings of converter side files that are never the planning JSON
@@ -44,3 +46,15 @@ def find_planning_json(directory: str | Path) -> Path:
         f"(all JSON: {[p.name for p in found]})"
     )
     return planning[0]
+
+
+def load_case_system(planning_json: str | Path) -> dict[str, Any]:
+    """The ``system`` of a case with its ``system_files`` fragments merged.
+
+    gtopt's view of the case (see :mod:`gtopt_shared.case_files`):
+    converters write optional models as fragments (the irrigation
+    agreements of ``plp2gtopt``: ``laja_water_rights.json``).
+    """
+    data = load_case_planning(planning_json)
+    system: dict[str, Any] = dict(data.get("system") or {})
+    return system

@@ -81,11 +81,10 @@ def signed_plp_case(tmp_path: Path) -> tuple[Path, Path]:
     return out, trust
 
 
-def _strict(out: Path, trust: Path) -> Path:
+def _strict(out: Path) -> Path:
     planning = json.loads((out / f"{out.name}.json").read_text(encoding="utf-8"))
     integ = planning.setdefault("options", {}).setdefault("integrity_options", {})
     integ["cut_verify"] = "strict"
-    integ["cut_trust_dir"] = str(trust)
     path = out / "strict.json"
     path.write_text(json.dumps(planning), encoding="utf-8")
     return path
@@ -94,15 +93,17 @@ def _strict(out: Path, trust: Path) -> Path:
 def test_plp_signed_cuts_load_strict(signed_plp: tuple[Path, Path]) -> None:
     binary = _gtopt()
     out, trust = signed_plp
-    case = _strict(out, trust)
-    ok = _run(binary, case)
+    case = _strict(out)
+    # the trust directory is the operator's: never read from the case JSON
+    trusted = ("--set", f"integrity_options.cut_trust_dir={trust}")
+    ok = _run(binary, case, *trusted)
     assert ok.returncode == 0, ok.stdout[-3000:] + ok.stderr[-3000:]
     # tamper with the gradient: strict refuses the run
     csv = out / "boundary_cuts.csv"
     csv.write_text(
         csv.read_text(encoding="utf-8").replace("-2", "-3", 1), encoding="utf-8"
     )
-    bad = _run(binary, case)
+    bad = _run(binary, case, *trusted)
     assert bad.returncode != 0
     assert "payload hash mismatch" in (bad.stdout + bad.stderr)
 

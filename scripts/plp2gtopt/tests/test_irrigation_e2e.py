@@ -768,10 +768,22 @@ def _junction_residuals(r: _Results) -> pd.DataFrame:
         add(jd[jd["uid"] == j["uid"]], j["uid"], -1.0)
     fr_sol = _long(r, "FlowRight", "flow_sol")
     fr_byp = _long(r, "FlowRight", "bypass_sol")
+    fr_qeh = _long(r, "FlowRight", "qeh_sol")
     for fr in s.get("flow_right_array", []):
         if fr.get("junction_a") is None:
             continue
-        d = fr_sol[fr_sol["uid"] == fr["uid"]]
+        if fr.get("flow_mode") == "stage_uniform":
+            # one stage column (qeh) on every block of the stage: the
+            # 2025 savings return out of Colbun (maule_ahorro_devolucion)
+            q = fr_qeh[fr_qeh["uid"] == fr["uid"]].drop(columns="block")
+            blocks = fr_sol.drop_duplicates(_KEY)[_KEY] if not fr_sol.empty else None
+            d = (
+                blocks.merge(q, on=[k for k in _KEY if k != "block"])
+                if blocks is not None
+                else q
+            )
+        else:
+            d = fr_sol[fr_sol["uid"] == fr["uid"]]
         add(d, fr.get("junction_a"), -1.0)
         if fr.get("junction_b") is not None:
             if fr.get("consumptive") is False:

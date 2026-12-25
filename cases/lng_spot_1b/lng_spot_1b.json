@@ -30,6 +30,7 @@
     "bus_array": [
       {"uid": 1, "name": "b1"}
     ],
+    "gas_node_array": [{"uid": 1, "name": "tank_gas"}],
     "generator_array": [
       {"uid": 1, "name": "gas", "bus": "b1", "pmax": 150, "gcost": 5,
        "capacity": 150},
@@ -54,8 +55,10 @@
         "spot_cost": [20, 45, 35],
         "spot_integer": true,
         "spot_annual_max": 1,
-        "spillway_cost": 5,
-        "spillway_capacity": 100000,
+        "surplus_mode": "flare",
+        "gas_node": "tank_gas",
+        "flare_cost": 8.333333333333334,
+        "flare_capacity": 60000,
         "use_state_variable": true,
         "generators": [
           {"generator": "gas", "heat_rate": 0.2}

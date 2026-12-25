@@ -18,14 +18,18 @@ The case reproduces the RAW's solved load flow:
 * loads: ``P = PL + IP·VM + YP·VM²``, ``Q = QL + IQ·VM − YQ·VM²``;
 * shunts: fixed shunts, switched shunts at ``BINIT`` (their switching
   is a power-flow control, frozen in a dynamic run), branch end shunts
-  ``GI, BI, GJ, BJ`` and transformer magnetising admittance (``CM``);
+  ``GI, BI, GJ, BJ`` and transformer magnetising admittance (``CM``;
+  ``CM = 2`` is on winding 1's nominal voltage ``NOMV1``);
 * transformers: ratio ``t = WINDV`` (``CW = 1``), ``WINDV / BASKV``
   (``CW = 2``) or ``WINDV·NOMV / BASKV`` (``CW = 3``); impedance codes
   ``CZ = 1, 2, 3`` converted to the system base; a 2-winding unit is a
   branch with ``tap = t1/t2``, ``shift = ANG1`` and ``z·t2²``; a
   3-winding unit is a star (``VMSTAR``, ``ANSTAR``) with
   ``Z1 = ½(Z12 + Z31 − Z23)``, ... and winding ``k`` = ``bus_k → star``
-  with ``tap = t_k``, ``shift = ANG_k``.
+  with ``tap = t_k``, ``shift = ANG_k``; ``STAT`` 2 / 3 / 4 leaves
+  winding 2 / 3 / 1 out;
+* a generator's step-up transformer (``RT, XT``) is not converted: a
+  ``not_modeled`` entry.
 
 Data repairs are recorded per element (``network_repair_array``), as in
 pf2gtopt: ``z_floor``, ``outside_island``, ``reference_demoted``.
@@ -89,12 +93,20 @@ def z_sys(r: float, x: float, cz: int, s_pair: float, s_sys: float) -> complex:
     return complex(r, x) * s_sys / base
 
 
-def _magnetising(tr: AcTransformer, s_sys: float) -> complex:
+#: The 3-winding ``STAT`` code that takes one winding out: index -> code.
+WINDING_OUT = (4, 2, 3)
+
+
+def _magnetising(tr: AcTransformer, s_sys: float, base_kv: float) -> complex:
     """Magnetising admittance [p.u. system base] at winding 1's bus."""
-    if tr.cm == 2:  # no-load loss [W], exciting current [p.u. on SBASE1-2]
+    if tr.cm == 2:
+        # no-load loss [W], exciting current [p.u. on SBASE1-2], both at
+        # NOMV1 (0: the bus base voltage)
         base = tr.sb12 if tr.sb12 > 0.0 else s_sys
-        g = tr.mag1 / (s_sys * 1e6)
-        y = tr.mag2 * base / s_sys
+        nomv = tr.windings[0].nomv
+        kv2 = (base_kv / nomv) ** 2 if nomv > 0.0 and base_kv > 0.0 else 1.0
+        g = tr.mag1 / (s_sys * 1e6) * kv2
+        y = tr.mag2 * base / s_sys * kv2
         return complex(g, -math.sqrt(max(y * y - g * g, 0.0)))
     return complex(tr.mag1, tr.mag2)
 
@@ -235,8 +247,8 @@ def build_stab_case(  # noqa: PLR0912, PLR0913, PLR0915
             _ratio(w, tr.cw, bus_by[b].base_kv)
             for w, b in zip(tr.windings, ends, strict=False)
         ]
-        y_mag = _magnetising(tr, s_sys)
-        shunt[tr.i] += complex(y_mag.real, y_mag.imag) * s_sys
+        if not tr.k or tr.status != WINDING_OUT[0]:
+            shunt[tr.i] += _magnetising(tr, s_sys, bus_by[tr.i].base_kv) * s_sys
         z12 = z_sys(tr.r12, tr.x12, tr.cz, tr.sb12, s_sys)
         if not tr.k:
             lname = f"t{tr.i}_{tr.j}_{tr.ckt}".strip()
@@ -267,6 +279,8 @@ def build_stab_case(  # noqa: PLR0912, PLR0913, PLR0915
         star_buses.append({"uid": star, "name": f"b{star}"})
         out.star_voltage[star] = cmath.rect(tr.vmstar, math.radians(tr.anstar))
         for w, (bus, z) in enumerate(zip(ends, zs, strict=True)):
+            if tr.status == WINDING_OUT[w]:
+                continue
             lname = f"t{tr.i}_{tr.j}_{tr.k}_{tr.ckt}_w{bus}".strip()
             lines.append(
                 _branch_rec(
@@ -368,6 +382,14 @@ def build_stab_case(  # noqa: PLR0912, PLR0913, PLR0915
             out.repair("generator", uid, gname, "outside_island")
             continue
         out.units[uid] = (g.bus, g.ident)
+        if g.rt or g.xt:
+            out.repair(
+                "generator",
+                uid,
+                gname,
+                "not_modeled",
+                f"step-up transformer RT {g.rt:g}, XT {g.xt:g} p.u. left out",
+            )
         rec = {"uid": uid, "name": gname, "bus": g.bus, "pgen": g.pg}
         if k in holders:
             rec["v_set"] = bus_by[g.bus].vm

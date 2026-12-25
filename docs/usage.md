@@ -109,11 +109,13 @@ Multiple system files can be provided and will be merged.
 | `-j` | `--json-file` | `arg` | Save the merged system configuration to a JSON file |
 | `-e` | `--matrix-eps` | `arg` | Epsilon for matrix sparsity (coefficients below this are zero) |
 | `-c` | `--lp-only` | `[=arg]` | Build the LP model and exit without solving |
+| | `--check-options` | `[=arg]` | Resolve the options from every source (`.gtopt.conf`, planning JSON, `--set`, CLI flags), validate them and the planning, print the effective `options` block as JSON on stdout and exit (0 = valid, non-zero = invalid) without building or solving any LP.  run_gtopt and every converter have the same flag (`gtopt_shared.check_options`): parse, validate, print the options as JSON, exit 0 or 2 |
 | `-T` | `--trace-log` | `[=FILE]` | Write trace-level log messages to `FILE`; `-T` alone names it `<log_directory>/trace_<N>.log`, paired with the run's `gtopt_<N>.log` |
 | | `--solver` | `arg` | LP solver backend: `clp`, `cbc`, `cplex`, `highs`, `gurobi`, `mindopt`, `scip`, `cuopt`. Auto-detected by default (priority `cplex > highs > mindopt > cbc > clp`; override with `GTOPT_SOLVER` or this flag). See [Supported Solvers](solvers.md) for limitations |
 | | `--list-linear-solvers` | | List the sparse LU backends of the AC power flow (`model_options.ac_check_linear_solver`) and exit |
 | | `--solvers` | | List available LP solver backends and exit; shows each plugin's path, build-id and the solver library version it was compiled against and loaded at run time |
 | | `--check-solvers` | `[=solver]` | Run the solver test suite against all (or a named) solver, then exit |
+| | `--solve-mps` | `FILE` | Read an MPS file (`.mps`, `.mps.gz`, `.mps.zst`), solve it once with the `--solver` plugin and print the status and objective, then exit; honours `--algorithm`, `--threads`, `--mip-gap`, `--time-limit`. See [gtopt --solve-mps](solver-corpus.md#gtopt---solve-mps) |
 | | `--plugin-check` | `warning\|error` | What a failed solver-plugin integrity check does: `error` refuses the plugin, `warning` logs and loads it. Overrides `$GTOPT_PLUGIN_CHECK`; the built-in default is `error` (CMake `GTOPT_PLUGIN_CHECK_DEFAULT`). See [Plugin integrity](solvers.md#plugin-integrity) |
 | | `--security-checks` | `auto\|full\|light` | Security-check profile: `full` runs every integrity check including the full-file SHA-256 of the solver plugins / libraries at every start, `light` only the cheap ones, `auto` (default) is `full` for an installed gtopt and `light` in a build tree. Overrides `$GTOPT_SECURITY_CHECKS` and `integrity_options.security_checks`. See [Security-check profile](security.md#security-check-profile---security-checks) |
 | | `--verify-binary` | | Before the run, compare the gtopt binary and the solver plugins with the install manifest `<prefix>/share/gtopt/install-manifest.json` (SHA-256 of each file, release signature when present); a difference or a missing manifest stops the run (exit 2).  Same as `$GTOPT_VERIFY_BINARY=1`; always on under `--security-checks full`.  See [Install manifest](security.md#install-manifest---verify-binary) and [certification spec, 4.3](design/certification-spec.md#43-install-manifest) |
@@ -136,6 +138,11 @@ Multiple system files can be provided and will be merged.
 | | `--aperture-chunk-mode` | `arg` | How backward apertures are grouped into tasks: `per_scene` (default), `per_aperture`, `chunked`. Same as `--set sddp_options.aperture_chunk_mode=<name>`; see [Aperture task grouping](methods/sddp.md#aperture-task-grouping) |
 | | `--aperture-chunk-size` | `arg` | Apertures per task for `--aperture-chunk-mode chunked` (`auto` or `0` = automatic). Without `--aperture-chunk-mode`, still accepted as the deprecated mode selector (`-1` = `per_scene`, `1` = `per_aperture`, `K > 1` = `chunked`) |
 | | `--hot-start` | `[=arg]` | SDDP hot start: load saved cuts (`sddp_options.cuts_input_file`, else the output cut directory); keeps a JSON/`--set` `cut_recovery_mode`, else `replace`; implies cut-only recovery unless `--recover` is given (`--recover=false` loads nothing) |
+| | `--aperture-failure-dump` | `none\|no_cut\|all\|timed_out` | Save the LP of failed SDDP backward apertures to `<log_directory>/aperture_failures/` (zstd + JSON sidecar): `none`, `no_cut` (default; apertures that left no valid cut: timed out, abandoned, non-optimal, infeasible without a feasibility cut) `all` (also proven-infeasible apertures) or `timed_out` (only apertures that hit the aperture timeout, rescued by the elastic retry or not). Shorthand for `--set sddp_options.aperture_failure_dump=<name>` |
+| | `--aperture-failure-dump-max` | `N` | Cap of failed-aperture dumps per run (default 20). Shorthand for `--set sddp_options.aperture_failure_dump_max=<n>` |
+| | `--aperture-rescue` | `numerics\|none` | Retry of an abandoned / non-optimal aperture solve: `numerics` (default; presolve off, numerical emphasis, another algorithm, within half the aperture timeout) or `none` (the legacy cold barrier retry). Shorthand for `--set sddp_options.aperture_rescue=<name>` |
+| | `--aperture-timeout-retry` | `elastic\|none` | Handling of an aperture solve that hit the aperture timeout: `elastic` (default; its elastic clone solved with barrier + crossover in a fresh aperture-timeout window: zero slack = value cut, positive slack = under-estimating value cut (feasibility-cut path on the staged fcut route), failure = dropped) or `none` (dropped). Shorthand for `--set sddp_options.aperture_timeout_retry=<name>` |
+| | `--infeasibility-dump-after` | `N` | Dump the LP, trial state and installed feasibility cuts of a (scene, phase[, aperture]) every N infeasibilities to `<log_directory>/infeasibility_loops/`: `-1` = auto (the default, N = ceil(`infeasibility_dump_factor` × state variables)), `0` = off. Shorthand for `--set sddp_options.infeasibility_dump_after=<n>` |
 | | `--recover` | `[=arg]` | Enable recovery from a previous SDDP run (loads cuts and state variables) |
 | | `--fcut-log` | `[=bool]` | Write the SDDP feasibility-cut debug log `gtopt_fcut.log` to the log directory. Same as `--set sddp_options.fcut_log=true` |
 | | `--manifest` | `[=bool]` | Write the run manifest `gtopt_manifest.json` (SHA-256 of every input, binary, plugins, options). Same as `--set integrity_options.manifest=true`. See [IntegrityOptions](planning-options.md#integrityoptions-fields) |
@@ -166,7 +173,7 @@ Multiple system files can be provided and will be merged.
 | | `--build-mode` | `arg` | LP build parallelism: `serial`, `scene-parallel` (default), `full-parallel`, `direct-parallel` |
 | | `--no-scale` | `[=bool]` | Disable every automatic LP scaling (objective, angles, equilibration), to inspect coefficients in physical units |
 | | `--lp-reduction` / `--no-lp-reduction` | `[=bool]` | Drop LP columns and rows that are provably zero (e.g. units with `pmax = pmin = 0`). Off by default; helps solvers with weak presolve. Same as `--set model_options.lp_reduction=<bool>` |
-| | `--no-line-losses` | `[=bool]` | Run without line losses on every line, also those whose own `use_line_losses` / `line_losses_mode` enable them. Same as `--set model_options.use_line_losses=false --set model_options.line_losses_override=true` |
+| | `--no-line-losses` | `[=bool]` | Run without line losses on every line, also those whose own `use_line_losses` / `line_losses_mode` enable them. Same as `--set model_options.use_line_losses=false --set model_options.line_losses_override=true`. Batteries, other storages, pumps, fuel routes and gas compressors then run without losses too (`model_options.lossless`; `--set model_options.lossless=false` limits the switch to the lines) |
 | | `--allow-oversupply` | `[=bool]` | Turn the bus balance into generation ≥ demand, so surplus energy is discarded for free (buses in surplus price at 0). Same as `--set model_options.allow_oversupply=true` |
 | | `--naming-dialect` | `arg` | Warn on input keys that are aliases of another naming dialect, and write `planning.json` with this dialect's names (`gtopt`, `plp`, `sddp`, `plexos`, `pypsa`, `pandapower`) |
 | | `--constraint-mode` | `arg` | How strictly user-constraint element references are resolved: `strict` (default; error), `normal` (drop a constraint whose terms are all unresolved, with a warning), `debug` (drop unresolved terms) |
@@ -216,10 +223,11 @@ Multiple system files can be provided and will be merged.
 > ```
 >
 > **Array indices** — numeric path components address array elements by
-> position (0-based).  For cascade `level_array` entries specifically, a
-> per-index overlay merges element-wise with the base array when sizes
-> match; a different-size overlay still replaces the array wholesale,
-> preserving the pre-existing multi-file merge behaviour.
+> position (0-based).  For cascade `level_array` entries specifically, an
+> index changes only that level and keeps the others; an index past the
+> last level of the case is an input error (exit code `2`) that names the
+> valid range.  In a second planning file, a `level_array` of another size
+> replaces the whole array.
 >
 > **Deprecated aliases** (still work, emit a warning): `-b`
 > (`--use-single-bus`), `-k` (`--use-kirchhoff`), `-D`
@@ -339,8 +347,8 @@ This is the same rule the Python tools apply to their own sections
 (explicit CLI argument > config file > default).
 
 > **Note**: The Python scripts (`run_gtopt`, `gtopt_check_output`, etc.) also
-> read `~/.gtopt.conf` but use different sections (`[global]`, `[run_gtopt]`,
-> etc.).  The `[gtopt]` section is used exclusively by the C++ binary.  See
+> read `~/.gtopt.conf` but use different sections (`[global]`,
+> `[plp2gtopt]`, `[gtopt_check_output]`, etc.).  The `[gtopt]` section is used exclusively by the C++ binary.  See
 > [Scripts Guide](scripts-guide.md#gtopt_config) for Python configuration.
 
 ## System Configuration File
@@ -640,7 +648,7 @@ gtopt system_c0.json --set output_directory=/tmp/c0_results
 On success, GTOpt logs its progress and exits with code 0:
 
 ```text
-[info] starting gtopt 1.3.0
+[info] starting gtopt 1.5.0
 [info] parsing input file system_c0.json
 [info] parsing all json files 0.001s
 [info] creating lp 0.002s
@@ -662,8 +670,14 @@ One row per solved `(scene, phase)` cell:
   solution, memory) with a feasible incumbent that was then polished —
   integers fixed and the LP re-solved (`solver_options.mip_polish`), so
   the objective, primal and duals are the fixed LP's but optimality of
-  the MIP is not proven; `-1` / `unknown` for a cell that was never
-  solved.
+  the MIP is not proven (also when the gas SLP of a MIP ran out of
+  `slp_iterations` before its plan and flows settled, and when the MIP
+  failed without a solution and its verified MIP start was kept); `6` /
+  `limit_incumbent` when such a stop kept
+  an incumbent that was not polished (`mip_polish = false`, or the fixed
+  LP failed): the primal is the incumbent's, there are no duals, and
+  `obj_value` is the incumbent objective when known (else `nan`); `-1` /
+  `unknown` for a cell that was never solved.
 - **`obj_value`**: cell objective in **physical cost units** — the LP
   objective with `scale_objective` reversed (LP-raw × `scale_objective`)
   and objective constants included.  The convention is the same for the
@@ -1238,10 +1252,10 @@ SDDP / cascade solves with CPLEX, the `plp2gtopt` case files and
 
 | Solve | Method | Presolve | Comes from |
 |-------|--------|----------|------------|
-| forward pass | barrier, crossover resolved per run (none when nothing needs a vertex; a following simulation pass needs one unless `forward_crossover_with_simulation: false`), threads 1 | on | SDDP pass defaults (`apply_sddp_pass_defaults`, `sddp_forward_crossover.hpp`); a seeded forward (other `basis_cross_mode`) keeps them under `forward_param_profile = main` and never reads `cplex_warmstart.prm` |
-| backward, first aperture of a chain | barrier + primal crossover | on | code (`sddp_aperture.cpp`, cold anchor) |
+| forward pass | barrier, crossover resolved per run (none when nothing needs a vertex; a following simulation pass needs one unless `forward_crossover_with_simulation: false`), threads 1 | on | SDDP pass defaults (`apply_sddp_pass_defaults`, `sddp_forward_crossover.hpp`); a seeded forward (`basis_cross_mode` `warm` / `backward_to_forward` / `full_cross`; HiGHS and CPLEX default to `full_cross`) is a warm dual simplex off the saved basis under the default `forward_param_profile = warm` (barrier + crossover only on the first, unseeded solve of each cell; `forward_warm_fallback_ratio` guards slow cells); under `forward_param_profile = main` it keeps the pass method, and barrier ignores the seed (warning at the start of the solve, `seed unused by barrier` in the summary, internal #1108) |
+| backward, first aperture of a chain | seeded (`backward_seed_source`, `basis_cross_mode`): dual simplex off the saved basis; unseeded: the backward pass method (barrier), or barrier + primal crossover when its basis is captured for the next iteration (cold anchor) | off seeded / on cold | code (`sddp_aperture.cpp`, `sddp_backward_seed.hpp`) + `cplex_warmstart.prm` when seeded |
 | backward, warm aperture chain | dual simplex off the resident basis | off | code (`sddp_aperture.cpp`) + `cplex_warmstart.prm` (`CPXPARAM_Advance 1`) |
-| simulation pass | barrier + primal crossover (vertex duals); under `simulation_state_mode = training` (default) a simulation whose UB departs from a converged training is re-run on the last training forward states (fixed where a phase departs) | on | `sddp_iteration.cpp` (simulation block) + `sddp_forward_pass.cpp` (state pins) |
+| simulation pass | barrier + primal crossover (vertex duals); states re-optimised (free); a UB departing from the training one is reported by `simulation_ub_check` | on | `sddp_iteration.cpp` (simulation block) |
 
 Which file applies to which solve class (logged once per process at
 info, e.g. `CPLEX: loaded parameter file '.../cplex_warmstart.prm' (1
@@ -1252,7 +1266,7 @@ parameters) for warm (advanced-basis) re-solves, applied last`):
   (advanced-basis) re-solves — SDDP apertures 2..N of a chain, the
   backward target re-solve under `forward_to_backward`, the root-basis
   cache solve and the fixed-MILP dual pass; on top of the typed options,
-  for the keys it lists. Before the LinearInterface solve
+  for the keys it lists.  Before #973 the LinearInterface solve
   path dropped the advanced-basis request, so this file never reached the
   SDDP aperture re-solves.
 
@@ -1294,11 +1308,11 @@ It is not yet usable from a case: the line was added to
 (the work per warm iteration stayed at 0.36-0.37 ticks, against 0.25-0.28
 with devex in the harness, and the log shows no load of that file), so
 the warm-start file does not reach the SDDP warm aperture solves today
-(the SDDP / PLP speed work).
+(issue on the SDDP / PLP speed work).
 
 ### Recommended SDDP solver profiles (measured, 1.4.0)
 
-Benchmarks on MLT cases (sin_2026_sddp L3, cen_long_term_1y,
+Benchmarks on MLT cases (sin_2026_sddp L3, cen_long_term_1y; #1076,
 investigation report 2026-12-13):
 
 | Profile | Where it wins | Measured |
@@ -1317,27 +1331,107 @@ Anti-patterns (measured worse or neutral — do not copy into case files):
 
 #### HiGHS DSE fork (optional, per-case activation)
 
-gtopt can consume the tagged fork `marcelomatus/HiGHS`,
-branch `gtopt/dse-carryover-1.16.1`, tag `gtopt-1.16.1-dse.1` (one commit on
-top of 1.16.1: carry over dual steepest-edge weights when rows are added —
-the re-solve after installing cuts skips the DSE weight re-initialization).
+gtopt consumes the tagged public fork
+[`gtopt-community/HiGHS-dse`](https://github.com/gtopt-community/HiGHS-dse)
+(MIT, like upstream HiGHS), branch `gtopt/dse-carryover-1.16.1`, tags
+`gtopt-1.16.1-dse.1` to `gtopt-1.16.1-dse.8`; `dse.8`, built with HiPO, is
+the HiGHS gtopt uses and ships (release tarball, sealed package,
+`install.sh`, CI; pinned by commit in `tools/highs_pin.sh`):
+
+- `dse.1`: one commit on top of 1.16.1: carry over dual steepest-edge
+  weights when rows are added (the re-solve after installing cuts skips
+  the DSE weight re-initialization);
+- `dse.2`: the same carry-over, default off, when an identical basis is
+  set;
+- `dse.3`: the MIP user interrupt is forwarded to the inner LP solves, so
+  an interrupted MIP stops promptly instead of finishing a long LP
+  (measured: 39 s → 0.3 s);
+- `dse.4`: HiPO engine `adaptive` (`hipo_engine`, default `v1`; gtopt
+  asks for `adaptive`), which finishes weekly unit-commitment LPs where
+  `v1` stalls and falls back to the serial IPX, crossover from the last
+  interior point when the interior point method makes no progress, the
+  user's scaling inside the MIP, `mip_root_user_basis` /
+  `mip_restart_root_basis`, and the pluggable basis LU (gtopt-lu, not
+  built by default);
+- `dse.5`: when HiPO stops optimal just short of IPX's start tolerance,
+  crossover starts from HiPO's point (`hipo_crossover_shortcut_tolerance`,
+  default 1e-6; the clean-up is bounded by
+  `hipo_crossover_shortcut_cleanup_max_work`, default 100, else the LP is
+  solved again the old way): a weekly UC relaxation that ran out of 3600 s
+  finishes in about 610 s.  Exact dual steepest-edge weights are bounded
+  (`dual_steepest_edge_initial_weights_max_work`, default 10; unit weights
+  past it), passed to the MIP's LPs too; faster HiPO vector loops and
+  ordering.  The new options change `HighsOptions`: install the library
+  and the `highs` executable together;
+- `dse.6`: the simplex clean-up after an imprecise crossover uses primal
+  simplex by default (the default HiPO engine is still `v1`);
+- `dse.7`: the dual simplex no longer stalls on infeasible LPs whose rays
+  have very large values (new HiGHS options `dual_simplex_stall_limit` and
+  `dual_simplex_stall_use_primal`); the clean-up after postsolve does not
+  perturb bounds, which could undo the crossover result; HiPO claims
+  infeasibility only with a proof;
+- `dse.8`: gtopt-lu 0.4.0; a MIP with `simplex_lu_backend = gtlu_basis`
+  and scaling on could end as optimal with a wrong objective (the default
+  backend `highs` was never affected); the LU backend can be switched
+  between two solves of the same LP, which gtopt does when it retries a
+  failed LP; optional diving at the root node
+  (`mip_heuristic_root_diving`, off by default); fixes of upstream HiGHS
+  after 1.16.1 in presolve, MIP cuts and the parallel MIP solver.
 
 - **ABI break, intentional**: the patch adds a member to `HighsOptionsStruct`,
   so the fork is NOT a drop-in `libhighs.so` under a plugin built against
-  upstream headers (heap corruption reproduced). Consume by pointing
-  `CMAKE_PREFIX_PATH` at a prefix installed from this fork and rebuilding
-  gtopt — `FindHiGHS.cmake` resolves headers and library together, and the
+  upstream headers (heap corruption reproduced). Consume by configuring
+  gtopt against a prefix installed from this fork (default prefix below,
+  or `-DHIGHS_ROOT_DIR=`) and rebuilding it — `FindHiGHS.cmake` resolves headers and library together, and the
   plugin shadowing check passes because RUNPATH and headers coincide.
-- Arm an install with `scripts/install-highs-dse.sh` (clones the tag,
-  builds with the production flags incl. HiPO, installs to
-  `~/opt/highs-<pin>-dse.1`), then configure gtopt with
-  `-DGTOPT_HIGHS_DSE=ON` (the default prefix switches to the fork
-  automatically; `-DHIGHS_ROOT_DIR=` overrides it).
+- Arm an install with `bash tools/build_highs_hipo.sh --fork pinned` (or
+  `scripts/install-highs-dse.sh`, same build; `tools/setup_sandbox.sh`
+  does it by default): commit-verified clone of the tag, production flags
+  incl. HiPO + OpenBLAS, installed to `~/opt/highs-<pin>-dse.8-b2` (`-<HIGHS_RECIPE>` of
+  `tools/highs_pin.sh`).  A fresh
+  gtopt configure then picks it up: `GTOPT_HIGHS_DSE` (default ON) makes
+  the newest `~/opt/highs-<pin>-dse.<N>` with HiPO the default prefix and
+  configure prints `Solver plugin: HiGHS DSE fork`; `-DHIGHS_ROOT_DIR=`
+  overrides it, `-DGTOPT_HIGHS_DSE=OFF` keeps upstream.  A build dir
+  configured before keeps its cached `HIGHS_ROOT_DIR`.
 - Measured: −27 % on synthetic warm re-solves ≥ 15k rows, −93 % on the
   feasibility re-solve pattern, neutral (+0.7…+1.8 %) on the MLT cases
   above; identical objectives and iteration counts everywhere.
 - Activation is per case: `carry_over_dse_weights_when_adding_rows = true`
   in `solvers/highs_warmstart.opts` (default off, bit-identical without it).
+
+### HiGHS options file (`highs.opts`)
+
+The HiGHS plugin applies a HiGHS options file to **every** solve, LP and
+MIP, so any HiGHS option without a typed gtopt field can be set per case,
+including the options of the gtopt HiGHS fork:
+
+```ini
+# solvers/highs.opts — HiGHS options-file format: name = value
+simplex_lu_backend = gtlu_basis        # fork only
+mip_root_max_separation_rounds = 10    # fork only
+mip_max_nodes = 100000
+```
+
+Which file: `solver_options.param_file` itself when its file name starts
+with `highs` (`solvers/highs.opts`, or `solvers/highs.prm`, which gtopt
+auto-discovers when the case runs with `--solver highs` and sets no
+`param_file`); otherwise the sibling `highs.opts` next to `param_file`
+(cases usually pin `param_file` to `solvers/cplex.prm`).  Without
+`param_file` no file is read.
+
+The file is applied after the per-solve reset of the options gtopt
+manages and **before** the typed `solver_options` fields, which win on
+conflict (for example `algorithm` sets `solver` / `simplex_strategy`,
+`scaling` sets `simplex_scale_strategy`, `time_limit`, `mip_gap`).  On
+warm (advanced-basis) re-solves `highs_warmstart.opts` is applied last and
+still wins for the keys it lists.  An option the linked HiGHS does not
+know (upstream HiGHS lacks the fork's options) or a value it rejects is
+skipped with one warning per file and option; the solve proceeds.  As for
+every parameter file, entries that name files (`log_file`,
+`read_basis_file`, ...) are dropped from case-supplied files (see
+[security](security.md#solver-parameter-files)).  The file is read once
+per run.
 
 ### cuOpt tuning file (`cuopt.cfg`)
 
@@ -1347,8 +1441,11 @@ cases typically pin it to the CPLEX `solvers/cplex.prm`), the cuOpt
 plugin also reads a **sibling** tuning file from that same directory:
 `cuopt.cfg` (preferred) or, when no `.cfg` exists, the legacy
 `cuopt.prm`. The pairs are applied **last**, so they override every
-default the plugin sets — including the algorithm mapping and the
-presolver.
+default the plugin sets — including the algorithm mapping — with one
+exception: for an LP a non-zero `presolve` is ignored (warned once)
+whenever the version policy runs presolve off (cuOpt < 26.12, 26.12.0
+pre-releases, and a lone-barrier LP on >= 26.12; see the `presolve` row
+below).
 
 `cuopt.cfg` is standard INI — the same dialect as `.gtopt.conf`
 (`key = value`, `#`/`;` comment lines, inline trailing comments,
@@ -1367,6 +1464,9 @@ pdlp_precision   = mixed    ; default | single | double | mixed
 mip_determinism_mode = deterministic
 relative_gap_tolerance = 1e-4
 warmstart = on              ; plugin-local: auto warm start
+simplex_factor_backend = native ; native | gtlu (pluggable cuOpt build)
+crossover_backend = highs       ; native | highs | off (pluggable cuOpt build)
+crossover_highs_cleanup = highs ; none | highs | cuopt (with crossover_backend = highs)
 ```
 
 A symbolic value that matches neither a documented name nor a boolean
@@ -1380,9 +1480,14 @@ useful keys:
 
 | Key | Values | Effect |
 |-----|--------|--------|
-| `presolve` | `default`, `off`, `papilo`, `pslp` (or `-1`/`0`/`1`/`2`) | On real CEN LPs PSLP was fastest with crossover; note any non-`off` value disables the plugin's auto warm start for that solve, and the key is ignored (with a warning) while a MIP start is set |
-| `method` | `concurrent`, `pdlp`, `dual_simplex`, `barrier` (or `0`–`3`) | same override as `GTOPT_CUOPT_METHOD` but per-case |
+| `presolve` | `default`, `off`, `papilo`, `pslp` (or `-1`/`0`/`1`/`2`) | By default the plugin presolves LPs with `pslp` on cuOpt 26.12 (final) and later and runs them without presolve on older releases and 26.12.0 pre-releases such as the `26.12.0a93` nightly (cuOpt 26.10.1's PSLP can report an infeasible LP as optimal, #1082); MIPs keep cuOpt's default.  For an LP the key is **ignored** (warned once) whenever that policy runs presolve off: on cuOpt < 26.12, and for a lone-barrier LP on >= 26.12, whose barrier returns the vertex only without presolve (#1093); `off` / `0` always passes.  Avoid `papilo` with crossover on LPs: PDLP + crossover then crashes inside cuOpt (26.10.1, 26.12).  Note any non-`off` value disables the plugin's auto warm start for that solve, and the key is ignored (with a warning) while a MIP start is set |
+| `method` | `concurrent`, `pdlp`, `dual_simplex`, `barrier` (or `0`–`3`) | same override as `GTOPT_CUOPT_METHOD` but per-case.  gtopt's `algorithm` maps as named: default / `dual` → `dual_simplex` (a vertex with basic duals), `barrier` → `barrier` (crossover when crossover is on; on a WSL2 host with cuOpt < 26.10 it runs `concurrent` instead, warned once, because that barrier hangs there; on cuOpt >= 26.12 a lone-barrier LP runs without presolve, the only setting that returns the exact vertex), `primal` → `dual_simplex` with a notice (cuOpt has no primal simplex).  `concurrent` and `pdlp` only through this key or `GTOPT_CUOPT_METHOD`; `concurrent` returns the barrier interior point when barrier wins its race (warned once, #1093).  This key and `GTOPT_CUOPT_METHOD` pin the method of the **first** solve attempt only: an algorithm-fallback retry runs the method of its own algorithm (barrier, then dual simplex), so a failed PDLP attempt is not just re-run |
 | `crossover` | boolean | vertex duals from the PDLP/barrier legs |
+| `simplex_factor_backend` | `native`, `gtlu` (or `0`/`1`) | basis LU for dual simplex, primal clean-up and CPU crossover: `native` (default, cuOpt's right-looking LU + MPF) or `gtlu` (`gtopt-lu::BasisLu`, needs a cuOpt build with `CUOPT_GTLU_FACTOR=ON`). Env overrides: `GTOPT_CUOPT_SIMPLEX_FACTOR_BACKEND`, then cuOpt's `CUOPT_SIMPLEX_FACTOR_BACKEND`. Older cuOpt builds reject the key with a warning and keep native LU |
+| `crossover_backend` | `native`, `highs`, `off` (or `0`/`1`/`2`) | CPU crossover after PDLP/barrier. Default: `highs` for LPs when the loaded cuOpt has this key and gtopt's libhighs has the crossover (else `native`), `native` for MIPs. `native` (cuOpt crossover with `crossover_cleanup`), `highs` (HiGHS/IPX crossover loaded dynamically via the `highs_xover_*` C ABI v1 from libhighs; degrades to `native` with a warning if libhighs lacks the symbols or fails), or `off` (diagnostic: return the interior point with a non-optimal status). Env overrides: `GTOPT_CUOPT_CROSSOVER_BACKEND`, then cuOpt's `CUOPT_CROSSOVER_BACKEND`. Library lookup: `CUOPT_HIGHS_XOVER_LIBRARY`, process symbols, `libhighs.so` |
+| `crossover_highs_cleanup` | `none`, `highs`, `cuopt` (or `0`/`1`/`2`) | only with `crossover_backend = highs`: clean-up of a non-optimal HiGHS crossover vertex: `none`, `highs` (cuOpt default: HiGHS primal simplex inside libhighs, needs the `highs_xover_compute_v2` ABI of the HiGHS fork), `cuopt` (cuOpt primal simplex phase 2 from the returned basis). cuOpt env: `CUOPT_CROSSOVER_HIGHS_CLEANUP` |
+| `crossover_highs_library` | absolute path | only with `crossover_backend = highs`: the `libhighs` whose crossover cuOpt loads. Default: the one of gtopt's own HiGHS plugin (cuOpt itself searches nowhere). A file without the `highs_xover_*` symbols, or none found, warns once and cuOpt uses its native crossover |
+| `crossover_cleanup` | `0`/`1` (default `1`) | native crossover clean-up: `1` scale-aware (relative cost perturbation + primal-simplex fast path for nearly feasible bases), `0` legacy dual phase 1/2 clean-up |
 | `pdlp_solver_mode` | `stable1`, `stable2`, `methodical1`, `fast1`, `stable3` (or `0`–`4`) | PDLP restart strategy |
 | `pdlp_precision` | `default`, `single`, `double`, `mixed` (or `-1`/`0`/`1`/`2`) | `single`/`mixed` can help on GeForce GPUs with throttled fp64 |
 | `infeasibility_detection`, `strict_infeasibility` | `0`/`1` | PDLP infeasibility-verdict controls (relevant before trusting lone-PDLP verdicts) |
@@ -1397,7 +1502,42 @@ useful keys:
 | `per_constraint_residual`, `save_best_primal_so_far`, `first_primal_feasible` | `0`/`1` | PDLP residual semantics / stop-early |
 | `warmstart` | boolean | **plugin-local** (not forwarded to cuOpt): per-case default for the automatic PDLP warm start on incremental re-solves. Precedence: default (on) < tuning file < `GTOPT_CUOPT_WARMSTART` env |
 
+**Vertex check** (env `GTOPT_CUOPT_VERTEX_CHECK=demote|warn|off`,
+default `demote`): cuOpt can report Optimal after a failed crossover
+(log "Crossover status: 4") and return the barrier / PDLP interior point
+with its objective; the C API has no crossover status.  With crossover
+on, the plugin checks every OPTIMAL LP result against its own copy of the
+model at O(nnz) cost: at most m columns plus row activities strictly
+inside their bounds ("on a bound" = within `1e3 * eps * (1 + |value|)`),
+bound and row violations within `1e-6` relative, and `c^T x + offset`
+equal to the reported objective within `1e-9` relative.  A result that
+fails is logged and, under `demote`, treated as a numerical error so the
+fallback chain re-solves it; `warn` keeps it.  The plugin also reads the
+primal and reduced-cost vectors into `n + m` entries and keeps `n`:
+cuOpt's PDLP + crossover returns `n + m` (its crossover slack columns)
+and the getters copy all of them (heap overrun, #1097).
+
+**Version gates and pre-releases**: the fixes gated on a release (PSLP
+presolve and lone-barrier vertex on 26.12, WSL2 barrier on 26.10) need the
+final release.  `cuOptGetVersion` reports only `major.minor.patch` (the
+`26.12.0a93` nightly reads `26.12.0`), so the plugin also reads the
+`VERSION` file of the pip wheel next to the loaded library and gates a
+`26.12.0` pre-release as 26.11.  Without that file (conda or source
+installs) the runtime triple gates as a final release.
+
+**Solution after a model edit**: after rows or columns are added or
+deleted, `col_solution()`, `row_price()` and `reduced_cost()` return zeros
+until the next solve (never the previous solve's values shifted onto other
+rows); the cached dual is compacted with deleted rows, so the automatic
+warm start stays aligned.
+
 Unknown keys log a warning and are skipped; the solve proceeds.
+
+With `log_mode = detailed` the cuOpt solve log of a cell goes to
+`<stem>.log`; each algorithm-fallback retry writes its own
+`<stem>.fallback<k>.log` (k = 1, 2, ...), because cuOpt truncates its
+log file on every solve and a retry would otherwise erase the log of the
+failure it retried.
 
 ### Naming and unit dictionaries
 
@@ -1425,7 +1565,7 @@ covers the newer classes where the source tool has a 1:1 name:
 
 | Dialect | Newer-class aliases |
 |---------|---------------------|
-| `plp` | LNG terminal (`plpcnfgnl.dat`): `VMax` → `emax`, `Vini` → `eini`, `CVer` → `spillway_cost`, `CAlm` → `ecost` |
+| `plp` | LNG terminal (`plpcnfgnl.dat`): `VMax` → `emax`, `Vini` → `eini`, `CAlm` → `ecost` (`CVer`, a liquid-side vent cost, has no gtopt field: plp2gtopt maps it to a gas-side flare only under `--legacy-profile`) |
 | `pypsa` | carrier stores: `e_initial` → `eini`, `e_cyclic` → `daily_cycle`; carrier converter (Link): `bus0` → `from_node`, `bus1` → `to_node`, `p_nom` → `capacity`; hydrogen demand: `p_set` → `lmax` |
 | `plexos` | gas supply (Gas Field): `Production Cost` → `cost`, `Max Production` → `fmax`; gas pipe: `Max Flow Day` → `fmax`; LNG terminal: `Max Volume`, `Initial Volume`; line commitment: `Start Cost`, `Min Up Time`, `Min Down Time`, `Initial State` |
 
@@ -1690,8 +1830,17 @@ progress" warning fires.
 **Solver interrupt.** On a stop request during a monolithic solve, the
 CPLEX (`CPXsetterminate`), HiGHS (interrupt callbacks), Gurobi
 (`GRBterminate` from a callback) and CLP / CBC (event handlers) plugins
-return at once with their incumbent; MindOpt, SCIP and cuOpt finish the
-running solve first.  SDDP never interrupts an LP: it stops between
+return at once with their incumbent; MindOpt (`MDOterminate`) and SCIP
+(`SCIPinterruptSolve`, after the current node) are stopped from the
+signal thread (plugin export `gtopt_solver_interrupt_notify`,
+#1115); cuOpt has no interrupt in its C API and finishes the
+running solve first.  Known gap: HiGHS 1.16 solves the LP relaxations of
+a MIP (root cuts, heuristics, nodes) on an inner HiGHS object that never
+sees the interrupt callback, so a MIP stuck in one of them (dual simplex
+cycling) ignores the stop until that LP ends.  When a stop has not taken
+effect 60 s after it raised the interrupt, gtopt logs a warning saying
+so; a third SIGTERM (second Ctrl-C) still exits at once (code `6`, no
+solution written).  SDDP never interrupts an LP: it stops between
 solves.  After a graceful stop the interrupt is lowered as soon as every
 interrupted MIP has returned, so the MIP polish / dual-recovery LP of
 the incumbent still runs and exit `4` comes with prices; a fast stop
@@ -1740,7 +1889,7 @@ kill -TERM <pid>                       # ONCE: a second one is a fast stop
 
 In the `run_gtopt` dashboard, `s` writes the same file.  `run_gtopt
 --stop` waits until `solver_status.json` reports a terminal status
-(`stopped`, `done`, `converged`, `max_iterations`, `error`), then
+(`stopped`, `done`, `converged`, `max_iterations`, `stalled`, `error`), then
 removes the request so it cannot stop the next run in that directory;
 exit `0` when the run ended, `3` when `--stop-wait SECONDS` ran out.
 Agents and scripts should use it instead of `kill`.
@@ -1786,7 +1935,7 @@ SDDP run takes far fewer page faults.  jemalloc reads its options before
 pid, same arguments; `GTOPT_MALLOC_THP_APPLIED=1` marks the second
 process).  A `thp:` entry already in `$MALLOC_CONF` wins over the switch.
 
-Measured on a 2-year national case (SDDP, one iteration, CPLEX, under load,
+Measured on plp_2y (SDDP, one iteration, CPLEX, a loaded host,
 2026-12-07): minor page faults 3.7-5.3 M without the switch, 1.5 M with
 it; peak RSS 2.19 GiB -> 2.31 GiB.  Kernel time was 14-36 s without it
 and 14 s with it, i.e. within the run-to-run spread on that host, and

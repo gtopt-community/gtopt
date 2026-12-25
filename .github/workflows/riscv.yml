@@ -1,0 +1,107 @@
+# Cross build for riscv64 (64-bit RISC-V) with the native CSV backend:
+# GTOPT_USE_ARROW=OFF, so there is no Apache Arrow/Parquet dependency —
+# the configuration that targets small/embedded boards.
+# GitHub has no riscv64 hosted runner, so the build runs in a riscv64
+# Ubuntu container under QEMU user-mode emulation (the same container
+# image berry-style boards can run natively).  Emulated compilation is
+# slow: this job builds the standalone solver + HiGHS only (no test
+# binary, no Arrow, no npm/Python services) and then runs one small CSV
+# smoke case end to end.
+#
+# The berry/aarch64 portability fixes are required and already on master:
+# libatomic on weak-atomic targets, portable argv capture, 32-bit-safe
+# hash mixing (merge d076de62b6).
+
+name: RISC-V
+
+on:
+  push:
+    branches:
+      - master
+      - main
+    paths:
+      - '.github/workflows/riscv.yml'
+      - 'CMakeLists.txt'
+      - 'all/**'
+      - 'source/**'
+      - 'include/**'
+      - 'standalone/**'
+      - 'cmake/**'
+      - 'cmake_local/**'
+      - 'plugins/**'
+      - 'integration_test/cases/cycle_close_1b/**'
+  pull_request:
+    branches:
+      - master
+      - main
+    paths:
+      - '.github/workflows/riscv.yml'
+      - 'CMakeLists.txt'
+      - 'all/**'
+      - 'source/**'
+      - 'include/**'
+      - 'standalone/**'
+      - 'cmake/**'
+      - 'cmake_local/**'
+      - 'plugins/**'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  riscv64-noarrow:
+    name: riscv64 build + CSV smoke (Arrow OFF)
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up QEMU (riscv64 user-mode)
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: riscv64
+
+      # The pinned HiGHS-dse fork is fetched and built by the superbuild
+      # (FindHiGHS.cmake default) — no prebuilt riscv64 HiGHS exists.
+      # GTOPT_BUILD_TESTS=OFF: the ~300 MB test binary under emulation
+      # would dominate the job; the smoke case covers solver + CSV I/O.
+      # cycle_close_1b writes CSV outputs (output_format: csv), so the
+      # smoke run exercises the native CSV writer end to end — the exact
+      # backend this configuration exists for.  Under QEMU even the solve
+      # is emulated; this case is one bus / one gen / 2 stages.
+      - name: Build + CSV smoke in riscv64 container
+        run: |
+          docker run --rm --platform linux/riscv64 \
+            -v "$GITHUB_WORKSPACE:/src" -w /src \
+            riscv64/ubuntu:24.04 bash -euxc '
+              apt-get update -q
+              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+                build-essential cmake ninja-build git ca-certificates curl
+              cmake -S all -B build -G Ninja -DCMAKE_BUILD_TYPE=CIFast \
+                -DGTOPT_USE_ARROW=OFF \
+                -DGTOPT_BUILD_TESTS=OFF \
+                -DGTOPT_BUILD_SCRIPTS=OFF \
+                -DGTOPT_BUILD_WEBSERVICE=OFF \
+                -DGTOPT_BUILD_GUISERVICE=OFF \
+                -DGTOPT_BUILD_FUZZ_REPLAY=OFF
+              cmake --build build --target gtopt -j"$(nproc)"
+              file build/standalone/gtopt
+              build/standalone/gtopt \
+                integration_test/cases/cycle_close_1b/cycle_close_1b.json \
+                -d /tmp/riscv_smoke --solver highs
+              grep -q "\"status\": \"done\"" /tmp/riscv_smoke/solver_status.json
+              test -s /tmp/riscv_smoke/Generator/generation_sol_s0.csv
+              head -3 /tmp/riscv_smoke/Generator/generation_sol_s0.csv
+            '
+
+      # The build directory is written through the workspace mount, so
+      # the emulated riscv64 binary lands on the host for the artifact.
+      - name: Upload riscv64 binary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gtopt-riscv64-noarrow
+          path: build/standalone/gtopt
+          retention-days: 14

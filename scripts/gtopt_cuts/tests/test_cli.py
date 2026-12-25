@@ -158,7 +158,31 @@ def test_inspect_and_lineage(work, capsys):
     m = parse_manifest(manifest_path_for(out).read_text(encoding="utf-8"))
     assert m["origin"] == "transform" and m["status"] == "uncertified"
     assert m["transform"]["operations"][0] == {"op": "select_phase", "phase": 2}
+    # the folded source (p = 0.5) was divided out: unit probability now
+    shift = next(o for o in m["transform"]["operations"] if o["op"] == "discount_shift")
+    assert shift["scene_factor"] == {"1": 2, "2": 2}
+    assert m["discount"]["probability_folded"] is False
     assert not signature_path_for(out).exists()
+    # a second automatic splice must not divide the probability again
+    again = work / "spliced2.csv"
+    assert (
+        _cli.main(
+            [
+                "transform",
+                str(out),
+                "-o",
+                str(again),
+                "--auto",
+                "--target",
+                str(work / "target.json"),
+                "--target-currency",
+                "USD",
+            ]
+        )
+        == 0
+    )
+    m2 = parse_manifest(manifest_path_for(again).read_text(encoding="utf-8"))
+    assert all(not o.get("scene_factor") for o in m2["transform"]["operations"])
     assert _cli.main(["inspect", str(out)]) == 0
     text = capsys.readouterr().out
     assert "LP name" in text and "splice_source.csv" in text

@@ -26,6 +26,7 @@
 #include <gtopt/as_label.hpp>
 #include <gtopt/build_info.hpp>
 #include <gtopt/cut_audit_lp.hpp>
+#include <gtopt/cut_coeff_filter.hpp>
 #include <gtopt/future_cost_lp.hpp>
 #include <gtopt/label_maker.hpp>
 #include <gtopt/logging.hpp>
@@ -47,80 +48,17 @@
 namespace gtopt
 {
 
-auto MonolithicMethod::solve(PlanningLP& planning_lp, const SolverOptions& opts)
-    -> std::expected<int, Error>
+auto install_monolithic_boundary_cuts(PlanningLP& planning_lp)
+    -> std::expected<void, Error>
 {
-  // ── Monitoring setup ──
-  const auto solve_start = std::chrono::steady_clock::now();
+  if (planning_lp.boundary_cuts_installed()) {
+    return {};
+  }
+  // Mark first: a failed install must not be retried with half of the
+  // α columns already registered (the error ends the run anyway).
+  planning_lp.mark_boundary_cuts_installed();
   const auto num_scenes = static_cast<Index>(planning_lp.systems().size());
 
-  SPDLOG_INFO("MonolithicMethod: starting {} scene(s)", num_scenes);
-
-  // Signal manager: a stop request (SIGTERM / SIGINT / SIGHUP) during
-  // this solve raises the solver interrupt word, so a running LP / MIP
-  // returns at once with its incumbent (plugins that support it, see
-  // `gtopt_solver_set_interrupt_flag`).  SIGUSR2 prints the elapsed time.
-  const ProcessControl::InterruptScope interrupt_scope;
-  const auto status_reporter = ProcessControl::instance().add_status_reporter(
-      [solve_start, num_scenes]
-      {
-        return std::format("monolithic: solving {} scene(s) for {:.1f} s",
-                           num_scenes,
-                           std::chrono::duration<double>(
-                               std::chrono::steady_clock::now() - solve_start)
-                               .count());
-      });
-
-  // ── Run-control API: stop files ──
-  // The API stop file (`<output>/sddp_stop_request.json`) and the
-  // sentinel file raise the same graceful stop as the first SIGTERM: the
-  // running LP / MIP returns its incumbent (InterruptScope above) and the
-  // status file ends as "stopped".  Polled every `api_update_interval`;
-  // a file the `api_stop_auth` policy does not trust is ignored (one
-  // warning).
-  std::jthread stop_file_poller;
-  if (!api_stop_request_file.empty() || !sentinel_file.empty()) {
-    const auto watches = std::make_shared<const std::array<StopFileWatch, 2>>(
-        std::array<StopFileWatch, 2> {
-            StopFileWatch {
-                api_stop_request_file, api_stop_auth, "API stop file"},
-            StopFileWatch {sentinel_file, api_stop_auth, "sentinel file"},
-        });
-    const auto poll = [watches]
-    {
-      if (!(*watches)[0].requested() && !(*watches)[1].requested()) {
-        return false;
-      }
-      SPDLOG_INFO(
-          "MonolithicMethod: stop file found, requesting a graceful stop");
-      ProcessControl::instance().request_stop(StopLevel::graceful, "stop file");
-      return true;
-    };
-    // First check on this thread: a file present before the solve stops
-    // it deterministically (no race with the poller's start).
-    if (!poll()) {
-      const auto interval =
-          std::max(api_update_interval, std::chrono::milliseconds {50});
-      stop_file_poller = std::jthread(
-          [poll, interval](const std::stop_token& stoken)
-          {
-            std::mutex mtx;
-            std::condition_variable_any cv;
-            while (!stoken.stop_requested()) {
-              {
-                std::unique_lock lock(mtx);
-                std::ignore =
-                    cv.wait_for(lock, stoken, interval, [] { return false; });
-              }
-              if (!stoken.stop_requested() && poll()) {
-                return;
-              }
-            }
-          });
-    }
-  }
-
-  // ── Boundary cuts (FutureCost element) ──
   // The active FutureCost element is the ONLY source of the monolithic
   // boundary-cut configuration — `sddp_options` is never read here.  The
   // legacy `monolithic_options.boundary_*` keys were translated into the
@@ -152,9 +90,12 @@ auto MonolithicMethod::solve(PlanningLP& planning_lp, const SolverOptions& opts)
   } else if (!bc_opts.boundary_cuts_file.empty()
              && bc_opts.boundary_cuts_mode != BoundaryCutsMode::noload)
   {
-    // Relative paths resolve against `input_directory`, exactly as SDDP.
+    // Relative paths resolve against `input_directory`, and `x.csv` to
+    // `x.csv.zst` / `.gz` when only the compressed file exists — the one
+    // resolution SDDP uses (`resolve_boundary_cuts_path`).
     auto boundary_cuts_file =
-        resolve_future_cost_path(planning_lp, bc_opts.boundary_cuts_file);
+        resolve_boundary_cuts_path(planning_lp, bc_opts.boundary_cuts_file)
+            .string();
     // Cut audit + splice, same entry point as SDDPMethod.
     if (std::filesystem::exists(boundary_cuts_file)) {
       auto prepared =
@@ -173,6 +114,15 @@ auto MonolithicMethod::solve(PlanningLP& planning_lp, const SolverOptions& opts)
     // Drop-tolerance on tiny cut coefficients: the method-neutral default
     // (not `sddp_options.cut_coeff_eps` — monolithic never reads SDDP keys).
     bc_opts.cut_coeff_eps = PlanningOptionsLP::default_sddp_cut_coeff_eps;
+    // The process-wide physical cut filter settings were set by
+    // SDDPMethod only, so a monolithic run kept {rel_eps 0, safe_drop
+    // false}: the absolute drop above was the legacy PLAIN drop (no bound
+    // relaxation: it can cut off feasible end states) and the relative
+    // rule was off.  Use the same method-neutral defaults.
+    set_cut_coeff_filter_settings({
+        .rel_eps = PlanningOptionsLP::default_sddp_cut_coeff_rel_eps,
+        .safe_drop = PlanningOptionsLP::default_sddp_cut_coeff_safe_drop,
+    });
 
     // ── Register α (future-cost) state variables ──
     // The boundary-cut loader installs each cut as `α + Σ wvᵣ·efinᵣ ≥ FCF`
@@ -200,16 +150,14 @@ auto MonolithicMethod::solve(PlanningLP& planning_lp, const SolverOptions& opts)
     // forward-pass strip exists here), so the reported objective carries
     // the terminal `E_j[FCF_j]` at the optimum's volumes automatically.
     std::size_t terminal_phi_count = 0;
+    // Same terminal-layout check as SDDPMethod::initialize_solver.
+    if (auto ok =
+            check_boundary_cut_layout(boundary_cuts_mode, boundary_cut_sharing);
+        !ok)
+    {
+      return std::unexpected(std::move(ok.error()));
+    }
     if (boundary_cuts_mode == BoundaryCutsMode::phi_expectation) {
-      if (boundary_cut_sharing == BoundaryCutSharingMode::multicut) {
-        return std::unexpected(Error {
-            .code = ErrorCode::InvalidInput,
-            .message =
-                "boundary_cuts_mode=phi_expectation is incompatible with "
-                "boundary_cut_sharing_mode=multicut (the terminal layout "
-                "is the NVarPhi plane-hydrology varphi_j columns)",
-        });
-      }
       terminal_phi_count = boundary_cut_scene_count(boundary_cuts_file);
       SPDLOG_INFO(
           "MonolithicMethod: phi_expectation — NVarPhi={} plane "
@@ -375,6 +323,127 @@ auto MonolithicMethod::solve(PlanningLP& planning_lp, const SolverOptions& opts)
     }
   }
 
+  return {};
+}
+
+namespace
+{
+
+/// Whether a phase passes a state (reservoir volume, battery energy,
+/// built capacity, ...) on to a later one.
+[[nodiscard]] bool monolithic_phases_linked(const PlanningLP& planning_lp)
+{
+  const auto& sim = planning_lp.simulation();
+  for (const auto& phase_systems : planning_lp.systems()) {
+    for (const auto& sys : phase_systems) {
+      for (const auto& [key, state] :
+           sim.state_variables(sys.scene().index(), sys.phase().index()))
+      {
+        if (!state.dependent_variables().empty()) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+auto MonolithicMethod::solve(PlanningLP& planning_lp, const SolverOptions& opts)
+    -> std::expected<int, Error>
+{
+  // ── Monitoring setup ──
+  const auto solve_start = std::chrono::steady_clock::now();
+  const auto num_scenes = static_cast<Index>(planning_lp.systems().size());
+
+  SPDLOG_INFO("MonolithicMethod: starting {} scene(s)", num_scenes);
+
+  // `resolve_scene_phases` solves one LP per phase, in order.
+  if (const auto num_phases = planning_lp.simulation().phases().size();
+      num_phases > 1 && monolithic_phases_linked(planning_lp))
+  {
+    SPDLOG_WARN(
+        "MonolithicMethod: the {} phases are solved in sequence, each one "
+        "without seeing the cost it leaves to the next, but storage or "
+        "capacity expansion links them: the result is not the optimum of "
+        "the whole horizon.  Put all the stages in one phase, or use "
+        "method = 'sddp'",
+        num_phases);
+  }
+
+  // Signal manager: a stop request (SIGTERM / SIGINT / SIGHUP) during
+  // this solve raises the solver interrupt word, so a running LP / MIP
+  // returns at once with its incumbent (plugins that support it, see
+  // `gtopt_solver_set_interrupt_flag`).  SIGUSR2 prints the elapsed time.
+  const ProcessControl::InterruptScope interrupt_scope;
+  const auto status_reporter = ProcessControl::instance().add_status_reporter(
+      [solve_start, num_scenes]
+      {
+        return std::format("monolithic: solving {} scene(s) for {:.1f} s",
+                           num_scenes,
+                           std::chrono::duration<double>(
+                               std::chrono::steady_clock::now() - solve_start)
+                               .count());
+      });
+
+  // ── Run-control API: stop files ──
+  // The API stop file (`<output>/sddp_stop_request.json`) and the
+  // sentinel file raise the same graceful stop as the first SIGTERM: the
+  // running LP / MIP returns its incumbent (InterruptScope above) and the
+  // status file ends as "stopped".  Polled every `api_update_interval`;
+  // a file the `api_stop_auth` policy does not trust is ignored (one
+  // warning).
+  std::jthread stop_file_poller;
+  if (!api_stop_request_file.empty() || !sentinel_file.empty()) {
+    const auto watches = std::make_shared<const std::array<StopFileWatch, 2>>(
+        std::array<StopFileWatch, 2> {
+            StopFileWatch {
+                api_stop_request_file, api_stop_auth, "API stop file"},
+            StopFileWatch {sentinel_file, api_stop_auth, "sentinel file"},
+        });
+    const auto poll = [watches]
+    {
+      if (!(*watches)[0].requested() && !(*watches)[1].requested()) {
+        return false;
+      }
+      SPDLOG_INFO(
+          "MonolithicMethod: stop file found, requesting a graceful stop");
+      ProcessControl::instance().request_stop(StopLevel::graceful, "stop file");
+      return true;
+    };
+    // First check on this thread: a file present before the solve stops
+    // it deterministically (no race with the poller's start).
+    if (!poll()) {
+      const auto interval =
+          std::max(api_update_interval, std::chrono::milliseconds {50});
+      stop_file_poller = std::jthread(
+          [poll, interval](const std::stop_token& stoken)
+          {
+            std::mutex mtx;
+            std::condition_variable_any cv;
+            while (!stoken.stop_requested()) {
+              {
+                std::unique_lock lock(mtx);
+                std::ignore =
+                    cv.wait_for(lock, stoken, interval, [] { return false; });
+              }
+              if (!stoken.stop_requested() && poll()) {
+                return;
+              }
+            }
+          });
+    }
+  }
+
+  // ── Boundary cuts (FutureCost element) ──
+  // Installed once per PlanningLP: the `--lp-file` dump installs them
+  // BEFORE writing the model (gtopt_lp_runner), so the file is the LP
+  // as solved; this call is then a no-op.
+  if (auto bc = install_monolithic_boundary_cuts(planning_lp); !bc) {
+    return std::unexpected(std::move(bc.error()));
+  }
+
   auto effective_opts = opts;
 
   std::atomic<int> scenes_done {0};
@@ -401,10 +470,14 @@ auto MonolithicMethod::solve(PlanningLP& planning_lp, const SolverOptions& opts)
     monitor.start(*pool, solve_start, "MonolithicMonitor");
   }
 
-  // Terminal status document.  `final_status` is "done", or "stopped"
-  // when a stop request (SIGTERM / SIGINT / SIGHUP) cut the solve short —
-  // written on the error path too, so the file never stays "running".
-  const auto write_terminal_status = [&](std::string_view final_status)
+  // Terminal status document.  `final_status` is "done", "stopped" when
+  // a stop request (SIGTERM / SIGINT / SIGHUP) cut the solve short, or
+  // "error" — written on every error path too, so the file never stays
+  // "running".  `proven_optimal` fills `converged` (false on a Partial
+  // run that kept a MIP incumbent).
+  const auto write_terminal_status =
+      [&](std::string_view final_status,
+          std::optional<bool> proven_optimal = std::nullopt)
   {
     if (!enable_api || api_status_file.empty()) {
       return;
@@ -420,6 +493,7 @@ auto MonolithicMethod::solve(PlanningLP& planning_lp, const SolverOptions& opts)
         .scenes_done = scenes_done.load(),
         .method = std::string {"monolithic"},
     };
+    doc.converged = proven_optimal;
     // Version, run-manifest audit reference and loaded solver plugins.
     fill_status_header(doc);
     // Query the actual solver identity from the first available LP
@@ -544,8 +618,17 @@ auto MonolithicMethod::solve(PlanningLP& planning_lp, const SolverOptions& opts)
     }
     if (first_error.has_value()) {
       monitor.stop();
+      // Always a terminal status (#1214): a cell kept with a
+      // feasible MIP incumbent (#1131) ends the run Partial — outputs are
+      // written — and a hard failure ends it too; the file used to stay
+      // "running" unless a stop had been requested.  "done" with
+      // `converged = false` = finished, not proven optimal.
       if (ProcessControl::instance().stop_requested()) {
         write_terminal_status("stopped");
+      } else if (first_error->code == ErrorCode::SolverError) {
+        write_terminal_status("done", /*proven_optimal=*/false);
+      } else {
+        write_terminal_status("error", /*proven_optimal=*/false);
       }
       return std::unexpected(std::move(*first_error));
     }
@@ -636,6 +719,12 @@ auto MonolithicMethod::solve(PlanningLP& planning_lp, const SolverOptions& opts)
 
   } catch (const std::exception& e) {
     monitor.stop();
+    try {
+      write_terminal_status("error", /*proven_optimal=*/false);
+    } catch (const std::exception& se) {
+      SPDLOG_WARN("MonolithicMethod: cannot write the status file: {}",
+                  se.what());
+    }
     return std::unexpected(Error {
         .code = ErrorCode::InternalError,
         .message = std::format("Unexpected error in resolve: {}", e.what()),

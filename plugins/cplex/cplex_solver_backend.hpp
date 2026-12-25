@@ -17,6 +17,7 @@
 #include <vector>
 
 #include <gtopt/solver_backend.hpp>
+#include <gtopt/solver_backend_prep.hpp>
 #include <gtopt/solver_options.hpp>
 
 // Forward-declare opaque CPLEX types
@@ -30,13 +31,7 @@ namespace gtopt
 /// updates this whenever the caller applies options, log settings, or a
 /// problem name; CplexEnvLp's constructor consumes it as the single
 /// point where an env and its lp are opened and configured.
-struct CplexPrep
-{
-  std::optional<SolverOptions> options {};
-  std::string log_filename {};
-  int log_level {0};
-  std::string prob_name {};
-};
+using CplexPrep = SolverBackendPrep;
 
 /// RAII owner of one CPLEX environment + one CPLEX problem.  Each
 /// CplexSolverBackend holds exactly one; when a fresh env+lp is needed
@@ -226,6 +221,11 @@ public:
   // ---- simplex basis (advanced warm start) ----
   [[nodiscard]] std::optional<Basis> get_basis() const override;
   bool set_basis(const Basis& basis) override;
+  /// Make the NEXT solve cold: `CPX_PARAM_ADVIND = 0` for that one solve
+  /// (the previous value is restored right after it).  CPLEX's default
+  /// `ADVIND = 1` otherwise restarts every `CPXlpopt` from the resident
+  /// basis / barrier point, unpresolved.  Cancelled by `set_basis`.
+  void clear_basis() override;
 
   // ---- infeasibility diagnosis ----
   std::optional<std::vector<std::string>> diagnose_infeasibility(
@@ -245,6 +245,8 @@ public:
   [[nodiscard]] bool has_mip_incumbent() const override;
   [[nodiscard]] bool is_abandoned() const override;
   [[nodiscard]] std::pair<int, std::string> raw_status() const override;
+  [[nodiscard]] std::optional<SolutionQuality> solution_quality()
+      const override;
   [[nodiscard]] bool is_proven_primal_infeasible() const override;
   [[nodiscard]] bool is_proven_dual_infeasible() const override;
   // ---- solver options ----
@@ -301,6 +303,17 @@ private:
   void leave_fixed_view();
   /// MIP type to flip a fixed view @p fixed_type back to.
   [[nodiscard]] int fixed_view_mip_type(int fixed_type) const noexcept;
+  /// After a successful `CPXPROB_FIXEDMILP` pass whose incumbent had
+  /// integer values off the integer lattice: re-solve the fixed LP at the
+  /// ROUNDED values (`leave_fixed_view` + warm dual simplex from the fixed
+  /// basis), the portable post-fix contract (#1167).  Returns
+  /// `m_fixed_count_`, or `-1` after restoring the MILP + incumbent when
+  /// the rounded plan has no usable LP solution.
+  [[nodiscard]] int snap_fixed_pass_to_lattice(
+      std::span<const double> incumbent,
+      int n_off_lattice,
+      double max_off_lattice,
+      int saved_solve_status);
 
   /// Re-open env+lp from scratch with all cached preparation applied.
   void reset_env_lp();
@@ -351,6 +364,8 @@ private:
   /// One "accepted CPX_STAT_OPTIMAL_INFEAS" warning per solve
   /// (`is_proven_optimal` is queried many times per solve).
   mutable bool m_optimal_infeas_warned_ {false};
+  /// `clear_basis` was called: the next solve runs with ADVIND 0.
+  bool m_cold_start_pending_ {false};
   // Cached option values (updated by apply_options)
   LPAlgo m_algorithm_ {LPAlgo::default_algo};
   int m_threads_ {0};

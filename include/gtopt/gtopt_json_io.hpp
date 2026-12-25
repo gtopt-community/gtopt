@@ -112,6 +112,11 @@ struct PlanningDirectoryPeek
     const std::string& json_file,
     const Provenance* provenance = nullptr);
 
+/// The `options` block of @p planning as one JSON document (the effective
+/// merged options printed by `gtopt --check-options`).
+[[nodiscard]] std::expected<std::string, std::string> options_json_text(
+    const Planning& planning);
+
 /// JSON text of @p planning (no dialect renaming, no redaction).
 [[nodiscard]] std::string planning_to_json_string(const Planning& planning);
 

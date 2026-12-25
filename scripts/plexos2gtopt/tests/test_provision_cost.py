@@ -14,7 +14,9 @@ from plexos2gtopt._provision_cost import (
     Awards,
     apply_provision_cost,
     awards_from_solution,
+    cen_thermal_tech,
     classify_generator,
+    classify_thermal,
     load_theta_file,
     offer_prices,
     re636_table,
@@ -109,6 +111,62 @@ def test_classification() -> None:
         classify_generator({"name": "Y", "type": "thermal:gas", "pmax": "file"})
         == "engine"
     )
+
+
+@pytest.mark.parametrize(
+    ("name", "gtype", "capacity", "pmin", "tech"),
+    [
+        # engine banks: >= 40 MW, started one set at a time
+        ("BANK", "thermal:diesel", 100.0, 0.5, "engine"),
+        ("BANK_GLP", "thermal:glp", 43.0, 0.4, "engine"),
+        ("TURBINE", "thermal:diesel", 100.0, 30.0, "ocgt"),
+        ("NO_PMIN", "thermal:diesel", 100.0, 0.0, "ocgt"),
+        # a TG marker beats the size, a combined-cycle one beats both
+        ("PLANT-TG3_DIE", "thermal:diesel", 24.0, 3.0, "ocgt"),
+        ("PLANT-TG1A_GN_A", "thermal:gas", 240.0, 110.0, "ocgt"),
+        ("PLANT_CA", "thermal:gas", 0.0, 0.0, "ocgt"),
+        ("PLANT-TG1+0.5TV_GN_A", "thermal:gas", 20.0, 1.0, "ccgt"),
+        # unmarked gas: one open-cycle turbine below 200 MW
+        ("GAS_GN_A", "thermal:gas", 125.0, 60.0, "ocgt"),
+        ("GAS_GN_A", "thermal:gas", 375.0, 115.0, "ccgt"),
+        # packaged CEN exceptions, whatever the fuel suffix
+        ("EL_PENON", "thermal:diesel", 81.7, 77.4, "engine"),
+        ("NEWEN_GNL_INF", "thermal:gas", 14.5, 3.0, "ocgt"),
+        ("HORCONES_DIE", "thermal:diesel", 24.3, 4.0, "ocgt"),
+    ],
+)
+def test_thermal_split(
+    name: str, gtype: str, capacity: float, pmin: float, tech: str
+) -> None:
+    assert classify_thermal(name, gtype, capacity, pmin) == tech
+
+
+def test_cen_thermal_tech_table() -> None:
+    table = cen_thermal_tech()
+    assert table["OLIVOS_BL1"] == "engine"
+    assert set(table.values()) <= set(RE636)
+
+
+def test_unavailable_turbine_is_not_an_engine() -> None:
+    """A weekly pmax of 0 says nothing: the nameplate sizes the unit."""
+    planning = {
+        "system": {
+            "generator_array": [
+                {"uid": 1, "name": "GT_GNL_B", "type": "thermal:gas", "pmax": 0.0},
+                {"uid": 2, "name": "BANK", "type": "thermal:diesel", "pmax": [[0, 90]]},
+            ],
+            "commitment_array": [{"generator": 2, "pmin": [[0.0, 0.5]]}],
+            "reserve_provision_array": [
+                {"generator": "GT_GNL_B", "reserve_zones": ["CSF_RS"]},
+                {"generator": "BANK", "reserve_zones": ["CTF_RS"]},
+            ],
+        }
+    }
+    rep = apply_provision_cost(planning, mode="ceiling", nameplates={"GT_GNL_B": 120.0})
+    assert rep.by_tech == {"ocgt": 1, "engine": 1}
+    gt, bank = planning["system"]["reserve_provision_array"]
+    assert gt["urcost"] == pytest.approx(RE636["ocgt"])
+    assert bank["urcost"] == pytest.approx(RE636["engine"])
 
 
 def test_reserve_names() -> None:

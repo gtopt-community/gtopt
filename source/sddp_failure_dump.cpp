@@ -154,7 +154,8 @@ void SddpDumpWriter::configure(SddpDumpConfig config)
   m_loops_.clear();
 }
 
-bool SddpDumpWriter::wants_aperture_dump(bool no_valid_cut) const noexcept
+bool SddpDumpWriter::wants_aperture_dump(bool no_valid_cut,
+                                         bool timed_out) const noexcept
 {
   if (m_config_.log_directory.empty()) {
     return false;
@@ -166,6 +167,8 @@ bool SddpDumpWriter::wants_aperture_dump(bool no_valid_cut) const noexcept
       return no_valid_cut;
     case ApertureFailureDump::all:
       return true;
+    case ApertureFailureDump::timed_out:
+      return timed_out;
   }
   return false;
 }

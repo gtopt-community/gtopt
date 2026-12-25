@@ -139,6 +139,10 @@ struct DataCenter
   OptActive active {};  ///< Activation status (default: active)
   OptName type {};  ///< Optional tag ("hyperscale", "edge", ...)
   SingleId bus {unknown_uid};  ///< Bus of the site
+  /// Pricing node (Pnode) whose marginal cost values this element's
+  /// energy (CEN "barra de transferencia", ERCOT settlement point).
+  /// Unset: the connection `bus`.  Pure metadata: never read by the LP.
+  OptSingleId pricing_node {};
 
   Array<DataCenterCohort> cohort_array {};  ///< GPU vintages
   Array<TokenTranche> token_tranches {};  ///< Token-demand curve

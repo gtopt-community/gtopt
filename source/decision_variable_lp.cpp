@@ -494,6 +494,11 @@ void DecisionVariableLP::register_block_state(SystemContext& sc,
 
   // Register the last block's `value` column as the cross-phase state
   // (efin-equivalent) so the SDDP forward/backward passes propagate it.
+  // A block_state variable is a user STORAGE (`UserReservoirState`), an
+  // energy state like a native reservoir: the SDDP elastic clones may
+  // relax it (owner decision 2026-12-20), so a phase infeasible through
+  // it gets a feasibility cut.  The coarse `state` DecisionVariables
+  // below keep `elastic_relax = false`.
   const auto last_vol_col = value_cols.at(st_key).at(blocks.back().uid());
   efin_cols[st_key] = last_vol_col;
   sc.add_state_col(lp,
@@ -502,7 +507,9 @@ void DecisionVariableLP::register_block_state(SystemContext& sc,
                        scenario, stage, BlockStateClassName, uid(), ValueName),
                    last_vol_col,
                    1.0 /*var_scale*/,
-                   stg_ctx);
+                   stg_ctx,
+                   /*energy_equivalent_factor=*/0.0,
+                   /*elastic_relax=*/true);
 }
 
 bool DecisionVariableLP::build_cell_col(SystemContext& sc,
@@ -687,7 +694,9 @@ bool DecisionVariableLP::build_cell_col(SystemContext& sc,
         StateVariable::key(
             scenario, *rep_stage, StateClassName, uid(), ValueName),
         std::move(col),
-        1.0 /*var_scale*/);
+        1.0 /*var_scale*/,
+        /*energy_equivalent_factor=*/0.0,
+        /*elastic_relax=*/false);
 
     // Defer a link from this phase's column to the previous phase's
     // same-variable column.  `prev_phase != nullptr` ⇒ a real cross-phase

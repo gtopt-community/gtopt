@@ -125,8 +125,18 @@ struct SignedManifest
                             const std::filesystem::path& running_exe,
                             const std::filesystem::path& trust_dir);
 
-/// `$GTOPT_RELEASE_TRUST_DIR`, else the default.
+/// `$GTOPT_RELEASE_TRUST_DIR`, else the default.  In sealed mode the
+/// variable is honoured only when it names a root-owned directory that
+/// neither group nor others may write (the rule of the sealed Python
+/// runtime, `gtopt_sealed._runtime.system_trust_dir`); otherwise it is
+/// ignored with a warning, so whoever controls the environment cannot
+/// point the signature check at their own key (#1214).
 [[nodiscard]] std::filesystem::path release_trust_dir();
+
+/// The decision of `release_trust_dir` for the variable's value
+/// @p env_value ("" = unset) in sealed mode or not (unit tests).
+[[nodiscard]] std::filesystem::path release_trust_dir_for(
+    std::string_view env_value, bool sealed);
 
 /// True when `$GTOPT_VERIFY_BINARY` asks for the check (`1`, `true`,
 /// `on`, `yes`).

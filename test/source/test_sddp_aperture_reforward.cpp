@@ -475,6 +475,8 @@ struct ReforwardSetup
   int num_scenes {1};
   std::optional<double> aperture_timeout {};
   CutSharingMode cut_sharing {CutSharingMode::none};
+  /// PAMPL user constraint added to the case (empty: none).
+  std::string user_constraint {};
 };
 
 auto run_reforward(const std::string& solver,
@@ -483,6 +485,13 @@ auto run_reforward(const std::string& solver,
 {
   auto planning = make_reforward_planning(dry, setup.num_scenes);
   planning.options.lp_matrix_options.solver_name = solver;
+  if (!setup.user_constraint.empty()) {
+    planning.system.user_constraint_array.push_back({
+        .uid = Uid {1},
+        .name = "scene1_reserve",
+        .expression = setup.user_constraint,
+    });
+  }
   PlanningLP plp(std::move(planning));
 
   SDDPOptions sddp_opts;
@@ -710,7 +719,55 @@ TEST_CASE(  // NOLINT
   CHECK(std::ssize(local.afcuts) == local.built);
 }
 
-// ─── re-forward under low_memory = compress ──────────────
+// A feasibility cut is valid only for the aperture LPs it was built on.
+// Scenario 1 carries a user constraint the aperture does not rewrite
+// (efin >= 30 at stage 3, scenario 1 only), so the dry aperture of scene 1
+// needs v2 >= 30 while scene 2 needs only v2 >= 20.  Copying scene 1's
+// cut to scene 2 would remove scene 2's feasible states v2 in [20, 30):
+// the start-up exchangeability check puts the scenes in two groups and
+// the cuts stay on their own scene.
+TEST_CASE(  // NOLINT
+    "SDDPMethod - aperture_fcut_sharing never copies a cut to a scene with "
+    "other aperture LPs")
+{
+  const auto solver = pick_non_mindopt_solver();
+  if (solver.empty()) {
+    MESSAGE("Skipping — only MindOpt available (see pick_non_mindopt_solver)");
+    return;
+  }
+  for (const auto mode : {ApertureInfeasibilityMode::feasibility_cut,
+                          ApertureInfeasibilityMode::feasibility_cut_reforward})
+  {
+    CAPTURE(enum_name(mode));
+    const auto run = run_reforward(
+        solver,
+        DryPhase::last,
+        ReforwardSetup {
+            .mode = mode,
+            .max_iterations = 1,
+            .sharing = true,
+            .num_scenes = 2,
+            .user_constraint = R"(reservoir("rsv1").efin >= 30, )"
+                               R"(for(scenario in {1}, stage in {3}))",
+        });
+    CHECK(run.built >= 2);
+    // No copy: every committed cut sits on the scene that built it.
+    CHECK(run.committed == run.built);
+    CHECK(std::ssize(run.afcuts) == run.built);
+    // Scene 2's own cut asks v2 >= 20 only (never scene 1's v2 >= 30).
+    for (const auto& sc : run.afcuts) {
+      if (sc.scene_uid != make_uid<Scene>(2)) {
+        continue;
+      }
+      REQUIRE(sc.coefficients.size() == 1);
+      const double pi = sc.coefficients.front().second;
+      REQUIRE(pi > 0.0);
+      CHECK(sc.rhs / pi <= 20.0 + 1e-6);
+    }
+  }
+}
+
+// ─── re-forward under low_memory = compress (internal #920) ──────────────
 //
 // CEN plp_2y run B (reforward, compress, multicut, full_cross) showed the
 // "solved state was dropped" warning and an LB dip at iteration 2.  The

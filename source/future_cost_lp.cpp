@@ -28,6 +28,7 @@
 #include <variant>
 #include <vector>
 
+#include <gtopt/csv_table_writer.hpp>
 #include <gtopt/decision_variable_lp.hpp>
 #include <gtopt/future_cost_lp.hpp>
 #include <gtopt/index_holder.hpp>
@@ -182,14 +183,18 @@ void apply_future_cost_config(const FutureCost& fc, SDDPOptions& opts)
   if (fc.sharing.has_value()) {
     opts.boundary_cut_sharing = *fc.sharing;
   } else if (fc.mode.has_value()) {
-    // Legacy scope rule: an explicit sharing wins; otherwise `combined`
-    // broadcasts (shared) and every other mode keeps per-scene α.
-    opts.boundary_cut_sharing = (*fc.mode == BoundaryCutsMode::combined)
+    // Legacy scope rule: an explicit sharing wins; otherwise `combined` and
+    // `average` broadcast (shared) and every other mode keeps per-scene α.
+    opts.boundary_cut_sharing = (*fc.mode == BoundaryCutsMode::combined
+                                 || *fc.mode == BoundaryCutsMode::average)
         ? BoundaryCutSharingMode::shared
         : BoundaryCutSharingMode::per_scene;
   }
   if (fc.iteration_limit.has_value()) {
     opts.boundary_max_iterations = *fc.iteration_limit;
+  }
+  if (fc.cut_filter.has_value()) {
+    opts.boundary_cut_filter = *fc.cut_filter;
   }
   if (fc.missing_cut_var_mode.has_value()) {
     opts.missing_cut_var_mode = *fc.missing_cut_var_mode;
@@ -197,6 +202,35 @@ void apply_future_cost_config(const FutureCost& fc, SDDPOptions& opts)
   if (fc.valuation.has_value()) {
     opts.boundary_cuts_valuation = *fc.valuation;
   }
+}
+
+std::expected<void, Error> check_boundary_cut_layout(
+    BoundaryCutsMode mode, BoundaryCutSharingMode sharing)
+{
+  if (sharing != BoundaryCutSharingMode::multicut) {
+    return {};
+  }
+  if (mode == BoundaryCutsMode::phi_expectation) {
+    return std::unexpected(Error {
+        .code = ErrorCode::InvalidInput,
+        .message = "boundary_cuts_mode=phi_expectation is incompatible with "
+                   "boundary_cut_sharing_mode=multicut: the terminal layout "
+                   "is the NVarPhi plane-hydrology varphi_j columns, not "
+                   "per-scene varphi_s.  Use per_scene (default) sharing "
+                   "with phi_expectation.",
+    });
+  }
+  if (mode == BoundaryCutsMode::average) {
+    return std::unexpected(Error {
+        .code = ErrorCode::InvalidInput,
+        .message = "boundary_cuts_mode=average is incompatible with "
+                   "boundary_cut_sharing_mode=multicut: the averaged cut "
+                   "belongs to no source scene; it goes on the single "
+                   "terminal alpha (shared sharing, the default for "
+                   "average).",
+    });
+  }
+  return {};
 }
 
 std::string resolve_future_cost_path(const PlanningLP& planning_lp,
@@ -211,6 +245,15 @@ std::string resolve_future_cost_path(const PlanningLP& planning_lp,
   }
   return (std::filesystem::path {planning_lp.options().input_directory()} / p)
       .string();
+}
+
+std::filesystem::path resolve_boundary_cuts_path(const PlanningLP& planning_lp,
+                                                 const std::string& path)
+{
+  if (path.empty()) {
+    return {};
+  }
+  return resolve_csv_file(resolve_future_cost_path(planning_lp, path));
 }
 
 const FutureCost* active_future_cost(const PlanningLP& planning_lp)

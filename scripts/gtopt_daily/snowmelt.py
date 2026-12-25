@@ -73,6 +73,7 @@ __all__ = [
     "PHASE_FIELD",
     "SNOWMELT_APERTURE_MODES",
     "aperture_composition",
+    "base_plp_directory",
     "base_stage_dependence",
     "describe_composition",
     "flag_daily_phases",
@@ -112,7 +113,8 @@ def _from_base_stages(sim: dict[str, Any]) -> list[bool] | None:
     return [bool(st.get(_STAGE_FIELD)) for st in stages]
 
 
-def _plp_input_dir(base: BaseCase) -> Path | None:
+def base_plp_directory(base: BaseCase) -> Path | None:
+    """PLP input directory the base was converted from (its state file)."""
     state = base.directory / _STATE_FILE
     if not state.is_file():
         return None
@@ -132,7 +134,7 @@ def base_stage_dependence(
     dep = _from_base_stages(sim)
     if dep is not None:
         return dep, "base Stage.dependent_hydrology"
-    in_dir = plp_input_dir or _plp_input_dir(base)
+    in_dir = plp_input_dir or base_plp_directory(base)
     eta = in_dir / "plpeta.dat" if in_dir else None
     if eta is None or not eta.is_file():
         return [False] * len(sim["stage_array"]), "none (no plpeta.dat found)"

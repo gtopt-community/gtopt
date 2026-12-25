@@ -85,11 +85,12 @@ def test_reserved_words_match_cpp() -> None:
     def words(path: Path, marker: str) -> set[str]:
         text = path.read_text(encoding="utf-8")
         start = text.index(marker)
-        block = text[start : text.index("};", start)]
+        # `kKeywords {...};` or `kKeywords = std::to_array<...>({...});`
+        block = text[start : text.index("}", start)]
         return set(re.findall(r'"(\w+)"', block))
 
-    assert words(CPARSER_CPP, "kKeywords {") == set(EXPRESSION_KEYWORDS)
-    assert words(PPARSER_CPP, "kKeywords {") == set(PAMPL_KEYWORDS)
+    assert words(CPARSER_CPP, "kKeywords") == set(EXPRESSION_KEYWORDS)
+    assert words(PPARSER_CPP, "kKeywords") == set(PAMPL_KEYWORDS)
     singleton = CPARSER_CPP.read_text(encoding="utf-8")
     start = singleton.index("is_singleton_class_name(std::string_view name)")
     block = singleton[start : singleton.index("}", start)]

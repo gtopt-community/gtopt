@@ -26,10 +26,18 @@
 #include <utility>
 #include <vector>
 
-#include <arrow/io/interfaces.h>
-#include <arrow/io/memory.h>
-#include <arrow/result.h>
-#include <arrow/status.h>
+#if GTOPT_USE_ARROW
+#  include <arrow/io/interfaces.h>
+#endif
+#if GTOPT_USE_ARROW
+#  include <arrow/io/memory.h>
+#endif
+#if GTOPT_USE_ARROW
+#  include <arrow/result.h>
+#endif
+#if GTOPT_USE_ARROW
+#  include <arrow/status.h>
+#endif
 #include <fcntl.h>
 #include <gtopt/atomic_file.hpp>
 #include <gtopt/confidential_mode.hpp>
@@ -725,6 +733,7 @@ ConfidentialSplit split_confidential(Planning& planning)
 namespace
 {
 
+#if GTOPT_USE_ARROW
 /// arrow OutputStream that seals every byte into @p inner (the file);
 /// the plaintext only ever sits in the writer's guarded chunk buffer.
 class SealingOutputStream final : public arrow::io::OutputStream
@@ -797,6 +806,93 @@ private:
   std::int64_t m_pos_ {0};
   bool m_closed_ {false};
 };
+#else
+/// OutputSink that seals every byte into @p inner (the file); the
+/// plaintext only ever sits in the writer's guarded chunk buffer (the
+/// no-Arrow twin of the stream above).
+class SealingOutputStream final : public OutputSink
+{
+public:
+  SealingOutputStream(OutputStreamPtr inner, seal::SealWriter writer)
+      : m_inner_(std::move(inner))
+      , m_writer_(std::move(writer))
+  {
+  }
+  SealingOutputStream(const SealingOutputStream&) = delete;
+  SealingOutputStream& operator=(const SealingOutputStream&) = delete;
+  SealingOutputStream(SealingOutputStream&&) = delete;
+  SealingOutputStream& operator=(SealingOutputStream&&) = delete;
+  ~SealingOutputStream() override
+  {
+    if (!m_closed_) {
+      if (const auto closed = SealingOutputStream::close(); !closed) {
+        SPDLOG_WARN("confidential: closing a sealed output failed: {}",
+                    closed.error());
+      }
+    }
+  }
+
+  auto init() -> std::expected<void, std::string>
+  {
+    return m_inner_->write(char_view(m_writer_.header()));
+  }
+
+  auto close() -> std::expected<void, std::string> override
+  {
+    if (m_closed_) {
+      return {};
+    }
+    m_closed_ = true;
+    m_buf_.clear();
+    m_writer_.finish(m_buf_);
+    if (auto w = m_inner_->write(char_view(m_buf_)); !w) {
+      return w;
+    }
+    return m_inner_->close();
+  }
+  [[nodiscard]] auto closed() const noexcept -> bool override
+  {
+    return m_closed_;
+  }
+  void abort() noexcept override
+  {
+    m_closed_ = true;
+    if (m_inner_) {
+      m_inner_->abort();
+    }
+  }
+  auto write(std::string_view bytes)
+      -> std::expected<void, std::string> override
+  {
+    if (m_closed_) {
+      return std::unexpected(std::string {"sealed output stream is closed"});
+    }
+    m_buf_.clear();
+    m_writer_.update(
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+        {reinterpret_cast<const unsigned char*>(bytes.data()), bytes.size()},
+        m_buf_);
+    if (m_buf_.empty()) {
+      return {};
+    }
+    return m_inner_->write(char_view(m_buf_));
+  }
+
+private:
+  /// A sealed byte buffer viewed as chars for the sink.
+  [[nodiscard]] static auto char_view(
+      std::span<const unsigned char> bytes) noexcept -> std::string_view
+  {
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+    return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
+  }
+
+  OutputStreamPtr m_inner_;
+  seal::SealWriter m_writer_;
+  std::vector<unsigned char> m_buf_ {};
+  bool m_closed_ {false};
+};
+#endif
 
 }  // namespace
 
@@ -823,10 +919,8 @@ namespace
   return StagedOutputPolicy::plain;
 }
 
-[[nodiscard]] std::expected<std::shared_ptr<arrow::io::OutputStream>,
-                            std::string>
-conf_seal_stream(std::shared_ptr<arrow::io::OutputStream> inner,
-                 std::string_view plain_path)
+[[nodiscard]] std::expected<OutputStreamPtr, std::string> conf_seal_stream(
+    OutputStreamPtr inner, std::string_view plain_path)
 {
   const auto& mode = ConfidentialMode::instance();
   auto writer = seal::SealWriter::start(mode.output_role(fs::path {plain_path}),
@@ -836,9 +930,15 @@ conf_seal_stream(std::shared_ptr<arrow::io::OutputStream> inner,
   }
   auto stream = std::make_shared<SealingOutputStream>(std::move(inner),
                                                       std::move(*writer));
+#if GTOPT_USE_ARROW
   if (const auto st = stream->Init(); !st.ok()) {
     return std::unexpected(st.ToString());
   }
+#else
+  if (auto st = stream->init(); !st) {
+    return std::unexpected(std::move(st.error()));
+  }
+#endif
   return stream;
 }
 

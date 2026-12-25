@@ -245,7 +245,7 @@ def test_hydro_parser_fixed_width_storage(tmp_path: Path) -> None:
         ".QMin.. .QMax.. .VMin.. .VMax.. .VInic.\n"
     )
     rows = _fw_chidro_line(
-        601, "RES-H1", 602, 50.73, 3.33333, 15.0, 90.0, 340.0, 200.0
+        601, "RES-H1", 602, 50.73, 3.33333, 15.0, 90.0, 340.0, 0.44
     ) + _fw_chidro_line(602, "ROR-H2", "", 50.94, 3.34666, 15.0, 0.0, 0.0, 0.0)
     path = tmp_path / "chidroGU.dat"
     path.write_text(header + rows, encoding="latin-1")
@@ -257,8 +257,8 @@ def test_hydro_parser_fixed_width_storage(tmp_path: Path) -> None:
     assert res.qmax == pytest.approx(15.0)
     assert (res.vmin, res.vmax) == (pytest.approx(90.0), pytest.approx(340.0))
     assert res.downstream_code == 602
-    # No cota–vol table on this short line → eini = midpoint, clamped to range.
-    assert res.eini == pytest.approx(0.5 * (90.0 + 340.0))
+    # No ``tini`` column → VInic is per-unit of the useful volume.
+    assert res.eini == pytest.approx(90.0 + 0.44 * (340.0 - 90.0))
 
     ror = hydros["ROR-H2"]
     assert ror.vmax == pytest.approx(0.0)  # run-of-river: no reservoir
@@ -323,11 +323,15 @@ def test_dat_case_solves(dat_case_dir: Path, gtopt_bin: str, tmp_path: Path) -> 
     out = tmp_path / "out"
     assert convert_sddp_case({"input_dir": dat_case_dir, "output_dir": out}) == 0
     solve_out = tmp_path / "solve"
+    # -q, not "-l ERROR": gtopt's -l is --lp-file (it wrote ERROR.lp.zst
+    # into the cwd, the source tree).
     subprocess.run(
-        [gtopt_bin, "-s", str(out / "out.json"), "-d", str(solve_out), "-l", "ERROR"],
+        [gtopt_bin, "-s", str(out / "out.json"), "-d", str(solve_out), "-q"],
         check=True,
         timeout=120,
+        cwd=tmp_path,
     )
+    assert not list(tmp_path.glob("*.lp*")), "gtopt wrote an LP file"
     status = json.loads((solve_out / "solver_status.json").read_text(encoding="utf-8"))
     assert status["status"] == "done"
 

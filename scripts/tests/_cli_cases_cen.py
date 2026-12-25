@@ -551,7 +551,8 @@ def case_daily_build_synthetic(ctx: CliRun) -> None:
     report = json.loads((out / "daily_build_report.json").read_text(encoding="utf-8"))
     assert report["day"] == day.isoformat()
     data = json.loads((out / "daily_20260105.json").read_text(encoding="utf-8"))
-    assert data["simulation"]["phase_array"][0]["count_stage"] == 7
+    # default --phase0-stages week: the PCP week is one stage
+    assert data["simulation"]["phase_array"][0]["count_stage"] == 1
 
 
 @e2e("cen2gtopt-heat-rate")

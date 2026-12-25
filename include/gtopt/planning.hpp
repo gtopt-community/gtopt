@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <gtopt/element_origin.hpp>
 #include <gtopt/planning_options.hpp>
 #include <gtopt/simulation.hpp>
 #include <gtopt/system.hpp>
@@ -72,6 +73,10 @@ struct Planning
   std::optional<Array<HourBlockEntry>> hour_block_map {};
   /// Run that produced this file (see `Provenance`); informational.
   std::optional<Provenance> provenance {};
+  /// Case file of each element, only in a `gtopt_state.json` whose cascade
+  /// levels use `exclude_files` / `only_files`.  The parser moves it into
+  /// `System::element_origins`: a loaded planning never holds it.
+  std::optional<Array<ElementOriginRecord>> element_origins {};
 
   /**
    * @brief Merges another planning object into this one
@@ -95,6 +100,9 @@ struct Planning
     }
     if (plan.provenance.has_value()) {
       provenance = std::move(plan.provenance);
+    }
+    if (plan.element_origins.has_value()) {
+      element_origins = std::move(plan.element_origins);
     }
 
     auto _ = std::move(plan);

@@ -47,6 +47,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -67,6 +68,16 @@ class ResourceLimitError : public std::runtime_error
 public:
   using std::runtime_error::runtime_error;
 };
+
+#ifdef GTOPT_TEST_HOOKS
+namespace detail
+{
+/// TEST-ONLY: when non-zero, replaces `default_max_input_file_size` in
+/// `ResourceLimits::input_file_cap()` so a test can prove a reader
+/// applies the default cap without writing gigabytes.
+inline std::atomic<std::uint64_t> test_default_input_file_cap {0};
+}  // namespace detail
+#endif
 
 struct ResourceLimits
 {
@@ -130,10 +141,17 @@ struct ResourceLimits
   /// (or beyond uint64) still means unlimited.  Pass the result to
   /// `read_json_input_text` / `read_text_file` / `slurp_text_file`
   /// (a nullopt there means "no cap").
-  [[nodiscard]] constexpr std::optional<std::uint64_t> input_file_cap()
-      const noexcept
+  [[nodiscard]] std::optional<std::uint64_t> input_file_cap() const noexcept
   {
     if (!max_input_file_size.has_value()) {
+#ifdef GTOPT_TEST_HOOKS
+      if (const auto cap = detail::test_default_input_file_cap.load(
+              std::memory_order_relaxed);
+          cap != 0)
+      {
+        return cap;
+      }
+#endif
       return default_max_input_file_size;
     }
     return effective_max_input_file_size();

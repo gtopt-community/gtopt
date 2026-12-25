@@ -1,0 +1,1662 @@
+{
+  "version": 2,
+  "source": {
+    "format": "GAMS TSCOPF data (IEEE DataPort jmrt-dh93)",
+    "file": "system constraints.gms"
+  },
+  "network": "iberian_217b.net.json",
+  "options": {
+    "frequency_reference": "coi",
+    "unmodeled_generator": "constant_power"
+  },
+  "gencls_array": [
+    {
+      "uid": 1,
+      "name": "g61_1.gencls",
+      "generator": 1,
+      "mbase": 100.0,
+      "h": 19.8,
+      "d": 13.2,
+      "xdp": 0.007576,
+      "swing": "power"
+    },
+    {
+      "uid": 2,
+      "name": "g133_1.gencls",
+      "generator": 2,
+      "mbase": 100.0,
+      "h": 46.2,
+      "d": 30.8,
+      "xdp": 0.003247,
+      "swing": "power"
+    },
+    {
+      "uid": 3,
+      "name": "g141_1.gencls",
+      "generator": 3,
+      "mbase": 100.0,
+      "h": 52.8,
+      "d": 35.2,
+      "xdp": 0.002841,
+      "swing": "power"
+    },
+    {
+      "uid": 4,
+      "name": "g98_1.gencls",
+      "generator": 4,
+      "mbase": 100.0,
+      "h": 18.81,
+      "d": 12.54,
+      "xdp": 0.007974,
+      "swing": "power"
+    },
+    {
+      "uid": 5,
+      "name": "g138_1.gencls",
+      "generator": 5,
+      "mbase": 100.0,
+      "h": 66.0,
+      "d": 44.0,
+      "xdp": 0.002273,
+      "swing": "power"
+    },
+    {
+      "uid": 6,
+      "name": "g128_1.gencls",
+      "generator": 6,
+      "mbase": 100.0,
+      "h": 52.8,
+      "d": 35.2,
+      "xdp": 0.002841,
+      "swing": "power"
+    },
+    {
+      "uid": 7,
+      "name": "g52_1.gencls",
+      "generator": 7,
+      "mbase": 100.0,
+      "h": 8.25,
+      "d": 5.5,
+      "xdp": 0.018182,
+      "swing": "power"
+    },
+    {
+      "uid": 8,
+      "name": "g163_1.gencls",
+      "generator": 8,
+      "mbase": 100.0,
+      "h": 26.4,
+      "d": 17.6,
+      "xdp": 0.005682,
+      "swing": "power"
+    },
+    {
+      "uid": 9,
+      "name": "g164_1.gencls",
+      "generator": 9,
+      "mbase": 100.0,
+      "h": 66.0,
+      "d": 44.0,
+      "xdp": 0.002273,
+      "swing": "power"
+    },
+    {
+      "uid": 10,
+      "name": "g72_1.gencls",
+      "generator": 10,
+      "mbase": 100.0,
+      "h": 115.5,
+      "d": 77.0,
+      "xdp": 0.001299,
+      "swing": "power"
+    },
+    {
+      "uid": 11,
+      "name": "g126_1.gencls",
+      "generator": 11,
+      "mbase": 100.0,
+      "h": 26.4,
+      "d": 17.6,
+      "xdp": 0.005682,
+      "swing": "power"
+    },
+    {
+      "uid": 14,
+      "name": "g50_1.gencls",
+      "generator": 14,
+      "mbase": 100.0,
+      "h": 33.0,
+      "d": 22.0,
+      "xdp": 0.004545,
+      "swing": "power"
+    },
+    {
+      "uid": 15,
+      "name": "g101_1.gencls",
+      "generator": 15,
+      "mbase": 100.0,
+      "h": 51.15,
+      "d": 34.1,
+      "xdp": 0.002933,
+      "swing": "power"
+    },
+    {
+      "uid": 16,
+      "name": "g51_1.gencls",
+      "generator": 16,
+      "mbase": 100.0,
+      "h": 23.1,
+      "d": 15.4,
+      "xdp": 0.006494,
+      "swing": "power"
+    },
+    {
+      "uid": 17,
+      "name": "g53_1.gencls",
+      "generator": 17,
+      "mbase": 100.0,
+      "h": 39.6,
+      "d": 26.4,
+      "xdp": 0.003788,
+      "swing": "power"
+    },
+    {
+      "uid": 18,
+      "name": "g46_1.gencls",
+      "generator": 18,
+      "mbase": 100.0,
+      "h": 19.8,
+      "d": 13.2,
+      "xdp": 0.007576,
+      "swing": "power"
+    },
+    {
+      "uid": 19,
+      "name": "g144_1.gencls",
+      "generator": 19,
+      "mbase": 100.0,
+      "h": 35.31,
+      "d": 23.54,
+      "xdp": 0.004248,
+      "swing": "power"
+    },
+    {
+      "uid": 20,
+      "name": "g132_1.gencls",
+      "generator": 20,
+      "mbase": 100.0,
+      "h": 35.871,
+      "d": 23.914,
+      "xdp": 0.004182,
+      "swing": "power"
+    },
+    {
+      "uid": 21,
+      "name": "g97_1.gencls",
+      "generator": 21,
+      "mbase": 100.0,
+      "h": 57.75,
+      "d": 38.5,
+      "xdp": 0.002597,
+      "swing": "power"
+    },
+    {
+      "uid": 22,
+      "name": "g42_1.gencls",
+      "generator": 22,
+      "mbase": 100.0,
+      "h": 16.698,
+      "d": 11.132,
+      "xdp": 0.008983,
+      "swing": "power"
+    },
+    {
+      "uid": 23,
+      "name": "g91_1.gencls",
+      "generator": 23,
+      "mbase": 100.0,
+      "h": 9.9,
+      "d": 6.6,
+      "xdp": 0.015152,
+      "swing": "power"
+    },
+    {
+      "uid": 25,
+      "name": "g39_1.gencls",
+      "generator": 25,
+      "mbase": 100.0,
+      "h": 44.55,
+      "d": 29.7,
+      "xdp": 0.003367,
+      "swing": "power"
+    },
+    {
+      "uid": 26,
+      "name": "g87_1.gencls",
+      "generator": 26,
+      "mbase": 100.0,
+      "h": 8.25,
+      "d": 5.5,
+      "xdp": 0.018182,
+      "swing": "power"
+    },
+    {
+      "uid": 27,
+      "name": "g33_1.gencls",
+      "generator": 27,
+      "mbase": 100.0,
+      "h": 19.8,
+      "d": 13.2,
+      "xdp": 0.007576,
+      "swing": "power"
+    },
+    {
+      "uid": 28,
+      "name": "g84_1.gencls",
+      "generator": 28,
+      "mbase": 100.0,
+      "h": 13.53,
+      "d": 9.02,
+      "xdp": 0.011086,
+      "swing": "power"
+    },
+    {
+      "uid": 29,
+      "name": "g83_1.gencls",
+      "generator": 29,
+      "mbase": 100.0,
+      "h": 5.28,
+      "d": 3.52,
+      "xdp": 0.028409,
+      "swing": "power"
+    },
+    {
+      "uid": 30,
+      "name": "g216_1.gencls",
+      "generator": 30,
+      "mbase": 100.0,
+      "h": 52.8,
+      "d": 35.2,
+      "xdp": 0.002841,
+      "swing": "power"
+    },
+    {
+      "uid": 31,
+      "name": "g32_1.gencls",
+      "generator": 31,
+      "mbase": 100.0,
+      "h": 19.8,
+      "d": 13.2,
+      "xdp": 0.007576,
+      "swing": "power"
+    },
+    {
+      "uid": 32,
+      "name": "g215_1.gencls",
+      "generator": 32,
+      "mbase": 100.0,
+      "h": 59.4,
+      "d": 39.6,
+      "xdp": 0.002525,
+      "swing": "power"
+    },
+    {
+      "uid": 34,
+      "name": "g81_1.gencls",
+      "generator": 34,
+      "mbase": 100.0,
+      "h": 13.2,
+      "d": 8.8,
+      "xdp": 0.011364,
+      "swing": "power"
+    },
+    {
+      "uid": 35,
+      "name": "g207_1.gencls",
+      "generator": 35,
+      "mbase": 100.0,
+      "h": 38.28,
+      "d": 25.52,
+      "xdp": 0.003918,
+      "swing": "power"
+    },
+    {
+      "uid": 37,
+      "name": "g201_1.gencls",
+      "generator": 37,
+      "mbase": 100.0,
+      "h": 87.549,
+      "d": 58.366,
+      "xdp": 0.001713,
+      "swing": "power"
+    },
+    {
+      "uid": 38,
+      "name": "g199_1.gencls",
+      "generator": 38,
+      "mbase": 100.0,
+      "h": 118.8,
+      "d": 79.2,
+      "xdp": 0.001263,
+      "swing": "power"
+    },
+    {
+      "uid": 39,
+      "name": "g79_1.gencls",
+      "generator": 39,
+      "mbase": 100.0,
+      "h": 13.2,
+      "d": 8.8,
+      "xdp": 0.011364,
+      "swing": "power"
+    },
+    {
+      "uid": 40,
+      "name": "g193_1.gencls",
+      "generator": 40,
+      "mbase": 100.0,
+      "h": 41.58,
+      "d": 27.72,
+      "xdp": 0.003608,
+      "swing": "power"
+    },
+    {
+      "uid": 44,
+      "name": "g31_1.gencls",
+      "generator": 44,
+      "mbase": 100.0,
+      "h": 26.895,
+      "d": 17.93,
+      "xdp": 0.005577,
+      "swing": "power"
+    },
+    {
+      "uid": 45,
+      "name": "g176_1.gencls",
+      "generator": 45,
+      "mbase": 100.0,
+      "h": 66.0,
+      "d": 44.0,
+      "xdp": 0.002273,
+      "swing": "power"
+    },
+    {
+      "uid": 46,
+      "name": "g174_1.gencls",
+      "generator": 46,
+      "mbase": 100.0,
+      "h": 8.25,
+      "d": 5.5,
+      "xdp": 0.018182,
+      "swing": "power"
+    },
+    {
+      "uid": 47,
+      "name": "g28_1.gencls",
+      "generator": 47,
+      "mbase": 100.0,
+      "h": 51.15,
+      "d": 34.1,
+      "xdp": 0.002933,
+      "swing": "power"
+    },
+    {
+      "uid": 48,
+      "name": "g166_1.gencls",
+      "generator": 48,
+      "mbase": 100.0,
+      "h": 24.75,
+      "d": 16.5,
+      "xdp": 0.006061,
+      "swing": "power"
+    },
+    {
+      "uid": 49,
+      "name": "g75_1.gencls",
+      "generator": 49,
+      "mbase": 100.0,
+      "h": 72.6,
+      "d": 48.4,
+      "xdp": 0.002066,
+      "swing": "power"
+    },
+    {
+      "uid": 50,
+      "name": "g165_1.gencls",
+      "generator": 50,
+      "mbase": 100.0,
+      "h": 16.5,
+      "d": 11.0,
+      "xdp": 0.009091,
+      "swing": "power"
+    },
+    {
+      "uid": 51,
+      "name": "g29_1.gencls",
+      "generator": 51,
+      "mbase": 100.0,
+      "h": 49.5,
+      "d": 33.0,
+      "xdp": 0.00303,
+      "swing": "power"
+    },
+    {
+      "uid": 52,
+      "name": "g54_1.gencls",
+      "generator": 52,
+      "mbase": 100.0,
+      "h": 33.0,
+      "d": 22.0,
+      "xdp": 0.004545,
+      "swing": "power"
+    },
+    {
+      "uid": 53,
+      "name": "g27_1.gencls",
+      "generator": 53,
+      "mbase": 100.0,
+      "h": 29.7,
+      "d": 19.8,
+      "xdp": 0.005051,
+      "swing": "power"
+    },
+    {
+      "uid": 54,
+      "name": "g153_1.gencls",
+      "generator": 54,
+      "mbase": 100.0,
+      "h": 23.1,
+      "d": 15.4,
+      "xdp": 0.006494,
+      "swing": "power"
+    },
+    {
+      "uid": 55,
+      "name": "g143_1.gencls",
+      "generator": 55,
+      "mbase": 100.0,
+      "h": 36.366,
+      "d": 24.244,
+      "xdp": 0.004125,
+      "swing": "power"
+    },
+    {
+      "uid": 56,
+      "name": "g161_1.gencls",
+      "generator": 56,
+      "mbase": 100.0,
+      "h": 36.3,
+      "d": 24.2,
+      "xdp": 0.004132,
+      "swing": "power"
+    },
+    {
+      "uid": 57,
+      "name": "g64_1.gencls",
+      "generator": 57,
+      "mbase": 100.0,
+      "h": 16.995,
+      "d": 11.33,
+      "xdp": 0.008826,
+      "swing": "power"
+    },
+    {
+      "uid": 58,
+      "name": "g71_1.gencls",
+      "generator": 58,
+      "mbase": 100.0,
+      "h": 15.18,
+      "d": 10.12,
+      "xdp": 0.009881,
+      "swing": "power"
+    },
+    {
+      "uid": 59,
+      "name": "g160_1.gencls",
+      "generator": 59,
+      "mbase": 100.0,
+      "h": 5.28,
+      "d": 3.52,
+      "xdp": 0.028409,
+      "swing": "power"
+    },
+    {
+      "uid": 60,
+      "name": "g162_1.gencls",
+      "generator": 60,
+      "mbase": 100.0,
+      "h": 105.6,
+      "d": 70.4,
+      "xdp": 0.00142,
+      "swing": "power"
+    },
+    {
+      "uid": 61,
+      "name": "g68_1.gencls",
+      "generator": 61,
+      "mbase": 100.0,
+      "h": 12.21,
+      "d": 8.14,
+      "xdp": 0.012285,
+      "swing": "power"
+    },
+    {
+      "uid": 62,
+      "name": "g159_1.gencls",
+      "generator": 62,
+      "mbase": 100.0,
+      "h": 39.6,
+      "d": 26.4,
+      "xdp": 0.003788,
+      "swing": "power"
+    },
+    {
+      "uid": 63,
+      "name": "g136_1.gencls",
+      "generator": 63,
+      "mbase": 100.0,
+      "h": 66.0,
+      "d": 44.0,
+      "xdp": 0.002273,
+      "swing": "power"
+    },
+    {
+      "uid": 64,
+      "name": "g152_1.gencls",
+      "generator": 64,
+      "mbase": 100.0,
+      "h": 26.4,
+      "d": 17.6,
+      "xdp": 0.005682,
+      "swing": "power"
+    },
+    {
+      "uid": 65,
+      "name": "g24_1.gencls",
+      "generator": 65,
+      "mbase": 100.0,
+      "h": 74.712,
+      "d": 49.808,
+      "xdp": 0.002008,
+      "swing": "power"
+    },
+    {
+      "uid": 66,
+      "name": "g14_1.gencls",
+      "generator": 66,
+      "mbase": 100.0,
+      "h": 84.48,
+      "d": 56.32,
+      "xdp": 0.001776,
+      "swing": "power"
+    },
+    {
+      "uid": 67,
+      "name": "g5_1.gencls",
+      "generator": 67,
+      "mbase": 100.0,
+      "h": 37.62,
+      "d": 25.08,
+      "xdp": 0.003987,
+      "swing": "power"
+    },
+    {
+      "uid": 68,
+      "name": "g4_1.gencls",
+      "generator": 68,
+      "mbase": 100.0,
+      "h": 33.0,
+      "d": 22.0,
+      "xdp": 0.004545,
+      "swing": "power"
+    },
+    {
+      "uid": 69,
+      "name": "g23_1.gencls",
+      "generator": 69,
+      "mbase": 100.0,
+      "h": 85.173,
+      "d": 56.782,
+      "xdp": 0.001761,
+      "swing": "power"
+    },
+    {
+      "uid": 70,
+      "name": "g8_1.gencls",
+      "generator": 70,
+      "mbase": 100.0,
+      "h": 34.65,
+      "d": 23.1,
+      "xdp": 0.004329,
+      "swing": "power"
+    },
+    {
+      "uid": 71,
+      "name": "g19_1.gencls",
+      "generator": 71,
+      "mbase": 100.0,
+      "h": 40.722,
+      "d": 27.148,
+      "xdp": 0.003684,
+      "swing": "power"
+    },
+    {
+      "uid": 72,
+      "name": "g7_1.gencls",
+      "generator": 72,
+      "mbase": 100.0,
+      "h": 24.75,
+      "d": 16.5,
+      "xdp": 0.006061,
+      "swing": "power"
+    },
+    {
+      "uid": 73,
+      "name": "g2_1.gencls",
+      "generator": 73,
+      "mbase": 100.0,
+      "h": 24.75,
+      "d": 16.5,
+      "xdp": 0.006061,
+      "swing": "power"
+    },
+    {
+      "uid": 74,
+      "name": "g531_1.gencls",
+      "generator": 74,
+      "mbase": 100.0,
+      "h": 25583.91,
+      "d": 15.4,
+      "xdp": 0.006494,
+      "swing": "power"
+    },
+    {
+      "uid": 75,
+      "name": "g1251_1.gencls",
+      "generator": 75,
+      "mbase": 100.0,
+      "h": 255.8391,
+      "d": 15.4,
+      "xdp": 0.006494,
+      "swing": "power"
+    }
+  ],
+  "zip_load_array": [
+    {
+      "uid": 1,
+      "name": "d2.zip",
+      "demand": 1,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 2,
+      "name": "d3.zip",
+      "demand": 2,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 3,
+      "name": "d6.zip",
+      "demand": 3,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 4,
+      "name": "d9.zip",
+      "demand": 4,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 5,
+      "name": "d10.zip",
+      "demand": 5,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 6,
+      "name": "d11.zip",
+      "demand": 6,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 7,
+      "name": "d12.zip",
+      "demand": 7,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 8,
+      "name": "d13.zip",
+      "demand": 8,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 9,
+      "name": "d15.zip",
+      "demand": 9,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 10,
+      "name": "d16.zip",
+      "demand": 10,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 11,
+      "name": "d17.zip",
+      "demand": 11,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 12,
+      "name": "d18.zip",
+      "demand": 12,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 13,
+      "name": "d20.zip",
+      "demand": 13,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 14,
+      "name": "d21.zip",
+      "demand": 14,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 15,
+      "name": "d22.zip",
+      "demand": 15,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 16,
+      "name": "d25.zip",
+      "demand": 16,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 17,
+      "name": "d26.zip",
+      "demand": 17,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 18,
+      "name": "d30.zip",
+      "demand": 18,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 19,
+      "name": "d34.zip",
+      "demand": 19,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 20,
+      "name": "d35.zip",
+      "demand": 20,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 21,
+      "name": "d37.zip",
+      "demand": 21,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 22,
+      "name": "d38.zip",
+      "demand": 22,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 23,
+      "name": "d40.zip",
+      "demand": 23,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 24,
+      "name": "d41.zip",
+      "demand": 24,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 25,
+      "name": "d43.zip",
+      "demand": 25,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 26,
+      "name": "d45.zip",
+      "demand": 26,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 27,
+      "name": "d47.zip",
+      "demand": 27,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 28,
+      "name": "d48.zip",
+      "demand": 28,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 29,
+      "name": "d49.zip",
+      "demand": 29,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 30,
+      "name": "d55.zip",
+      "demand": 30,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 31,
+      "name": "d56.zip",
+      "demand": 31,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 32,
+      "name": "d57.zip",
+      "demand": 32,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 33,
+      "name": "d58.zip",
+      "demand": 33,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 34,
+      "name": "d59.zip",
+      "demand": 34,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 35,
+      "name": "d60.zip",
+      "demand": 35,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 36,
+      "name": "d62.zip",
+      "demand": 36,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 37,
+      "name": "d63.zip",
+      "demand": 37,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 38,
+      "name": "d65.zip",
+      "demand": 38,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 39,
+      "name": "d66.zip",
+      "demand": 39,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 40,
+      "name": "d67.zip",
+      "demand": 40,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 41,
+      "name": "d69.zip",
+      "demand": 41,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 42,
+      "name": "d70.zip",
+      "demand": 42,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 43,
+      "name": "d73.zip",
+      "demand": 43,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 44,
+      "name": "d74.zip",
+      "demand": 44,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 45,
+      "name": "d77.zip",
+      "demand": 45,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 46,
+      "name": "d79.zip",
+      "demand": 46,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 47,
+      "name": "d82.zip",
+      "demand": 47,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 48,
+      "name": "d85.zip",
+      "demand": 48,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 49,
+      "name": "d86.zip",
+      "demand": 49,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 50,
+      "name": "d88.zip",
+      "demand": 50,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 51,
+      "name": "d89.zip",
+      "demand": 51,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 52,
+      "name": "d92.zip",
+      "demand": 52,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 53,
+      "name": "d93.zip",
+      "demand": 53,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 54,
+      "name": "d94.zip",
+      "demand": 54,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 55,
+      "name": "d95.zip",
+      "demand": 55,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 56,
+      "name": "d96.zip",
+      "demand": 56,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 57,
+      "name": "d99.zip",
+      "demand": 57,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 58,
+      "name": "d102.zip",
+      "demand": 58,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 59,
+      "name": "d103.zip",
+      "demand": 59,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 60,
+      "name": "d104.zip",
+      "demand": 60,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 61,
+      "name": "d105.zip",
+      "demand": 61,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 62,
+      "name": "d106.zip",
+      "demand": 62,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 63,
+      "name": "d107.zip",
+      "demand": 63,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 64,
+      "name": "d108.zip",
+      "demand": 64,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 65,
+      "name": "d109.zip",
+      "demand": 65,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 66,
+      "name": "d110.zip",
+      "demand": 66,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 67,
+      "name": "d111.zip",
+      "demand": 67,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 68,
+      "name": "d112.zip",
+      "demand": 68,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 69,
+      "name": "d113.zip",
+      "demand": 69,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 70,
+      "name": "d115.zip",
+      "demand": 70,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 71,
+      "name": "d116.zip",
+      "demand": 71,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 72,
+      "name": "d117.zip",
+      "demand": 72,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 73,
+      "name": "d118.zip",
+      "demand": 73,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 74,
+      "name": "d119.zip",
+      "demand": 74,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 75,
+      "name": "d120.zip",
+      "demand": 75,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 76,
+      "name": "d121.zip",
+      "demand": 76,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 77,
+      "name": "d122.zip",
+      "demand": 77,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 78,
+      "name": "d123.zip",
+      "demand": 78,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 79,
+      "name": "d124.zip",
+      "demand": 79,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 80,
+      "name": "d125.zip",
+      "demand": 80,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 81,
+      "name": "d129.zip",
+      "demand": 81,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 82,
+      "name": "d130.zip",
+      "demand": 82,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 83,
+      "name": "d131.zip",
+      "demand": 83,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 84,
+      "name": "d134.zip",
+      "demand": 84,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 85,
+      "name": "d135.zip",
+      "demand": 85,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 86,
+      "name": "d137.zip",
+      "demand": 86,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 87,
+      "name": "d139.zip",
+      "demand": 87,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 88,
+      "name": "d140.zip",
+      "demand": 88,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 89,
+      "name": "d142.zip",
+      "demand": 89,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 90,
+      "name": "d146.zip",
+      "demand": 90,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 91,
+      "name": "d148.zip",
+      "demand": 91,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 92,
+      "name": "d149.zip",
+      "demand": 92,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 93,
+      "name": "d150.zip",
+      "demand": 93,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 94,
+      "name": "d151.zip",
+      "demand": 94,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 95,
+      "name": "d154.zip",
+      "demand": 95,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 96,
+      "name": "d155.zip",
+      "demand": 96,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 97,
+      "name": "d156.zip",
+      "demand": 97,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 98,
+      "name": "d157.zip",
+      "demand": 98,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 99,
+      "name": "d158.zip",
+      "demand": 99,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 100,
+      "name": "d167.zip",
+      "demand": 100,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 101,
+      "name": "d168.zip",
+      "demand": 101,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 102,
+      "name": "d169.zip",
+      "demand": 102,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 103,
+      "name": "d170.zip",
+      "demand": 103,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 104,
+      "name": "d171.zip",
+      "demand": 104,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 105,
+      "name": "d172.zip",
+      "demand": 105,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 106,
+      "name": "d173.zip",
+      "demand": 106,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 107,
+      "name": "d175.zip",
+      "demand": 107,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 108,
+      "name": "d177.zip",
+      "demand": 108,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 109,
+      "name": "d178.zip",
+      "demand": 109,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 110,
+      "name": "d179.zip",
+      "demand": 110,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 111,
+      "name": "d180.zip",
+      "demand": 111,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 112,
+      "name": "d181.zip",
+      "demand": 112,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 113,
+      "name": "d182.zip",
+      "demand": 113,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 114,
+      "name": "d183.zip",
+      "demand": 114,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 115,
+      "name": "d185.zip",
+      "demand": 115,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 116,
+      "name": "d186.zip",
+      "demand": 116,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 117,
+      "name": "d187.zip",
+      "demand": 117,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 118,
+      "name": "d188.zip",
+      "demand": 118,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 119,
+      "name": "d189.zip",
+      "demand": 119,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 120,
+      "name": "d190.zip",
+      "demand": 120,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 121,
+      "name": "d191.zip",
+      "demand": 121,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 122,
+      "name": "d192.zip",
+      "demand": 122,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 123,
+      "name": "d193.zip",
+      "demand": 123,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 124,
+      "name": "d194.zip",
+      "demand": 124,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 125,
+      "name": "d195.zip",
+      "demand": 125,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 126,
+      "name": "d196.zip",
+      "demand": 126,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 127,
+      "name": "d197.zip",
+      "demand": 127,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 128,
+      "name": "d198.zip",
+      "demand": 128,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 129,
+      "name": "d200.zip",
+      "demand": 129,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 130,
+      "name": "d202.zip",
+      "demand": 130,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 131,
+      "name": "d203.zip",
+      "demand": 131,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 132,
+      "name": "d205.zip",
+      "demand": 132,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 133,
+      "name": "d210.zip",
+      "demand": 133,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 134,
+      "name": "d212.zip",
+      "demand": 134,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 135,
+      "name": "d213.zip",
+      "demand": 135,
+      "pz": 1.0,
+      "qz": 1.0
+    },
+    {
+      "uid": 136,
+      "name": "d214.zip",
+      "demand": 136,
+      "pz": 1.0,
+      "qz": 1.0
+    }
+  ],
+  "event_array": [
+    {
+      "uid": 1,
+      "name": "fault_b136",
+      "time": 0.1,
+      "type": "bus_fault",
+      "bus": 136,
+      "x": 1e-06
+    },
+    {
+      "uid": 2,
+      "name": "clear_b136",
+      "time": 0.30000000000000004,
+      "type": "clear_fault",
+      "bus": 136
+    },
+    {
+      "uid": 3,
+      "name": "open_l136_159_1",
+      "time": 0.30000000000000004,
+      "type": "line_trip",
+      "line": 250
+    }
+  ]
+}

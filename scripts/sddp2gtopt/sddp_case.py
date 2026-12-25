@@ -1676,13 +1676,17 @@ def _apply_outflow_rules(  # noqa: PLR0913  # pylint: disable=too-many-arguments
     that can physically reach the plant in every scenario -- the natural
     inflows of the plant and of all plants upstream of it (turbined or
     spilled water) plus the storage of those reservoirs above their
-    minimum, less the hard requirements already claimed by the other
-    plants of the closure: the screened hard requirements of upstream
-    plants (processed first) and the original ones of same-closure
-    siblings, and the volume those upstream plants draw from the shared
-    storage.  The part that is not deliverable is removed and listed in the
-    conversion notes.  The minimum turbined flow also bounds the total
-    outflow from below, so a stage needs ``irrigation + max(minimum
+    minimum, less the water the other plants of the closure take out of
+    the river on its way: their irrigation (a withdrawal), and their
+    minimum turbined / total outflow when their turbined water (``TAA``)
+    leaves towards another river (screened values for the upstream plants,
+    processed first; original ones for same-closure siblings).  A minimum
+    release that flows on to the plant is not a loss: it arrives there, so
+    it only forces the shared storage to be drawn earlier (the screen draws
+    at least the release floors arriving from upstream).  The part that is
+    not deliverable is removed and listed in the conversion notes.  The
+    minimum turbined flow also bounds the total outflow from below, so a
+    stage needs ``irrigation + max(minimum
     outflow, minimum turbined)``; a shortfall is taken from the irrigation
     first, then from both minimums.  Soft requirements never enter the
     screen (a soft minimum turbined flow counts as 0 there).
@@ -1775,21 +1779,56 @@ def _apply_outflow_rules(  # noqa: PLR0913  # pylint: disable=too-many-arguments
         for h in hydros
     }
     closure = _upstream_closure(hydros, bypass)
+    codes = set(by_code)
+
+    def _resolve(code: int | None) -> int | None:
+        seen: set[int] = set()
+        while code is not None and code not in codes and code not in seen:
+            seen.add(code)
+            code = bypass.get(code)
+        return code if code in codes else None
+
+    taa = {h.code: _resolve(h.downstream) for h in hydros}
+    feeders: dict[int, list[int]] = {c: [] for c in codes}
+    for h in hydros:
+        targets = {taa[h.code], _resolve(h.spill_to)} - {None, h.code}
+        for d in targets:
+            if d is not None:
+                feeders[d].append(h.code)
     nscn = max((len(v) for v in inflows.values()), default=0)
     hours = [sum(st.durations) for st in stages]
     adjusted: list[str] = []
+    zero = [0.0] * nst
     # Screened hard requirements of the plants already processed;
     # same-closure siblings processed later are conservatively charged at
     # their original (unscreened) need.
     screened: dict[int, tuple[list[float], list[float], list[float]]] = {}
-    # Storage volume [hm3] already consumed from the shared closure bucket by
-    # each processed plant, per hydrological scenario.
+
+    # Storage volume [hm3] each processed plant draws from its closure
+    # bucket, per hydrological scenario; charged to a downstream plant only
+    # when that plant's release is diverted away from it.
     consumed_vol: dict[int, list[float]] = {}
+
+    def _reqs(c: int) -> tuple[list[float], list[float], list[float]]:
+        return screened.get(c, orig.get(c, (zero, zero, zero)))
+
+    def _release_floor(c: int, s: int, seen: frozenset[int]) -> float:
+        """Minimum release of ``c`` (its own floors, or what its feeders
+        must pass through it, storage absorption ignored: an upper bound)."""
+        _cirr, cmo, cqm = _reqs(c)
+        passed = sum(
+            _release_floor(u, s, seen | {u}) for u in feeders[c] if u not in seen
+        )
+        return max(cmo[s], cqm[s], passed)
+
     # Upstream plants first, so their (screened) requirements are known below.
     for h in sorted(hreq, key=lambda x: len(closure[x.code])):
         up = closure[h.code]
         irr, mo, qm = (list(v) for v in orig[h.code])
         cap = [float("inf")] * nst
+        # Closure members whose turbined water leaves towards another river
+        # (TAA not in the closure): their release floors are lost to ``h``.
+        diverted = {c for c in up if c != h.code and taa[c] not in up}
         consumed_vol[h.code] = []
         for k in range(max(nscn, 1)):
             vol0 = sum(
@@ -1797,38 +1836,44 @@ def _apply_outflow_rules(  # noqa: PLR0913  # pylint: disable=too-many-arguments
                 for c in up
                 if by_code[c].has_storage
             )
-            # Water already claimed from the shared bucket by upstream plants
-            # (their stage needs draw from inflow first, then from storage).
+            # Storage a diverted upstream plant already drew for its own
+            # floors left the river (conservative: its stage floors are
+            # netted out below as well).
             vol0 = max(
                 0.0,
                 vol0
                 - sum(
                     consumed_vol[c][k]
-                    for c in up
-                    if c != h.code and c in consumed_vol and k < len(consumed_vol[c])
+                    for c in diverted
+                    if c in consumed_vol and k < len(consumed_vol[c])
                 ),
             )
+            vol = vol0
             vmax = sum(
                 by_code[c].vmax - by_code[c].vmin for c in up if by_code[c].has_storage
             )
-            vol = vol0
             for s, hrs in enumerate(hours):
                 q = sum(
                     inflows[st][k][s] if k < len(inflows[st]) else 0.0
                     for c in up
                     for st in stations[c]
                 )
-                # Net out the hard requirements of the other closure members:
-                # screened values for already-processed (upstream) plants,
-                # original values for same-closure siblings not yet processed.
+                # Net out the water the other closure members take out of
+                # the river: irrigation always, release floors only when
+                # the turbined water is diverted away from ``h``.
                 for c in up:
                     if c == h.code or c not in orig:
                         continue
-                    cirr, cmo, cqm = screened.get(c, orig[c])
-                    q -= cirr[s] + max(cmo[s], cqm[s])
+                    cirr, cmo, cqm = _reqs(c)
+                    q -= cirr[s] + (max(cmo[s], cqm[s]) if c in diverted else 0.0)
                 avail = max(0.0, q + vol / (hrs * HM3_PER_M3S_H))  # m3/s
                 cap[s] = min(cap[s], avail)
-                need = irr[s] + max(mo[s], qm[s])
+                arriving = sum(
+                    _release_floor(u, s, frozenset({h.code, u}))
+                    for u in feeders[h.code]
+                    if u not in diverted
+                )
+                need = irr[s] + max(mo[s], qm[s], arriving)
                 vol = min(
                     vmax, max(0.0, vol + (q - min(need, avail)) * hrs * HM3_PER_M3S_H)
                 )

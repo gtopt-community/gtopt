@@ -25,6 +25,8 @@
 #include <gtopt/linear_problem.hpp>
 #include <gtopt/solver_registry.hpp>
 
+#include "solver_test_helpers.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -133,32 +135,48 @@ TEST_CASE("mip_gap_abs reaches every MIP backend in scaled units")  // NOLINT
       continue;
     }
     CAPTURE(solver);
-
+    // A licensed backend can lose its license after validation passed
+    // (MindOpt rc=-10 under parallel load, nightly 2026-12-18): skip it.
+    if (!gtopt::solver_test::run_or_skip_license(
+            [&]
+            {
+              {
+                // scale_objective 1000 divides the physical gap.
+                const auto r = mga_solve(solver, 1000.0, 5.0);
+                CHECK(r.effective.value_or(-1.0) == doctest::Approx(5.0e-3));
+                REQUIRE(r.native.has_value());
+                CHECK(r.native.value_or(-1.0) == doctest::Approx(5.0e-3));
+                // Every incumbent differs from the optimum by at least 1 $, so
+                // a 5 $ physical gap may stop at any of them; a 5000 $
+                // (unscaled) gap could not be told apart here.  Optimum only as
+                // a sanity check of the tiny 1 $ / 0.25 $ runs below.
+                CHECK(r.obj <= -9.0 + 1e-9);
+              }
+              {
+                // scale_objective 1 passes it through unchanged.
+                const auto r = mga_solve(solver, 1.0, 0.25);
+                CHECK(r.effective.value_or(-1.0) == doctest::Approx(0.25));
+                REQUIRE(r.native.has_value());
+                CHECK(r.native.value_or(-1.0) == doctest::Approx(0.25));
+                CHECK(r.obj == doctest::Approx(-13.0));
+              }
+              {
+                // An explicit zero is applied too.
+                const auto r = mga_solve(solver, 1000.0, 0.0);
+                CHECK(r.effective.value_or(-1.0) == doctest::Approx(0.0));
+                REQUIRE(r.native.has_value());
+                CHECK(r.native.value_or(-1.0) == doctest::Approx(0.0));
+                CHECK(r.obj == doctest::Approx(-13.0));
+              }
+              {
+                // Unset stays unset (solver default).
+                const auto r = mga_solve(solver, 1000.0, std::nullopt);
+                CHECK_FALSE(r.effective.has_value());
+                CHECK(r.obj == doctest::Approx(-13.0));
+              }
+            }))
     {
-      // scale_objective 1000 divides the physical gap.
-      const auto r = mga_solve(solver, 1000.0, 5.0);
-      CHECK(r.effective.value_or(-1.0) == doctest::Approx(5.0e-3));
-      REQUIRE(r.native.has_value());
-      CHECK(r.native.value_or(-1.0) == doctest::Approx(5.0e-3));
-      // Every incumbent differs from the optimum by at least 1 $, so a
-      // 5 $ physical gap may stop at any of them; a 5000 $ (unscaled)
-      // gap could not be told apart here.  Optimum only as a sanity
-      // check of the tiny 1 $ / 0.25 $ runs below.
-      CHECK(r.obj <= -9.0 + 1e-9);
-    }
-    {
-      // scale_objective 1 passes it through unchanged.
-      const auto r = mga_solve(solver, 1.0, 0.25);
-      CHECK(r.effective.value_or(-1.0) == doctest::Approx(0.25));
-      REQUIRE(r.native.has_value());
-      CHECK(r.native.value_or(-1.0) == doctest::Approx(0.25));
-      CHECK(r.obj == doctest::Approx(-13.0));
-    }
-    {
-      // Unset stays unset (solver default).
-      const auto r = mga_solve(solver, 1000.0, std::nullopt);
-      CHECK_FALSE(r.effective.has_value());
-      CHECK(r.obj == doctest::Approx(-13.0));
+      MESSAGE("skipped " << solver << " (license)");
     }
   }
 }

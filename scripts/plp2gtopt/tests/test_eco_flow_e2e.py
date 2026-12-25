@@ -6,9 +6,11 @@ ecological minimum of 40 m³/s below the reservoir.  Without the minimum
 the reservoir releases only what the load needs (10 / 12 m³/s, no
 spill).  The minimum counts turbine + spill to the same river:
 
-* ``cap`` (default): min(40, stage-mean natural inflow 22.5) = 22.5 m³/s
-  in both blocks, the excess over the turbine flow is spilled;
-* ``hard``: 40 m³/s;
+* ``cap`` (default): min(40, stage-mean natural inflow 22.5) = 22.5 m³/s,
+  the excess over the turbine flow is spilled.  The spill is one flow per
+  stage (``spill_profile`` auto): 12.5 m³/s, set by block 1, so block 2
+  releases 12 + 12.5 = 24.5 m³/s;
+* ``hard``: 40 m³/s, spill 30 m³/s, block 2 releases 42 m³/s;
 * ``soft`` with a penalty below the spill cost: the shortfall is paid
   instead of spilling (unserved 30 / 28 m³/s);
 * ``drop``: no minimum, as before #663.
@@ -39,6 +41,12 @@ _DRY = _CASES / "plp_min_eco_flow_dry"
 _TURBINE_FLOW = {1: 10.0, 2: 12.0}  # = load, Rendi 1
 _INFLOW_MEAN = (20.0 + 25.0) / 2.0
 _QMIN = 40.0
+
+
+def _with_uniform_spill(floor: float) -> dict[int, float]:
+    """Release per block: turbine + the one spill that meets *floor*."""
+    spill = max(floor - q for q in _TURBINE_FLOW.values())
+    return {b: q + spill for b, q in _TURBINE_FLOW.items()}
 
 
 def _solve(
@@ -112,11 +120,11 @@ def test_e2e_drop_keeps_old_behaviour(tmp_path, gtopt_bin):
 
 @pytest.mark.integration
 def test_e2e_cap_binds_at_natural_inflow(tmp_path, gtopt_bin):
-    """cap: the minimum binds at min(40, 22.5) = 22.5 m³/s in every block."""
+    """cap: the minimum is min(40, 22.5) = 22.5 m³/s; it binds in block 1."""
     out = tmp_path / "case"
     planning = _solve(out, gtopt_bin)
     release = _release(out, planning)
-    assert release == pytest.approx({1: _INFLOW_MEAN, 2: _INFLOW_MEAN}, abs=1e-6)
+    assert release == pytest.approx(_with_uniform_spill(_INFLOW_MEAN), abs=1e-6)
     eco = _by_block(
         out / "results" / "Waterway",
         "flow_sol",
@@ -134,10 +142,12 @@ def test_e2e_cap_binds_at_natural_inflow(tmp_path, gtopt_bin):
 
 @pytest.mark.integration
 def test_e2e_hard_binds_at_qmin(tmp_path, gtopt_bin):
-    """hard: the minimum binds at QMin = 40 m³/s."""
+    """hard: the minimum is QMin = 40 m³/s; it binds in block 1."""
     out = tmp_path / "case"
     planning = _solve(out, gtopt_bin, eco_flow_mode="hard")
-    assert _release(out, planning) == pytest.approx({1: _QMIN, 2: _QMIN}, abs=1e-6)
+    assert _release(out, planning) == pytest.approx(
+        _with_uniform_spill(_QMIN), abs=1e-6
+    )
 
 
 @pytest.mark.integration

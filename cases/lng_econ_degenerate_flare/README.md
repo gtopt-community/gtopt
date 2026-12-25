@@ -27,9 +27,12 @@ USD/MWh.
 
 **Degenerate**: the 20 000 m³ leave by the same outlet at the same unit cost in
 any of weeks 1–3; any split is optimal (a holding cost ±1e-4 USD/m³ flips it
-from week 1 to week 3).  Only the objective and the prices are unique; boil-off
-breaks the tie towards the latest week (the free BOG sink), a small positive
-``ecost`` (holding cost) towards the earliest.
+from week 1 to week 3).  Only the objective and the prices are unique; a small
+positive ``ecost`` (holding cost) breaks the tie towards the earliest week.
+Boil-off handled at its default cost (the flare O&M, 1.1 USD/m³) breaks it
+towards the latest week under ``hard`` (boiling off is cheaper than burning
+against solar, 10 USD/m³) and leaves it tied under ``flare`` (same 1.1 USD/m³);
+only a handling cost above the outlet cost moves the gas early.
 
 ## Reference LP (scipy HiGHS, `gtopt_lng_econ.lp_ref`)
 
@@ -49,6 +52,36 @@ Objective 5 372 000.00 USD.
 
 Plausibility (`gtopt_lng_econ.checks`): all rules hold; LMP floor 0.0000
 USD/MWh.
+
+## Marginal price and marginal emissions
+
+LMEF = accounted emissions of one more MWh at the bus (finite difference of the
+scipy cost dispatch, emissions not priced, the optimum nearest the base one);
+the dual rule is what `gtopt_marginal_units` computes from the LMPs, the
+dispatch and the tank value (`python -m gtopt_lng_econ marginal --cell <name>
+--outdir output` on a gtopt run; — = no marginal unit or a tank value that
+matches no outlet).  λ = emissions of one more m³ of LNG in the tank at the
+stage's first block.  Factors: combustion 1.268 tCO2/m³, flare 1.47134 tCO2e/m³
+(98 %; 91 %: 2.26423), regas 0.00222 tCO2e/m³ (fugitive methane), coal 0.95 and
+diesel 0.75 tCO2/MWh, GWP100 29.8.
+
+| block | bus | LMP [USD/MWh] | marginal unit | LMEF [tCO2e/MWh] | LMEF dual rule [tCO2e/MWh] | LMEF flare 91 % [tCO2e/MWh] | λ gnl [tCO2e/m³] |
+|---|---|---|---|---|---|---|---|
+| 1 | b1 | 0.0000 | ccgt (up) | -0.0610 | -0.0610 | -0.2989 | +1.4736 |
+| 2 | b1 | 0.0000 | ccgt (up) | -0.0610 | -0.0610 | -0.2989 | +1.4736 |
+| 3 | b1 | 0.0000 | ccgt (up) | -0.0610 | -0.0610 | -0.2989 | +1.4736 |
+| 4 | b1 | 0.0000 | ccgt (up) | +0.3811 | +0.3811 | +0.3811 | +1.4736 |
+
+- b1: one more MWh comes from `ccgt (up)` and emits -0.0610 tCO2e/MWh: negative,
+  the tank-fed plant burns gas the terminal would otherwise flare (the flare
+  emits more CO2e per m³ than the plant) (block 1 and alike).
+- b1: one more MWh comes from `ccgt (up)` and emits +0.3811 tCO2e/MWh: the
+  tank-fed CCGT's own combustion + regas, its gas replaces a purchase, stays in
+  stock or leaves the system (block 4 and alike).
+- stage 1, `gnl`: one more m³ is flared (98 % destruction).
+- stage 2, `gnl`: one more m³ is flared (98 % destruction).
+- stage 3, `gnl`: one more m³ is flared (98 % destruction).
+- stage 4, `gnl`: one more m³ is flared (98 % destruction).
 
 ## Files and run
 

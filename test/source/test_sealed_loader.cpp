@@ -24,6 +24,7 @@
 #include <gtopt/install_manifest.hpp>
 #include <gtopt/platform/posix_io.hpp>
 #include <gtopt/plugin_integrity.hpp>
+#include <gtopt/plugin_loader.hpp>
 #include <gtopt/sealed_loader.hpp>
 #include <gtopt/sealed_mode.hpp>
 #include <gtopt/sha256.hpp>
@@ -33,6 +34,7 @@
 #include <unistd.h>
 #include <zlib.h>
 
+#include "log_capture.hpp"
 #include "test_paths.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -328,7 +330,8 @@ TEST_CASE("sealed loader: dlopen companions")  // NOLINT
   CHECK(sealed::dlopen_companions("libz.so.1").empty());
 
   // A listed companion is verified and loaded with libhighs: a tampered
-  // one refuses the load; an unlisted one is skipped.
+  // one refuses the load; an installed but unlisted one refuses it too
+  // (#1214); a companion that is not installed is skipped.
   auto t = SealedTestInstall::make("sealed_companion", "libhighs.so.1");
   if (!t) {
     MESSAGE("zlib is linked statically: no shared library to copy");
@@ -338,8 +341,18 @@ TEST_CASE("sealed loader: dlopen companions")  // NOLINT
   fs::copy_file(t->plugin, extras, fs::copy_options::overwrite_existing);
   fs::permissions(extras, fs::perms(0644));
 
-  SUBCASE("unlisted companion: libhighs still loads")
+  SUBCASE("installed but unlisted companion: refused [regression]")
   {
+    // Before #1214 this only logged at DEBUG, and libhighs's own
+    // dlopen("libhighs_extras.so") then mapped it unverified.
+    auto h = sealed::dlopen_verified(t->plugin, t->trusted, RTLD_NOW);
+    REQUIRE_FALSE(h.has_value());
+    CHECK(sealed_test_contains(h.error(), "libhighs_extras.so"));
+    CHECK(sealed_test_contains(h.error(), "not listed"));
+  }
+  SUBCASE("no companion installed: libhighs still loads")
+  {
+    fs::remove(extras);
     auto h = sealed::dlopen_verified(t->plugin, t->trusted, RTLD_NOW);
     CHECK_MESSAGE(h.has_value(), h.error_or(""));
   }
@@ -562,4 +575,145 @@ TEST_CASE("sealed loader: load_trusted_files from a manifest")  // NOLINT
       sealed::load_trusted_files(manifest, trust, /*require_signature=*/true);
   REQUIRE_FALSE(required.has_value());
   CHECK(sealed_test_contains(required.error(), "signature"));
+}
+
+TEST_CASE(  // NOLINT
+    "T-H11 sealed loader: a signature is required by default [regression]")
+{
+  // #1214 H11: an unsigned install manifest only warned unless
+  // GTOPT_SEALED_REQUIRE_SIGNATURE=1; a sealed install now requires a
+  // verified signature unless the variable explicitly opts out.
+  SUBCASE("the variable: unset, empty or unparsable = required")
+  {
+    CHECK(sealed::require_signature_for(nullptr));
+    CHECK(sealed::require_signature_for(""));
+    CHECK(sealed::require_signature_for("1"));
+    CHECK(sealed::require_signature_for("true"));
+    CHECK(sealed::require_signature_for("YES"));
+    CHECK(sealed::require_signature_for("maybe"));  // fails closed
+    CHECK_FALSE(sealed::require_signature_for("0"));
+    CHECK_FALSE(sealed::require_signature_for("false"));
+    CHECK_FALSE(sealed::require_signature_for("Off"));
+    CHECK_FALSE(sealed::require_signature_for("no"));
+  }
+
+  const fs::path manifest = fs::path {GTOPT_TEST_FIXTURES_DIR} / "certification"
+      / "vectors" / "install_unsigned" / "share" / "gtopt"
+      / "install-manifest.json";
+  if (!fs::exists(manifest)) {
+    MESSAGE("fixture missing: " << manifest.string());
+    return;
+  }
+  const auto trust = gtopt::test::unique_test_dir("sealed_trust_h11");
+
+  SUBCASE("default: an unsigned manifest is refused, naming the opt-out")
+  {
+    auto files = sealed::load_trusted_files(
+        manifest, trust, sealed::require_signature_for(nullptr));
+    REQUIRE_FALSE(files.has_value());
+    // What is missing (a signature verified by a trusted key) ...
+    CHECK(sealed_test_contains(files.error(), "signature unsigned"));
+    CHECK(sealed_test_contains(files.error(), "requires one verified"));
+    CHECK(sealed_test_contains(files.error(), ".minisig"));
+    CHECK(sealed_test_contains(files.error(), trust.string()));
+    // ... and the explicit opt-out.
+    CHECK(sealed_test_contains(files.error(),
+                               "GTOPT_SEALED_REQUIRE_SIGNATURE=0"));
+  }
+  SUBCASE("opt-out (=0): accepted with a warning")
+  {
+    const gtopt::test::LogCapture logs;
+    auto files = sealed::load_trusted_files(
+        manifest, trust, sealed::require_signature_for("0"));
+    REQUIRE_MESSAGE(files.has_value(), files.error_or(""));
+    CHECK(files->signature == "unsigned");
+    CHECK_FALSE(files->sha256.empty());
+    CHECK(logs.contains("GTOPT_SEALED_REQUIRE_SIGNATURE=0"));
+    CHECK(logs.contains("signature unsigned"));
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "T-H11 vendor library: $LIBMILP_PATH follows the plugin dependency "
+    "checks [regression]")
+{
+  // #1214 H11: the MindOpt plugin let its SDK dlopen libmindoptmilp.so
+  // from any $LIBMILP_PATH, unchecked, whatever the trust mode.
+  auto t = SealedTestInstall::make("vendor_lib", "libmindoptmilp.so");
+  if (!t) {
+    return;
+  }
+  const auto sdk_dir = t->plugin.parent_path();
+  const auto other = fs::canonical(gtopt::test::unique_test_dir("vendor_out"));
+  fs::copy_file(t->plugin, other / "libmindoptmilp.so");
+  constexpr std::string_view env = "LIBMILP_PATH";
+  constexpr std::string_view lib = "libmindoptmilp.so";
+  const auto euid = static_cast<unsigned>(::geteuid());
+
+  SUBCASE("standard trust: unchanged (the variable, else the SDK dir)")
+  {
+    const plugin_load::VendorLibraryTrust trust {
+        .strict = false, .sealed = false, .trusted = nullptr, .euid = euid};
+    auto d = plugin_load::vendor_library_dir(
+        env, other.string(), sdk_dir, lib, trust);
+    REQUIRE(d.has_value());
+    CHECK(*d == other);
+    d = plugin_load::vendor_library_dir(env, "", sdk_dir, lib, trust);
+    REQUIRE(d.has_value());
+    CHECK(*d == sdk_dir);
+  }
+  SUBCASE("strict: outside the trusted location is refused")
+  {
+    const plugin_load::VendorLibraryTrust trust {
+        .strict = true, .sealed = false, .trusted = nullptr, .euid = euid};
+    auto d = plugin_load::vendor_library_dir(
+        env, other.string(), sdk_dir, lib, trust);
+    REQUIRE_FALSE(d.has_value());
+    CHECK(sealed_test_contains(d.error(), "plugin trust 'strict'"));
+    CHECK(sealed_test_contains(d.error(), "$LIBMILP_PATH="));
+    CHECK(sealed_test_contains(d.error(), "outside the trusted location"));
+    // Unset, or naming the SDK dir itself: accepted.
+    d = plugin_load::vendor_library_dir(env, "", sdk_dir, lib, trust);
+    REQUIRE_MESSAGE(d.has_value(), d.error_or(""));
+    CHECK(*d == sdk_dir);
+    d = plugin_load::vendor_library_dir(
+        env, sdk_dir.string() + "/", sdk_dir, lib, trust);
+    REQUIRE_MESSAGE(d.has_value(), d.error_or(""));
+    // The SDK dir unknown: refused, not unchecked.
+    CHECK_FALSE(
+        plugin_load::vendor_library_dir(env, "", fs::path {}, lib, trust)
+            .has_value());
+  }
+  SUBCASE("strict: a group-writable library in the SDK dir is refused")
+  {
+    fs::permissions(t->plugin, fs::perms(0664));
+    const plugin_load::VendorLibraryTrust trust {
+        .strict = true, .sealed = false, .trusted = nullptr, .euid = euid};
+    auto d = plugin_load::vendor_library_dir(env, "", sdk_dir, lib, trust);
+    REQUIRE_FALSE(d.has_value());
+    CHECK(sealed_test_contains(d.error(), "writable"));
+  }
+  SUBCASE("sealed: listed in the manifest, nowhere else")
+  {
+    plugin_load::VendorLibraryTrust trust {
+        .strict = false, .sealed = true, .trusted = &t->trusted, .euid = euid};
+    auto d = plugin_load::vendor_library_dir(env, "", sdk_dir, lib, trust);
+    REQUIRE_MESSAGE(d.has_value(), d.error_or(""));
+    CHECK(*d == sdk_dir);
+    d = plugin_load::vendor_library_dir(
+        env, other.string(), sdk_dir, lib, trust);
+    REQUIRE_FALSE(d.has_value());
+    CHECK(sealed_test_contains(d.error(), "sealed gtopt"));
+    // Not listed in the manifest.
+    auto unlisted = t->trusted;
+    unlisted.sha256.clear();
+    trust.trusted = &unlisted;
+    d = plugin_load::vendor_library_dir(env, "", sdk_dir, lib, trust);
+    REQUIRE_FALSE(d.has_value());
+    CHECK(sealed_test_contains(d.error(), "not listed"));
+    // No trusted manifest at all.
+    trust.trusted = nullptr;
+    CHECK_FALSE(plugin_load::vendor_library_dir(env, "", sdk_dir, lib, trust)
+                    .has_value());
+  }
 }

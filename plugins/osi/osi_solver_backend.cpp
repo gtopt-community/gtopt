@@ -40,6 +40,7 @@
 #include <gtopt/utils.hpp>
 
 #ifdef GTOPT_OSI_HAS_CBC
+#  include <coin/CbcConfig.h>
 #  include <coin/CbcEventHandler.hpp>
 #  include <coin/CbcModel.hpp>
 #  include <coin/OsiCbcSolverInterface.hpp>
@@ -133,33 +134,30 @@ void apply_options_to_solver(OsiSolverInterface* solver,
   // never what the user meant.
 #ifdef GTOPT_OSI_HAS_CBC
   if (type == OsiSolverBackend::OsiSolverType::cbc) {
-    if (const auto gap = opts.mip_gap; gap && *gap > 0) {
-      if (auto* cbc = dynamic_cast<OsiCbcSolverInterface*>(solver);
-          cbc != nullptr)
-      {
-        if (auto* model = cbc->getModelPtr(); model != nullptr) {
-          model->setAllowableFractionGap(*gap);
-        }
-      }
-    }
-    // Absolute MIP gap (`allowableGap`), already in raw (scaled)
-    // objective units — LinearInterface divides by `scale_objective`.
-    if (const auto gap_abs = opts.mip_gap_abs; gap_abs && *gap_abs > 0.0) {
-      if (auto* cbc = dynamic_cast<OsiCbcSolverInterface*>(solver);
-          cbc != nullptr)
-      {
-        if (auto* model = cbc->getModelPtr(); model != nullptr) {
-          model->setAllowableGap(*gap_abs);
-        }
-      }
-    }
-    if (const auto sols = opts.mip_solution_limit; sols && *sols > 0) {
-      if (auto* cbc = dynamic_cast<OsiCbcSolverInterface*>(solver);
-          cbc != nullptr)
-      {
-        if (auto* model = cbc->getModelPtr(); model != nullptr) {
-          model->setMaximumSolutions(*sols);
-        }
+    if (auto* cbc = dynamic_cast<OsiCbcSolverInterface*>(solver);
+        cbc != nullptr)
+    {
+      if (auto* model = cbc->getModelPtr(); model != nullptr) {
+        // An unset field restores CBC's own default instead of keeping the
+        // last value: the persistent CbcModel (and the copy clone() makes
+        // of it) otherwise carries a solution limit / gap of an earlier
+        // solve into every later one, and a MIP solved after a
+        // `mip_solution_limit = 1` pass stopped at its first incumbent
+        // (plugin matrix mip [solver=cbc]: the clone was never proven
+        // optimal).  Defaults are read from a default-constructed model.
+        static const CbcModel cbc_defaults;
+        const auto gap = opts.mip_gap;
+        model->setAllowableFractionGap(
+            gap && *gap >= 0.0 ? *gap : cbc_defaults.getAllowableFractionGap());
+        // Absolute MIP gap (`allowableGap`), already in raw (scaled)
+        // objective units — LinearInterface divides by `scale_objective`.
+        const auto gap_abs = opts.mip_gap_abs;
+        model->setAllowableGap(gap_abs && *gap_abs >= 0.0
+                                   ? *gap_abs
+                                   : cbc_defaults.getAllowableGap());
+        const auto sols = opts.mip_solution_limit;
+        model->setMaximumSolutions(
+            sols && *sols > 0 ? *sols : cbc_defaults.getMaximumSolutions());
       }
     }
   }
@@ -185,6 +183,10 @@ void apply_options_to_solver(OsiSolverInterface* solver,
             mode = 0;
             break;
           case SolverScaling::automatic:
+          // Resolved by LinearInterface before it reaches a backend; as
+          // a value it means the solver default.
+          case SolverScaling::auto_equilibrated:
+          case SolverScaling::auto_equilibrated_with_cuts:
             mode = 3;
             break;
           case SolverScaling::aggressive:
@@ -203,6 +205,13 @@ void apply_options_to_solver(OsiSolverInterface* solver,
 
   switch (opts.algorithm) {
     case LPAlgo::default_algo:
+      break;
+    case LPAlgo::automatic:
+      // CLP / CBC have no automatic or concurrent method selectable
+      // through Osi: run the default (as `default_algo`), noted once.
+      note_automatic_algo_unmapped_once(
+          type == OsiSolverBackend::OsiSolverType::cbc ? "cbc" : "clp",
+          opts.algorithm);
       break;
     case LPAlgo::primal:
       solver->setHintParam(OsiDoDualInInitial, Off, OsiHintDo);
@@ -335,6 +344,14 @@ std::string_view OsiSolverBackend::solver_name() const noexcept
 
 std::string OsiSolverBackend::solver_version() const
 {
+#ifdef GTOPT_OSI_HAS_CBC
+  // CBC has no runtime version API: the CbcConfig.h string the plugin was
+  // compiled with (also what `gtopt --solvers` reports for cbc).  Before,
+  // cbc reported the CLP version (solver_status.json "cbc/1.17.10").
+  if (m_type_ == OsiSolverType::cbc) {
+    return CBC_VERSION;
+  }
+#endif
   // Version of the libClp actually loaded (Clp C interface), not the
   // ClpConfig.h string the plugin was compiled with.
   return Clp_Version();
@@ -1369,32 +1386,14 @@ void OsiSolverBackend::apply_options(const SolverOptions& opts)
 
 std::optional<double> OsiSolverBackend::get_kappa() const
 {
-  // kappa_mode: off = none; estimate and exact both return the proxy
-  // below (CLP has no exact condition number in default builds).
-  if (m_prep_.options.has_value()
-      && m_prep_.options->effective_kappa_mode() == KappaMode::off)
-  {
-    return std::nullopt;
-  }
-  // Return the largest dual error as a rough proxy for the condition
-  // number.  ClpFactorization::conditionNumber() is only available when
-  // CLP is built without CLP_MULTIPLE_FACTORIZATIONS; in multi-factorization
-  // builds (the default on Ubuntu) the method is absent — hence the
-  // dual-error proxy.  Any failure path returns std::nullopt so callers
-  // do not fold a bogus sentinel into aggregate statistics.
-  auto* clp =
-      as_clp(const_cast<OsiSolverInterface*>(m_solver_.get()),  // NOLINT
-             m_type_);
-  if (clp != nullptr) {
-    try {
-      auto* model = clp->getModelPtr();
-      if (model != nullptr) {
-        return model->largestDualError();
-      }
-    } catch (...) {
-      // CLP may throw on degenerate or empty models; treat as unavailable.
-    }
-  }
+  // CLP / CBC never report a condition number, in any kappa_mode (owner
+  // decision 2026-12-16).  ClpFactorization::conditionNumber() is absent
+  // from multi-factorization builds (the default on Ubuntu), and the only
+  // figure left, ClpSimplex::largestDualError(), is a dual error, not a
+  // condition number: it read as one in solution.csv `kappa` / `max_kappa`
+  // and the kappa diagnostics (0 after a clean solve, kappa >= 1 by
+  // definition).  nullopt is the SolverBackend::get_kappa "not available"
+  // answer.
   return std::nullopt;
 }
 
@@ -1709,13 +1708,12 @@ bool OsiSolverBackend::write_lp(const char* filename, LpFileFormat format)
 
 std::unique_ptr<SolverBackend> OsiSolverBackend::clone() const
 {
-  auto* raw = m_solver_->clone(true);
-  auto* concrete = raw;
-  if (concrete == nullptr) {
-    delete raw;  // NOLINT(cppcoreguidelines-owning-memory)
+  // OsiSolverInterface::clone() returns an owning OsiSolverInterface*:
+  // adopt it at once (null only when the clone failed).
+  std::shared_ptr<OsiSolverInterface> cloned_solver(m_solver_->clone(true));
+  if (cloned_solver == nullptr) {
     return std::make_unique<OsiSolverBackend>(m_type_);
   }
-  std::shared_ptr<OsiSolverInterface> cloned_solver(concrete);
   auto cloned =
       std::make_unique<OsiSolverBackend>(m_type_, std::move(cloned_solver));
 
@@ -1732,6 +1730,10 @@ std::unique_ptr<SolverBackend> OsiSolverBackend::clone() const
   // natively; mirror the cached scalar so a later set_obj_offset/reload on the
   // clone stays consistent.
   cloned->m_obj_offset_ = m_obj_offset_;
+  // The cloned CbcModel copies this one's incumbent and cutoff: a clone
+  // of a model that already ran branch-and-bound starts its first B&B
+  // from a clean model too (see resolve()).
+  cloned->m_cbc_bnb_done_ = m_cbc_bnb_done_;
 
   if (!cloned->m_prep_.prob_name.empty()) {
     cloned->m_solver_->setStrParam(OsiProbName, cloned->m_prep_.prob_name);

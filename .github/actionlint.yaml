@@ -1,0 +1,6 @@
+# actionlint configuration (pre-commit hook, scripts[lint]).
+self-hosted-runner:
+  labels:
+    # GitHub-hosted (GA since 2026-09-17) but unknown to actionlint
+    # 1.7.12; drop once the pinned actionlint lists it.
+    - ubuntu-26.04

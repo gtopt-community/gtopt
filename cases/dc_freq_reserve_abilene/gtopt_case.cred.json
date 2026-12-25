@@ -1,0 +1,63 @@
+{
+  "_type": "https://in-toto.io/Statement/v1",
+  "subject": [
+    {
+      "name": "dc_freq_reserve_abilene.json",
+      "digest": {
+        "sha256": "dbb7ccc6ebb97a3b020e850702d08ef1504eea916af0ff562b53ba34d0a8937d"
+      }
+    }
+  ],
+  "predicateType": "https://github.com/gtopt-community/gtopt/blob/master/docs/design/certification-spec.md#case-credential-v1",
+  "predicate": {
+    "format": "gtopt-case-credential",
+    "format_version": 1,
+    "status": "uncertified",
+    "certification": {
+      "level": "",
+      "key_id": ""
+    },
+    "producer": {
+      "tool": "__main__.py",
+      "version": "unknown+v1.4.0-134-g0b32b0e2d6-dirty",
+      "git_sha": "",
+      "created_at": "2026-12-15T17:50:31Z",
+      "author": "Marcelo Matus"
+    },
+    "source": {
+      "description": "",
+      "source_hash": ""
+    },
+    "case": {
+      "name": "dc_freq_reserve_abilene",
+      "planning_files": [
+        "dc_freq_reserve_abilene.json"
+      ],
+      "model_options_sha256": ""
+    },
+    "expires_at": "",
+    "inputs": [
+      {
+        "path": "dc_freq_reserve_abilene.json",
+        "role": "planning_json",
+        "size": 22996
+      }
+    ],
+    "inputs_digest": "e25a2f42b101b80ce56da1390e321c4c174b6708c242304524f1d1754ec495e1",
+    "sums_file": "SHA256SUMS",
+    "lp_fingerprint": {
+      "level": 0,
+      "cells": []
+    },
+    "cuts": [],
+    "state_variables": [
+      {
+        "class": "Battery",
+        "name": "gfm_bess",
+        "uid": 1,
+        "attribute": "efin",
+        "unit": "MWh"
+      }
+    ]
+  }
+}

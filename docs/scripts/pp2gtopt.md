@@ -109,7 +109,7 @@ pp2gtopt -f network.xlsx -o network.json
 | `-b, --use-single-bus` / `--no-use-single-bus` | off | Copper-plate single-bus case (no lines); pp2gtopt never switches it on by itself |
 | `-l, --log-level LEVEL` | `INFO` | Logging verbosity |
 | `--no-color` | off | Disable coloured output |
-| `--source-version X` | `net.version` | pandapower series to assume; see [Supported source versions](#supported-source-versions) |
+| `--source-version X` | detected (`net.version`) | pandapower series to assume; see [Supported source versions](#supported-source-versions) |
 | `--profiles FILE` | — | Hourly profile table (`.csv`/`.parquet`, wide or long); enables time-series mode |
 | `--profiles-spec FILE` | — | JSON/YAML column → element mapping spec |
 | `--profiles-from-net` | off | Also use pandapower `ConstControl` profiles stored in the net |

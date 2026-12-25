@@ -31,7 +31,9 @@
 #include <gtopt/constraint_parser.hpp>
 #include <gtopt/cut_audit.hpp>
 #include <gtopt/json/json_write.hpp>
+#include <gtopt/json_canonical.hpp>
 #include <gtopt/logging.hpp>
+#include <gtopt/option_class.hpp>
 #include <gtopt/output_write_status.hpp>
 #include <gtopt/platform/process.hpp>
 #include <gtopt/process_util.hpp>
@@ -217,6 +219,9 @@ void RunManifest::begin_run()
     m_model_input_path_.clear();
     m_model_input_hash_.clear();
     m_options_json_.clear();
+    m_model_signature_.clear();
+    m_result_signature_.clear();
+    m_config_signature_.clear();
     m_solver_name_.clear();
     m_solver_version_.clear();
     m_fingerprints_.clear();
@@ -340,10 +345,88 @@ void RunManifest::set_parent_manifest_id(std::string id)
   m_parent_manifest_id_ = std::move(id);
 }
 
+namespace
+{
+
+[[nodiscard]] bool in_keep_set(OptionClass cls,
+                               std::span<const OptionClass> keep) noexcept
+{
+  return std::ranges::find(keep, cls) != keep.end();
+}
+
+/// Copy of the `PlanningOptions` JSON object keeping only the members of
+/// the requested classes (mixed groups are filtered leaf by leaf).
+[[nodiscard]] jcs::JsonNode filter_options_node(
+    const jcs::JsonNode& root, std::span<const OptionClass> keep)
+{
+  auto out = jcs::JsonNode::make_object();
+  out.members.reserve(root.members.size());
+  for (const auto& [key, value] : root.members) {
+    const auto cls = option_class_for_path(key);
+    if (!cls) {
+      continue;
+    }
+    if (value.is_object()) {
+      auto sub = jcs::JsonNode::make_object();
+      sub.members.reserve(value.members.size());
+      for (const auto& [leaf, leaf_value] : value.members) {
+        std::string sub_path;
+        sub_path.reserve(key.size() + 1 + leaf.size());
+        sub_path.append(key);
+        sub_path.push_back('.');
+        sub_path.append(leaf);
+        const auto leaf_cls = option_class_for_path(sub_path);
+        if (leaf_cls && in_keep_set(*leaf_cls, keep)) {
+          sub.members.push_back({.first = leaf, .second = leaf_value});
+        }
+      }
+      // A group is kept when one of its leaves is: the leaf class decides
+      // (an override may put a leaf in a class its group's default is not).
+      if (!sub.members.empty()) {
+        out.members.push_back({.first = key, .second = std::move(sub)});
+      }
+    } else if (in_keep_set(*cls, keep)) {
+      out.members.push_back({.first = key, .second = value});
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
 void RunManifest::set_options_json(std::string json)
 {
+  std::string model_sig;
+  std::string result_sig;
+  std::string config_sig;
+  if (const auto parsed = jcs::parse(json); parsed && parsed->is_object()) {
+    std::string defaults_sha;
+    if (const auto defaults = try_builtin_defaults(); defaults) {
+      defaults_sha = defaults->sha256();
+    }
+    constexpr std::array model_keep {OptionClass::model};
+    constexpr std::array result_keep {
+        OptionClass::model,
+        OptionClass::numerical,
+    };
+    model_sig =
+        sha256_hex(jcs::write(filter_options_node(*parsed, model_keep)));
+    result_sig =
+        sha256_hex(defaults_sha + "\n"
+                   + jcs::write(filter_options_node(*parsed, result_keep)));
+    config_sig = sha256_hex(defaults_sha + "\n" + jcs::write(*parsed));
+  } else {
+    const auto fallback = sha256_hex(json);
+    model_sig = fallback;
+    result_sig = fallback;
+    config_sig = fallback;
+  }
+
   const std::scoped_lock lock(m_mutex_);
   m_options_json_ = std::move(json);
+  m_model_signature_ = std::move(model_sig);
+  m_result_signature_ = std::move(result_sig);
+  m_config_signature_ = std::move(config_sig);
 }
 
 void RunManifest::set_solver(std::string name, std::string version)
@@ -427,6 +510,24 @@ std::string RunManifest::options_sha256() const
 {
   const std::scoped_lock lock(m_mutex_);
   return m_options_json_.empty() ? std::string {} : sha256_hex(m_options_json_);
+}
+
+std::string RunManifest::model_signature() const
+{
+  const std::scoped_lock lock(m_mutex_);
+  return m_model_signature_;
+}
+
+std::string RunManifest::result_signature() const
+{
+  const std::scoped_lock lock(m_mutex_);
+  return m_result_signature_;
+}
+
+std::string RunManifest::config_signature() const
+{
+  const std::scoped_lock lock(m_mutex_);
+  return m_config_signature_;
 }
 
 std::string RunManifest::model_input_hash() const
@@ -548,6 +649,12 @@ std::string RunManifest::to_json(std::string_view status) const
   if (!m_options_json_.empty()) {
     out += std::format("  \"options_sha256\": {},\n",
                        json_quote(sha256_hex(m_options_json_)));
+    out += std::format("  \"model_signature\": {},\n",
+                       json_quote(m_model_signature_));
+    out += std::format("  \"result_signature\": {},\n",
+                       json_quote(m_result_signature_));
+    out += std::format("  \"config_signature\": {},\n",
+                       json_quote(m_config_signature_));
     out += "  \"options\": ";
     out += m_options_json_;
     out += ",\n";

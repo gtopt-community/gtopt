@@ -12,6 +12,18 @@ list(APPEND CMAKE_MODULE_PATH
      "${CMAKE_CURRENT_LIST_DIR}/../cmake"
 )
 
+# ---- Label policy ----
+# `slow` marks a test that takes MORE THAN 60 s on a dev host; the fast
+# gate (`ctest -LE "slow|diag|heavy|perf|solver_matrix"`) skips it.  A
+# test of seconds is never `slow`: the corpus runs (`solver_corpus`,
+# `solver_corpus_matrix_fast`), the fuzz replays (`fuzz`), the plugin
+# matrix (`solver_plugins`) and the other topic labels all belong to the
+# fast gate.  When a long test guards something the fast gate must see,
+# add a reduced variant (a smaller network, fewer days / blocks / runs)
+# without `slow` next to it (reserve_market_ieee57 for
+# slow_reserve_market_ieee118*, three of the 18 sddp_hydro_3phase_fs_*
+# runs).  Measure before labelling (Testing/Temporary/CTestCostData.txt).
+
 # ---- Build defaults (language-agnostic) ----
 include(BuildTypeDefault)
 
@@ -125,6 +137,9 @@ else()
     if(TARGET gtopt)
       target_enable_coverage(gtopt PRIVATE)
     endif()
+    if(TARGET gtopt_core)
+      target_enable_coverage(gtopt_core PRIVATE)
+    endif()
   endif()
 endif()
 
@@ -144,6 +159,7 @@ enable_testing()
 include(TestParallelism)
 include(TestPrivateTmpdir)
 include(TestHermeticPython)
+include(TestSanitizerEnv)
 include(TestThreadCap)
 
 set(CASES_DIR "${CMAKE_CURRENT_LIST_DIR}/../cases")
@@ -252,6 +268,54 @@ function(gtopt_find_external_case out_var relpath)
   set(${out_var} "${_found}" PARENT_SCOPE)
 endfunction()
 
+# ---- Small-case solver corpus (test/fixtures/solver_corpus) ----
+# Every corpus case with the default solver ($GTOPT_TEST_SOLVERS, else
+# $GTOPT_SOLVER, else gtopt's priority default) through the real binary
+# and its solver plugin.  A recorded known failure is XFAIL; a fixed one
+# is XPASS and fails the test until its meta.json is updated.  cuOpt runs
+# only on GPU hosts; MPS cases (solved by the solvers' own CLIs) need
+# --native and are skipped here.  Full case x solver matrix:
+#   gtopt_check_solvers --corpus --solver all  (docs/solver-corpus.md)
+add_test(NAME solver_corpus
+  COMMAND ${Python3_EXECUTABLE} -m gtopt_check_solvers
+    --gtopt-bin "${GTOPT_EXECUTABLE_FILE}"
+    --corpus "${CMAKE_CURRENT_LIST_DIR}/../test/fixtures/solver_corpus"
+    --no-color
+  WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/../scripts")
+set_tests_properties(solver_corpus PROPERTIES
+  LABELS "solver_corpus;integration" TIMEOUT 1800)
+set_property(TEST solver_corpus APPEND PROPERTY
+  ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_LIST_DIR}/../scripts")
+
+# The tiny corpus cases on EVERY available solver plugin (`--solver all`),
+# through the real binary: the fast gate's plugin matrix.  Only cases that
+# solve in well under a second per run (gtopt LP/MIP cases of 9 to 125
+# columns x 24-96 blocks).  The interrupt-latency MIP
+# (highs_mip_interrupt_inner_lp: a 30k-iteration root LP stopped at 8 s)
+# and the external MPS ones (cuopt_mip_*: 100k rows, a known cuOpt hang)
+# stay in `solver_corpus` and the nightly matrix.  --kill-after caps a run
+# that hangs (outcome `stall`, a failure); --stall-seconds only flags a
+# slow one.  Estimate: 5 cases x the host's solvers (6 on a dev host,
+# clp skips the 3 MIPs) = 27 runs x 0.3-0.6 s, about 10-20 s.
+add_test(NAME solver_corpus_matrix_fast
+  COMMAND ${Python3_EXECUTABLE} -m gtopt_check_solvers
+    --gtopt-bin "${GTOPT_EXECUTABLE_FILE}"
+    --corpus "${CMAKE_CURRENT_LIST_DIR}/../test/fixtures/solver_corpus"
+    --solver all
+    --case cuopt_barrier_interior_ieee_9b
+    --case cuopt_barrier_interior_ieee_14b
+    --case mip_ieee_24b_tep
+    --case mip_uc_small
+    --case mip_uc_daily_breaks
+    --stall-seconds 10
+    --kill-after 60
+    --no-color
+  WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/../scripts")
+set_tests_properties(solver_corpus_matrix_fast PROPERTIES
+  LABELS "solver_corpus;solver_plugins;integration" TIMEOUT 600)
+set_property(TEST solver_corpus_matrix_fast APPEND PROPERTY
+  ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_LIST_DIR}/../scripts")
+
 # ---- CLI: --version ----
 # `gtopt --version` prints the version, then the git revision it was built
 # from unless the build is exactly the release tag: "1.1.0" or
@@ -265,13 +329,18 @@ endfunction()
 # e.g. "kappa mode: exact (from $GTOPT_KAPPA_MODE; compiled default:
 # auto=off)", and a fifth the built-in defaults file, e.g.
 # "defaults file: <prefix>/share/gtopt/gtopt-defaults.conf (schema 1,
-# sha256 <hex>, verified)".
+# sha256 <hex>, verified)".  Then the "LP solver libraries:" block: one
+# line per solver of the open-source plugins it opens unprobed (highs, and
+# clp / cbc of the OSI plugin; never a commercial one), each with the
+# library's own description, and a closing hint to `gtopt --solvers`
+# (#1120).  Plugin-load logs never reach stdout ("unknown" must
+# not appear anywhere, stderr included).
 add_test(NAME cli_version COMMAND ${GTOPT_EXECUTABLE_FILE} --version)
 set_tests_properties(
   cli_version
   PROPERTIES
     PASS_REGULAR_EXPRESSION
-    "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.]+)?( \\([^)]+\\))?\nplugin check: (error|warning) \\([^)]+\\)\nsecurity checks: (full|light) \\([^)\n]+\\)\nkappa mode: (off|estimate|exact) \\([^)]+\\)\ndefaults file: [^\n]+ \\(schema [0-9]+, sha256 [0-9a-f]+, (verified|NOT verified)\\)\n$"
+    "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.]+)?( \\([^)]+\\))?\nplugin check: (error|warning) \\([^)]+\\)\nsecurity checks: (full|light) \\([^)\n]+\\)\nkappa mode: (off|estimate|exact) \\([^)]+\\)\ndefaults file: [^\n]+ \\(schema [0-9]+, sha256 [0-9a-f]+, (verified|NOT verified)\\)\nLP solver libraries:\n(  (highs|clp|cbc) +[^\n]+\n)+  \\(run `gtopt --solvers` for all solver libraries\\)\n$"
     FAIL_REGULAR_EXPRESSION "unknown"
 )
 
@@ -408,14 +477,15 @@ add_cli_test(bound_check_4b_off
                   --set sanity_options.bound_check=off
              FILES out/gtopt_state.json)
 
-# ---- Scene exchangeability from the input ----
+# ---- Scene exchangeability from the input (#1006) ----
 # exch_input_3s: three scenes with different inflows, the same three
 # backward apertures in every phase -> one exchange group, one_phi
 # accepted, and the cut oracle (cut_audit_oracle = full) finds no invalid
 # shared cut.  exch_input_3s_bad: scene 3's stage-3 inflow changed in a
 # deshielo (hydro_dependent) phase, where the apertures keep each scene's
-# own inflow -> two groups, one_phi refused at validation (exit 2, no
-# LP) naming the field, the scenes and the phase.
+# own inflow -> two groups; one_phi is kept as requested (owner decision,
+# #1006: an approximation, PLP-like) with a validation warning naming the
+# field, the scenes and the phase.
 set(_exch3 "${CMAKE_CURRENT_LIST_DIR}/cases/exch_input_3s")
 add_cli_test(exch_input_3s_one_phi
              ARGS "${_exch3}/exch_input_3s.json" --output-directory out
@@ -425,9 +495,8 @@ add_cli_test(exch_input_3s_one_phi
 add_cli_test(exch_input_3s_bad
              ARGS "${_exch3}/exch_input_3s_bad.json" --lp-only
                   --output-directory out
-             EXIT 2
-             STDERR "cut_sharing_mode = one_phi: the scenes are not all exchangeable [(]2 groups.*scene 3 vs scene 1 [(]group 0[)]: phase 3: phase 3 stage 3 block 3 [(]deshielo.*Flow 'inflow' [(]uid 1[)][.]discharge [[]inline[]] = 9 vs 5"
-             NO_FILES out/gtopt_state.json)
+             LOG "[[]warning[]] Validation: cut_sharing_mode = one_phi: the scenes are not all exchangeable [(]2 groups.*one_phi is kept as requested.*scene 3 vs scene 1 [(]group 0[)]: phase 3: phase 3 stage 3 block 3 [(]deshielo.*Flow 'inflow' [(]uid 1[)][.]discharge [[]inline[]] = 9 vs 5"
+             FILES out/gtopt_state.json)
 # Same bad case under exchangeable: accepted, two groups.
 add_cli_test(exch_input_3s_bad_exchangeable
              ARGS "${_exch3}/exch_input_3s_bad.json" --lp-only
@@ -518,7 +587,7 @@ add_cli_test(bat_single_flow_spill_error
 # Large tier: IEEE 118 + 10 BESS over 168 h (cases/bat_single_flow_118,
 # generated by make_case.py).  split and single must reach the same
 # objective (positive prices) with no spill; the LP size reduction is
-# printed.
+# printed.  Two LPs, about 15 s: fast gate (not `slow`).
 add_test(NAME e2e_bat_single_flow_118_split_vs_single
   COMMAND ${CMAKE_COMMAND}
     -DGTOPT_BINARY=${GTOPT_EXECUTABLE_FILE}
@@ -528,7 +597,7 @@ add_test(NAME e2e_bat_single_flow_118_split_vs_single
     -DPYTHON=${Python3_EXECUTABLE}
     -P ${CMAKE_SCRIPTS_DIR}/compare_battery_flow_modes.cmake)
 set_tests_properties(e2e_bat_single_flow_118_split_vs_single PROPERTIES
-  LABELS "battery;integration;slow" TIMEOUT 1800)
+  LABELS "battery;integration" TIMEOUT 1800)
 add_e2e_case(exp_gen_4b exp_gen_4b.json)
 add_e2e_case(exp_bat_4b exp_bat_4b.json)
 add_e2e_case(exp_bat_4b_24 exp_bat_4b_24.json)
@@ -564,13 +633,31 @@ add_e2e_case(ldf_recon33bw ldf_recon33bw.json)
 # LinDistFlow brought to the AC point by the in-process SLP
 # (ldf_ac_check = slp).  See cases/ldf_ac_slp/README.md.
 add_e2e_case(ldf_ac_slp ldf_ac_slp.json)
+# Reduced IEEE European LV Test Feeder (IEEE DataPort 0d2n-j565, CC BY
+# 4.0), phase-decoupled LinDistFlow at minutes 1, 566 and 1440; the
+# OpenDSS reference is in the case dir.  See cases/eulv116_ldf/README.md.
+add_e2e_case(eulv116_ldf eulv116_ldf.json)
+# The same feeder under the coupled three-phase LinDistFlow
+# (ldf_phase_model = coupled, internal #1158): max |dV| against the
+# committed OpenDSS reference <= 2e-3 p.u.  See
+# cases/eulv116_ldf3ph/README.md.
+add_test(NAME eulv116_ldf3ph_vs_opendss
+  COMMAND ${Python3_EXECUTABLE}
+    "${CASES_DIR}/eulv116_ldf3ph/check_opendss.py"
+    --gtopt "${GTOPT_EXECUTABLE_FILE}" --tol 0.002)
+set_tests_properties(eulv116_ldf3ph_vs_opendss PROPERTIES
+  LABELS "integration;lindistflow" TIMEOUT 600)
+# TSO-DSO flexibility sweep, Baran & Wu 33-bus with the 24 h PV / load of
+# IEEE DataPort bphb-a466 (CC BY 4.0): the max-export direction.  See
+# cases/flex33bw/README.md.
+add_e2e_case(flex33bw flex33bw.json)
 # Integrated T&D expansion, 36-node system of Munoz-Delgado et al. (IEEE
 # TSG 2021), reduced to 12 operating conditions: mixed DC/LinDistFlow,
 # disjunctive candidate KVL, feeder replacements, radiality, budget.
 # See cases/itdep36_c1/README.md.
 add_e2e_case(itdep36_c1 itdep36_c1.json)
 # Whole-system AC check of the mixed DC + LinDistFlow model
-# (ac_check_lindistflow = system): one AC power flow of the
+# (ac_check_lindistflow = system, #797): one AC power flow of the
 # Garver transmission (100 kV, DC zone) and both 10 kV LinDistFlow systems
 # per block, the slack at the transmission reference n1.  Without it no
 # AC check covers the case (ldf_ac_check finds no reference voltage).
@@ -635,19 +722,21 @@ add_e2e_case(lng_spot_1b lng_spot_1b.json)
 # route only).
 add_e2e_case(lng_room_2s lng_room_2s.json)
 add_e2e_case(lng_bog_room_2w lng_bog_room_2w.json)
-# Cargo-release contracts (diversion_cost): the release makes the room
-# the plant cannot (lng_diversion_2s: cheaper than the flare) or that
-# would cost a forced burn (lng_bog_divert_2w).  Hand solutions in the
-# READMEs.
+# Cargo reroute (surplus_mode: reroute): the cargo the plants cannot use
+# is sold for its net-back (diversion_value, required; a revenue, never a
+# negative price): lng_diversion_2s (toy) and lng_bog_divert_2w
+# (terminal).  Hand solutions in the READMEs.
 add_e2e_case(lng_diversion_2s lng_diversion_2s.json)
 add_e2e_case(lng_bog_divert_2w lng_bog_divert_2w.json)
-# The same terminal with the flare outlet (surplus_mode: flare): the
-# surplus is flared at its O&M instead of curtailing free renewables;
-# the room lowers the bus price by at most 1.1 USD/m3 x heat rate.
+# The same terminal with the gas-side flare (surplus_mode: flare, at the
+# terminal GasNode): the flare binds at its BOG / upset capacity
+# (12 km3/h) and the burn takes the rest; bus price 0 USD/MWh
+# (curtailed renewables), never negative.
 add_e2e_case(lng_bog_flare_2w lng_bog_flare_2w.json)
-# The flare outlet (surplus_mode: flare; O&M cost only, CO2/CH4
-# reported, not priced) takes the gas a 30 MW plant cannot burn before
-# the ship; hand solution in cases/lng_flare_2s/README.md.
+# The gas-side flare (surplus_mode: flare at the terminal GasNode; O&M
+# cost only, CO2/CH4 reported, not priced) takes the gas a 30 MW plant
+# cannot burn before the ship; hand solution in
+# cases/lng_flare_2s/README.md.
 add_e2e_case(lng_flare_2s lng_flare_2s.json)
 # LNG tank attached to a gas network (LngTerminal.gas_node): the
 # send-out is a GasNode injection that drains the tank; the network use
@@ -669,13 +758,21 @@ add_e2e_case(invest_cvar_1b_mip invest_cvar_mip.json
 # Battery at a negative price, store shorter than the block (Prat et al.
 # 2025, Corollary 2): the LP charges and discharges at once (flagged by
 # battery_simultaneity_check -> Battery/simultaneous*_sol), the energy
-# envelope and the MIP commitment reach the exclusive optimum.  Closed
-# forms in cases/bat_negative_price/README.md.
+# envelope, the MIP commitment and the single mode binary reach the
+# exclusive optimum.  Closed forms in cases/bat_negative_price/README.md.
 add_e2e_case(bat_negative_price bat_negative_price.json)
 add_e2e_case(bat_negative_price_env bat_negative_price_env.json
   CASE_DIR "${CASES_DIR}/bat_negative_price/energy_envelope")
 add_e2e_case(bat_negative_price_mip bat_negative_price_mip.json
   CASE_DIR "${CASES_DIR}/bat_negative_price/mip")
+# Same exclusive optimum with ONE mode binary per block (Battery.mode_binary).
+add_e2e_case(bat_negative_price_mode bat_negative_price_mode.json
+  CASE_DIR "${CASES_DIR}/bat_negative_price/mode_binary")
+
+# Plant-level ramp (Plant.ramp_up / ramp_down on the member sum) and a
+# battery charged only by its co-located PV (Battery.charge_source);
+# hand optimum 6700 $ in cases/plant_ramp/README.md.
+add_e2e_case(plant_ramp plant_ramp.json)
 
 # Decoupled ``Line.loss_envelope`` (rating 100 MW, tmax 1000 MW) with
 # demand forcing flow to 0.5x / 3x / 8x the envelope on a
@@ -687,9 +784,9 @@ add_e2e_case(line_loss_envelope line_loss_envelope.json)
 
 # KVL triangle whose congested line drives an idle bus to a negative
 # price (-30 $/MWh, all-positive costs).  The lossy line at that bus has
-# a decoupled loss envelope with 10x headroom; the default
-# loss_overflow_cost keeps its loss physical instead of burning up to
-# R*tmax^2/V^2 through the overflow tier.  See
+# a decoupled loss envelope with 10x headroom; a loss_thermal_cost above
+# the incentive keeps its loss physical instead of burning up to
+# R*tmax^2/V^2.  See
 # cases/line_loss_overflow_sink/README.md.
 add_e2e_case(line_loss_overflow_sink line_loss_overflow_sink.json)
 
@@ -715,14 +812,15 @@ endforeach()
 # Large tier of line_losses_pwl: loss level and LMP accuracy of the
 # secant / centered PWLs (K = 8) on the rated MATPOWER IEEE 118 / 300
 # against an AC-OPF reference (public literature data, see
-# cases/line_loss_accuracy_ieee/README.md).  Two LPs per case, seconds.
+# cases/line_loss_accuracy_ieee/README.md).  Two single-block LPs per
+# case, seconds: fast gate (not `slow`).
 foreach(_case case118 case300)
   add_test(NAME line_loss_accuracy_${_case}
     COMMAND ${Python3_EXECUTABLE}
       "${CMAKE_CURRENT_SOURCE_DIR}/cases/line_loss_accuracy_ieee/check_loss_accuracy.py"
       --gtopt "${GTOPT_EXECUTABLE_FILE}" --case ${_case})
   set_tests_properties(line_loss_accuracy_${_case} PROPERTIES
-    LABELS "integration;line_losses;slow" TIMEOUT 1800)
+    LABELS "integration;line_losses" TIMEOUT 600)
 endforeach()
 
 # Two-bus congested lossy line: the line limit dual, the LMP split into
@@ -759,6 +857,10 @@ add_e2e_case(reserve_sscc_multiday reserve_sscc_multiday.json)
 # The same case with the Commitment operation wear adders
 # (startup_wear_cost, wear_hour_cost, wear_load_cost < 0 on coal).
 add_e2e_case(reserve_sscc_wear reserve_sscc_wear.json)
+# Configuration commitment (Commitment.members): one CCGT with a diesel
+# and an LNG variant, ONE integer status; the unit changes fuel while on
+# without a start-up (cases/uc_configuration/README.md).
+add_e2e_case(uc_configuration uc_configuration.json)
 # Reserve market (ReserveMarket): a synthetic 4-bus day with a BESS and
 # an offer book, cleared under both bidder-priority rules, each with and
 # without the stage-2 pay-as-bid settlement (cases/rm_4b_hard/README.md).
@@ -782,6 +884,30 @@ foreach(_rm rm_4b_hard rm_4b_hard_nosettle rm_4b_cap rm_4b_cap_nosettle)
   set_tests_properties(e2e_${_rm}_sealed PROPERTIES
     LABELS "reserve_market;sealed" TIMEOUT 600 SKIP_RETURN_CODE 77)
 endforeach()
+# Reduced tier: the same synthetic market layer and checks on IEEE 57
+# (7 units, 3 commitments).  It is still a MIP whose bound HiGHS proves
+# slowly (the optimum is found early; the time goes to the bound), so
+# the tier runs on CPLEX (GTOPT_SOLVER pinned; skip 77 without the plugin):
+# one day in the fast gate, two days with a per-day book `slow`.
+add_test(NAME reserve_market_ieee57
+  COMMAND ${Python3_EXECUTABLE}
+    "${CMAKE_CURRENT_LIST_DIR}/../tools/check_reserve_market_ieee118.py"
+    --gtopt "${GTOPT_EXECUTABLE_FILE}"
+    --base "${CMAKE_CURRENT_LIST_DIR}/../cases/ieee_57b/ieee_57b.json"
+    --work-dir "${CMAKE_CURRENT_BINARY_DIR}/test_output/reserve_market_ieee57")
+set_tests_properties(reserve_market_ieee57 PROPERTIES
+  LABELS "reserve_market;integration" TIMEOUT 600 SKIP_RETURN_CODE 77
+  ENVIRONMENT "GTOPT_SOLVER=cplex")
+add_test(NAME slow_reserve_market_ieee57_days
+  COMMAND ${Python3_EXECUTABLE}
+    "${CMAKE_CURRENT_LIST_DIR}/../tools/check_reserve_market_ieee118.py"
+    --gtopt "${GTOPT_EXECUTABLE_FILE}"
+    --base "${CMAKE_CURRENT_LIST_DIR}/../cases/ieee_57b/ieee_57b.json"
+    --days 2
+    --work-dir "${CMAKE_CURRENT_BINARY_DIR}/test_output/reserve_market_ieee57_days")
+set_tests_properties(slow_reserve_market_ieee57_days PROPERTIES
+  LABELS "slow;reserve_market;integration" TIMEOUT 1200 SKIP_RETURN_CODE 77
+  ENVIRONMENT "GTOPT_SOLVER=cplex")
 # Large tier: a synthetic reserve-market day on IEEE 118 (24 h, CEN rule
 # profile, both clearing rules, settlement on).  MIP: CPLEX only; the
 # script skips (77) without the CPLEX plugin or when GTOPT_SOLVER names
@@ -834,7 +960,7 @@ add_sddp_case(reserve_sddp_hydro_off reserve_sddp_hydro.json
 add_sddp_case(reserve_sddp_hydro_compress reserve_sddp_hydro.json
   CASE_DIR reserve_sddp_hydro MAX_ITERATIONS 200 LOW_MEMORY compress
   GOLDEN golden.json)
-# "fase A": the exact box-dominance filter must leave the
+# #1077 "fase A": the exact box-dominance filter must leave the
 # converged lower bound IDENTICAL (same golden pins lower_bound with
 # abs 1e-3) while deleting dominated optimality cuts on the way.
 add_sddp_case(reserve_sddp_hydro_dominance reserve_sddp_hydro.json
@@ -855,7 +981,7 @@ add_sddp_case(reserve_sddp_hydro_dominance_sweep reserve_sddp_hydro.json
   GOLDEN golden.json)
 # Same sweep under LowMemoryMode::compress: the deletions must round-trip
 # through the compressed-LP replay bookkeeping (`record_cut_deletion`),
-# issue §3.7 risk 5.
+# issue #1077 §3.7 risk 5.
 add_sddp_case(reserve_sddp_hydro_compress_dominance_sweep
   reserve_sddp_hydro.json
   CASE_DIR reserve_sddp_hydro MAX_ITERATIONS 200 LOW_MEMORY compress
@@ -903,20 +1029,52 @@ endforeach()
 
 # Waterway travel time (cases/water_travel_time/README.md): lag (integer
 # and fractional tau), linear-reservoir buffer and the global switch off,
-# hand-solved arrivals, transit volume and objective.
+# hand-solved arrivals, transit volume and objective.  travel_periodic_*:
+# the delay wrapped in periodic typical periods, SDDP == monolithic ==
+# the chronological repetition (73500 USD), option off = instantaneous.
 foreach(_wtt travel_off travel_lag travel_lag_frac travel_buffer
              travel_lag_sddp travel_buffer_sddp travel_turbine travel_spill
-             travel_spill_sddp)
+             travel_spill_sddp travel_periodic_sddp travel_periodic_mono
+             travel_periodic_chrono travel_periodic_off)
   add_expected_values_case(wtt_${_wtt} ${_wtt}.json
     CASE_DIR water_travel_time LABELS "hydro")
+endforeach()
+# Hydro outflow ramp / daily band (cases/hydro_flow_ramp/README.md):
+# Turbine.flow_ramp hard, soft, from initial_flow, option off, daily band.
+foreach(_hfr ramp_none ramp_hard ramp_off ramp_soft ramp_initial band_hard)
+  add_expected_values_case(flow_ramp_${_hfr} ${_hfr}.json
+    CASE_DIR hydro_flow_ramp LABELS "hydro")
 endforeach()
 # Literature: Orero & Irving (1998) 4-reservoir cascade with 2/3/4 h
 # delays (cases/water_travel_orero/README.md); objective vs an independent
 # LP of the paper's lagged balance (tools/water_travel_orero.py).
-foreach(_wto orero_lag orero_lag_q0 orero_nodelay orero_outlet orero_outlet_q0)
+foreach(_wto orero_lag orero_lag_q0 orero_nodelay orero_outlet orero_outlet_q0
+             orero_periodic orero_periodic_outlet)
   add_expected_values_case(${_wto} ${_wto}.json
     CASE_DIR water_travel_orero LABELS "hydro")
 endforeach()
+
+# Cascade hydro + pumped storage + wind/PV, 24 h (IEEE DataPort ywev-jn88;
+# cases/hydro_pumped_wpv_24h/README.md): minimum residual-load peak-valley
+# via stage-scope DecisionVariables, unit forbidden (vibration) zones as
+# binary DecisionVariables + UserConstraints.  Objectives from the
+# independent scipy/HiGHS model reference_lp.py; fz_d4_* hand-solved.
+# fz_d4_3h_native[_off]: the same zones as Commitment.prohibited_zones
+# (same optimum as the recipe; _off = use_prohibited_zones false = LP);
+# hp_full_fz_native: every unit zone of hp_full_fz in the native form.
+foreach(_hp hp_full hp_full_nopump hp_lack hp_full_fz fz_d4_3h fz_d4_3h_lp
+        hp_full_fz_native fz_d4_3h_native fz_d4_3h_native_off)
+  add_expected_values_case(hpwpv_${_hp} ${_hp}.json
+    CASE_DIR hydro_pumped_wpv_24h LABELS "hydro")
+endforeach()
+
+# LNG tube trailers in a power-gas distribution restoration (IEEE DataPort
+# zda8-j670; cases/lng_trailer_pgds33_spot/README.md): 33-bus feeder, 20-node
+# gas network, LNG stations with trailer cargoes as spot slots + a fleet
+# budget (mobile routing simplified), repairs as active schedules.
+# Objective and island sheddings from the independent reference_lp.py.
+add_expected_values_case(lng_trailer_pgds33_spot lng_trailer_pgds33_spot.json
+  CASE_DIR lng_trailer_pgds33_spot LABELS "gas")
 
 # Regulation pond of a run-of-river plant (cases/regulation_pond/README.md):
 # Turbine.regulation_volume as a daily-cycle storage with
@@ -939,13 +1097,24 @@ endforeach()
 # SDDP variants: 3 scenes (first-stage inflow 0 / 3 / 10) + apertures
 # {0, 3, 10} on every phase = the 3x3x3 hazard-decision tree, with
 # fmin_rule re-evaluated per aperture.  cut_sharing none: the lower bound
-# after 30 iterations is pinned to the tree value of reference_lp.py
+# after 30 iterations (min_iterations = 30, no early stationary stop) is
+# pinned to the tree value of reference_lp.py
 # (golden_sddp_<v>.json, abs 1e-5); the upper bound is the scenes'
 # own-path cost and is not compared.
 foreach(_ef none fixed_soft rule richter)
   add_sddp_case(eflow_${_ef} eflow_${_ef}_sddp.json
     CASE_DIR hydro_thermal_eflow MAX_ITERATIONS 30
     GOLDEN golden_sddp_${_ef}.json
+    LABELS "hydro")
+endforeach()
+# Brazilian hydro test systems (IEEE DataPort 8pp1-dq41, almeida2gtopt;
+# cases/bra_hydro_sse2/README.md, cases/bra_hydro_ssp4/README.md): fixed-head
+# two-stage SDDP (month 1, then months 2-12 per historical year).  LB = UB
+# pinned to the independent extensive-form LP of reference_nlp.py --head
+# fixed: SSE2 511.5697592 USD/yr, SSP4 195511.6467328 USD/yr.
+foreach(_bra sse2 ssp4)
+  add_sddp_case(bra_hydro_${_bra}_lp bra_hydro_${_bra}_lp_sddp.json
+    CASE_DIR bra_hydro_${_bra} MAX_ITERATIONS 30 GOLDEN golden_sddp.json
     LABELS "hydro")
 endforeach()
 # emin ramp from eini (cases/emin_ramp_hydro_thermal/README.md): SDDP.jl
@@ -1019,6 +1188,16 @@ endforeach()
 # activities / capacities the glpsol reference solution (reference/).
 add_expected_values_case(osemosys_utopia osemosys_utopia.json
   CASE_DIR osemosys_utopia LABELS "carriers")
+
+# OperatingMap stage 1 (internal #1147) on the vsk7 data-center case
+# (cases/datacenter_planning_vsk7/README.md): `modes` reproduces the
+# 8-mode `_map8` LP; `indexed` reads the real 1000-point ADS map through
+# a PAMPL `table` and must equal `_map_indexed_ref` (per-block ratios
+# computed by make_case.py) and `_map_indexed_pampl` (interp()).
+foreach(_vsk map_modes8 map_indexed map_indexed_pampl map_indexed_ref)
+  add_expected_values_case(vsk7_${_vsk} datacenter_planning_vsk7_${_vsk}.json
+    CASE_DIR datacenter_planning_vsk7 LABELS "carriers")
+endforeach()
 
 # N-1 security-constrained dispatch (formulation §5.6 quater):
 # literature cases and synthetic
@@ -1094,6 +1273,12 @@ add_e2e_case(uc_pricing_fixed uc_pricing_fixed.json)
 add_e2e_case(uc_pricing_relaxed uc_pricing_relaxed.json)
 add_e2e_case(uc_pricing_fast_start uc_pricing_fast_start.json)
 
+# Start-up tiers across a stage boundary (commitment_cross_stage,
+# internal #1214): a 3 h outage at the end of stage 1 and a restart in
+# stage 2 is a hot start (100 $), exactly as the same 9 hours in one stage
+# (objective 2980).  See cases/uc_cross_stage_tiers/README.md.
+add_e2e_case(uc_cross_stage_tiers uc_cross_stage_tiers.json)
+
 # EmissionZone.cap_window: a 50 t CO2 budget per window of two
 # stages, carried by the cumulative-emissions state (EmissionZone/cumulative)
 # and bound at each window's last stage; objective 3000 $.  See
@@ -1105,6 +1290,27 @@ add_e2e_case(emission_cap_window emission_cap_window.json)
 # value is the carbon value of water.  See
 # cases/emission_objective_hydro/README.md.
 add_e2e_case(emission_objective_hydro emission_objective_hydro.json)
+
+# A turbine production factor given as an OperatingMap table (design
+# stage 6, internal #1148): parity with ReservoirProductionFactor on the
+# same curve (taylor + iterative) and the reported ratio against the curve
+# at the reported volume.  SDDP, three
+# phases; the `slow_` tier repeats the week to 12 phases.  See
+# cases/hydro_head_map/README.md.
+add_test(NAME e2e_hydro_head_map
+  COMMAND ${Python3_EXECUTABLE}
+    "${CMAKE_CURRENT_LIST_DIR}/../tools/check_hydro_head_map.py"
+    --gtopt "${GTOPT_EXECUTABLE_FILE}"
+    --work-dir "${CMAKE_CURRENT_BINARY_DIR}/test_output/hydro_head_map")
+set_tests_properties(e2e_hydro_head_map PROPERTIES
+  LABELS "operating_map;integration" TIMEOUT 600)
+add_test(NAME slow_hydro_head_map_12phases
+  COMMAND ${Python3_EXECUTABLE}
+    "${CMAKE_CURRENT_LIST_DIR}/../tools/check_hydro_head_map.py"
+    --gtopt "${GTOPT_EXECUTABLE_FILE}" --phases 12
+    --work-dir "${CMAKE_CURRENT_BINARY_DIR}/test_output/hydro_head_map_12")
+set_tests_properties(slow_hydro_head_map_12phases PROPERTIES
+  LABELS "slow;operating_map;integration" TIMEOUT 1800)
 
 # Pricing modes on published non-convex pricing examples (parameters typed
 # in from the papers; see cases/uc_pricing_lit_*/README.md and
@@ -1198,6 +1404,101 @@ endforeach()
 # from stage to stage, so the objective equals gas_lp_pack's (271755.08 $).
 # See cases/gas_lp_pack_stages/README.md.
 add_e2e_case(gas_lp_pack_stages gas_lp_pack_stages.json)
+# Two-way capacity-only pipes (GasPipe.bidirectional, #1157):
+# a line fed in the middle, pipes declared against the flow; hand value
+# 9 000 USD.  See cases/gas_pipe_bidirectional/README.md.
+add_e2e_case(gas_pipe_bidirectional gas_pipe_bidirectional.json)
+# ---- Diesel carrier (DieselNode / Tank / Route / Supply / Demand / link) --
+# Hand-checked chain (cases/diesel_chain/README.md): obj 14 680.
+add_e2e_case(diesel_chain diesel_chain.json)
+# Hand-checked chain (cases/coal_chain/README.md): grades, ship arrivals,
+# dual-fuel unit; obj 253 342.
+add_e2e_case(coal_chain coal_chain.json)
+# Corrective N-1 with an interruptible Option C load and a 15-minute
+# window (cases/corrective_demand_option_c/README.md): obj 1290,
+# pe = [10, 16].
+add_e2e_case(corrective_demand_option_c corrective_demand_option_c.json)
+# Coal grade with an SO2-only table, CO2 from the link fuel, CO2 cap
+# (cases/coal_partial_emissions/README.md): obj 1260.
+add_e2e_case(coal_partial_emissions coal_partial_emissions.json)
+# Integrated power-gas distribution with LNG tube-trailer logistics
+# (cases/lng_trailer_pgds33/README.md): 33-bus IEEE feeder + gas network
+# from the IEEE DataPort dataset zda8-j670 (Li et al., TSG 2022); the
+# trailers are modelled as fixed LNG tanks per node (declared
+# simplification — gtopt has no mobile-storage routing yet).  Small
+# (single-scene monolithic, ~0.4 s solve); obj 267 753.74.
+add_e2e_case(lng_trailer_pgds33 lng_trailer_pgds33.json)
+
+# Hand-checked chain (cases/fuel_oil_chain/README.md): the FuelOil
+# carrier (refinery supply, tanker route, heated tank, burner);
+# obj 9896.
+add_e2e_case(fuel_oil_chain fuel_oil_chain.json)
+# Thermal-use fuels (cases/thermal_fuels_heat/README.md): three household
+# heat nodes, firewood / pellet / kerosene / LPG / heat pumps, TIMES
+# elastic heat demand; merit order checked by hand.
+add_e2e_case(thermal_fuels_heat thermal_fuels_heat.json)
+# ---- IEEE DataPort cases (internal #1136) --------------------------------
+# Iberian 217-bus PowerWorld base case (pwxlsx2gtopt, powerworld point):
+# DC power flow reproduces the PowerWorld angles to 0.006 deg and flows to
+# 0.02 MW (cases/iberian_217b_pf/README.md).
+add_e2e_case(iberian_217b_pf iberian_217b_pf.json)
+# Iberian 217-bus DC-OPF, tscopf profile: 3 613 946.36 EUR/h, flat LMP
+# 131.1 EUR/MWh (cases/iberian_217b/README.md).
+add_e2e_case(iberian_217b iberian_217b.json)
+# Energy + reserve day-ahead dispatch (ercsv2gtopt), 10 % up / down
+# reserve: 3-bus 348 000 $/day (up 75, down 50 $/MW-h); IEEE-300-derived
+# 12 965 559.15 $/day (cases/er_*_reserve/README.md).
+add_e2e_case(er_3b_reserve er_3b_reserve.json)
+add_e2e_case(er_ieee300_reserve er_ieee300_reserve.json)
+# 300-bus energy + reserve pricing (sc3002gtopt, IEEE DataPort
+# 10.21227/fcqy-6y53 + MATPOWER case300): 822 parallel arcs, 69 units,
+# N-1 largest-generator ReserveZone; HiGHS 4 098 272.92 $ in ~0.05 s
+# (cases/fcqy300_reserve/README.md compares against the workbook).
+add_e2e_case(fcqy300_reserve fcqy300_reserve.json)
+# Lossy CCUC from PDF tables (ccucpdf2gtopt, IEEE DataPort 10.21227/1pp0-9032):
+# RTS 24-bus (32 units, 38 lines, PWL losses K=4, N-1 reserves);
+# HiGHS 836 057.19 $ (1 % gap, ~11 s); IEEE 118-bus is slow (below).
+add_e2e_case(ccuc_losses_rts ccuc_losses_rts24.json LABELS "uc;losses")
+# Same RTS data as an LP with 3 x 800 MW at -20 USD/MWh (09-18 h): the
+# recommended signed-flow loss model still shows fictitious losses
+# (line 31: 367.39 vs 197.60 MWh physical); HiGHS = CPLEX, < 1 s.
+add_expected_values_case(ccuc_losses_rts_negative_price
+  ccuc_losses_rts_negative_price.json
+  CASE_DIR ccuc_losses_rts_negative_price LABELS "losses")
+# Same case with model_options.lossless = true: every line loss and every
+# unserved load must be zero.
+add_expected_values_case(ccuc_losses_rts_negative_price_lossless
+  ccuc_losses_rts_negative_price.json
+  CASE_DIR ccuc_losses_rts_negative_price
+  KEY ccuc_losses_rts_negative_price_lossless
+  EXTRA_ARGS "--set|model_options.lossless=true"
+  LABELS "losses")
+# Islanded AI data-center microgrid frequency reserve (dcfreq2gtopt,
+# IEEE DataPort 10.21227/sfpe-q376): 6-bus 13.8-kV feeder, 4 x 25 MW
+# LM2500 UC with convex PWL heat rate, GFM BESS native deliverability,
+# inertia-dependent swing FFR planes + N-1 energy; ERA5 Abilene summer
+# (78 220.45 $) and Calgary winter (81 625.27 $) in ~4-5 s with HiGHS.
+add_e2e_case(dc_freq_reserve_abilene dc_freq_reserve_abilene.json
+             LABELS "uc;reserves;frequency")
+add_e2e_case(dc_freq_reserve_calgary dc_freq_reserve_calgary.json
+             LABELS "uc;reserves;frequency")
+# Slow MIPs checked via expected.json (objective within tolerance +
+# zero-shortage bounds; near-tie plans/vertices vary with solver and
+# deterministic_parallel, so no CSV golden is pinned):
+# - pbcep_ieee118 / pbcep_nl2040 (pbcep2gtopt, 10.21227/rekw-2362):
+#   expansion + UC + DC-Kirchhoff at mip_gap = 0.01 (tight-gap CPLEX
+#   references 9 627 528.87 $ and 68 439 382.51 $).
+# - ccuc_losses_ieee118 (ccucpdf2gtopt, 10.21227/1pp0-9032): PWL
+#   losses + N-1 UC at mip_gap = 0.0001 (CPLEX ~16 s; HiGHS does not
+#   close the dual bound within 300 s).  All JSONs also get case_lp_only.
+if(GTOPT_SLOW_TESTS)
+  add_expected_values_case(pbcep_ieee118 pbcep_ieee118.json
+    CASE_DIR pbcep_ieee118 LABELS "slow")
+  add_expected_values_case(pbcep_nl2040 pbcep_nl2040.json
+    CASE_DIR pbcep_nl2040 LABELS "slow")
+  add_expected_values_case(ccuc_losses_ieee118 ccuc_losses_ieee118.json
+    CASE_DIR ccuc_losses_ieee118 LABELS "slow")
+endif()
 
 # Central-Chile Renca 22.7 bar cases (booster off / on): their gas network
 # lives in the external case repository (chile/gas_network/
@@ -1395,10 +1696,9 @@ set_tests_properties(e2e_sddp_nostate_3phase_log PROPERTIES
   TIMEOUT 300
   LABELS "sddp")
 
-# Battery end-of-phase SoC face (charge vs curtail at zero cost): the
-# default simulation_state_mode = training keeps the simulation on the
-# training trajectory (LB = UB = sim UB = 20,803.99 USD; the end SoC is
-# not pinned, it sits on the face).  With battery_cost_eps = 0.1 USD/MWh
+# Battery end-of-phase SoC face (charge vs curtail at zero cost): with the
+# default options (the training forward crosses over when a simulation
+# follows) LB = UB = sim UB = 20,803.99 USD; the end SoC sits on the face.  With battery_cost_eps = 0.1 USD/MWh
 # the face collapses to the single optimal end SoC s* = 115 MWh.
 add_sddp_case(sddp_bess_degeneracy sddp_bess_degeneracy.json
   CASE_DIR sddp_bess_degeneracy MAX_ITERATIONS 40
@@ -1407,6 +1707,42 @@ add_sddp_case(sddp_bess_degeneracy_eps sddp_bess_degeneracy.json
   CASE_DIR sddp_bess_degeneracy MAX_ITERATIONS 40
   EXTRA_SET "model_options.battery_cost_eps=0.1"
   GOLDEN golden_eps.json)
+
+# A scene with probability 0 under multicut prices its future-cost columns
+# 0: the converged LB = UB = 323 100 of sddp_hydro_3phase (the probable
+# scene).  With the old 1/N price the p = 0 scene lifted the LB over the UB.
+add_sddp_case(sddp_zero_prob_multicut sddp_zero_prob_multicut.json
+  MAX_ITERATIONS 50 LB_LE_UB
+  GOLDEN golden_iter50.json)
+
+# forward_sampling_mode x cut_sharing_mode x backward_resolve_target on
+# sddp_hydro_3phase: every combination converges to the same optimum
+# (LB = UB = 323 100, golden_iter50.json) and never reports LB > UB.
+# 18 runs (36 tests): the full matrix is labelled `slow` (out of the fast
+# gate, #1214); three runs that together take every value of every option
+# once (persistent/none/true, resampled/one_phi/false,
+# apertures/multicut/true) stay in the fast gate, seconds each like the
+# unlabelled sddp_hydro_3phase_iter50_* runs below.
+set(_fs_fast_combos
+    "persistent_none_true" "resampled_one_phi_false" "apertures_multicut_true")
+foreach(_fs IN ITEMS persistent resampled apertures)
+  foreach(_cs IN ITEMS none one_phi multicut)
+    foreach(_rt IN ITEMS true false)
+      set(_fs_labels slow)
+      if("${_fs}_${_cs}_${_rt}" IN_LIST _fs_fast_combos)
+        set(_fs_labels sddp_matrix_fast)
+      endif()
+      add_sddp_case(sddp_hydro_3phase_fs_${_fs}_${_cs}_rt_${_rt}
+        sddp_hydro_3phase.json
+        CASE_DIR sddp_hydro_3phase MAX_ITERATIONS 50 LB_LE_UB
+        EXTRA_SET "sddp_options.forward_sampling_mode=${_fs}"
+                  "sddp_options.cut_sharing_mode=${_cs}"
+                  "sddp_options.backward_resolve_target=${_rt}"
+        LABELS ${_fs_labels}
+        GOLDEN golden_iter50.json)
+    endforeach()
+  endforeach()
+endforeach()
 
 # Converged runs (iter=50) across all three low-memory modes.
 add_sddp_case(sddp_hydro_3phase_iter50_off sddp_hydro_3phase.json
@@ -1529,6 +1865,25 @@ if(GTOPT_SLOW_TESTS)
       LABELS slow TIMEOUT 3600 RUN_SERIAL TRUE)
   else()
     message(STATUS "GTOPT_SLOW_TESTS: pcp_2026-11-07_d1_exo not found under "
+                   "GTOPT_CASES_DIR='${GTOPT_CASES_DIR}' -- not registered")
+  endif()
+  # PCP 2026-11-09 day 1, integer commitments: no unit with
+  # Commitment.prohibited_zones (CEN: ANTUCO_U1/U2, PANGUE_U1/U2, from
+  # the PLEXOS Rough Running Point / Range) is dispatched inside a zone.
+  # The checker converts the private bundle with plexos2gtopt itself.
+  gtopt_find_external_case(_pcp1109
+    "chile/daily_scheduling/pcp_2026-11-09")
+  if(_pcp1109 AND EXISTS "${_pcp1109}/source/DATOS20261109.zip.xz")
+    add_test(NAME slow_pcp_2026_11_09_prohibited_zones
+      COMMAND ${Python3_EXECUTABLE}
+        "${CMAKE_CURRENT_LIST_DIR}/../tools/check_pcp_prohibited_zones.py"
+        --gtopt "${GTOPT_EXECUTABLE_FILE}"
+        --bundle "${_pcp1109}/source/DATOS20261109.zip.xz"
+        --work-dir "${CMAKE_CURRENT_BINARY_DIR}/test_output/pcp_2026_11_09_pz")
+    set_tests_properties(slow_pcp_2026_11_09_prohibited_zones PROPERTIES
+      LABELS slow TIMEOUT 7200 RUN_SERIAL TRUE)
+  else()
+    message(STATUS "GTOPT_SLOW_TESTS: pcp_2026-11-09 bundle not found under "
                    "GTOPT_CASES_DIR='${GTOPT_CASES_DIR}' -- not registered")
   endif()
   # RTS-GMLC day 200 (public, downloaded on first run into

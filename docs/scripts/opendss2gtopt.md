@@ -46,7 +46,7 @@ opendss2gtopt IEEE13Nodeckt.dss -o ieee13 \
 | `--network-model` | `dc` | `lindistflow` adds bus voltage limits, reactive power, taps, capacitor banks and line charging (see the formulation's distribution section) |
 | `--scaling` | `phase-count` | n-phase branch impedance: `phase-count` = 3/n × Z1, `pos-seq` = Z1 |
 | `--time-mode` | `snapshot` | `daily` = 24 hourly blocks from the elements' `daily` (else `yearly`) LoadShapes |
-| `--line-rating` | `norm` | branch limit from `normamps`, `emergamps` or `none` |
+| `--line-rating` | `norm` | branch limit from `normamps`, `emergamps` or `none`; a line without `normamps` gets OpenDSS's default, 400 A, with a warning: use `none` to reproduce a power flow |
 | `--fixed-taps` | off | keep regulator taps fixed (no tap variables) |
 | `--vmin` / `--vmax` | circuit `normvminpu`/`normvmaxpu`, else 0.95 / 1.05 | bus voltage limits [pu] |
 | `--import-cost` | 50 | substation energy price [$/MWh] |
@@ -157,7 +157,9 @@ levels: `lossless-mip` (LinDistFlow LP without losses → MIP, default),
 `lp-mip`, `transport-mip`, `three` (transport LP → lossless LP → MIP) or
 `reduced-mip` (a lossless LP on the trunk only, laterals with less than
 `--keep-fraction` of the feeder load merged into their trunk bus, written
-to `case_reduced.json`).  Cuts are inherited forever; every coarser
+to `case_reduced.json`).  Every level states `model_options.lossless`:
+`true` on the lossless LP levels, the case's value (`false` unless the
+case is lossless) on `ldf_lp` and `mip`.  Cuts are inherited forever; every coarser
 level is a relaxation of the next (see
 [multi-year VAD](../methods/distribution-expansion.md#multi-year-vad-sddp-and-the-cascade)).
 
@@ -177,6 +179,7 @@ page explains the study.
 | `opendss2gtopt-vad-stochastic` | Two-stage stochastic VAD on the LMP scenarios of a gtopt transmission run (mean-price and stochastic cases, VSS, EVPI): `VAD.json TRANSMISSION_OUT -o OUT` | Stochastic VAD: transmission prices and climate |
 | `opendss2gtopt-atd` | Synthetic área-típica feeders, VAD study and comparison with the regulator's published VAD 2020-2024 results; sub-commands `fetch`, `params`, `build`, `run`, `compare`, `bench`, `design`, `stack`.  The public CNE / SEC files are downloaded at run time into `--data-dir` (never committed) | Synthetic área-típica feeders vs RE 908 |
 | `opendss2gtopt-bench-itdep` | Integrated T&D expansion benchmark, 36-node system (Muñoz-Delgado et al. 2021); data downloaded at run time | Benchmark: integrated T&D expansion |
+| `opendss2gtopt-bench-dep` | Multistage distribution expansion (DEP) validation cases from the DataPort 81n1-zp95 workbooks (Jooshaki et al., TPWRS 2022; 24-, 54-, 86-, 138-node systems), paper's network problem without the reliability terms: `WORKBOOK -o DIR`, then `--summarize OUT` | Study driver options below |
 | `opendss2gtopt-bench-tsodso` | Coordinated T&D expansion benchmark (Moradi-Sepahvand et al.); data downloaded at run time | Benchmark: coordinated T&D expansion |
 | `opendss2gtopt-td-decomp` | Benders decomposition of a mixed DC / LinDistFlow planning (one subproblem per transmission head) against the monolithic solve: `CASE.json [--gtopt BIN]` | [T&D decomposition](#td-decomposition-opendss2gtopt-td-decomp) below |
 
@@ -320,6 +323,25 @@ Defaults are those of the code; `--help` prints the same list.
 | `--no-radiality` | off | Drop the radiality constraint (`ldf_radiality`) |
 | `--name NAME` | `itdep36` | Case name |
 | `--summarize SUMMARIZE` | — | gtopt output dir of the written case |
+| `--budget BUDGET` | 36-node system's | annual investment budget [\$] |
+| `--no-reference` | off | summary without Table II of the 36-node system (e.g. for the 334-node workbook) |
+
+`opendss2gtopt-bench-dep`:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `WORKBOOK` | required | DataPort 81n1-zp95 input workbook |
+| `-o, --output OUTPUT` | required | Output directory (writes `<name>.json`) |
+| `--name NAME` | `dep` | Case name |
+| `--system {24,54,86,138}` | — | paper system of the workbook: reference values of `--summarize` and, for 54, the existing branches of Fig. 2 |
+| `--existing IDS` | — | comma list of existing branch ids |
+| `--replaceable IDS` | — | comma list of replaceable existing branch ids (`all` = every existing branch) |
+| `--vband VMIN,VMAX` | `0.95,1.05` | voltage band [p.u.] (the workbooks give none) |
+| `--alternatives K` | all | keep the first K conductor / transformer options |
+| `--load-unit {auto,MW,kW}` | `auto` | unit of the peak loads; `auto` = kW when the largest peak exceeds 100 |
+| `--no-radiality` | off | Drop the radiality constraint (`ldf_radiality`) |
+| `--no-switch-emulation` | off | do not let built or replaced switchable sections be opened |
+| `--summarize OUT` | — | print the cost split and the plan of a gtopt run of the written case (vs the paper with `--system`) |
 
 `opendss2gtopt-bench-tsodso`:
 
@@ -529,6 +551,152 @@ laterals: 611 on the 13-bus, 85/59 on the 123-bus), plus the original's
 constant-impedance / constant-current load models that the equivalent
 keeps constant-PQ.
 
+## CSV feeders (IEEE European LV layout)
+
+Some public feeders ship as tables, not as a `.dss` script.  This
+includes the IEEE PES European Low Voltage Test Feeder (906 buses) and
+its 116-bus reduced model (IEEE DataPort
+[0d2n-j565](https://doi.org/10.21227/0d2n-j565)).  When the input is a
+directory holding a `Lines.csv` / `Lines.xlsx`, `opendss2gtopt` reads
+these files with `opendss2gtopt.csv_feeder`:
+
+- `LineCodes`, `Lines`, `Loads` and `LoadShapes`, plus `Source`,
+  `Transformer`, `Buscoords` and the per-shape profile CSVs in
+  `Load Profiles/` or `Load_Profiles/`.
+- Any table may be `.csv` or `.xlsx`; rows starting with `#` are
+  comments.
+
+The tables are written as an OpenDSS script and parsed like any other
+input.  The same text runs in OpenDSS, so OpenDSS gives the reference
+power flow.  Mapping:
+
+- `ISC3` / `ISC1` [A] become `MVAsc3` / `MVAsc1` = √3·kV·I/1000.
+- The transformer's `% resistance` is the total `%LoadLoss`.
+- A load on bus `34` with `phases = B` goes to node `34.2`.
+- `useactual` kW shapes are normalised to their peak, with
+  `kW` = the peak.
+
+On the 906-bus feeder, the generated script reproduces the OpenDSS
+distribution's own `LVTestCase` within 5e-8 p.u.
+
+```bash
+opendss2gtopt European_LV_CSV/ -o eulv --network-model lindistflow \
+  --phase-model per-phase
+```
+
+## Per-phase (decoupled) model
+
+`--phase-model per-phase` (`opendss2gtopt.phase_split`) replaces the
+balanced equivalent with **one network per phase** for every bus below
+the source voltage:
+
+- buses `<bus>_a`, `<bus>_b`, `<bus>_c`;
+- one branch per phase conductor;
+- each single-phase load on its own phase.
+
+A phase branch carries `3·Z` at the line-to-line base, so gtopt's
+squared voltage of `<bus>_a` is the phase-A phase-to-neutral voltage in
+p.u.  `Z` is chosen with `--phase-impedance`:
+
+- `self` (default) uses `(2 Z1 + Z0)/3`.  It is exact when the current
+  returns through the neutral, i.e. one loaded phase.
+- `pos-seq` uses `Z1`, which is exact for balanced currents.
+
+Transformers use `3·Z1` per phase.  Three-phase loads and DER are
+shared equally over their phases.  The MV side stays balanced.
+
+Not modelled by `per-phase`: the mutual coupling `Zm = (Z0 − Z1)/3`.
+The decoupled model therefore misses the neutral-shift rise on lightly
+loaded phases.
+
+### Coupled three-phase model (`--phase-model coupled`)
+
+`--phase-model coupled` writes the same per-phase network plus, on each
+phase line of a line with a phase matrix, its row of `Z_abc`:
+`ldf_phase` and, per other phase conductor, `ldf_mutual_lines`,
+`ldf_mutual_resistance` / `ldf_mutual_reactance` (`3·Z_φψ` at the
+line-to-line base, like the self term).  It sets
+`model_options.ldf_phase_model = "coupled"`, gtopt's three-phase
+LinDistFlow (Gan & Low, PSCC 2014; Arnold et al., PES GM 2016;
+[design](../design/three-phase-lindistflow.md)).  It needs
+`--phase-impedance self` (the default) and is incompatible with
+`--reduce-series`.  Transformers and switches stay uncoupled.
+
+### Validation: European LV feeder (`opendss2gtopt.bench_eulv`)
+
+`bench_eulv` has three subcommands:
+
+- `build` writes the case at chosen minutes (`--minutes 1,566,1440`)
+  or in averaged windows (`--block-minutes 60`).
+- `reference` runs OpenDSS (needs the optional `opendssdirect.py`).
+- `compare` reads gtopt's `vsq_sol` / `vac_sol`, or compares two
+  references.
+
+Max \|ΔV\| against OpenDSS, in p.u. over the 55 load phases.  Minute 566
+is the peak; OpenDSS's range there is 0.9927–1.0601 p.u.:
+
+| model | min 1 | min 566 | min 1440 | 24 hourly means |
+|---|---|---|---|---|
+| balanced equivalent | 0.0004 | 0.0381 | 0.0021 | — |
+| per-phase (`self`) | 0.0006 | 0.0200 | 0.0023 | 0.0102 |
+| coupled (expected, closed form of the same rows) | 0.0001 | 0.0007 | 0.0004 | — |
+
+- **Reduced model.**  The 116-bus reduced model matches the 906-bus
+  feeder within 1.8e-6 p.u. in OpenDSS, and gives the same gtopt errors.
+- **AC check.**  gtopt's own AC check is within 1e-4 p.u. of the
+  per-phase LinDistFlow voltages.  The residual error of `per-phase` is
+  therefore the missing phase coupling, which `coupled` restores.
+- **Undervoltage.**  At the peak, the per-phase model's minimum voltage
+  is 0.9868 p.u. (conservative); OpenDSS gives 0.9927 p.u.  The balanced
+  model's 1.0274 p.u. would miss the low voltage.
+
+Cases: `cases/eulv116_ldf` (per-phase, tier-A e2e) and
+`cases/eulv116_ldf3ph` (coupled, checked against OpenDSS at 2e-3 p.u.).
+The IEEE 13-node feeder under `coupled` is tested against OpenDSS in
+`opendss2gtopt/tests/test_ldf3ph_ieee13.py` (0.025 p.u. band; closed
+form 0.012–0.021 p.u. against 0.071 p.u. decoupled).
+
+## TSO–DSO flexibility region (`opendss2gtopt.bench_flex`)
+
+`bench_flex` computes the P–Q flexibility region at the substation
+(TSO→DSO).  Its inputs are:
+
+- the 24 h load / PV `.mat` profiles of IEEE DataPort
+  [bphb-a466](https://doi.org/10.21227/bphb-a466);
+- the Baran & Wu feeders from MATPOWER `case33bw` / `case69` (through
+  `mpdist2gtopt.matpower`).
+
+The 44-bus network of the dataset is not public; only its profiles
+load (`info`).
+
+The region is convex, so the LP recovers it by **support points**.  For
+each of N directions θ, gtopt maximises `cos θ·P + sin θ·Q`, with the
+PV units free to curtail and to supply Q inside `P² + Q² ≤ S²`.  The
+hull of the optimal exchanges approximates the region from inside.
+gtopt prices only active power, so the interface Q uses two
+fixed-power-factor pricing units (`Q = ±1000 P`) at the slack.  The
+series losses are priced (`loss_thermal_cost` = 30 $/MWh) so that a
+direction that pays for import cannot use phantom losses.  Without
+that price, the first run reported 13.2 MW of "import" into a 3 MW
+feeder.
+
+```bash
+python -m opendss2gtopt.bench_flex sweep --mat 'Input Data.mat' \
+  --buses 33 --directions 16 --gtopt $GTOPT_BIN -o /tmp/flex33
+```
+
+Results with 16 directions:
+
+| network | hour | P [MW] | Q [MVAr] | area [MW·MVAr] |
+|---|---|---|---|---|
+| 33-bus | 15 | −4.24 … 2.71 | −5.28 … 7.87 | 54.7 |
+| 69-bus | 14 | −3.99 … 2.94 | −5.39 … 9.07 | 78.5 |
+
+At night the P range is a single point (only fixed load).  The Q range
+there comes from the inverters' full rating at P = 0, an assumption;
+`--no-pv-q` removes it.  Case: `cases/flex33bw` (the max-export
+direction, tier-A e2e).
+
 ## Test feeders
 
 The IEEE feeders are not committed (their redistribution terms are not
@@ -543,8 +711,11 @@ for these tests.
 
 ## Limitations
 
-- Balanced single-phase equivalent only; the per-phase data in
-  `<name>_phases.json` is kept for a future unbalanced model.
+- Balanced single-phase equivalent, per-phase decoupled networks
+  (`--phase-model per-phase`), or the coupled three-phase LinDistFlow
+  (`--phase-model coupled`, balanced-voltage approximation: the phase
+  voltages are taken 120° apart).  Delta loads are shared over their
+  phases as wye loads.
 - Load models other than constant PQ (models 2-8, ZIP, CVR) are written
   as constant PQ; voltage-dependent behaviour is not represented.
 - Control loops (RegControl bands and LDC, CapControl settings, InvControl

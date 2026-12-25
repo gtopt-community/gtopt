@@ -169,7 +169,7 @@ def test_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
 
 # The training forward crosses over too, so training and the (vertex)
 # simulation walk the same point: the round trip keeps the cost exactly
-# (b59c11bd5d; off by default since).
+# (b59c11bd5d; off by default since #973).
 _VERTEX_TRAINING = ("sddp_options.forward_crossover_with_simulation=true",)
 
 
@@ -192,18 +192,14 @@ def test_roundtrip_same_cost(tmp_path: Path) -> None:
     assert cost_b == pytest.approx(cost_a, rel=1e-7)
 
 
-# gtopt's default ``sddp_options.convergence_tol`` (share/gtopt/gtopt-defaults.conf).
-_CONVERGENCE_TOL = 0.01
-
-
 @pytest.mark.integration
 def test_roundtrip_default_forward_interior(tmp_path: Path) -> None:
-    """Default: training forward barrier without crossover, simulation at
-    the vertex on the training trajectory (``simulation_state_mode =
-    training``).  Phase 1 of the read-back case spills, so its end state is
-    degenerate; the simulation keeps the training states and its upper
-    bound equals the converged lower bound (a free vertex
-    simulation landed +27 % above it)."""
+    """Default options on the read-back case.  Phase 1 spills, so its end
+    state is degenerate: the training converges to the same bound as the
+    source case, and the (free) vertex simulation may land above it (#973)
+    -- never below.  A departure is reported, not repaired:
+    ``simulation_ub_check = warn_and_unconverge`` then marks the run as not
+    converged (``simulation_ub_mismatch``)."""
     gtopt = gtopt_binary()
     if gtopt is None:
         pytest.skip("gtopt binary not found (set GTOPT_BIN)")
@@ -214,11 +210,11 @@ def test_roundtrip_default_forward_interior(tmp_path: Path) -> None:
     )
     sim_ub = solve_cost(gtopt, tmp_path / "back" / "back.json", tmp_path / "sb")
     status = json.loads((tmp_path / "sb" / "solver_status.json").read_text())
-    assert status["converged"]
-    assert not status.get("simulation_ub_mismatch", False)
+    mismatch = bool(status.get("simulation_ub_mismatch", False))
+    assert status["converged"] == (not mismatch)
     lower_bound = float(status["lower_bound"])
     assert lower_bound == pytest.approx(cost_a, rel=1e-6)
-    assert sim_ub == pytest.approx(lower_bound, rel=_CONVERGENCE_TOL)
+    assert sim_ub >= lower_bound * (1.0 - 1e-9)
 
 
 def test_cascade_warnings(tmp_path: Path) -> None:
@@ -290,6 +286,8 @@ def test_waterway_turbine_and_edge_cases(tmp_path: Path) -> None:
     sysm["junction_array"][1]["drain_cost"] = 2.0
     sysm["flow_array"] += [
         {"uid": 3, "name": "out", "junction": "LAGO", "direction": -1},
+        # priced inflow slack (#1161): a band, not an inflow
+        {"uid": 9, "name": "nphi", "junction": "LAGO", "discharge": 5.0, "fcost": 10.0},
         {
             "uid": 4,
             "name": "wiggle",
@@ -325,6 +323,7 @@ def test_waterway_turbine_and_edge_cases(tmp_path: Path) -> None:
         "junction LAGO: several turbines",
         "waterway SECO_out: fmin > 0",
         "withdrawals (direction -1)",
+        "nphi: priced inflow slack (fcost) is not exported",
         "inflows vary within a stage",
         "flow_conversion_rate 0.001",
         "efin_cost is not exported",

@@ -29,6 +29,7 @@ from gtopt_marginal_units.lng import (
     UnitCost,
     outlet_tank_value,
     plant_rate,
+    regas_rate_of,
     tank_fed_rates,
     tank_links_from_planning,
 )
@@ -36,6 +37,8 @@ from gtopt_marginal_units.lng import (
 HR = 0.3
 E_CCGT = plant_rate(HR)  # 0.3804 tCO2/MWh
 FLARE_CO2E = FlareFactors().co2e  # 1.47134 tCO2e/m³
+#: Default regasification CO2e (fugitive methane only, α = 0) [tCO2e/m³].
+REGAS = regas_rate_of()
 UNITS = [
     UnitCost(uid=1, cost=3.0, rate=E_CCGT),  # ccgt (VOM only)
     UnitCost(uid=2, cost=40.0, rate=0.95),  # coal
@@ -83,36 +86,60 @@ def test_tank_links_from_planning() -> None:
     assert link.reroute_cost is None
     assert link.purchase_costs == (214.0, 200.0)
     assert link.combustion == LNG_COMBUSTION_CO2
-    rr = _one_link(_planning("reroute", diversion_cost=5.0, diversion_value=1.0))
+    assert link.regas_rate == pytest.approx(REGAS)
+    assert REGAS == pytest.approx(0.0022207, rel=1e-4)
+    rr = _one_link(_planning("reroute", diversion_cost=1.0, diversion_value=5.0))
     assert rr.flare_cost is None
-    assert rr.reroute_cost == pytest.approx(4.0)
-    # legacy (mode unset): outlets from the data; zero heat rate skipped
-    p = _planning("flare")
+    assert rr.reroute_cost == pytest.approx(-4.0)  # net-back 4 USD/m³
+    # gas-side flare: cost and factors per km³ x regas_factor; SCV fuel
+    p = _planning(
+        "flare",
+        regas_factor=0.5,
+        flare_cost=2.0,
+        flare_co2_factor=2.0,
+        flare_ch4_factor=0.02,
+        regas_fuel_share=0.02,
+    )
     term = p["system"]["lng_terminal_array"][0]
-    del term["surplus_mode"]
-    term["spillway_cost"] = 2.0
     term["generators"].append({"generator": "uid:2", "heat_rate": 0.0})
     term["generators"].append({"generator": "nobody", "heat_rate": 0.2})
-    legacy = _one_link(p)
-    assert legacy.flare_cost == pytest.approx(2.0)
+    gas = _one_link(p)
+    assert gas.flare_cost == pytest.approx(1.0)
+    assert gas.flare.co2 == pytest.approx(1.0)
+    assert gas.flare.ch4 == pytest.approx(0.01)
+    assert gas.own_use == pytest.approx(0.02)
+    assert gas.draw == pytest.approx(HR / 0.98)
+    assert gas.regas_rate == pytest.approx(regas_rate_of(0.5, 0.02))
+    # mode unset = hard: no flare / reroute outlet; zero flare capacity
+    del term["surplus_mode"]
+    assert _one_link(p).flare_cost is None
+    term["surplus_mode"] = "flare"
+    term["flare_capacity"] = 0.0
+    assert _one_link(p).flare_cost is None
     assert not tank_links_from_planning({"system": {}})
 
 
 @pytest.mark.parametrize(
     ("mode", "value", "boundary", "lam"),
     [
-        ("flare", -1.1, Boundary.NATIONAL, FLARE_CO2E),  # flared
-        ("reroute", -3.21, Boundary.NATIONAL, 0.0),  # leaves the country
-        ("reroute", -3.21, Boundary.GLOBAL, LNG_COMBUSTION_CO2),
-        ("hard", -10.0, Boundary.NATIONAL, LNG_COMBUSTION_CO2),  # vs solar
-        ("hard", (200.0 - 3.0) / HR, Boundary.NATIONAL, (E_CCGT - 0.75) / HR),
+        ("flare", -1.1, Boundary.NATIONAL, FLARE_CO2E + REGAS),  # flared
+        ("reroute", 3.21, Boundary.NATIONAL, 0.0),  # leaves the country
+        ("reroute", 3.21, Boundary.GLOBAL, LNG_COMBUSTION_CO2),
+        ("hard", -10.0, Boundary.NATIONAL, LNG_COMBUSTION_CO2 + REGAS),
+        (
+            "hard",
+            (200.0 - 3.0) / HR,
+            Boundary.NATIONAL,
+            (E_CCGT - 0.75) / HR + REGAS,
+        ),
         ("hard", 214.0, Boundary.NATIONAL, 0.0),  # replaces a spot cargo
+        ("hard", 0.0, Boundary.NATIONAL, 0.0),  # slack tank: stays in it
     ],
 )
 def test_outlet_tank_value(
     mode: str, value: float, boundary: Boundary, lam: float
 ) -> None:
-    link = _one_link(_planning(mode, spot_cost=214.0))
+    link = _one_link(_planning(mode, spot_cost=214.0, diversion_value=3.21))
     got = outlet_tank_value(link, value, UNITS, E_CCGT, boundary=boundary)
     assert got == pytest.approx(lam)
 
@@ -258,10 +285,21 @@ def test_cli_flare_cell_regas_terms(
         "--lng-regas-rate",
         "0.019",
     )
-    expected = E_CCGT + HR / 0.985 * (0.019 - FLARE_CO2E)
+    # λ (flared) carries the planning's regas rate; the CLI overrides
+    # only the rate of the extra MWh's own draw
+    expected = E_CCGT + HR / 0.985 * (0.019 - FLARE_CO2E - REGAS)
     assert em.iloc[0]["effective_emission_intensity_t_per_mwh"] == pytest.approx(
         expected
     )
+
+
+def test_cli_flare_cell_regas_cancels(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The flared m³ is vaporized too: the regas rate cancels in e_cons."""
+    em = _run_cli(tmp_path, monkeypatch)
+    expected = E_CCGT - HR * FLARE_CO2E
+    assert em.iloc[0]["consequential_co2eq_t_per_mwh"] == pytest.approx(expected)
 
 
 def test_cli_emissions_run_lambda(
@@ -282,8 +320,9 @@ def test_cli_emissions_run_lambda(
     em = _run_cli(
         tmp_path, monkeypatch, "--lng-emission-value", str(tmp_path / "em_dual")
     )
-    # λ = +1.268 (the emissions run burns the extra m³ against solar): 0
-    assert em.iloc[0]["recomputed_emission_intensity"] == pytest.approx(0.0, abs=1e-12)
+    # λ = +1.268 (the emissions run burns the extra m³ against solar):
+    # only the terminal fugitive methane of the m³ vaporized remains
+    assert em.iloc[0]["recomputed_emission_intensity"] == pytest.approx(HR * REGAS)
 
 
 def test_cli_no_tank_value_keeps_own_rate(

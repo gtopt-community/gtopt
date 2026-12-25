@@ -33,6 +33,36 @@ namespace gtopt
 class AllowancePoolLP;
 class AmmoniaNodeLP;
 class AmmoniaStorageLP;
+class DieselNodeLP;
+class DieselTankLP;
+class DieselRouteLP;
+class DieselSupplyLP;
+class DieselDemandLP;
+class DieselGeneratorLinkLP;
+class CoalGradeLP;
+class CoalNodeLP;
+class CoalStockpileLP;
+class CoalRouteLP;
+class CoalSupplyLP;
+class CoalDemandLP;
+class CoalGeneratorLinkLP;
+class FirewoodNodeLP;
+class FirewoodSupplyLP;
+class FirewoodDemandLP;
+class FirewoodGeneratorLinkLP;
+class FuelOilDemandLP;
+class FuelOilGeneratorLinkLP;
+class FuelOilNodeLP;
+class FuelOilRouteLP;
+class FuelOilSupplyLP;
+class FuelOilTankLP;
+class LpgNodeLP;
+class LpgSupplyLP;
+class LpgDemandLP;
+class KeroseneNodeLP;
+class KeroseneSupplyLP;
+class KeroseneDemandLP;
+class ThermalDemandLP;
 class BatteryLP;
 class CapacitorLP;
 class DataCenterLP;
@@ -43,6 +73,7 @@ class CommodityNodeLP;
 class CommodityStorageLP;
 class CommodityDemandLP;
 class CarrierProcessLP;
+class OperatingMapLP;
 class HydrogenDemandLP;
 class HydrogenStorageLP;
 class ThermalNodeLP;
@@ -70,6 +101,7 @@ class GasTurbineLP;
 class GeneratorLP;
 class InertiaProvisionLP;
 class InertiaZoneLP;
+class ReliabilityZoneLP;
 class GeneratorProfileLP;
 class CapacityProfileLP;
 class FlowRightLP;
@@ -139,6 +171,27 @@ using lp_element_types_t = std::tuple<BusLP,
                                       HydrogenDemandLP,
                                       AmmoniaNodeLP,
                                       AmmoniaStorageLP,
+                                      DieselNodeLP,
+                                      DieselTankLP,
+                                      DieselRouteLP,
+                                      DieselSupplyLP,
+                                      DieselDemandLP,
+                                      CoalGradeLP,
+                                      CoalNodeLP,
+                                      CoalStockpileLP,
+                                      CoalRouteLP,
+                                      CoalSupplyLP,
+                                      CoalDemandLP,
+                                      FirewoodNodeLP,
+                                      FirewoodSupplyLP,
+                                      FirewoodDemandLP,
+                                      LpgNodeLP,
+                                      LpgSupplyLP,
+                                      LpgDemandLP,
+                                      KeroseneNodeLP,
+                                      KeroseneSupplyLP,
+                                      KeroseneDemandLP,
+                                      ThermalDemandLP,
                                       CarrierConverterLP,
                                       CommodityNodeLP,
                                       CommodityStorageLP,
@@ -148,6 +201,15 @@ using lp_element_types_t = std::tuple<BusLP,
                                       ReserveZoneLP,
                                       ReserveProvisionLP,
                                       CommitmentLP,
+                                      DieselGeneratorLinkLP,
+                                      CoalGeneratorLinkLP,
+                                      FirewoodGeneratorLinkLP,
+                                      FuelOilNodeLP,
+                                      FuelOilTankLP,
+                                      FuelOilRouteLP,
+                                      FuelOilSupplyLP,
+                                      FuelOilDemandLP,
+                                      FuelOilGeneratorLinkLP,
                                       FuelLP,
                                       EmissionLP,
                                       EmissionZoneLP,
@@ -156,6 +218,7 @@ using lp_element_types_t = std::tuple<BusLP,
                                       ConverterLP,
                                       InertiaZoneLP,
                                       InertiaProvisionLP,
+                                      ReliabilityZoneLP,
                                       JunctionLP,
                                       WaterwayLP,
                                       FlowLP,
@@ -175,6 +238,7 @@ using lp_element_types_t = std::tuple<BusLP,
                                       GasCompressorLP,
                                       GasTurbineLP,
                                       DecisionVariableLP,
+                                      OperatingMapLP,
                                       PlantLP,
                                       ReserveMarketLP,
                                       UserConstraintLP,

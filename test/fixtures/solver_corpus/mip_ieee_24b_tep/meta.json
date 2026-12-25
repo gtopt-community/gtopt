@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "id": "mip_ieee_24b_tep",
+  "class": "MIP",
+  "kind": "gtopt",
+  "problem_ref": "cases/ieee_24b_tep/ieee_24b_tep.json",
+  "origin": "cases/ieee_24b_tep (IEEE RTS 24-bus transmission expansion, 125 cols x 111 rows, 14 integers)",
+  "symptom": "cuOpt 26.10.1 prints 'Post-solve status: Post solved solution violates constraints' about 25 times on this MIP, yet reports the right objective. Keeps that path honest.",
+  "issues": [
+    "cuopt-mip-defects"
+  ],
+  "reference": {
+    "status": "optimal",
+    "objective": 16514.016760018574,
+    "rel_tol": 1e-06,
+    "abs_tol": 0.001,
+    "source": "HiGHS 1.16.1 16514.016760018574, CPLEX 22.1.1 16514.016760018538, CBC 2.10.12 16514.01676001877 (gtopt 1.4.0, 2026-12-14)"
+  },
+  "known_failures": []
+}

@@ -188,6 +188,13 @@ TEST_SUITE("sddp_validity")
     REQUIRE_FALSE(clean.records.empty());
     CHECK(clean.violation_count() == 0);
     CHECK(clean.lps_solved > 0);
+    // Every drawn state is counted; one with an infeasible future is
+    // counted too, and only those can leave a row unchecked.
+    CHECK(clean.sampled_states > 0);
+    CHECK(clean.infeasible_states <= clean.sampled_states);
+    if (clean.infeasible_states == 0) {
+      CHECK(clean.unchecked_rows == 0);
+    }
 
     const auto it =
         std::ranges::find_if(clean.records,

@@ -17,6 +17,11 @@ once, in ``gtopt_shared/data/hydro_network/`` (written by
 ``plexos_hydro_map.csv``
     PLEXOS object <-> PLP central <-> table key (plexos2gtopt only, see
     :mod:`plexos2gtopt._hydro_network`).
+``no_spill_by_design.csv``
+    ``system, reservoir, reason, source``: reservoirs modelled WITHOUT a
+    spill route on purpose (CEN: ELTORO = Lago Laja).  Both converters
+    stamp ``Reservoir.no_spill_reason`` from it and keep the reservoir
+    drain-less; ``gtopt-net hydro-check`` then reports it as info.
 
 This module holds the converter-independent part: table paths and
 loaders, the pond volume rules, the one-storage-per-junction guard and the
@@ -46,6 +51,9 @@ DEFAULT_TOPOLOGY_OVERRIDE_TABLE: Path = DATA_DIR / "topology_override.csv"
 DEFAULT_OWN_INFLOW_RATIO_TABLE: Path = DATA_DIR / "own_inflow_ratio.csv"
 #: PLEXOS object <-> PLP central <-> table key (plexos2gtopt).
 DEFAULT_PLEXOS_HYDRO_MAP: Path = DATA_DIR / "plexos_hydro_map.csv"
+#: ``system, reservoir, reason, source``: reservoirs without a spill route
+#: by design (``Reservoir.no_spill_reason``).
+DEFAULT_NO_SPILL_BY_DESIGN_TABLE: Path = DATA_DIR / "no_spill_by_design.csv"
 #: Share of periods with D >= U above which a downstream series is total.
 DEFAULT_SUBTRACT_MIN_SHARE: float = 0.95
 _OFF = frozenset({"none", "off", "no", "false", "0", ""})
@@ -236,6 +244,34 @@ def load_real_production_factors(path: str | Path) -> dict[str, float]:
             value = _opt_float(row.get("real_production_factor"))
             if name and value is not None and value > 0.0:
                 out[name] = value
+    return out
+
+
+def load_no_spill_by_design(
+    system: str, path: str | Path | None = None
+) -> dict[str, str]:
+    """``{RESERVOIR (upper case): reason}`` of one system's no-spill rows.
+
+    Reads ``no_spill_by_design.csv`` (default: the packaged table): the
+    reservoirs of @p system (``cen``, ...; case-insensitive) that are
+    modelled without any spill route on purpose.  The reason becomes
+    ``Reservoir.no_spill_reason``.  A row without a reason is an error:
+    the flag exists to document why.
+    """
+    want = system.strip().lower()
+    out: dict[str, str] = {}
+    table = Path(path) if path is not None else DEFAULT_NO_SPILL_BY_DESIGN_TABLE
+    with open_csv_text(table) as fh:
+        for row in csv.DictReader(fh):
+            if (row.get("system") or "").strip().lower() != want:
+                continue
+            name = (row.get("reservoir") or "").strip().upper()
+            reason = (row.get("reason") or "").strip()
+            if not name:
+                continue
+            if not reason:
+                raise ValueError(f"{table}: reservoir {name} has no reason")
+            out[name] = reason
     return out
 
 

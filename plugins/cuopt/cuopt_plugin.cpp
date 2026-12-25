@@ -39,6 +39,14 @@ int gtopt_plugin_abi_version()  // NOLINT
   return gtopt::k_solver_abi_version;
 }
 
+// Solve interrupt (signal manager): remember the host's interrupt words;
+// the backend registers word[0] with cuOptSetInterruptFlag when the loaded
+// libcuopt exports it (gtopt/cuopt_interrupt.hpp).
+void gtopt_solver_set_interrupt_flag(int* word)  // NOLINT
+{
+  gtopt::plugin_interrupt_slot().store(word, std::memory_order_release);
+}
+
 const char* gtopt_plugin_name()  // NOLINT
 {
   return "cuopt";

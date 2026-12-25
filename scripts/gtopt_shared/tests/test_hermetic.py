@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
 """Tests for:mod:`gtopt_shared.testing.hermetic`."""
+
 from __future__ import annotations
 
 import importlib.metadata

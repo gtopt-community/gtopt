@@ -18,10 +18,12 @@
 #include <system_error>
 #include <utility>
 
-#include <arrow/buffer.h>
-#include <arrow/io/interfaces.h>
-#include <arrow/result.h>
-#include <arrow/status.h>
+#if GTOPT_USE_ARROW
+#  include <arrow/buffer.h>
+#  include <arrow/io/interfaces.h>
+#  include <arrow/result.h>
+#  include <arrow/status.h>
+#endif
 #include <gtopt/logging.hpp>
 #include <gtopt/output_hash_registry.hpp>
 #include <gtopt/sha256.hpp>
@@ -41,6 +43,8 @@ namespace fs = std::filesystem;
   const auto abs = fs::absolute(path, ec);
   return (ec ? path : abs).lexically_normal().string();
 }
+
+#if GTOPT_USE_ARROW
 
 /// Arrow output stream that hashes what it forwards.
 class HashingOutputStream final : public arrow::io::OutputStream
@@ -133,6 +137,91 @@ private:
   bool m_close_failed_ {false};
 };
 
+#else  // GTOPT_USE_ARROW — the native hashing sink (issue #1053)
+
+/// Output sink that hashes what it forwards.
+class HashingOutputStream final : public OutputSink
+{
+public:
+  HashingOutputStream(OutputStreamPtr inner, std::string path)
+      : m_inner_(std::move(inner))
+      , m_path_(std::move(path))
+  {
+  }
+  HashingOutputStream(const HashingOutputStream&) = delete;
+  HashingOutputStream& operator=(const HashingOutputStream&) = delete;
+  HashingOutputStream(HashingOutputStream&&) = delete;
+  HashingOutputStream& operator=(HashingOutputStream&&) = delete;
+
+  auto write(std::string_view bytes)
+      -> std::expected<void, std::string> override
+  {
+    auto ok = m_inner_->write(bytes);
+    if (ok) {
+      if (!bytes.empty()) {
+        m_sha_.update(std::as_bytes(std::span {bytes.data(), bytes.size()}));
+        m_size_ += static_cast<std::uint64_t>(bytes.size());
+      }
+    }
+    return ok;
+  }
+
+  auto close() -> std::expected<void, std::string> override
+  {
+    auto ok = m_inner_->close();
+    if (ok) {
+      finish();
+    } else {
+      // The file is incomplete: never record its digest.
+      m_close_failed_ = true;
+    }
+    return ok;
+  }
+
+  void abort() noexcept override
+  {
+    m_inner_->abort();
+    m_close_failed_ = true;
+  }
+
+  [[nodiscard]] auto closed() const noexcept -> bool override
+  {
+    return m_inner_->closed();
+  }
+
+  ~HashingOutputStream() override
+  {
+    try {
+      if (!m_close_failed_) {
+        finish();
+      }
+    } catch (const std::exception& e) {
+      SPDLOG_ERROR(
+          "output cert: cannot record the digest of {}: {}", m_path_, e.what());
+    }
+  }
+
+private:
+  void finish()
+  {
+    if (m_done_) {
+      return;
+    }
+    m_done_ = true;
+    OutputHashRegistry::instance().record(
+        m_path_, m_sha_.hex_digest(), m_size_);
+  }
+
+  OutputStreamPtr m_inner_;
+  std::string m_path_;
+  Sha256 m_sha_;
+  std::uint64_t m_size_ {0};
+  bool m_done_ {false};
+  bool m_close_failed_ {false};
+};
+
+#endif  // GTOPT_USE_ARROW
+
 }  // namespace
 
 OutputHashRegistry& OutputHashRegistry::instance()
@@ -191,8 +280,7 @@ std::map<std::string, OutputHashRegistry::Entry> OutputHashRegistry::entries()
   return m_entries_;
 }
 
-std::shared_ptr<arrow::io::OutputStream> hashing_stream(
-    std::shared_ptr<arrow::io::OutputStream> inner, const fs::path& path)
+OutputStreamPtr hashing_stream(OutputStreamPtr inner, const fs::path& path)
 {
   if (!OutputHashRegistry::instance().active()) {
     return inner;

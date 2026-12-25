@@ -213,7 +213,7 @@ def test_auto_detects_cen_and_applies_defaults(
     )
     assert args.el0_lines == "extended"
     assert args.line_losses_mode == "tangent_signed_flow"
-    assert args.line_losses_pwl == "centered"
+    assert args.line_losses_pwl == "mean_value"
     assert args.plexos_reserve_ucs == "drop"
     assert not args.pampl_uc_off
     assert args.reserve_model == "native"
@@ -505,13 +505,14 @@ def test_cen_bundle_gets_the_fixes(
     case_key = f"{bundle.name}.json"
     model = json.loads(auto[case_key])["options"]["model_options"]
     assert model["line_losses_mode"] == "tangent_signed_flow"
-    assert model["line_losses_pwl"] == "centered"
+    assert model["line_losses_pwl"] == "mean_value"
+    assert model["line_losses_secant_nodes"] == "quadratic"
     none_model = json.loads(none[case_key])["options"]["model_options"]
     assert none_model["line_losses_mode"] == "tangent_signed_flow"
-    assert "line_losses_pwl" not in none_model  # gtopt's own default
-    assert "line_losses_pwl=centered" in p_auto["source_profile"]["applied"]
-    assert p_auto["plexos_loss_model"]["gtopt_line_losses_pwl"] == "centered"
-    assert p_none["plexos_loss_model"]["gtopt_line_losses_pwl"] is None
+    assert none_model["line_losses_pwl"] == "mean_value"
+    assert "line_losses_pwl=mean_value" in p_auto["source_profile"]["applied"]
+    assert p_auto["plexos_loss_model"]["gtopt_line_losses_pwl"] == "mean_value"
+    assert p_none["plexos_loss_model"]["gtopt_line_losses_pwl"] == "mean_value"
 
 
 def test_legacy_profile_output_is_unchanged(
@@ -641,10 +642,8 @@ def test_cen_reserves_are_native_only(
         if any(k in z for k in ("urreq", "drreq", "urreq_planes", "drreq_planes"))
     ]
     assert with_req, "no native ReserveZone with a requirement"
-    # No PLEXOS reserve-family row is left (--plexos-reserve-ucs drop).  The
-    # only reserve-family rows are the native model's own requirement-cost
-    # links (gtopt-written, ``<zone>_RequirementCost``).
-    native_links = {f"{z['name']}_RequirementCost" for z in zones}
+    # No PLEXOS reserve-family row is left (--plexos-reserve-ucs drop), and
+    # the native model writes none of its own without a requirement cost.
     pampl = cen_out / "uc_reserve.pampl"
     left = set(
         re.findall(r"(?m)^(?:inactive )?constraint (\w+)", pampl.read_text())
@@ -655,10 +654,19 @@ def test_cen_reserves_are_native_only(
         for u in cen.get("user_constraint_array", [])
         if uc_family(u["name"]) == "reserve"
     }
-    assert left <= native_links, sorted(left - native_links)
+    assert not left, sorted(left)
 
     generic, generic_out = _run("none", ["--source-profile", "none"])
     assert {z["name"] for z in generic["reserve_zone_array"]} == {
         z["name"] for z in zones
     }
-    assert (generic_out / "uc_reserve.pampl").exists()
+    assert not (generic_out / "uc_reserve.pampl").exists()
+
+    # --reserve-requirement-cost plexos: only the native cost links.
+    _, priced_out = _run("priced", ["--reserve-requirement-cost", "plexos"])
+    names = re.findall(
+        r"(?m)^(?:inactive )?constraint (\w+)",
+        (priced_out / "uc_reserve.pampl").read_text(),
+    )
+    assert names
+    assert set(names) <= {f"{z['name']}_RequirementCost" for z in zones}

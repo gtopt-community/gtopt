@@ -1,0 +1,265 @@
+{
+  "options": {
+    "output_format": "csv",
+    "output_compression": "uncompressed",
+    "model_options": {
+      "use_single_bus": false,
+      "use_kirchhoff": true,
+      "line_losses_mode": "none",
+      "demand_fail_cost": 1000.0,
+      "scale_objective": 1000.0,
+      "ac_check_base_mva": 100.0
+    }
+  },
+  "simulation": {
+    "block_array": [
+      {
+        "uid": 1,
+        "duration": 1
+      },
+      {
+        "uid": 2,
+        "duration": 1
+      },
+      {
+        "uid": 3,
+        "duration": 1
+      },
+      {
+        "uid": 4,
+        "duration": 1
+      },
+      {
+        "uid": 5,
+        "duration": 1
+      },
+      {
+        "uid": 6,
+        "duration": 1
+      },
+      {
+        "uid": 7,
+        "duration": 1
+      },
+      {
+        "uid": 8,
+        "duration": 1
+      },
+      {
+        "uid": 9,
+        "duration": 1
+      },
+      {
+        "uid": 10,
+        "duration": 1
+      },
+      {
+        "uid": 11,
+        "duration": 1
+      },
+      {
+        "uid": 12,
+        "duration": 1
+      },
+      {
+        "uid": 13,
+        "duration": 1
+      },
+      {
+        "uid": 14,
+        "duration": 1
+      },
+      {
+        "uid": 15,
+        "duration": 1
+      },
+      {
+        "uid": 16,
+        "duration": 1
+      },
+      {
+        "uid": 17,
+        "duration": 1
+      },
+      {
+        "uid": 18,
+        "duration": 1
+      },
+      {
+        "uid": 19,
+        "duration": 1
+      },
+      {
+        "uid": 20,
+        "duration": 1
+      },
+      {
+        "uid": 21,
+        "duration": 1
+      },
+      {
+        "uid": 22,
+        "duration": 1
+      },
+      {
+        "uid": 23,
+        "duration": 1
+      },
+      {
+        "uid": 24,
+        "duration": 1
+      }
+    ],
+    "stage_array": [
+      {
+        "uid": 1,
+        "first_block": 0,
+        "count_block": 24
+      }
+    ],
+    "scenario_array": [
+      {
+        "uid": 1,
+        "probability_factor": 1
+      }
+    ]
+  },
+  "system": {
+    "name": "er_3b_reserve",
+    "bus_array": [
+      {
+        "uid": 1,
+        "name": "b1",
+        "reference_theta": 0.0
+      },
+      {
+        "uid": 2,
+        "name": "b2"
+      },
+      {
+        "uid": 3,
+        "name": "b3"
+      }
+    ],
+    "generator_array": [
+      {
+        "uid": 1,
+        "name": "g1",
+        "bus": "b1",
+        "pmin": 0.0,
+        "pmax": 100.0,
+        "capacity": 100.0,
+        "gcost": 100.0
+      },
+      {
+        "uid": 2,
+        "name": "g2",
+        "bus": "b2",
+        "pmin": 0.0,
+        "pmax": 50.0,
+        "capacity": 50.0,
+        "gcost": 150.0
+      },
+      {
+        "uid": 3,
+        "name": "g3",
+        "bus": "b3",
+        "pmin": 0.0,
+        "pmax": 1000.0,
+        "capacity": 1000.0,
+        "gcost": 1000.0
+      }
+    ],
+    "demand_array": [
+      {
+        "uid": 1,
+        "name": "d1",
+        "bus": "b3",
+        "lmax": 120.0
+      }
+    ],
+    "line_array": [
+      {
+        "uid": 1,
+        "name": "l1_2_1",
+        "bus_a": "b1",
+        "bus_b": "b2",
+        "reactance": 0.1,
+        "tmax_ab": 1000.0,
+        "tmax_ba": 1000.0
+      },
+      {
+        "uid": 2,
+        "name": "l1_3_1",
+        "bus_a": "b1",
+        "bus_b": "b3",
+        "reactance": 0.05,
+        "tmax_ab": 100.0,
+        "tmax_ba": 100.0
+      },
+      {
+        "uid": 3,
+        "name": "l2_3_1",
+        "bus_a": "b2",
+        "bus_b": "b3",
+        "reactance": 0.1,
+        "tmax_ab": 45.0,
+        "tmax_ba": 45.0
+      }
+    ],
+    "reserve_zone_array": [
+      {
+        "uid": 1,
+        "name": "system",
+        "urreq": 12.0,
+        "drreq": 12.0,
+        "urcost": 1000.0,
+        "drcost": 1000.0
+      }
+    ],
+    "reserve_provision_array": [
+      {
+        "uid": 1,
+        "name": "r1",
+        "generator": "g1",
+        "reserve_zones": [
+          "system"
+        ],
+        "urmax": 100.0,
+        "drmax": 100.0,
+        "ur_provision_factor": 1.0,
+        "dr_provision_factor": 1.0,
+        "urcost": 50.0,
+        "drcost": 50.0
+      },
+      {
+        "uid": 2,
+        "name": "r2",
+        "generator": "g2",
+        "reserve_zones": [
+          "system"
+        ],
+        "urmax": 50.0,
+        "drmax": 50.0,
+        "ur_provision_factor": 1.0,
+        "dr_provision_factor": 1.0,
+        "urcost": 75.0,
+        "drcost": 75.0
+      },
+      {
+        "uid": 3,
+        "name": "r3",
+        "generator": "g3",
+        "reserve_zones": [
+          "system"
+        ],
+        "urmax": 1000.0,
+        "drmax": 1000.0,
+        "ur_provision_factor": 1.0,
+        "dr_provision_factor": 1.0,
+        "urcost": 200.0,
+        "drcost": 200.0
+      }
+    ]
+  }
+}

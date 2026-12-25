@@ -8,6 +8,7 @@
  */
 
 #include <algorithm>
+#include <unordered_set>
 
 #include <gtopt/domain_rules.hpp>
 #include <gtopt/monolithic_options.hpp>
@@ -46,7 +47,13 @@ int MinUpDownRule::apply(std::span<double> values,
         continue;
       }
       const double min_run = (state == 1) ? c.min_up_hours : c.min_down_hours;
-      if (run + eps < min_run) {
+      // A column bound that forbids keeping `state` (fixed_status, the
+      // initial carry-over window, must-run) wins: accept the transition.
+      const auto col = static_cast<std::size_t>(c.status_cols[t]);
+      const bool bound_forbids = (state == 1)
+          ? (col < ctx.col_upper.size() && ctx.col_upper[col] < 0.5)
+          : (col < ctx.col_lower.size() && ctx.col_lower[col] > 0.5);
+      if (run + eps < min_run && !bound_forbids) {
         // Premature transition — extend the current run by suppressing it.
         val(t) = static_cast<double>(state);
         run += c.durations[t];
@@ -161,6 +168,54 @@ int DomainRulePipeline::apply(std::span<double> values,
   return total;
 }
 
+namespace
+{
+/// Clamp a 0/1 target to the RAW column bounds of `ctx` (when given): a
+/// fixed-on column (lb > 0.5) stays on, a fixed-off one (ub < 0.5) stays off.
+[[nodiscard]] bool seed_clamp_on(bool want_on,
+                                 std::size_t col,
+                                 const DomainRuleContext& ctx) noexcept
+{
+  if (want_on && col < ctx.col_upper.size() && ctx.col_upper[col] < 0.5) {
+    return false;
+  }
+  if (!want_on && col < ctx.col_lower.size() && ctx.col_lower[col] > 0.5) {
+    return true;
+  }
+  return want_on;
+}
+
+/// The seed value of block `t` of unit `c`, or nullptr when the seed has
+/// none: the commitment-keyed row wins over the generator-keyed one.  A
+/// member share is never seeded; a non-integer unit only by generator (the
+/// legacy generator form, unchanged).
+[[nodiscard]] const double* seed_value_of(const CommitmentSeed& seed,
+                                          const CommitmentRunInfo& c,
+                                          std::size_t t)
+{
+  if (c.is_member) {
+    return nullptr;
+  }
+  if (c.is_integer && c.commitment_uid != unknown_uid
+      && !seed.by_commitment.empty())
+  {
+    const auto it = seed.by_commitment.find(
+        seed_commitment_key(c.commitment_uid, c.block_uids[t]));
+    if (it != seed.by_commitment.end()) {
+      return &it->second;
+    }
+  }
+  if (c.uid != unknown_uid && !seed.by_generator.empty()) {
+    const auto it =
+        seed.by_generator.find(seed_commitment_key(c.uid, c.block_uids[t]));
+    if (it != seed.by_generator.end()) {
+      return &it->second;
+    }
+  }
+  return nullptr;
+}
+}  // namespace
+
 int SeedCommitmentRule::apply(std::span<double> values,
                               const DomainRuleContext& ctx) const
 {
@@ -169,21 +224,19 @@ int SeedCommitmentRule::apply(std::span<double> values,
   }
   int flipped = 0;
   for (const auto& c : ctx.commitments) {
-    if (c.uid == unknown_uid) {
-      continue;  // no generator identity → cannot match a semantic seed
-    }
     const std::size_t n = std::min(c.status_cols.size(), c.block_uids.size());
     for (std::size_t t = 0; t < n; ++t) {
-      const auto it = m_seed_.find(seed_commitment_key(c.uid, c.block_uids[t]));
-      if (it == m_seed_.end()) {
-        continue;  // this (generator, block) is absent from the seed →
+      const double* seeded = seed_value_of(m_seed_, c, t);
+      if (seeded == nullptr) {
+        continue;  // this (unit, block) is absent from the seed →
                    // keep the rounded-relaxation value ("existing elements")
       }
-      const bool want_on = (it->second >= 0.5);
-      if (static_cast<std::size_t>(c.status_cols[t]) >= values.size()) {
+      const auto col = static_cast<std::size_t>(c.status_cols[t]);
+      if (col >= values.size()) {
         continue;  // defensive: never index outside the value vector
       }
-      auto& v = values[static_cast<std::size_t>(c.status_cols[t])];
+      const bool want_on = seed_clamp_on(*seeded >= 0.5, col, ctx);
+      auto& v = values[col];
       if ((v >= 0.5) != want_on) {
         ++flipped;
       }
@@ -193,8 +246,55 @@ int SeedCommitmentRule::apply(std::span<double> values,
   return flipped;
 }
 
+CommitmentSeedStats SeedCommitmentRule::stats(
+    const DomainRuleContext& ctx) const
+{
+  CommitmentSeedStats out;
+  if (m_seed_.empty()) {
+    return out;
+  }
+  std::unordered_set<std::uint64_t> gen_hit;
+  std::unordered_set<std::uint64_t> comm_hit;
+  std::unordered_set<std::uint64_t> comm_nonint;
+  for (const auto& c : ctx.commitments) {
+    const std::size_t n = std::min(c.status_cols.size(), c.block_uids.size());
+    for (std::size_t t = 0; t < n; ++t) {
+      if (!c.is_member && c.uid != unknown_uid) {
+        const auto key = seed_commitment_key(c.uid, c.block_uids[t]);
+        if (m_seed_.by_generator.contains(key)) {
+          gen_hit.insert(key);
+        }
+      }
+      if (c.commitment_uid == unknown_uid) {
+        continue;
+      }
+      const auto key = seed_commitment_key(c.commitment_uid, c.block_uids[t]);
+      if (!m_seed_.by_commitment.contains(key)) {
+        continue;
+      }
+      if (c.is_integer && !c.is_member) {
+        comm_hit.insert(key);
+      } else {
+        comm_nonint.insert(key);
+      }
+    }
+  }
+  // A key both integer in one scenario and not in another cannot happen (one
+  // commitment, one domain); count it as matched if it ever is.
+  for (const auto key : comm_hit) {
+    comm_nonint.erase(key);
+  }
+  out.generator_matched = gen_hit.size();
+  out.generator_unmatched = m_seed_.by_generator.size() - gen_hit.size();
+  out.commitment_matched = comm_hit.size();
+  out.non_integer = comm_nonint.size();
+  out.commitment_unknown =
+      m_seed_.by_commitment.size() - comm_hit.size() - comm_nonint.size();
+  return out;
+}
+
 DomainRulePipeline make_default_domain_rules(const MipStartDomainRules& opts,
-                                             SeedCommitmentMap seed)
+                                             CommitmentSeed seed)
 {
   DomainRulePipeline pipeline;
   // External commitment seed runs FIRST: it lays down the base commitment that

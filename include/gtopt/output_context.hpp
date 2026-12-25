@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <concepts>
 #include <filesystem>
 #include <limits>
@@ -38,6 +39,13 @@
 #include <gtopt/scene.hpp>
 #include <gtopt/single_id.hpp>
 #include <gtopt/system_context.hpp>
+
+#if GTOPT_USE_ARROW
+namespace arrow
+{
+class Status;
+}  // namespace arrow
+#endif
 
 namespace gtopt
 {
@@ -80,7 +88,11 @@ namespace detail
 /// its name; outside that mode it is written plain.  @p encoding: the
 /// Parquet encoding knobs (`options.output_encoding()`); the default is
 /// the former writer.
+#if GTOPT_USE_ARROW
 [[nodiscard]] arrow::Status write_output_table(
+#else
+[[nodiscard]] std::expected<void, std::string> write_output_table(
+#endif
     std::string_view format,
     const std::filesystem::path& stem,
     const ArrowTable& table,
@@ -644,6 +656,85 @@ public:
     }
   }
 
+  /// Integer output of a commitment start / stop pair (v, w) whose
+  /// columns may be continuous (`transition_integrality = continuous` or
+  /// `selective`).  With a binary status, the logic row
+  /// `u − u₋₁ = v − w` and `v + w ≤ 1` leave only the tie v = w = x ≤ ½
+  /// fractional; lowering both by their common part min(v, w) keeps the
+  /// logic row and every tie-safe row satisfied (see
+  /// transition_integrality.hpp), so each pair is written as
+  /// round(v − m), round(w − m) with m = max(0, min(v, w)), never as the
+  /// 1 / 1 that `std::round(½)` would give.  A pair whose partner is
+  /// missing is snapped as is.  Relaxed elements, continuous phases and
+  /// plan capture fall back to `add_col_sol_integer` (raw values /
+  /// recorded streams; capture marks the type as reading values).
+  void add_transition_sol_integer(std::string_view cname,
+                                  std::string_view startup_name,
+                                  std::string_view shutdown_name,
+                                  const Id& id,
+                                  const STBIndexHolder<ColIndex>& startup,
+                                  const STBIndexHolder<ColIndex>& shutdown,
+                                  bool relaxed = false)
+  {
+    if (m_capture_ != nullptr || m_is_continuous_phase_ || relaxed) {
+      if (m_capture_ != nullptr) {
+        m_read_taint_ = true;
+      }
+      add_col_sol_integer(cname, startup_name, id, startup, relaxed);
+      add_col_sol_integer(cname, shutdown_name, id, shutdown, relaxed);
+      return;
+    }
+    if (!emit_solution(cname)) {
+      return;
+    }
+    const auto untied =
+        [&](const STBIndexHolder<ColIndex>& own,
+            const STBIndexHolder<ColIndex>& partner) -> STBIndexHolder<double>
+    {
+      STBIndexHolder<double> values;
+      for (const auto& [st_key, cols] : own) {
+        const auto pit = partner.find(st_key);
+        auto& out_cols = values[st_key];
+        for (const auto& [buid, col] : cols) {
+          const double x = col_sol_span[col];
+          double common = 0.0;
+          if (pit != partner.end()) {
+            if (const auto it = pit->second.find(buid); it != pit->second.end())
+            {
+              common = std::max(0.0, std::min(x, col_sol_span[it->second]));
+            }
+          }
+          out_cols[buid] = std::round(x - common);
+        }
+      }
+      return values;
+    };
+    const auto emit =
+        [&](std::string_view name, const STBIndexHolder<double>& values)
+    {
+      const ClassFieldName key {cname, name, "sol"};
+      const auto before = [&]
+      {
+        const auto it = field_vector_map.find(key);
+        return it == field_vector_map.end() ? std::size_t {0}
+                                            : it->second.size();
+      }();
+      add_field_values(cname,
+                       name,
+                       "sol",
+                       id,
+                       values,
+                       &stb_prelude,
+                       block_factor_matrix_t {});
+      const auto it = field_vector_map.find(key);
+      if (it != field_vector_map.end() && it->second.size() > before) {
+        mark_last_dense(key);
+      }
+    };
+    emit(startup_name, untied(startup, shutdown));
+    emit(shutdown_name, untied(shutdown, startup));
+  }
+
   /// Extras-gated variant of `add_col_sol(..., STBIndexHolder<ColIndex>)`.
   /// File name stays `<col_name>_sol.parquet`; only the gate moves to
   /// `OutputFlags::extras`.  Used by LineLP for piecewise-segment
@@ -897,6 +988,23 @@ public:
 
   // ── ST scenario-stage-indexed overloads ──────────────────────────
 
+  /// Values per (scenario, stage) that are not LP columns, as `:sol`.
+  void add_stage_sol_values(std::string_view cname,
+                            std::string_view col_name,
+                            const Id& id,
+                            const STIndexHolder<double>& holder)
+  {
+    if (!emit_solution(cname) || holder.empty()) {
+      return;
+    }
+    auto entries = sc.get().flat_sparse(
+        holder, [](double v) { return v; }, scenario_stage_factor_matrix_t {});
+    if (!entries.empty()) {
+      field_vector_map[ClassFieldName {cname, col_name, "sol"}].emplace_back(
+          make_field_entry(id, std::move(entries), &st_prelude));
+    }
+  }
+
   constexpr void add_col_sol(std::string_view cname,
                              std::string_view col_name,
                              const Id& id,
@@ -1118,6 +1226,15 @@ private:
   PreludeUids st_prelude;
   PreludeUids t_prelude;
 
+  /// Inverse cost factors of the stage-level (T) columns and rows,
+  /// `1 / (scene probability · discount [· duration])`.  These are the
+  /// capacity columns (`CapacityObjectBase`), built once per scene with
+  /// their cost weighted by `SceneLP::probability_factor()`: without the
+  /// probability here `capainst_dual` of a scene came out multiplied by
+  /// it.  A zero-probability scene has a zero objective: weight 1.
+  stage_factor_matrix_t m_stage_factors_;
+  stage_factor_matrix_t m_stage_factors_no_duration_;
+
   FieldVectorMap field_vector_map;
 
   // ── Output plan capture (null outside capture) ───────────────────
@@ -1227,20 +1344,21 @@ private:
   }
 
   /// Per-stage inverse cost-factor matrix for a T readback, chosen by the
-  /// element's @p type.  See `block_factor_for`.
+  /// element's @p type.  See `block_factor_for`.  Includes the scene
+  /// probability (see `m_stage_factors_`).
   [[nodiscard]] const stage_factor_matrix_t& stage_factor_for(
       ConstraintScaleType type) const
   {
     static const stage_factor_matrix_t kEmpty {};
     switch (type) {
       case ConstraintScaleType::Energy:
-        return sc.get().stage_icost_factors_no_duration();
+        return m_stage_factors_no_duration_;
       case ConstraintScaleType::Raw:
         return kEmpty;
       case ConstraintScaleType::Power:
         break;
     }
-    return sc.get().stage_icost_factors();
+    return m_stage_factors_;
   }
 
   /// Extract the first stored index value from any STB / ST / T / GSTB

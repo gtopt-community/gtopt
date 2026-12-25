@@ -141,6 +141,36 @@ TEST_CASE("ContingencyConfig parses the model options")  // NOLINT
     CHECK(c->max_rounds == 20);
     CHECK(c->lodf_threshold == doctest::Approx(1e-4));
     CHECK(c->islanding == ContingencyIslanding::skip);
+    CHECK(c->corrective_minutes == doctest::Approx(0.0));
+    CHECK(c->post_rating == ContingencyRating::ste);
+  }
+  SUBCASE("corrective NTSyCS options")
+  {
+    ModelOptions mo;
+    mo.contingency_mode = "corrective";
+    mo.contingency_auto = "all";
+    mo.contingency_rating = "ste";
+    const auto market = ContingencyConfig::from(mo);
+    REQUIRE(market.has_value());
+    CHECK(market->mode == ContingencyMode::corrective);
+    CHECK(market->auto_list == ContingencyAuto::all);
+    CHECK(market->post_rating == ContingencyRating::ste);
+
+    mo.contingency_corrective_minutes = 15.0;
+    const auto ntsycs = ContingencyConfig::from(mo);
+    REQUIRE(ntsycs.has_value());
+    CHECK(ntsycs->corrective_minutes == doctest::Approx(15.0));
+    CHECK(ntsycs->post_rating == ContingencyRating::lte);
+
+    mo.contingency_post_rating = "normal";
+    const auto explicit_post = ContingencyConfig::from(mo);
+    REQUIRE(explicit_post.has_value());
+    CHECK(explicit_post->post_rating == ContingencyRating::normal);
+
+    mo.contingency_islanding = "shed";
+    const auto shed = ContingencyConfig::from(mo);
+    REQUIRE(shed.has_value());
+    CHECK(shed->islanding == ContingencyIslanding::shed);
   }
   SUBCASE("explicit values")
   {
@@ -179,22 +209,26 @@ TEST_CASE("ContingencyConfig parses the model options")  // NOLINT
       REQUIRE_FALSE(c.has_value());
       return c.error();
     };
-    CHECK(err([](ModelOptions& m) { m.contingency_mode = "corrective"; })
-              .contains("not implemented"));
     CHECK(err([](ModelOptions& m) { m.contingency_islanding = "shed"; })
-              .contains("not implemented"));
+              .contains("corrective"));
     CHECK(err([](ModelOptions& m) { m.contingency_mode = "on"; })
               .contains("contingency_mode"));
+    CHECK(err([](ModelOptions& m) { m.contingency_auto = "branches"; })
+              .contains("contingency_auto"));
     CHECK(err([](ModelOptions& m) { m.contingency_rating = "emergency"; })
               .contains("contingency_rating"));
+    CHECK(err([](ModelOptions& m) { m.contingency_post_rating = "emergency"; })
+              .contains("contingency_post_rating"));
+    CHECK(err([](ModelOptions& m) { m.contingency_copy = "dense_ptdf"; })
+              .contains("contingency_copy"));
+    CHECK(err([](ModelOptions& m) { m.contingency_corrective_minutes = -5.0; })
+              .contains("contingency_corrective_minutes"));
     CHECK(err([](ModelOptions& m) { m.contingency_penalty = -1.0; })
               .contains("contingency_penalty"));
     CHECK(err([](ModelOptions& m) { m.contingency_max_rows_per_round = 0; })
               .contains("max_rows_per_round"));
     CHECK(err([](ModelOptions& m) { m.contingency_phases = "hourly"; })
               .contains("contingency_phases"));
-    CHECK(err([](ModelOptions& m) { m.contingency_auto = "all"; })
-              .contains("contingency_auto"));
   }
   SUBCASE("rating names")
   {
@@ -222,17 +256,20 @@ TEST_CASE("Contingency validation")  // NOLINT
   }
   SUBCASE("unknown line, empty lines, generators, rating, penalty")
   {
-    auto p = parse_planning_json(planning_json("",
-                                               R"(, "contingency_array": [
+    auto p = parse_planning_json(
+        planning_json(R"(, "contingency_mode": "preventive")",
+                      R"(, "contingency_array": [
           {"uid": 1, "name": "c_unknown", "lines": ["nope"]},
           {"uid": 2, "name": "c_empty"},
           {"uid": 3, "name": "c_gen", "lines": ["l1"], "generators": ["g1"]},
+          {"uid": 6, "name": "c_bad_gen", "generators": ["nope"]},
           {"uid": 4, "name": "c_rating", "lines": ["l1"], "rating": "x"},
           {"uid": 5, "name": "c_pen", "lines": ["l1"], "penalty": -2}])"));
     const auto r = validate_planning(p);
     CHECK(has_error(r, "Contingency 'c_unknown': unknown line 'nope'"));
     CHECK(has_error(r, "Contingency 'c_empty': 'lines' is empty"));
     CHECK(has_error(r, "Contingency 'c_gen': generator contingencies"));
+    CHECK(has_error(r, "Contingency 'c_bad_gen': unknown generator 'nope'"));
     CHECK(has_error(r, "Contingency 'c_rating': rating must be"));
     CHECK(has_error(r, "Contingency 'c_pen': penalty must be"));
   }
@@ -243,12 +280,14 @@ TEST_CASE("Contingency validation")  // NOLINT
     const auto r = validate_planning(p);
     CHECK(has_error(r, "method = 'monolithic' only"));
   }
-  SUBCASE("corrective mode is refused")
+  SUBCASE("corrective mode and generator-only contingencies are accepted")
   {
-    auto p = parse_planning_json(
-        planning_json(R"(, "contingency_mode": "corrective")", ""));
+    auto p = parse_planning_json(planning_json(
+        R"(, "contingency_mode": "corrective", "contingency_corrective_minutes": 15)",
+        R"(, "contingency_array": [{"uid": 1, "name": "cg", "generators": ["g1"]}])"));
     const auto r = validate_planning(p);
-    CHECK(has_error(r, "corrective"));
+    CHECK_FALSE(has_error(r, "Contingency"));
+    CHECK_FALSE(has_error(r, "contingency"));
   }
   SUBCASE("negative post-contingency rating is refused")
   {

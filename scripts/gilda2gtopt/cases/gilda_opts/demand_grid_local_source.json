@@ -1,0 +1,78 @@
+{
+    "name": "s1",
+    "uid": 1,
+    "blocks": [
+        {
+            "duration": 1
+        },
+        {
+            "duration": 1
+        },
+        {
+            "duration": 1
+        },
+        {
+            "duration": 1
+        }
+    ],
+    "buses": [
+        {
+            "uid": 1,
+            "name": "home"
+        }
+    ],
+    "demands": [
+        {
+            "name": "d1",
+            "uid": 1,
+            "bus_uid": 1,
+            "load_sched": [
+                1,
+                2,
+                3,
+                4
+            ]
+        }
+    ],
+    "grids": [
+        {
+            "name": "g1",
+            "uid": 1,
+            "bus_uid": 1,
+            "capacity": 30,
+            "energy_buy_price_sched": [
+                11,
+                12,
+                13,
+                14
+            ],
+            "power_tariff": 5000,
+            "power_factor_sched": [
+                0,
+                1,
+                1,
+                0
+            ],
+            "energy_sell_price_sched": [
+                5,
+                6,
+                7,
+                8
+            ]
+        }
+    ],
+    "local_sources": [
+        {
+            "name": "g1",
+            "uid": 1,
+            "bus_uid": 1,
+            "capacity": 20,
+            "generation_profile_sched": [
+                0,
+                1,
+                0,
+                0.5
+            ]
+        }
+    ]
+}

@@ -54,6 +54,8 @@ class Result:  # pylint: disable=too-many-instance-attributes
     line_flow: dict[str, list[float]] = field(default_factory=dict)
     #: Objective terms [USD] by kind (each must be ≥ 0).
     costs: dict[str, float] = field(default_factory=dict)
+    #: The LP primal (column order of the builder; for ``anchor``).
+    x: list[float] = field(default_factory=list)
 
 
 class _Lp:
@@ -90,6 +92,49 @@ class _Lp:
                 a[i, j] += v
         b = np.array([rhs for _, rhs in rows] or [0.0])
         return a.tocsr(), b
+
+    def nearest(self, res, anchor: list[float], rel_tol: float = 1.0e-11):
+        """Among the optima of ``res``, the primal nearest ``anchor`` (L1).
+
+        A degenerate LP has a face of optima; a finite difference must
+        stay on the vertex nearest the base solution, not jump across
+        the face.  ``min Σ|x − anchor|`` s.t. the constraints and
+        ``c·x ≤ c·x* + tol``.  Returns ``res`` with the new primal (the
+        duals stay those of the cost LP), or ``res`` unchanged when the
+        second LP fails.
+        """
+        n = len(self.cost)
+        cost, lo, hi = list(self.cost), list(self.lo), list(self.hi)
+        eq = list(self.eq)
+        ub = list(self.ub)
+        tol = rel_tol * max(1.0, abs(float(res.fun))) + 1.0e-9
+        ub.append(
+            ({j: c for j, c in enumerate(cost) if c != 0.0}, float(res.fun) + tol)
+        )
+        dev: list[int] = []
+        for j, a in enumerate(anchor):
+            d = n + len(dev)
+            dev.append(d)
+            ub.append(({j: 1.0, d: -1.0}, a))
+            ub.append(({j: -1.0, d: -1.0}, -a))
+        m = n + len(dev)
+        aeq, beq = self._mat(eq, m)
+        aub, bub = self._mat(ub, m)
+        obj = np.zeros(m)
+        obj[n:] = 1.0
+        out = linprog(
+            obj,
+            A_eq=aeq if eq else None,
+            b_eq=beq if eq else None,
+            A_ub=aub,
+            b_ub=bub,
+            bounds=list(zip(lo, hi)) + [(0.0, None)] * len(dev),
+            method="highs",
+        )
+        if out.status != 0:
+            return res
+        res.x = out.x[:n]
+        return res
 
     def solve(self):
         n = len(self.cost)
@@ -241,10 +286,14 @@ class _Builder:  # pylint: disable=too-many-instance-attributes
             span = sum(case.stages[s])
             row: dict[int, float] = {vol[b]: 1.0}
             rhs = 0.0
+            # Boil-off handling cost on the stock the loss reads.
+            bog = t.bog_cost() * (1.0 - k_loss[b])
             if b == 0:
                 rhs += k_loss[b] * t.eini
+                self.const += bog * t.eini
             else:
                 _add(row, vol[b - 1], -k_loss[b])
+                lp.cost[vol[b - 1]] += bog
             for lk in t.links:
                 _add(row, self.p[lk.gen][b], lk.hr * dur[b])
             if flare:
@@ -254,6 +303,8 @@ class _Builder:  # pylint: disable=too-many-instance-attributes
             d = t.delivery[s]
             share = (1.0 if first else 0.0) if arrival else dur[b] / span
             rhs += d * share
+            if first:
+                rhs += t.probe_inflow.get(s, 0.0)
             if s in release:
                 _add(row, release[s], d * share)
             if first and s in spot:
@@ -277,13 +328,18 @@ class _Builder:  # pylint: disable=too-many-instance-attributes
                     _add(row, spot[s], t.spot_volume)
                 room[s] = lp.add_ub(row, rhs)
         sendout: dict[int, int] = {}
-        if t.sendout_max is not None and t.links:
+        if t.sendout_max is not None and (t.links or flare):
+            # The vaporizer capacity: the flare is on the gas side, so the
+            # LNG it burns is vaporized first, like the plants' and the
+            # network's.
             for b in range(nb):
                 row = {}
                 for lk in t.links:
                     _add(row, self.p[lk.gen][b], lk.hr)
                 if regas:
                     _add(row, regas[b], 1.0)
+                if flare:
+                    _add(row, flare[b], 1.0)
                 sendout[b] = lp.add_ub(row, t.sendout_max)
         efin_slack: int | None = None
         if t.efin is not None:
@@ -356,7 +412,11 @@ def _collect(bld: _Builder, res) -> Result:  # pylint: disable=too-many-locals
     dur = bld.dur
     eqm = res.eqlin.marginals
     ubm = res.ineqlin.marginals if bld.lp.ub else []
-    out = Result(status="optimal", objective=float(res.fun) + bld.const)
+    out = Result(
+        status="optimal",
+        objective=float(res.fun) + bld.const,
+        x=[float(v) for v in x],
+    )
     for g in case.gens:
         out.gen[g.name] = [float(x[c]) for c in bld.p[g.name]]
     for bus in case.buses:
@@ -414,14 +474,20 @@ def _build(case: Case) -> _Builder:
     return bld
 
 
-def solve(case: Case) -> Result:
-    """Solve the reference LP of ``case`` (status ``infeasible`` if so)."""
+def solve(case: Case, anchor: list[float] | None = None) -> Result:
+    """Solve the reference LP of ``case`` (status ``infeasible`` if so).
+
+    With ``anchor`` (the ``x`` of a solution of the same LP structure)
+    the primal is the optimum nearest it (:meth:`_Lp.nearest`).
+    """
     bld = _build(case)
     res = bld.lp.solve()
     if res.status == 2:
         return Result(status="infeasible")
     if res.status != 0:
         return Result(status=f"error:{res.message}")
+    if anchor is not None and len(anchor) == len(bld.lp.cost):
+        res = bld.lp.nearest(res, anchor)
     return _collect(bld, res)
 
 

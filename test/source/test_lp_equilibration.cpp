@@ -565,3 +565,49 @@ TEST_CASE("add_row with row.scale keeps a DblMax upper bound infinite")
   const auto upp = li.get_row_upp_raw();
   CHECK(li.is_pos_inf(upp[static_cast<std::size_t>(idx)]));
 }
+
+TEST_CASE(  // NOLINT
+    "row-max equilibration of a subnormal row stays finite (#1214)")
+{
+  // max|coeff| = 1e-309 < 1 / DBL_MAX: 1.0 / max_abs overflows to +inf,
+  // so the reciprocal multiply turned the row into Inf / NaN.
+  constexpr double tiny = 1e-309;
+  REQUIRE_FALSE(std::isfinite(1.0 / tiny));
+
+  SUBCASE("equilibrate_row_in_place")
+  {
+    std::vector<double> el {tiny, -tiny / 2.0, 0.0};
+    double lb = 0.0;
+    double ub = tiny * 4.0;
+    const double s = equilibrate_row_in_place(el, lb, ub, kInfinity);
+    CHECK(s == tiny);
+    CHECK(el[0] == doctest::Approx(1.0));
+    CHECK(el[1] == doctest::Approx(-0.5));
+    CHECK(el[2] == 0.0);
+    CHECK(lb == 0.0);
+    CHECK(ub == doctest::Approx(4.0));
+  }
+
+  SUBCASE("apply_row_max_equilibration")
+  {
+    // CSC 2 cols x 2 rows: row0 subnormal, row1 ordinary
+    //   col0 = {row0: tiny, row1: 4}, col1 = {row0: tiny/2, row1: 2}
+    const std::vector<std::int32_t> matind {0, 1, 0, 1};
+    std::vector<double> matval {tiny, 4.0, tiny / 2.0, 2.0};
+    std::vector<double> rowlb {-kInfinity, 2.0};
+    std::vector<double> rowub {tiny * 2.0, 8.0};
+    const auto scales =
+        apply_row_max_equilibration(matind, matval, rowlb, rowub, kInfinity);
+    REQUIRE(scales.size() == 2);
+    CHECK(scales[0] == tiny);  // the max-abs, never 1 / inf = 0
+    CHECK(scales[1] == doctest::Approx(4.0));
+    CHECK(matval[0] == doctest::Approx(1.0));
+    CHECK(matval[1] == doctest::Approx(1.0));
+    CHECK(matval[2] == doctest::Approx(0.5));
+    CHECK(matval[3] == doctest::Approx(0.5));
+    CHECK(rowlb[0] == -kInfinity);
+    CHECK(rowub[0] == doctest::Approx(2.0));
+    CHECK(rowlb[1] == doctest::Approx(0.5));
+    CHECK(rowub[1] == doctest::Approx(2.0));
+  }
+}

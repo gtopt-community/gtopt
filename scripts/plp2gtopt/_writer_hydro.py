@@ -15,6 +15,8 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, List, Mapping
 
+from gtopt_shared.json_utils import sanitize_inf
+from gtopt_shared.resources import package_data_path
 from gtopt_shared.water_values import (
     WaterValueResolver,
     default_water_fail_value,
@@ -24,6 +26,20 @@ from .aflce_writer import AflceWriter
 from .cenpmax_check import binding_messages, summarize_binding
 from .junction_writer import DEFAULT_CENPMAX_MODE, JunctionWriter
 from .snowmelt import keeps_plp_snowmelt
+
+#: Built-in 2025-2035 Maule savings agreement data (A25), used when
+#: maule_savings = model and no --maule-agreements file is given.
+DEFAULT_MAULE_AGREEMENTS_FILE: Path = package_data_path(
+    "gtopt_expand", "templates", "maule_agreements_2025.json"
+)
+
+#: ``model_options.storage_cap_margin`` [hm3] of a case with an irrigation
+#: agreement, unless ``--storage-cap-margin`` is given.
+IRRIGATION_STORAGE_CAP_MARGIN = 0.01
+
+#: ``sddp_options.fcut_inward_margin`` of a case with an irrigation agreement,
+#: in solver feasibility tolerances (10 x 1e-6 hm3).
+IRRIGATION_FCUT_INWARD_MARGIN = 10.0
 
 _logger = logging.getLogger(__name__)
 
@@ -723,9 +739,78 @@ class HydroMixin:
                 system[key] = val
         target = output_dir / f"{tag}_water_rights.json"
         with open(target, "w", encoding="utf-8") as fh:
-            json.dump({"system": system}, fh, indent=2, sort_keys=False)
+            json.dump({"system": sanitize_inf(system)}, fh, indent=2, sort_keys=False)
             fh.write("\n")
         return target
+
+    def _register_agreement(self, tag: str, entities: Mapping[str, Any]) -> None:
+        """Remember the entities of agreement *tag* for its file pair.
+
+        The entities stay merged into ``planning["system"]`` for the rest
+        of the conversion (later steps read and adjust them); ``write()``
+        moves them into ``<tag>_water_rights.json`` at the very end
+        (:meth:`split_agreement_fragments`).
+        """
+        frags = getattr(self, "_agreement_fragments", None)
+        if frags is None:
+            frags = {}
+            self._agreement_fragments = frags
+        frags[tag] = dict(entities)
+
+    def agreement_case_files(self) -> List[str]:
+        """Basenames of the agreement file pairs the case emits, in order.
+
+        ``<tag>_water_rights.json`` then its ``<tag>.pampl`` (when the
+        agreement has rules) for every expanded agreement; empty when no
+        agreement was expanded.
+        """
+        out: List[str] = []
+        for tag, entities in (
+            getattr(self, "_agreement_fragments", None) or {}
+        ).items():
+            out.append(f"{tag}_water_rights.json")
+            pampl = entities.get("user_constraint_file")
+            if pampl:
+                out.append(Path(str(pampl)).name)
+        return out
+
+    def split_agreement_fragments(
+        self,
+        planning: Mapping[str, Any],
+        main_dir: Path,
+        output_dir: Path,
+    ) -> Dict[str, Any]:
+        """Encapsulate every expanded agreement in its own file pair.
+
+        Moves the agreement's elements (its ``flow_right_array`` /
+        ``volume_right_array`` entries and its ``.pampl`` entry of
+        ``user_constraint_files``) out of the main system into
+        ``<output_dir>/<tag>_water_rights.json`` (written here), and lists
+        those fragments in the main system's ``system_files`` (relative to
+        *main_dir*, the directory of the main JSON; absolute when the
+        fragments live elsewhere).  Returns the main document — a copy:
+        *planning* (the full in-memory case, still read by the
+        post-conversion checks) is not modified.  References go from the
+        agreement files to the main system only, so dropping a pair (a
+        cascade level's ``exclude_files``) leaves a complete case.
+        """
+        frags = getattr(self, "_agreement_fragments", None) or {}
+        if not frags:
+            return dict(planning)
+        system = dict(planning.get("system", {}))
+        system_files = list(system.get("system_files") or [])
+        for tag, entities in frags.items():
+            fragment = take_agreement_entities(system, entities)
+            target = self._dump_water_rights_fragment(tag, fragment, output_dir)
+            if target is None:
+                continue
+            same_dir = Path(target).parent.resolve() == Path(main_dir).resolve()
+            system_files.append(target.name if same_dir else str(target.resolve()))
+        if system_files:
+            system["system_files"] = system_files
+        main = dict(planning)
+        main["system"] = system
+        return main
 
     def _require_irrigation_refs(
         self,
@@ -784,6 +869,72 @@ class HydroMixin:
             merged = dict(cfg.get("irrigation_options") or {})
             merged.update(overrides)
             cfg["irrigation_options"] = merged
+        # --irrigation-sign-form (explicit) or the --method that picks it.
+        if opts.get("irrigation_sign_form") is not None:
+            cfg["irrigation_sign_form"] = opts["irrigation_sign_form"]
+        if opts.get("method") is not None:
+            cfg.setdefault("method", opts["method"])
+        self._forbid_hydro_use_value(cfg)
+
+    def _default_storage_cap_margin(self) -> None:
+        """Default ``model_options.storage_cap_margin`` of an agreement case.
+
+        A full lake or right would leave its water value undetermined in the
+        SDDP cuts.  ``--storage-cap-margin`` (0 = exact caps) wins; cases
+        without a Laja / Maule agreement keep the gtopt default (0).
+        """
+        options = self.planning.setdefault("options", {})
+        options.setdefault("model_options", {}).setdefault(
+            "storage_cap_margin", IRRIGATION_STORAGE_CAP_MARGIN
+        )
+
+    def _default_fcut_inward_margin(self) -> None:
+        """Default ``sddp_options.fcut_inward_margin`` of an agreement case.
+
+        The agreements chain feasibility cuts over many stages.  A cut on
+        the exact edge leaves the next trial state a solver tolerance short,
+        each backtrack gains less than the one before, and the SDDP drops
+        the scene for an excess of 1e-7.  A monolithic case has no SDDP
+        block and stays as it is.
+        """
+        options = self.planning.setdefault("options", {})
+        for block in (options, options.get("cascade_options") or {}):
+            sddp = block.get("sddp_options")
+            if sddp is not None:
+                sddp.setdefault("fcut_inward_margin", IRRIGATION_FCUT_INWARD_MARGIN)
+
+    def _stage_discount_factors(self) -> list[float] | None:
+        """Discount factor of every planning stage (None before stages)."""
+        stages = (self.planning.get("simulation") or {}).get("stage_array")
+        if not stages:
+            return None
+        return [float(st.get("discount_factor", 1.0) or 1.0) for st in stages]
+
+    def _forbid_hydro_use_value(self, cfg: Dict[str, Any]) -> None:
+        """Refuse a global ``hydro_use_value`` under balance_cost.
+
+        gtopt applies ``model_options.hydro_use_value`` as a REWARD on
+        every FlowRight with a ``junction_a`` (district retiros, savings
+        returns): a reward on agreement rights breaks the balance_cost
+        guarantee that every objective term is a cost.
+        """
+        from gtopt_expand import irrigation_model  # noqa: PLC0415
+
+        if irrigation_model.resolve_sign_form(cfg) != irrigation_model.BALANCE_COST:
+            return
+        sources = (
+            (self._wr_options().get("model_options") or {}),
+            ((self.planning.get("options") or {}).get("model_options") or {}),
+        )
+        for model_opts in sources:
+            value = model_opts.get("hydro_use_value")
+            if value not in (None, 0, 0.0):
+                raise ValueError(
+                    "irrigation_sign_form = balance_cost forbids a global"
+                    f" model_options.hydro_use_value ({value!r}): it rewards"
+                    " the agreement rights; unset it or use"
+                    " --irrigation-sign-form legacy"
+                )
 
     def _irrigation_couplings_enabled(self, cfg: Dict[str, Any]) -> bool:
         """Master switch for the physical-coupling features.
@@ -878,6 +1029,40 @@ class HydroMixin:
             name_l = name.lower()
             if name_l == f"{central_l}_ver" or name_l.startswith(f"{central_l}_ver_"):
                 return f"waterway('{name}').flow"
+        return None
+
+    def _outlet_flow_ref(self, central: str) -> str | None:
+        """``waterway('<central>_outlet').flow`` when the bottom outlet of
+        ``--cipreses-outlet river|capped`` exists, else ``None``."""
+        name = f"{central}_outlet"
+        for ww in self.planning["system"].get("waterway_array", []):
+            if str(ww.get("name", "")) == name:
+                return f"waterway('{name}').flow"
+        return None
+
+    def _outlet_capacity(self, central: str) -> float | None:
+        """``fmax`` [m3/s] of ``<central>_outlet`` (the tunnel capacity
+        the turbine and the drain valve share), else ``None``."""
+        name = f"{central}_outlet"
+        for ww in self.planning["system"].get("waterway_array", []):
+            if str(ww.get("name", "")) == name:
+                fmax = ww.get("fmax")
+                return float(fmax) if isinstance(fmax, (int, float)) else None
+        return None
+
+    def _reservoir_drain_ref(self, central: str) -> str | None:
+        """``reservoir('<central>').drain`` when that reservoir has a
+        spill column (``spill_junction``, or a ``spillway_cost`` without
+        a non-positive ``spillway_capacity``), else ``None``."""
+        for rsv in self.planning["system"].get("reservoir_array", []):
+            if str(rsv.get("name", "")) != central:
+                continue
+            cap = rsv.get("spillway_capacity")
+            has_spill = bool(rsv.get("spill_junction")) or (
+                rsv.get("spillway_cost") is not None
+                and not (isinstance(cap, (int, float)) and cap <= 0)
+            )
+            return f"reservoir('{central}').drain" if has_spill else None
         return None
 
     def _inject_spill_refs(self, cfg: Dict[str, Any], anchors: Dict[str, str]) -> None:
@@ -1064,15 +1249,30 @@ class HydroMixin:
         cfg["seepage_flow_ub"] = max(qf_ub, 0.0)
         # The seepage curve itself: the Laja qdefm netting evaluates it
         # NUMERICALLY at the stage-initial lake volume (PLP FiltVals)
-        # through the laja_qfilt carrier's bound_rule.
+        # through the laja_qfilt carrier's bound_rule.  The agreement
+        # reads PLP's own plpfilemb.dat curve, never the physical
+        # element's segments: --seepage-fix adjust / --seepage-anchor
+        # may move those breakpoints for the LP, and the agreement's
+        # filtration must not inherit another structure's breakpoints.
+        raw = self._raw_seepage_segments(central)
         cfg["filtration_segments"] = [
             {
                 "volume": float(seg.get("volume", 0.0)),
                 "slope": float(seg.get("slope", 0.0)),
                 "constant": float(seg.get("constant", 0.0)),
             }
-            for seg in segments
+            for seg in (raw or segments)
         ]
+
+    def _raw_seepage_segments(self, embalse: str) -> list[Dict[str, Any]] | None:
+        """plpfilemb.dat segments of @p embalse as read (no converter
+        fix), or ``None`` when the file has no entry for it."""
+        filemb = self.parser.parsed_data.get("filemb_parser", None)
+        if filemb is None or not embalse:
+            return None
+        entry = filemb.get_seepage_by_embalse(embalse)
+        segs = (entry or {}).get("segments")
+        return list(segs) if segs else None
 
     def _inject_district_anchors(self, cfg: Dict[str, Any]) -> None:
         """Anchor agreement districts to their physical diversion offtakes.
@@ -1113,6 +1313,71 @@ class HydroMixin:
                 # (e.g. RieTucapel): the district's category FlowRights
                 # withdraw consumptively at the district's own junction.
                 district["anchor_junction"] = name
+
+    def _central_out_stages(self, name: str) -> list[int]:
+        """Stages (1-based) with a block where *name* has Pmax 0 (plpmance)."""
+        parsed = getattr(getattr(self, "parser", None), "parsed_data", None) or {}
+        mance_parser = parsed.get("mance_parser")
+        mance = mance_parser.get_mance_by_name(name) if mance_parser else None
+        if not mance:
+            return []
+        out = {
+            int(b)
+            for b, v in zip(mance.get("block", []), mance.get("pmax", []))
+            if float(v) <= 0.0
+        }
+        sim = self.planning.get("simulation", {})
+        blocks = [int(b["uid"]) for b in sim.get("block_array", [])]
+        stages = []
+        for number, stage in enumerate(sim.get("stage_array", []), start=1):
+            first = int(stage.get("first_block", 0))
+            count = int(stage.get("count_block", -1))
+            last = len(blocks) if count < 0 else first + count
+            if out.intersection(blocks[first:last]):
+                stages.append(number)
+        return stages
+
+    def _inject_district_rivers(self, cfg: Dict[str, Any]) -> None:
+        """River and canal of the offtakes fed only by their own river.
+
+        Walks up from the offtake junction while each junction has one
+        incoming waterway, to the first one with a natural inflow.  Sets
+        ``river_flow_refs`` (its Flow elements) and ``canal_fmax`` (the
+        smallest capacity on the way, m³/s).  Nothing is set when the way
+        reaches a reservoir, forks, or has a capacity that is not a number.
+        """
+        system = self.planning["system"]
+        arcs = [
+            *system.get("waterway_array", []),
+            *system.get("turbine_array", []),
+        ]
+        incoming: Dict[str, list[Dict[str, Any]]] = {}
+        for arc in arcs:
+            if arc.get("junction_b") is not None:
+                incoming.setdefault(str(arc["junction_b"]), []).append(arc)
+        inflows: Dict[str, list[str]] = {}
+        for flow in system.get("flow_array", []):
+            inflows.setdefault(str(flow.get("junction", "")), []).append(
+                str(flow["name"])
+            )
+        lakes = {str(r.get("junction", "")) for r in system.get("reservoir_array", [])}
+        for district in cfg.get("districts", []):
+            node = str(district.get("anchor_junction") or "")
+            seen: set[str] = set()
+            caps: list[float] = []
+            while node and node not in seen and node not in lakes:
+                seen.add(node)
+                if node in inflows:
+                    if caps:
+                        district["river_flow_refs"] = inflows[node]
+                        district["canal_fmax"] = min(caps)
+                    break
+                feeders = incoming.get(node, [])
+                cap = feeders[0].get("fmax") if len(feeders) == 1 else None
+                if isinstance(cap, bool) or not isinstance(cap, (int, float)):
+                    break
+                caps.append(float(cap))
+                node = str(feeders[0].get("junction_a") or "")
 
     def _expand_laja(
         self,
@@ -1158,6 +1423,11 @@ class HydroMixin:
                 cfg["q_hoya_inter_by_scenario"] = q_hoya["by_scenario"]
             elif q_hoya is not None:
                 cfg["q_hoya_inter"] = q_hoya
+            cfg["hoya_flow_refs"] = self._hoya_flow_refs(
+                [str(n) for n in cfg.get("intermediate_basins", [])],
+                "laja",
+                "the per-hydrology net lake requirement (qdefm)",
+            )
             self._inject_district_anchors(cfg)
             self._inject_seepage_ref(cfg, str(cfg.get("central_laja", "")))
             self._require_irrigation_refs(
@@ -1168,11 +1438,16 @@ class HydroMixin:
         agreement = LajaAgreement(
             dict(cfg),
             stage_parser=stage_parser,
+            options={"case_stages": len(self._stage_discount_factors() or ())},
             water_value_resolver=getattr(self, "_water_value_resolver", None),
         )
         entities = agreement.to_json_dict(output_dir=output_dir)
         self._merge_entities(entities)
-        self._dump_water_rights_fragment("laja", entities, output_dir)
+        # Written by ``write()`` (split_agreement_fragments) once every
+        # later step has adjusted the merged entities.
+        self._register_agreement("laja", entities)
+        self._default_storage_cap_margin()
+        self._default_fcut_inward_margin()
         _logger.info(
             "laja: expanded to %d flow_right(s), %d volume_right(s)%s"
             " + laja_water_rights.json",
@@ -1234,7 +1509,39 @@ class HydroMixin:
                     "anchor_spill_ref_invernada": str(cfg.get("central_invernada", "")),
                 },
             )
+            # invernada_relaxation = elastic: La Invernada's spill counts
+            # as release in invernada_nivel -- the spill waterway, else
+            # the reservoir's own drain column.
+            inv_spill = self._spill_flow_ref(
+                str(cfg.get("central_invernada", ""))
+            ) or self._reservoir_drain_ref(str(cfg.get("central_invernada", "")))
+            if inv_spill is not None:
+                cfg["invernada_spill_ref"] = inv_spill
+            # Spill that leaves through the reservoir's own drain (no spill
+            # waterway): debited from the compensation as in PLP, and in the
+            # agreement rows only with ampl.conv_maule.cuenta_vertimiento = 1.
+            for key, central in (
+                ("drain_ref_maule", "central_maule"),
+                ("drain_ref_invernada", "central_invernada"),
+            ):
+                drain = self._reservoir_drain_ref(str(cfg.get(central, "")))
+                if drain is not None:
+                    cfg[key] = drain
+            # --cipreses-outlet river|capped: La Invernada's bottom outlet
+            # to the river is a controlled release, like the turbine: it
+            # serves the Invernada rights and reaches the Maule downstream
+            # (the drain is then only the overflow spillway).
+            inv_outlet = self._outlet_flow_ref(str(cfg.get("central_invernada", "")))
+            if inv_outlet is not None:
+                cfg["outlet_ref_invernada"] = inv_outlet
+                cap = self._outlet_capacity(str(cfg.get("central_invernada", "")))
+                if cap is not None:
+                    cfg["invernada_tunnel_cap"] = cap
             self._inject_district_anchors(cfg)
+            self._inject_district_rivers(cfg)
+            out = self._central_out_stages(str(cfg.get("central_colbun", "")))
+            if out:
+                cfg["colbun_out_stages"] = out
             self._inject_maule_flow_refs(cfg)
             self._require_irrigation_refs(
                 cfg,
@@ -1248,12 +1555,22 @@ class HydroMixin:
         agreement = MauleAgreement(
             dict(cfg),
             stage_parser=stage_parser,
-            options={"reservoir_names": self._reservoir_names(output_dir)},
+            options={
+                "reservoir_names": self._reservoir_names(output_dir),
+                # balance_cost constants: the case's stages (the stage
+                # parser may list more) and their discount factors.
+                "stage_discount_factors": self._stage_discount_factors(),
+                "case_stages": len(self._stage_discount_factors() or ()),
+            },
             water_value_resolver=getattr(self, "_water_value_resolver", None),
         )
         entities = agreement.to_json_dict(output_dir=output_dir)
         self._merge_entities(entities)
-        self._dump_water_rights_fragment("maule", entities, output_dir)
+        # Written by ``write()`` (split_agreement_fragments) once every
+        # later step has adjusted the merged entities.
+        self._register_agreement("maule", entities)
+        self._default_storage_cap_margin()
+        self._default_fcut_inward_margin()
         _logger.info(
             "maule: expanded to %d flow_right(s), %d volume_right(s)%s"
             " + maule_water_rights.json",
@@ -1273,7 +1590,18 @@ class HydroMixin:
         """
         path = self._wr_options().get("maule_agreements")
         if not path:
-            return
+            from gtopt_expand import irrigation_model  # noqa: PLC0415
+
+            if irrigation_model.resolve(cfg)["maule_savings"] != "model":
+                return
+            # maule_savings = model (agreement default, or
+            # --maule-savings-agreement a2025) without a file: the
+            # built-in A25 data (every season of 2025-2035 by default).
+            path = DEFAULT_MAULE_AGREEMENTS_FILE
+            _logger.info(
+                "maule: 2025 savings agreement from the built-in data %s",
+                path.name,
+            )
         cfg["agreements"] = json.loads(Path(path).read_text(encoding="utf-8"))
         self._plp_savings_defaults(cfg)
         colbun = str(cfg.get("central_colbun", ""))
@@ -1599,6 +1927,24 @@ class HydroMixin:
             return [sum(s[i] for s in by_sc) / len(by_sc) for i in range(n)]
         return list(series)
 
+    def _hoya_flow_refs(self, basins: list[str], label: str, use: str) -> list[str]:
+        """Flow elements of the hoya-intermedia inflows (PLP ``QHoyaInter``).
+
+        A basin with no Flow element is left out with a warning naming
+        ``use`` (the rows that lose it).
+        """
+        resolved = {n: self._flow_element_name(n) for n in basins}
+        missing = [n for n, r in resolved.items() if r is None]
+        if missing:
+            _logger.warning(
+                "%s: hoya-intermedia inflow(s) %s have no Flow element —"
+                " they are left out of %s.",
+                label,
+                missing,
+                use,
+            )
+        return [r for r in resolved.values() if r is not None]
+
     def _inject_maule_flow_refs(self, cfg: Dict[str, Any]) -> None:
         """Resolve the Maule references to natural inflows and seepage.
 
@@ -1633,6 +1979,18 @@ class HydroMixin:
             if str(entity.get("reservoir", "")) == central_inv:
                 cfg["seepage_ref_invernada"] = str(entity.get("name", ""))
                 break
+        # PLP's own curve (plpfilemb.dat) for the operation tables, never
+        # the segments of the physical element (see _inject_seepage_ref).
+        raw = self._raw_seepage_segments(central_inv)
+        if raw:
+            cfg["filtration_segments_invernada"] = [
+                {
+                    "volume": float(seg.get("volume", 0.0)),
+                    "slope": float(seg.get("slope", 0.0)),
+                    "constant": float(seg.get("constant", 0.0)),
+                }
+                for seg in raw
+            ]
         # Cota 425: the IExtr425-th COLBUN extraction waterway
         # (``{COLBUN}_extrac_{IExtr425-1}_*``, plpextrac order).
         idx_425 = int(cfg.get("idx_extrac_colbun_425", 0) or 0)
@@ -1646,16 +2004,9 @@ class HydroMixin:
                         cfg["qmax_425"] = float(fmax)
                     break
         basins = [str(n) for n in cfg.get("intermediate_basins", [])]
-        resolved = {n: self._flow_element_name(n) for n in basins}
-        refs = [r for r in resolved.values() if r is not None]
-        missing = [n for n, r in resolved.items() if r is None]
-        if missing:
-            _logger.warning(
-                "maule: hoya-intermedia inflow(s) %s have no Flow element —"
-                " they are left out of the Armerillo balance.",
-                missing,
-            )
-        cfg["hoya_flow_refs"] = refs
+        cfg["hoya_flow_refs"] = self._hoya_flow_refs(
+            basins, "maule", "the Armerillo balance"
+        )
         q_hoya = self._scenario_mean_series(self._hoya_inter_stage_means(basins))
         if q_hoya is not None:
             cfg["q_hoya_inter_maule"] = q_hoya
@@ -2002,3 +2353,42 @@ class HydroMixin:
             spec.vmin_hm3,
             spec.production_factor,
         )
+
+
+def take_agreement_entities(
+    system: Dict[str, Any], entities: Mapping[str, Any]
+) -> Dict[str, Any]:
+    """Move an agreement's *entities* out of *system* (a shallow copy).
+
+    Each ``*_array`` element of *entities* is found in ``system[key]`` by
+    identity (the merged dicts, with every later adjustment) or, failing
+    that, by name; the found elements are removed from *system* and
+    returned.  The agreement's ``user_constraint_file`` entry is removed
+    from ``system["user_constraint_files"]``.  The result has the
+    ``to_json_dict`` shape (``user_constraint_file`` singular), ready for
+    ``_dump_water_rights_fragment``.
+    """
+    fragment: Dict[str, Any] = {}
+    for key, val in entities.items():
+        if key == "user_constraint_file":
+            files = [f for f in system.get("user_constraint_files") or [] if f != val]
+            if files:
+                system["user_constraint_files"] = files
+            else:
+                system.pop("user_constraint_files", None)
+            fragment[key] = val
+        elif isinstance(val, list) and key.endswith("_array"):
+            ids = {id(e) for e in val}
+            names = {
+                e.get("name") for e in val if isinstance(e, dict) and e.get("name")
+            }
+            kept: List[Any] = []
+            moved: List[Any] = []
+            for e in system.get(key) or []:
+                own = id(e) in ids or (isinstance(e, dict) and e.get("name") in names)
+                (moved if own else kept).append(e)
+            system[key] = kept
+            fragment[key] = moved
+        else:
+            fragment[key] = val
+    return fragment

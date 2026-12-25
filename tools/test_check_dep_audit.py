@@ -196,6 +196,42 @@ def test_installed_versions_match(
     assert problems[1].startswith("mdb-ver 1.0.1 → 1.0.2 (installed)")
 
 
+def test_installed_older_than_audited_says_upgrade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A host that kept the previous release after the lock moved on
+    # (nightly 2026-12-18: pyarrow 24.0.0 in ~/.local, lock 26.0.1) is
+    # told to upgrade, not to run an auditor on an old release.
+    lock = tmp_path / "dep_audit.lock"
+    lock.write_text(INSTALLED_LOCK, encoding="utf-8")
+    monkeypatch.setattr(cda.shutil, "which", _which)
+    monkeypatch.setattr(cda.importlib.metadata, "version", lambda _n: "6.0.1")
+    outputs = {"pkg-config": "23.0.1\n", "mdb-ver": "mdbtools v1.0.1rc2\n"}
+    problems = cda.check_installed(
+        cda.read_lock(lock), lambda cmd: outputs[Path(cmd[0]).name]
+    )
+    expected = (
+        "lxml 6.0.2 → 6.0.1 (installed) is older than the audited release: "
+        "upgrade this host to 6.0.2 (pypi:lxml; audit log docs/a.md)"
+    )
+    assert problems == [expected]
+
+
+@pytest.mark.parametrize(
+    ("installed", "audited", "older"),
+    [
+        ("24.0.0", "26.0.1", True),
+        ("26.0.1", "26.0.1", False),
+        ("26.0.2", "26.0.1", False),
+        ("1.0", "1.0.1", True),
+        ("unknown", "1.0", False),
+        ("1.10.0", "1.9.9", False),
+    ],
+)
+def test_is_older(installed: str, audited: str, older: bool) -> None:
+    assert cda.is_older(installed, audited) is older
+
+
 def test_installed_missing_is_skipped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -302,8 +338,12 @@ def test_override_replaces_host_query(
         entries, overrides={"arrow": "23.0.1", "parquet": "24.0.1"}
     )
     tail = "(installed) not audited: run the input-parser-auditor agent"
+    older = (
+        "arrow 24.0.0 → 23.0.1 (installed) is older than the audited release: "
+        "upgrade this host to 24.0.0 (pkg-config:arrow; audit log docs/a.md)"
+    )
     assert problems == [
-        f"arrow 24.0.0 → 23.0.1 {tail} (audit log docs/a.md)",
+        older,
         f"parquet 24.0.0 → 24.0.1 {tail} (audit log docs/a.md)",
     ]
 
@@ -356,7 +396,7 @@ def test_main_configure_mode(
     bad = ["--installed", "arrow=23.0.1", "--installed", "parquet=23.0.1"]
     assert cda.main(base + bad) == 1
     err = capsys.readouterr().err
-    assert "error: arrow 24.0.0 → 23.0.1 (installed) not audited" in err
+    assert "error: arrow 24.0.0 → 23.0.1 (installed) is older than" in err
     # --require without a version for parquet: error, not a skip.
     assert cda.main(base + ["--installed", "arrow=24.0.0"]) == 1
     assert "parquet 24.0.0: not found on this host" in capsys.readouterr().err

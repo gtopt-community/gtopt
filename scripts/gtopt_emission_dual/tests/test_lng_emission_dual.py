@@ -3,9 +3,10 @@
 
 Under ``objective_mode = "emissions"`` the LNG tank balance dual is the
 emission value of one more m³ of LNG in the tank [tCO2e/m3_LNG]: the
-flare CO2e (1.224 tCO2 + 29.8 x 0.0083 tCH4 = 1.47134 tCO2e/m³) when the
-extra gas would be flared, the plant combustion (1.268 tCO2/m³) when it
-would be burnt.
+flare CO2e (1.224 tCO2 + 29.8 x 0.0083 tCH4 = 1.47134 tCO2e/m³) plus the
+terminal fugitive methane of the vaporized gas (0.0022207 tCO2e/m³) when
+the extra gas would be flared, the plant combustion (1.268 tCO2/m³) when
+it would be burnt.
 """
 
 from __future__ import annotations
@@ -28,6 +29,9 @@ from gtopt_shared.testing.built_gtopt import resolve_built_gtopt
 
 #: Flare CO2-eq per m³ of LNG (defaults of LngTerminal, GWP100 AR6).
 FLARE_CO2E = 1.224 + 29.8 * 0.0083
+#: Terminal fugitive CO2-eq per m³ of LNG vaporized (0.018 % of the
+#: throughput, 0.414 t/m³ LNG density, GWP100 29.8).
+FUGITIVE_CO2E = 29.8 * 0.00018 * 0.414
 
 
 def _dual_frame(values: list[float], uid: int = 1) -> pd.DataFrame:
@@ -102,6 +106,7 @@ def _room_case(eini: float = 900.0) -> dict:
                 {"uid": 1, "name": "gas", "bus": 1, "gcost": 3, "capacity": 30},
                 {"uid": 2, "name": "backup", "bus": 1, "gcost": 50, "capacity": 100},
             ],
+            "gas_node_array": [{"uid": 1, "name": "gnl_gas"}],
             "lng_terminal_array": [
                 {
                     "uid": 1,
@@ -113,7 +118,9 @@ def _room_case(eini: float = 900.0) -> dict:
                     "use_state_variable": True,
                     "delivery": [0, 600],
                     "delivery_mode": "arrival",
+                    "gas_node": "gnl_gas",
                     "surplus_mode": "flare",
+                    "flare_capacity": 600,
                     "generators": [{"generator": 1, "heat_rate": 1.0}],
                 }
             ],
@@ -122,7 +129,7 @@ def _room_case(eini: float = 900.0) -> dict:
 
 
 def test_end_to_end_lng_emission_value(tmp_path: Path) -> None:
-    """Stage-1 tank value = flare CO2e when the tank plant is at its cap.
+    """Stage-1 tank value = flare + fugitive CO2e when the plant is at its cap.
 
     Needs a gtopt with the tank-fed plant emissions and the flare in the
     emissions objective (tanda 23); an older binary writes no
@@ -145,4 +152,4 @@ def test_end_to_end_lng_emission_value(tmp_path: Path) -> None:
         pytest.skip("gtopt binary lacks the tank-fed plant emissions")
     df = pd.read_parquet(out / "LngTerminal" / "emission_value_dual.parquet")
     stage1 = df[df["stage"] == 1]["value"].abs().tolist()
-    assert stage1 == pytest.approx([FLARE_CO2E], rel=1e-6)
+    assert stage1 == pytest.approx([FLARE_CO2E + FUGITIVE_CO2E], rel=1e-6)

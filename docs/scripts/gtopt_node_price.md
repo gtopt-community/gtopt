@@ -19,7 +19,10 @@ prints the version.
 gtopt writes `Bus/balance_dual` per scenario, stage and block, already
 divided by the probability, the discount factor, the block duration and
 `1/scale_objective`. Each value is therefore that scenario's marginal
-cost in USD/MWh. The command writes one long table (Parquet, or CSV when
+cost in USD/MWh. In a mean-CVaR run (`risk_measure.csv` present) the
+duals also carry the risk weight of their scenario; the command divides
+it out first, and stops if a scenario has no weight (its price is not
+determined). The command writes one long table (Parquet, or CSV when
 the output name ends in `.csv`):
 
 | Column | Unit | Meaning |

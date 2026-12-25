@@ -54,6 +54,7 @@ from typing import Any
 
 from gtopt_shared.case_reader import TimeGrid
 from gtopt_shared.results_reader import GtoptResults
+from gtopt_shared.check_options import parse_args_checked
 
 from .dss_parser import DssParser, parse_dss
 from .feeders import FEEDERS, feeder_path, synthetic_feeder_dss
@@ -1239,7 +1240,7 @@ def format_table(results: list[StudyResult]) -> str:
 def main(argv: list[str] | None = None) -> int:
     """Entry point of ``opendss2gtopt-vad-decomp``."""
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    args = make_parser().parse_args(argv)
+    args = parse_args_checked(make_parser(), argv)
     opt = options_from_args(args)
     if args.class_shapes is not None:
         LOAD_SHAPES.update(load_shapes_csv(args.class_shapes))

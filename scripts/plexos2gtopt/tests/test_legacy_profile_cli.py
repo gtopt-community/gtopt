@@ -21,12 +21,22 @@ _CEN = {
     "reserve_inertia_term": "endogenous",
     "bess_reserve": "uc",
     "reserve_provision_cost": "ceiling",
+    "reserve_pricing": "cen",
+    "reserve_requirement_cost": "plexos",
+    "reserve_contingency_cost": "plexos",
     "el0_lines": "unenforced",
     "cf_comp_equality": True,
     "reserve_surplus_equality": True,
+    "daily_cycle_reservoirs": "none",
     "no_plp_embalses": True,
     "renewable_floors": "plexos",
+    "auxiliary_ucs": "keep",
+    "battery_schedules": "fixed",
+    "battery_self_discharge": "plexos",
+    "bess_energy_usage": "file",
+    "prohibited_zones": "model",
     "plexos_aux_batteries": "keep",
+    "line_losses_pwl": "tangent",
 }
 
 
@@ -52,9 +62,13 @@ def test_default_is_the_clean_formulation() -> None:
     assert args.bess_reserve == "native"
     assert args.el0_lines == "enforced"
     assert args.reserve_provision_cost == "physical"
+    assert args.reserve_pricing == "availability"
+    assert args.reserve_requirement_cost == "off"
+    assert args.reserve_contingency_cost == "off"
     assert args.no_plp_embalses is False
     assert args.renewable_floors == "free"
     assert args.plexos_aux_batteries == "drop"
+    assert args.prohibited_zones == "all"
     assert not getattr(args, "cf_comp_equality", False)
     assert not getattr(args, "reserve_surplus_equality", False)
 

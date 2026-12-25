@@ -21,12 +21,14 @@
 #include <format>
 #include <numbers>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <utility>
 #include <vector>
 
 #include <gtopt/active_ref.hpp>
 #include <gtopt/bus_lp.hpp>
+#include <gtopt/commitment_lp.hpp>
 #include <gtopt/fuel_lp.hpp>
 #include <gtopt/generator_lp.hpp>
 #include <gtopt/lindistflow.hpp>
@@ -330,6 +332,52 @@ bool GeneratorLP::add_to_lp(SystemContext& sc,
   // element process-wide (`warn_once_per_key`); this local flag only
   // avoids formatting the dedupe key again on every block.
   bool warned_heat_rate_and_segments = false;
+
+  // A committed unit that is out (zero pmax) in only some blocks keeps
+  // its [0, 0] columns there: the commitment rows hang on them.  Without
+  // `Pmin·u ≤ p = 0` the unit would stay "on" through the outage (no start
+  // afterwards, inertia and status credit in it), and without the rows of
+  // a whole stage out its shutdown cost and min down time are lost.
+  // "Some" is within the phase for a chronological stage (its stages are
+  // linked), else within the stage.  Evaluated once, at the first zero
+  // block.
+  std::optional<bool> keep_zero_blocks;
+  const auto keeps_zero_blocks = [&]
+  {
+    if (!keep_zero_blocks.has_value()) {
+      const auto commits_this = [&](const CommitmentLP& cm)
+      {
+        return cm.targets_generator() && cm.is_active(stage)
+            && sc.element<GeneratorLP>(cm.generator_sid()).uid() == guid;
+      };
+      const auto available = [&](const StageLP& st)
+      {
+        if (!is_active(st)) {
+          return false;
+        }
+        const double cap = st.uid() == stage.uid() || capacity_col.has_value()
+            ? stage_capacity
+            : capacity_at(st);
+        return std::ranges::any_of(
+            st.blocks(),
+            [&](const BlockLP& b)
+            {
+              const double out =
+                  outage_fraction.optval(st.uid(), b.uid()).value_or(0.0);
+              return sc.block_maxmin_at(st, b, pmax, pmin, cap).first
+                  * (1.0 - out)
+                  > 0.0;
+            });
+      };
+      keep_zero_blocks =
+          std::ranges::any_of(sc.elements<CommitmentLP>(), commits_this)
+          && (available(stage)
+              || (stage.is_chronological()
+                  && std::ranges::any_of(sc.system().phase().stages(),
+                                         available)));
+    }
+    return *keep_zero_blocks;
+  };
   for (auto&& block : blocks) {
     const auto buid = block.uid();
 
@@ -383,12 +431,13 @@ bool GeneratorLP::add_to_lp(SystemContext& sc,
     // whole block (saves 1 col + up to 1 row per offline-gen block).
     // This is the SOURCE elimination: dropping the generation column
     // here cascades into the robust consumers (commitment, reserve,
-    // inertia) creating no u/v/w/provision for the unit.  Gated by
+    // inertia) creating no u/v/w/provision for the unit (a committed
+    // unit: only when it is out for the whole phase).  Gated by
     // `--no-lp-reduction` for un-reduced diagnostic LPs.
     // An inverter keeps its reactive capability at zero active output
     // (a PV inverter at night), so its block is never skipped.
     if (sc.options().lp_reduction() && block_pmax == 0.0 && block_pmin == 0.0
-        && !inverter) [[unlikely]]
+        && !inverter && !keeps_zero_blocks()) [[unlikely]]
     {
       continue;
     }

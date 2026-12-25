@@ -21,8 +21,11 @@
  *    spends fewer simplex iterations than with `off`, with the same bounds.
  */
 
+#include <cmath>
 #include <optional>
+#include <tuple>
 #include <utility>
+#include <vector>
 
 #include <doctest/doctest.h>
 #include <gtopt/planning_lp.hpp>
@@ -177,7 +180,7 @@ TEST_CASE(  // NOLINT
 TEST_CASE(  // NOLINT
     "Basis reload - SDDP under compress: every cross mode saves iterations")
 {
-  const auto run = [](BasisCrossMode mode)
+  const auto run = [](BasisCrossMode mode, BackwardSeedSource source)
   {
     auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
     planning.options.sddp_options.low_memory_mode = LowMemoryMode::compress;
@@ -193,6 +196,7 @@ TEST_CASE(  // NOLINT
     sddp_opts.enable_api = false;
     sddp_opts.low_memory_mode = LowMemoryMode::compress;
     sddp_opts.basis_cross_mode = mode;
+    sddp_opts.backward_seed_source = source;
     sddp_opts.forward_solver_options = simplex_opts(/*warm=*/false);
     sddp_opts.backward_solver_options = simplex_opts(/*warm=*/false);
 
@@ -209,7 +213,11 @@ TEST_CASE(  // NOLINT
     };
   };
 
-  const auto [ub0, lb0, it0] = run(BasisCrossMode::off);
+  // Baseline: no basis crosses at all.  `backward_seed_source = auto`
+  // (the default) seeds the backward chain starts from the forward basis
+  // even under `off`, so the baseline pins `none`.
+  const auto [ub0, lb0, it0] =
+      run(BasisCrossMode::off, BackwardSeedSource::none);
   if (it0 == 0) {
     MESSAGE("backend reports no iteration count; nothing to compare");
     return;
@@ -219,17 +227,90 @@ TEST_CASE(  // NOLINT
   //   forward_to_backward  -> backward target re-solve + first aperture
   //   backward_to_forward  -> forward re-solve from the aperture chain
   //   full_cross           -> all of them
-  for (const auto mode : {BasisCrossMode::warm,
+  //   off + auto seed      -> backward chain starts from the forward basis
+  for (const auto mode : {BasisCrossMode::off,
+                          BasisCrossMode::warm,
                           BasisCrossMode::forward_to_backward,
                           BasisCrossMode::backward_to_forward,
                           BasisCrossMode::full_cross})
   {
     CAPTURE(static_cast<int>(mode));
-    const auto [ub1, lb1, it1] = run(mode);
+    const auto [ub1, lb1, it1] = run(mode, BackwardSeedSource::automatic);
     CAPTURE(it0);
     CAPTURE(it1);
     CHECK(it1 < it0);
     CHECK(ub1 == doctest::Approx(ub0).epsilon(1e-6));
     CHECK(lb1 == doctest::Approx(lb0).epsilon(1e-6));
   }
+}
+
+TEST_CASE(  // NOLINT
+    "Basis reload - a seed from before appended cut rows and an aperture "
+    "bound change reaches the cold optimum")
+{
+  // The backward chain start of a low_memory cell: the seed basis was
+  // captured before this iteration's cut rows were appended, the cell was
+  // released, and the aperture changed column bounds.  The seeded solve
+  // must reach the optimum of a cold solve of the very same LP — a seed
+  // may change the vertex of a degenerate LP, never the objective.
+  auto plp = make_compress_lp();
+  auto& sys = plp.system(first_scene_index(), first_phase_index());
+  sys.set_low_memory(LowMemoryMode::compress, CompressionCodec::zstd);
+  auto& li = sys.linear_interface();
+
+  REQUIRE(li.initial_solve(simplex_opts(/*warm=*/false)).has_value());
+  REQUIRE(li.is_optimal());
+  const auto seed = li.get_basis();
+  if (!seed.has_value()) {
+    MESSAGE("backend exposes no basis; warm start not applicable");
+    return;
+  }
+  const std::vector<double> sol(li.get_col_sol_raw().begin(),
+                                li.get_col_sol_raw().end());
+  const std::vector<double> low(li.get_col_low_raw().begin(),
+                                li.get_col_low_raw().end());
+
+  // A column strictly above its lower bound: halve its room (the seed
+  // basis turns primal infeasible, the dual simplex has to pivot).
+  std::size_t tj = sol.size();
+  for (std::size_t j = 0; j < sol.size(); ++j) {
+    if (std::isfinite(low[j]) && sol[j] > low[j] + 1e-3) {
+      tj = j;
+      break;
+    }
+  }
+  REQUIRE(tj < sol.size());
+  const ColIndex tight {static_cast<Index>(tj)};
+  const double new_upp = low[tj] + (0.5 * (sol[tj] - low[tj]));
+
+  // Two appended cut rows (one per side of the column) after capture.
+  const auto nrows_seed = static_cast<Index>(seed->num_rows());
+  for (const double coef : {1.0, -1.0}) {
+    SparseRow cut;
+    cut[tight] = coef;
+    cut.lowb = -1.0e6;
+    cut.uppb = LinearProblem::DblMax;
+    std::ignore = li.add_cut_row(cut);
+  }
+  REQUIRE(li.get_numrows() == nrows_seed + 2);
+
+  li.release_backend();
+  REQUIRE(li.is_backend_released());
+  REQUIRE(li.set_basis(*seed));  // reload + reconcile_basis
+  li.set_col_upp_raw(tight, new_upp);
+  const auto warm = measured(
+      li, [&] { return li.resolve(simplex_opts(/*warm=*/true)).has_value(); });
+  REQUIRE(warm.ok);
+
+  // Cold reference: the same LP (cut rows and bound replayed), no basis.
+  li.release_backend();
+  REQUIRE(li.is_backend_released());
+  const auto cold = measured(
+      li, [&] { return li.resolve(simplex_opts(/*warm=*/false)).has_value(); });
+  REQUIRE(cold.ok);
+  CHECK(li.get_numrows() == nrows_seed + 2);
+  CHECK(li.get_col_upp_raw()[tj] == doctest::Approx(new_upp));
+  CAPTURE(warm.iterations);
+  CAPTURE(cold.iterations);
+  CHECK(warm.obj == doctest::Approx(cold.obj).epsilon(1e-9));
 }

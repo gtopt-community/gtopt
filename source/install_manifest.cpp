@@ -37,6 +37,10 @@
 #include <gtopt/trusted_key_file.hpp>
 #include <gtopt/utils.hpp>
 
+#if GTOPT_PLATFORM_POSIX
+#  include <sys/stat.h>
+#endif
+
 namespace gtopt::install_manifest
 {
 
@@ -437,15 +441,40 @@ Report verify(const fs::path& manifest_path,
   return r;
 }
 
+fs::path release_trust_dir_for(std::string_view env_value, bool sealed)
+{
+  if (env_value.empty()) {
+    return fs::path {default_release_trust_dir};
+  }
+  if (!sealed) {
+    return fs::path {env_value};
+  }
+  // Sealed: only a root-owned directory nobody else may write.
+#if GTOPT_PLATFORM_POSIX
+  struct stat st {};
+  const std::string dir {env_value};
+  if (::stat(dir.c_str(), &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == 0
+      && (st.st_mode & (mode_t {S_IWGRP} | mode_t {S_IWOTH})) == 0)
+  {
+    return fs::path {env_value};
+  }
+#endif
+  SPDLOG_WARN(
+      "sealed: ignoring ${}={} (not a root-owned directory closed to group "
+      "and others); using {}",
+      release_trust_env,
+      env_value,
+      default_release_trust_dir);
+  return fs::path {default_release_trust_dir};
+}
+
 fs::path release_trust_dir()
 {
   // NOLINTNEXTLINE(concurrency-mt-unsafe)
-  if (const char* env = std::getenv(std::string {release_trust_env}.c_str());
-      env != nullptr && *env != '\0')
-  {
-    return env;
-  }
-  return fs::path {default_release_trust_dir};
+  const char* env = std::getenv(std::string {release_trust_env}.c_str());
+  return release_trust_dir_for(
+      env != nullptr ? std::string_view {env} : std::string_view {},
+      sealed::active());
 }
 
 bool verify_requested()

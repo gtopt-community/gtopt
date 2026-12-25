@@ -53,7 +53,22 @@ FUTURE_COST_FIELDS: tuple[str, ...] = (
     "cut_missing_state",
     "cut_target_discount",
     "load_feasibility_cuts",
+    "cut_filter",
 )
+
+#: Values of ``FutureCost.mode`` (``boundary_cuts_mode_entries`` in
+#: ``include/gtopt/sddp_enums.hpp``).
+BOUNDARY_CUTS_MODES: tuple[str, ...] = (
+    "noload",
+    "separated",
+    "combined",
+    "phi_expectation",
+    "average",
+)
+
+#: Values of ``FutureCost.cut_filter`` (``boundary_cut_filter_entries`` in
+#: ``include/gtopt/sddp_enums.hpp``).
+BOUNDARY_CUT_FILTERS: tuple[str, ...] = ("none", "dominated")
 
 _SDDP_METHODS = frozenset({"sddp", "cascade"})
 _MONOLITHIC_METHODS = frozenset({"monolithic"})

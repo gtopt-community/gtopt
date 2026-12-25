@@ -326,7 +326,15 @@ By default only the last active level writes a solution; intermediate
 levels skip their simulation pass.  With
 `cascade_options.write_level_outputs: true` every intermediate active
 level runs its simulation pass and writes a complete output set to
-`<output_directory>/<level name>/`:
+`<output_directory>/<level name>/`.  The directory name is the level
+name made portable (#988): every character outside letters, digits,
+space and `- _ . + = , ; ( ) [ ] { } @ # ~ ! $ % & ' ^` becomes `_`
+(`L0 "q"` writes to `L0 _q_/`), leading spaces and trailing dots /
+spaces are dropped, a Windows device name (`CON`, `NUL`, `COM1`, ...)
+gets a leading `_`, an empty result is `level_<index>`, and a name that
+clashes with an earlier level's directory (ignoring case) gets
+`_<index>` appended.  A name with a path separator, `.`, `..` or an
+absolute path is still rejected.
 
 | File / directory | Content |
 |------------------|---------|
@@ -349,6 +357,87 @@ level as soon as its `level_summary.json` appears, then on the final
 output: negative LMPs, unserved demand, fictitious losses, battery and
 hydro symptoms, LB / UB / gap per level.  Reports go to
 `<output_directory>/checks/` (see [Output checks](../output-checks.md)).
+
+### 2.7 Leaving Case Files Out of a Level
+
+A case can be split into files: the main planning JSON, the fragments it
+pulls in with `system.system_files`, and the PAMPL / JSON
+`user_constraint_files` those name.  gtopt remembers which file every
+element came from.  Two level fields use it:
+
+| Field | Effect at this level |
+|-------|----------------------|
+| `exclude_files` | the LP is built **without** the elements of these files |
+| `only_files` | the LP is built **only** with the elements of these files |
+
+The filter is **level-scoped**: the next level starts again from the full
+case (unless its own list says otherwise).  Each entry matches the
+basename of a case file exactly or as a glob (`*` any run, `?` one
+character, `[abc]` / `[a-z]` / `[!a]` a class): `laja.pampl`,
+`laja_water_rights.json`, `*_water_rights.json`.  Rules:
+
+- Both fields on one level is an error; an entry that matches no case
+  file is an error (it lists the case files), so a typo never keeps
+  everything silently.
+- An element defined by several files (a PAMPL `param` re-declared with
+  the same value in two files) is left out only when **every** one of
+  them is excluded.  Elements that gtopt synthesises after loading
+  (battery expansions, …) are always kept.
+- **No dangling references.** After the filter, a kept element that still
+  names a left-out one is an error that names both ends:
+  `user_constraint_array 'g3_min' (kept, from agree.pampl) references
+  'g3' via 'expression': generator_array 'g3' is only defined by the
+  left-out file agree.json`.  JSON elements are checked on their string
+  members (references by name), user constraints on the quoted element
+  ids and the bare param / set / table names of their expressions.  A
+  model meant to be dropped must therefore be **self-contained** in its
+  files: references go from the optional files to the main case, never
+  the reverse.
+- A level with a list always builds its own LP (like `system_file`); on
+  level 0 the base LP build is deferred (lazy base build, Section 2.5).
+  It combines with `system_file`: the filter then acts on the swapped
+  system (whose own fragments and PAMPL files are tagged the same way).
+- `gtopt_state.json` keeps the file of every element (`element_origins`,
+  written only when a level has a list), so a replay of the snapshot
+  filters the same elements.  It is left out in confidential mode.
+- No list: nothing changes (the LP is identical to a run without the
+  feature).
+
+The run logs, per level, what was left out:
+
+```text
+Cascade [warmup]: exclude_files laja_water_rights.json, laja.pampl, maule_water_rights.json, maule.pampl -> 214 element(s) left out of this level
+Cascade [warmup]:   dropped laja.pampl: 61 user_constraint_array, 12 user_param_array
+Cascade [warmup]:   dropped laja_water_rights.json: 18 flow_right_array, 4 volume_right_array
+```
+
+The use case is the irrigation agreements of the Chilean PLP cases:
+`plp2gtopt --method cascade` writes each agreement as a self-contained
+pair (`laja_water_rights.json` + `laja.pampl`, `maule_water_rights.json`
++ `maule.pampl`, see [Irrigation Agreements](../irrigation-agreements.md))
+and gives every uninodal level (`use_single_bus` true, inherited like
+any level option; in the default cascade the warm-up and uninodal
+levels) an `exclude_files` with the pairs the case emits.  The network
+levels, and always the last level, solve with the agreements
+(`--no-cascade-exclude-agreements` keeps them on every level):
+
+```json
+"level_array": [
+  {"uid": 1, "name": "warmup",
+   "exclude_files": ["laja_water_rights.json", "laja.pampl",
+                     "maule_water_rights.json", "maule.pampl"]},
+  {"uid": 2, "name": "uninodal",
+   "exclude_files": ["laja_water_rights.json", "laja.pampl",
+                     "maule_water_rights.json", "maule.pampl"]},
+  {"uid": 3, "name": "transport"}
+]
+```
+
+Cuts and states of a level without the agreements stay usable by the
+next level: the agreements only add constraints and state elements
+(`VolumeRight` balances), so the inherited cuts — keyed on the reservoir
+and storage states both levels share — remain lower bounds; the
+agreement states simply start from their initial values.
 
 ---
 
@@ -416,6 +505,159 @@ A representative pattern:
 All three levels reach the same optimal value, and level 2 converges
 in fewer iterations than level 1.
 
+### 3.3 Fast deterministic L0
+
+The first level of a long cascade only has to give the later levels a
+starting set of cuts, so it can be a cheap **deterministic (nested)
+Benders** on one hydrology:
+
+```json
+{
+  "name": "uninodal",
+  "model_options": {"use_single_bus": true},
+  "sddp_options": {
+    "num_apertures": 1,
+    "aperture_quantile": 0.10,
+    "forward_scenes": 1
+  }
+}
+```
+
+- `num_apertures = 1` with `aperture_quantile = q` keeps, per phase, the
+  one aperture at exceedance probability q of the wettest → driest
+  `Phase.apertures` list (`0.10` = P10, a wet but not extreme
+  hydrology).  Without `aperture_quantile` the level keeps its
+  `aperture_selection_mode` (`head` = P0, the wettest; the converters
+  set `head` on L0).
+- `forward_scenes = 1` builds the level with ONE scene active: the scene
+  holding the source scenario of the first phase's selected aperture
+  (else the first active scene).  Its forward pass draws from the
+  selected apertures (`forward_sampling_mode = apertures` for this
+  level), so the forward and the backward pass solve the same inflows:
+  the level is deterministic and its bounds meet (LB = UB) at
+  convergence.  When it is the last level, its simulation pass runs on
+  the same selected-aperture hydrology: the simulation evaluates the
+  model that was iterated, not the scene's own inflows.  The level always builds its own LP (the caller's base LP
+  has every scene), so `lazy_base_build` defers the base build.
+- **Transition.**  The next level installs every inherited cut of a
+  `forward_scenes` level on **each** of its scenes (and stores each copy,
+  so a later level inherits them too); `CascadeLevelStats.inherited.
+  installed` counts the installed copies, `rows_read` the file rows.
+  The single scene ran at probability 1 (scenario probabilities are
+  renormalised over the active scenes), so each copy is rescaled to its
+  scene's probability p: `α ≥ p · (rhs + g·x)`.
+  The cuts stay subject to the usual checks (`inherit_cuts_lb_tol`,
+  `inherit_cuts_lb_failed`).
+- **Validity.**  The level relaxes only the network (uninodal); the
+  hydrology is a real historical aperture.  Its cuts are valid for a
+  later level whose backward set contains that aperture in every phase:
+  with `head` (P0) this holds by construction for the `head` / `stride`
+  selections of the later levels (both keep the wettest entry); with
+  another quantile, include the L0 aperture in the later levels' sets
+  or rely on the inheritance checks.
+- **Order.**  Like `head` / `stride` / `tail`, the quantile reads each
+  phase's wetness order: gtopt's own inflow-energy index over
+  `Phase.apertures` (`sddp_options.aperture_order = "auto"`, default since
+  1.5.0, for every case), or the list as written when `"given"` is set
+  by hand.  `aperture_order_check` verifies a `"given"`
+  order; it reports a quantile level under its `aperture_selection_mode`.
+  See [SDDP: wetness order](sddp.md#aperture-wetness-order).
+
+`plp2gtopt --cascade-l0-hydrology` writes this level: `p0` (default,
+`head`), `pNN` (`aperture_quantile = NN/100`) or `legacy` (the pre-1.5
+L0: `head`, every scene).
+
+### 3.4 Line losses of a lossless level, served as demand
+
+A line-loss model needs two flow variables (or tangent rows) per line
+and block.  `transition.demand_loss_estimate = "previous_level"` gives a
+level the network losses without any of them: the previous level runs
+lossless, its line flows give the losses analytically, and this level
+serves them as extra demand.
+
+After the previous active level ends, and before this level's LP is
+built, the cascade takes the flows of that level's last forward pass
+(its simulation pass when it runs one) in every scene and computes
+
+```text
+loss_l,stb = R_l / V_l^2 * f_l,stb^2        [MW]   (R in ohm, V in kV)
+eps_tb     = scale * sum_s p_s sum_l loss_l,stb
+                   / sum_s p_s sum_d served_d,stb
+```
+
+`eps_tb` is added to the `Demand.lossfactor` of every demand of this
+level: a demand withdraws `(1 + lossfactor_d + eps_tb) * load`.
+
+- One factor per (stage, block), equal for all demands and all
+  scenarios: `Demand.lossfactor` has no scenario axis.
+- R, V and the per-unit base are those of the LP loss models
+  ([formulation](../formulation/mathematical-formulation.md#losses-of-a-lossless-solution-served-as-demand)).
+  A line without resistance uses `lossfactor * |f|` (DC link, converter
+  station).  A line that states it has no losses (`use_line_losses =
+  false`, `line_losses_mode = "none"`) and a lossless zero-impedance tie
+  count 0.
+- The columns and coefficients are recorded once, when the previous
+  level's LP is built; each forward solve reads only the primal.  R, V,
+  `lossfactor` and the per-unit base are input data (per stage or block)
+  that nothing changes after the build: a dynamic line rating (`dlr`),
+  `units_out`, apertures, forward sampling and profiles move limits and
+  right-hand sides only.  A line or demand inactive in a stage has no
+  column there and counts nothing.
+- Battery-charge and pump loads get no factor and are not in the
+  denominator.  A demand's own `lossfactor` is kept and the estimate
+  added to it (the log gives the count).
+- `demand_loss_scale` (default 1) multiplies the factor.  A reduced
+  network has no internal lines, so its flows give fewer losses than the
+  full network: calibrate the scale for such a level.
+- A level with a loss model on any of its lines ignores the estimate
+  with a WARNING (the losses would count twice).  With lines that carry
+  their own `use_line_losses` / `line_losses_mode`, a lossless level needs
+  `line_losses_override = true` next to `use_line_losses = false`.
+- A single-bus previous level has no flows: WARNING, factor 0.
+- **Loop flows of a transport level.**  Without Kirchhoff rows and
+  without losses, a meshed network may circulate power around a loop up
+  to the line limits at zero cost, and `R f^2` counts it.  A factor above
+  10 % (before the scale) logs a WARNING; it is still used as computed,
+  and smaller loop flows stay unnoticed.  Give the lines a small `tcost`
+  (e.g. 0.01 $/MWh), which removes the free loops, or take the estimate
+  from a level with `use_kirchhoff = true`, whose flows are unique.
+- The option belongs to the level's `transition`, so it is never
+  inherited (`model_options_inherit` does not touch it), and the factors
+  are attached to this level's LP only: the next level starts from the
+  case data again.  They do not appear in `planning.json`: an energy
+  balance of the level's output must take them from the file below.
+- The previous level may use another network (`system_file`); the levels
+  share stages and blocks.
+- Optimality cuts of a level with the estimate carry the cost of the
+  estimated losses.  A later level that inherits them while its true
+  losses are lower can start with LB above UB
+  (`inherit_cuts_lb_tol` reports it).
+
+The level logs the energy-weighted mean, the minimum and the maximum
+factor in %, and writes `demand_loss_estimate_<level>.csv` in its output
+directory: `stage, block, duration, probability, loss_mw, demand_mw,
+scale, lossfactor` (expected MW over the scenarios).  The same table,
+unscaled, is kept next to `cascade_progress.json`: `--recover` /
+`--hot-start` at this level reads it and applies the current
+`demand_loss_scale`; if it is missing the run stops with an error.
+
+Transport, full network without losses, full network with losses:
+
+```json
+"level_array": [
+  {"name": "transport",
+   "model_options": {"use_kirchhoff": false, "use_line_losses": false}},
+  {"name": "full",
+   "model_options": {"use_kirchhoff": true, "use_line_losses": false},
+   "transition": {"inherit_optimality_cuts": -1,
+                  "demand_loss_estimate": "previous_level",
+                  "demand_loss_scale": 1.0}},
+  {"name": "lossy",
+   "model_options": {"use_kirchhoff": true, "use_line_losses": true,
+                     "line_losses_mode": "tangent_signed_flow"}}
+]
+```
+
 ---
 
 ## 4. Configuration Reference
@@ -474,6 +716,8 @@ plain SDDP solver.
 | `model_options_inherit` | string | from global | `"cumulative"`: merge `model_options` onto the previous level's effective options; `"base"`: onto the cascade base only (Section 4.6) |
 | `system_file` | string | (absent) | JSON whose `system` replaces the network for this level (Section 2.5) |
 | `aperture_system_file` | string | (absent) | Simplified system for this level's backward-pass apertures |
+| `exclude_files` | array of string | `[]` | Case files (basename or glob) whose elements this level leaves out; exclusive with `only_files` (Section 2.7) |
+| `only_files` | array of string | `[]` | Case files (basename or glob) whose elements are the only ones this level keeps; exclusive with `exclude_files` (Section 2.7) |
 | `sddp_options` | CascadeLevelMethod | (absent) | Per-level solver parameters |
 | `transition` | CascadeTransition | (absent) | Transfer rules from previous level |
 
@@ -484,8 +728,10 @@ plain SDDP solver.
 | `max_iterations` | int | from global; `500` at level 0 | Max training iterations for this level. When neither the level nor the global `sddp_options.max_iterations` budget sets a cap, level 0 (which builds the global lower bound from scratch) falls back to the `[sddp] max-iterations-level0` built-in default (500); later levels inherit the plain `[sddp] max-iterations` default (100). Any explicit cap wins |
 | `min_iterations` | int | from global | Min iterations before convergence |
 | `apertures` | array of UIDs | from global | Aperture UIDs; `[]` = pure Benders, absent = inherit |
-| `num_apertures` | int | from global | First-N per-phase aperture selector |
-| `aperture_selection_mode` | string | from global | `head` (first N, i.e. the N wettest under the plp2gtopt order), `stride`, `tail` |
+| `num_apertures` | int | from global | Per-phase aperture count, picked from the phase's wetness order by `aperture_selection_mode` |
+| `aperture_selection_mode` | string | `cascade_options.sddp_options`, else an explicitly set global value, else `strata` | `strata` (the default since 1.5.0, as for plain SDDP: N ranges around quantile points of the wetness order, each with its own probability as weight (never moved), represented by its median aperture and moved wetter only as needed, so the subset is never drier than the whole list and as close as possible to its energy; see [SDDP](sddp.md)), `stride` (N spread over the wetness order at `round(i·(M−1)/(N−1))`), `head` (the N wettest), `tail` (the N driest). A rule set by hand — on the level, in `cascade_options.sddp_options` or in the global `sddp_options` (mode or `aperture_quantile`) — wins over the `strata` default; an unset global rule does not. Setting it on a level drops an inherited `aperture_quantile` |
+| `aperture_quantile` | number | from global | Quantile selection in [0, 1]: the N apertures nearest this exceedance probability (`0.10` = P10); replaces `aperture_selection_mode` (see [Planning options](../planning-options.md)) |
+| `forward_scenes` | int | every scene | `1`: the level keeps ONE representative scene and its forward pass samples the selected apertures (`forward_sampling_mode = apertures` for the level). See [3.3 Fast deterministic L0](#33-fast-deterministic-l0). Other values are rejected |
 | `aperture_chunk_mode` | string | from global | `per_scene`, `per_aperture` or `chunked` (see [SDDP, Aperture task grouping](sddp.md#aperture-task-grouping)) |
 | `aperture_chunk_size` | int | from global | K apertures per task under `chunked` (legacy `-1` = `per_scene`) |
 | `aperture_solve_mode` | string | from global | `cold`, `warm`, `reduced_cost`, `dual_shared`, `screened` |
@@ -495,16 +741,18 @@ plain SDDP solver.
 | `aperture_fcut_after_drops` | int | from global | Drops of an aperture before it switches to feasibility cuts on this level (counters restart at every level) |
 | `aperture_fcut_sharing` | bool | from global | Install aperture feasibility cuts on every scene |
 | `aperture_fcut_reduced_iterations` | int | from global | `feasibility_cut_reforward`: iterations of this level (0-based) with the reduced s-1..s re-forward window |
-| `algorithm_switch_iteration` | int | from global | Mixed LP algorithm schedule of this level: the level's first N iterations use the configured algorithms, then both passes switch to `algorithm_after_switch` with a warm basis (counted from the level's first iteration; 0 = off; plp2gtopt emits 10 on the warm-up level, 2 on the later ones; see [SDDP, Mixed algorithm schedule](sddp.md#mixed-algorithm-schedule)) |
+| `algorithm_switch_iteration` | int | from global | Mixed LP algorithm schedule of this level: the level's first N iterations use the configured algorithms, then both passes switch to `algorithm_after_switch` with a warm basis (counted from the level's first iteration; 0 = off; plp2gtopt emits 2 on every level (10 on the warm-up level until 2026-12-18); see [SDDP, Mixed algorithm schedule](sddp.md#mixed-algorithm-schedule)) |
 | `algorithm_after_switch` | string | from global | LP algorithm after the switch on this level (`dual`, `primal`, `barrier`, `default`) |
+| `shared_root_phase` | string | from global | Solve a deterministic phase 0 once for all scenes in this level's training forward passes (`off`, `auto`; see [SDDP, Shared Root Phase](sddp.md#461-shared-root-phase-shared_root_phase)) |
 | `convergence_tol` | real | from global | Relative gap tolerance |
 | `stationary_tol` | real | from global | ΔUB stationarity tolerance |
 | `stationary_window` | int | from global | Stationarity look-back window |
-| `stationary_bound` | string | from global | Signal the stationary stop watches: `ub_best_lb` (default), `ub_best`, `ub`, `lb`, `either`, `both`, `off` |
+| `stationary_bound` | string | from global | Signal the stationary stop watches: `ub_lb` (default), `ub_best_lb`, `ub_best`, `ub`, `lb`, `either`, `both`, `off` |
 | `stationary_ub_best_filter` | string | from global | Best-UB eligibility filter: `none` (default) or `clean` (sddp.md §4.5) |
 | `stationary_ub_best_max_gap` | number | from global | Largest effective gap of a best-UB eligible iteration under `clean` (default 0.10) |
 | `stationary_window_scope` | string | from global | `cumulative` (default): the previous levels' seeded iterations count toward `stationary_window`; `level`: own iterations only |
-| `stationary_gap_ceiling` | real | from global | Gap ceiling for a stationary stop |
+| `stationary_lb_tol` | real | from global | LB tolerance of the `ub_lb` stationary stop (LB moderately stationary) |
+| `stationary_stop_with_fcuts` | bool | from global | Accept this level's stationary stop on an iteration that built aperture feasibility cuts (default `true`; `false` = the cuts block it; see [SDDP §4.4](sddp.md#feasibility-cuts-for-infeasible-apertures-aperture_infeasibility)) |
 | `elastic_mode` | string | from global | Elastic-filter mode of this level |
 | `elastic_penalty` | real | from global | Elastic slack penalty of this level |
 | `forward_solver_options` | SolverOptions | from global | Forward-pass solver options for this level, layered on `sddp_options.forward_solver_options`: the optional fields the level sets win (tolerances, `mip_gap`, `time_limit`, `scaling`, `barrier_solver`, `mip_lp_algorithm`, `mip_heuristic_effort`, `param_file`, …); `algorithm`, `threads` and `crossover` are not per-level. CLI: `--set cascade_options.level_array.N.sddp_options.forward_solver_options.barrier_solver=ipx` |
@@ -521,8 +769,10 @@ plain SDDP solver.
 | `inherit_cuts_key_mismatch` | string | `"error"` | A key whose uid resolves to an element of ANOTHER name (a reused uid): `"error"` fails the level; `"warn"` re-resolves it by name |
 | `inherit_cuts_state_map_file` | string | unset | CSV state map `x_prev = M · x_this` of the transition (Section 4.8); `gtopt-net reduce` writes `<out>.state_map.csv` |
 | `inherit_cuts_max_loss` | real | `0.10` | Fraction of inherited cuts that may be lost before the transfer report is logged at ERROR level |
-| `inherit_cuts_lb_tol` | real | `1e-4` | Inherited-bound check: after the level's first iteration, LB above UB by more than this (relative) is an ERROR; negative disables |
-| `inherit_cuts_lb_failed` | string | `"warn"` | Action on a failed inherited-bound check: `"warn"` keeps the cuts (the gap is flagged as not a valid convergence certificate), `"purge"` drops the level's cuts and re-solves with its own cuts only, `"error"` aborts the cascade |
+| `inherit_cuts_lb_tol` | real | `1e-4` | Inherited-bound check: after the level's first iteration, LB above UB by more than this (relative) is a WARNING; negative disables |
+| `inherit_cuts_lb_failed` | string | `"warn"` | Action on a failed inherited-bound check: `"warn"` keeps the cuts and the level iterates on (its gap may be negative), `"purge"` drops the level's cuts and re-solves with its own cuts only; LB above UB never stops the cascade |
+| `demand_loss_estimate` | string | `"none"` | `"previous_level"`: analytic line losses `R/V²·f²` of the previous level's flows, added to the loss factor of this level's demands ([Section 3.4](#34-line-losses-of-a-lossless-level-served-as-demand)). CLI: `--set cascade_options.level_array.N.transition.demand_loss_estimate=previous_level` |
+| `demand_loss_scale` | real | `1.0` | Multiplier of that factor (>= 0), e.g. for the lines a reduced network removed |
 
 The same fields, with the other cascade options, are listed in the
 options reference: [Planning Options — CascadeOptions Fields](../planning-options.md#cascadeoptions-fields).
@@ -553,8 +803,19 @@ too.  With `"base"` the level merges onto the cascade base
 (the planning `model_options` plus `cascade_options.model_options`) and
 ignores the earlier levels.
 
-Cumulative stays the default, for compatibility: the shipped cascades
-(`plp2gtopt`) set each option only on the level where it changes.  In
+Cumulative stays the default, for compatibility.  The shipped cascades
+(`plp2gtopt -M cascade` / `cascade-reduced`, `gtopt-daily`,
+`pp2gtopt`, `ose2gtopt --method cascade`, `opendss2gtopt-vad-cascade`)
+state `lossless` on every level: `true` on the relaxation levels
+(`warmup`, `uninodal`, `transport`, `full_network_lossless`, the reduced
+levels, `ose2gtopt`'s `reduced_transport`, the VAD `transport_lp` /
+`*_lossless_lp`), the case's value (default `false`) on the final level
+and on the levels that keep the line losses (`ose2gtopt`'s
+`reduced_flowgates`, the VAD `ldf_lp`),
+so the relaxations' `lossless = true` never carries into the lossy
+final level.  `lossless = true` drops the fictitious electrical and
+network losses (lines, battery and storage efficiencies and standing
+losses, pumps, converters); water losses such as seepage stay.  In
 cumulative mode the cascade logs one warning per level that names every
 option it inherits from an earlier level's override, the level that set
 it, and the base value:
@@ -608,23 +869,26 @@ When more than `inherit_cuts_max_loss` (10 %) of the cuts are lost
 (unresolved keys, phases or scenes this level does not have), the block
 is an ERROR: the level inherits almost nothing.  After the level's
 first iteration the cascade checks that the inherited lower bound does
-not exceed the upper bound (`inherit_cuts_lb_tol`); if it does, an
-ERROR names the transition and how its coefficients were resolved.
-`inherit_cuts_lb_failed` decides what happens then:
-`warn` (default) keeps the cuts — the bound stays over-tight for the
-whole level and a stationary stop can report `converged` with a
-negative gap, so the level's log line, the summary and
-`cascade_levels.csv` / `level_summary.json`
-(`inherited_lb_check_failed`, `inherited_purged`) say that the gap is
-not a valid convergence certificate; `purge` removes the inherited cuts
+not exceed the upper bound (`inherit_cuts_lb_tol`); if it does, a
+WARNING names the transition and how its coefficients were resolved.
+`inherit_cuts_lb_failed` decides what happens then (#1100):
+`warn` (default) keeps the cuts — the level iterates on and stops by
+its own rule (UB best no longer improving), possibly with a negative
+gap; the level's log line, the summary and `cascade_levels.csv` /
+`level_summary.json` (`inherited_lb_check_failed`, `inherited_purged`)
+report that LB ended above UB.  LB above UB is never an error: it
+never stops the cascade, never marks the solution invalid and never
+suppresses the output.  `purge` removes the inherited cuts
 and every cut built on them in the first iteration(s) and re-solves the
 level with its own cuts only (a forget pass, `inherit_optimality_cuts
-= N`, acts at its forget point instead); `error` stops the cascade.
+= N`, acts at its forget point instead).
 Foreign boundary cuts (a `boundary_cuts_file` from another system) are
 the known exception: their negative gap is expected.  Every
 plp2gtopt case loads the PLP boundary cuts through
 `system.future_cost_array`, so a small LB > UB on a plp cascade level is
-this effect, not a transfer error.  Example: a 23-year PLP case, first
+this effect, not a transfer error.  Example (a run of the 4-level
+default, before `full_network_lossless` split the terminal level,
+#1125): a 23-year PLP case, first
 12 stages, 1 hydrology, default 4-level plp2gtopt cascade: every
 inherited coefficient resolves by identity (66 cuts / 484 coefficients
 into L1, 99 / 749 into L2, 132 into L3, none lost or unmapped), and L1
@@ -994,7 +1258,7 @@ The effective per-level limit is
 `min(per_level_max, remaining_global_budget)`.  When the global budget
 is exhausted, the cascade stops regardless of which level is active.
 
-> **Level-0 default**: when neither the level nor the
+> **Level-0 default** (#1080): when neither the level nor the
 > global budget sets a cap, level 0 falls back to the
 > `[sddp] max-iterations-level0` built-in default (**500**) instead of
 > the plain `max-iterations` default (100) — level 0 builds the global
@@ -1039,12 +1303,12 @@ including the **stationary-gap secondary criterion** (see
 `stationary_bound` to enable secondary convergence detection at that
 level — useful when simplified models converge to a non-zero gap
 plateau, or when the UB keeps moving without getting lower
-(`stationary_bound = ub_best_lb`, the default: the best UB and the LB
-have both stalled).  With `stationary_window_scope = cumulative` (the
+(`stationary_bound = ub_lb`, the default: the current UB has stalled
+and the LB is moderately stationary; the UB-LB gap is not a criterion).  With `stationary_window_scope = cumulative` (the
 default) a level counts the last iterations of the previous levels
 toward its `stationary_window` minimum, so a level that inherits a
 stable policy can stop after fewer than `stationary_window` iterations
-of its own (the gap ceiling and `min_iterations` still apply);
+of its own (`min_iterations` still applies);
 `stationary_window_scope = level` requires `stationary_window`
 iterations of the level's own (see
 [SDDP_SOLVER.md §4.5](sddp.md#45-convergence-check)).

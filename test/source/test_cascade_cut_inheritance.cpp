@@ -1345,8 +1345,9 @@ TEST_CASE(  // NOLINT
   // Look for at least one "X/2 feasible" aperture batch line.  The
   // format is:
   //     "SDDP Aperture [iN sM pK]: <X>/<Y> feasible, ..."
-  // Y must be 2 because `select_apertures(_, 2, head)` reduces the
-  // per-phase aperture vector to its first 2 entries before
+  // Y must be 2 because `num_apertures = 2` (default `strata`: one
+  // aperture for the wet half and one for the dry half of the list)
+  // reduces the per-phase aperture vector to 2 entries before
   // `build_effective_apertures` materialises the effective list.
   int aperture_lines_with_denom_2 = 0;
   int aperture_lines_with_denom_4 = 0;

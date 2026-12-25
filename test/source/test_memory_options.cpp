@@ -47,7 +47,7 @@ namespace
   return PlanningOptionsLP {std::move(po)};
 }
 
-struct SddpRun
+struct MemoryOptionsSddpRun
 {
   double ub {0.0};
   double lb {0.0};
@@ -57,7 +57,9 @@ struct SddpRun
 /// options, @p tune_sddp the SDDPOptions; @p probe inspects the PlanningLP
 /// after the run.
 template<typename Tune, typename TuneSddp, typename Probe>
-[[nodiscard]] SddpRun run_sddp(Tune&& tune, TuneSddp&& tune_sddp, Probe&& probe)
+[[nodiscard]] MemoryOptionsSddpRun run_memory_sddp(Tune&& tune,
+                                                   TuneSddp&& tune_sddp,
+                                                   Probe&& probe)
 {
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   planning.options.method = MethodType::sddp;
@@ -245,7 +247,7 @@ TEST_CASE("memory options - drop_element_collections")  // NOLINT
 {
   for (const bool drop : {true, false}) {
     CAPTURE(drop);
-    const auto r = run_sddp(
+    const auto r = run_memory_sddp(
         [&](PlanningOptions& o)
         {
           o.sddp_options.low_memory_mode = LowMemoryMode::off;
@@ -260,7 +262,7 @@ TEST_CASE("memory options - drop_element_collections")  // NOLINT
           CHECK(sys.low_memory_mode() == LowMemoryMode::off);
           CHECK(sys.collections_droppable() == drop);
         });
-    static SddpRun ref {};
+    static MemoryOptionsSddpRun ref {};
     if (drop) {
       ref = r;
     } else {
@@ -295,13 +297,13 @@ TEST_CASE("memory options - release_after_alpha")  // NOLINT
   }
 
   // Same bounds either way on a full SDDP run.
-  std::vector<SddpRun> runs;
+  std::vector<MemoryOptionsSddpRun> runs;
   for (const bool release : {true, false}) {
-    runs.push_back(
-        run_sddp([](PlanningOptions& o)
-                 { o.sddp_options.low_memory_mode = LowMemoryMode::compress; },
-                 [&](SDDPOptions& s) { s.release_after_alpha = release; },
-                 kNoProbe));
+    runs.push_back(run_memory_sddp(
+        [](PlanningOptions& o)
+        { o.sddp_options.low_memory_mode = LowMemoryMode::compress; },
+        [&](SDDPOptions& s) { s.release_after_alpha = release; },
+        kNoProbe));
   }
   CHECK(runs[1].ub == doctest::Approx(runs[0].ub).epsilon(1e-9));
   CHECK(runs[1].lb == doctest::Approx(runs[0].lb).epsilon(1e-9));
@@ -309,11 +311,11 @@ TEST_CASE("memory options - release_after_alpha")  // NOLINT
 
 TEST_CASE("memory options - free_solver_scratch")  // NOLINT
 {
-  std::vector<SddpRun> runs;
+  std::vector<MemoryOptionsSddpRun> runs;
   for (const bool free_scratch : {true, false}) {
     CAPTURE(free_scratch);
     bool any_scratch = false;
-    runs.push_back(run_sddp(
+    runs.push_back(run_memory_sddp(
         [](PlanningOptions& o)
         { o.sddp_options.low_memory_mode = LowMemoryMode::off; },
         [&](SDDPOptions& s) { s.free_solver_scratch = free_scratch; },
@@ -340,10 +342,10 @@ TEST_CASE("memory options - free_solver_scratch")  // NOLINT
 
 TEST_CASE("memory options - release_backends under off")  // NOLINT
 {
-  std::vector<SddpRun> runs;
+  std::vector<MemoryOptionsSddpRun> runs;
   for (const bool release : {false, true}) {
     CAPTURE(release);
-    runs.push_back(run_sddp(
+    runs.push_back(run_memory_sddp(
         [&](PlanningOptions& o)
         {
           o.sddp_options.low_memory_mode = LowMemoryMode::off;

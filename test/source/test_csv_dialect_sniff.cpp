@@ -10,19 +10,20 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <initializer_list>
 #include <string>
 #include <string_view>
 #include <vector>
 
-#include <arrow/api.h>
-#include <arrow/io/api.h>
-#include <arrow/io/compressed.h>
-#include <arrow/util/compression.h>
+#if GTOPT_USE_ARROW
+#  include <arrow/api.h>
+#endif
 #include <doctest/doctest.h>
 #include <gtopt/array_index_traits.hpp>
 #include <gtopt/csv_dialect_sniff.hpp>
+#include <zstd.h>
 
 #include "log_capture.hpp"
 #include "tmp_dir_helpers.hpp"
@@ -53,14 +54,13 @@ void write_file(const std::filesystem::path& path, std::string_view body)
 
 void write_zst(const std::filesystem::path& path, std::string_view body)
 {
-  auto file = arrow::io::FileOutputStream::Open(path.string());
-  REQUIRE(file.ok());
-  auto codec = arrow::util::Codec::Create(arrow::Compression::ZSTD);
-  REQUIRE(codec.ok());
-  auto out = arrow::io::CompressedOutputStream::Make(codec->get(), *file);
-  REQUIRE(out.ok());
-  REQUIRE((*out)->Write(body.data(), static_cast<int64_t>(body.size())).ok());
-  REQUIRE((*out)->Close().ok());
+  const auto bound = ZSTD_compressBound(static_cast<std::size_t>(body.size()));
+  std::string compressed(bound, '\0');
+  const auto n = ZSTD_compress(
+      compressed.data(), compressed.size(), body.data(), body.size(), 1);
+  REQUIRE(!ZSTD_isError(n));
+  compressed.resize(n);
+  write_file(path, compressed);
 }
 
 /// The `value` column of a successfully read table, as doubles.
@@ -70,12 +70,66 @@ void write_zst(const std::filesystem::path& path, std::string_view body)
   const auto col = table->GetColumnByName("value");
   REQUIRE(col != nullptr);
   for (const auto& chunk : col->chunks()) {
+#if GTOPT_USE_ARROW
     const auto dbl = std::static_pointer_cast<arrow::DoubleArray>(chunk);
-    for (int64_t i = 0; i < dbl->length(); ++i) {
+    for (std::int64_t i = 0; i < dbl->length(); ++i) {
       out.push_back(dbl->Value(i));
     }
+#else
+    const auto& dbl = column_as<DoubleArray>(*chunk);
+    for (std::int64_t i = 0; i < dbl.length(); ++i) {
+      out.push_back(dbl.Value(i));
+    }
+#endif
   }
   return out;
+}
+
+/// Type assertions dual-backend (native ColumnType vs arrow::Type::id()).
+[[nodiscard]] auto column_is_int32(const ArrowTable& table,
+                                   std::string_view name) -> bool
+{
+  const auto col = table->GetColumnByName(std::string {name});
+  if (!col) {
+    return false;
+  }
+#if GTOPT_USE_ARROW
+  return col->type()->id() == arrow::Type::INT32;
+#else
+  return col->type() == ColumnType::int32;
+#endif
+}
+
+[[nodiscard]] auto column_is_double(const ArrowTable& table,
+                                    std::string_view name) -> bool
+{
+  const auto col = table->GetColumnByName(std::string {name});
+  if (!col) {
+    return false;
+  }
+#if GTOPT_USE_ARROW
+  return col->type()->id() == arrow::Type::DOUBLE;
+#else
+  return col->type() == ColumnType::float64;
+#endif
+}
+
+[[nodiscard]] auto column_is_integer(const ArrowTable& table,
+                                     std::string_view name) -> bool
+{
+  const auto col = table->GetColumnByName(std::string {name});
+  if (!col) {
+    return false;
+  }
+#if GTOPT_USE_ARROW
+  return arrow::is_integer(col->type()->id());
+#else
+  const auto t = col->type();
+  return t == ColumnType::int8 || t == ColumnType::int16
+      || t == ColumnType::int32 || t == ColumnType::int64
+      || t == ColumnType::uint8 || t == ColumnType::uint16
+      || t == ColumnType::uint32 || t == ColumnType::uint64;
+#endif
 }
 
 }  // namespace
@@ -338,8 +392,7 @@ TEST_CASE("csv_read_table reads the semicolon/decimal-comma dialect")  // NOLINT
       REQUIRE(values.size() == 2);
       CHECK(values[0] == doctest::Approx(50.5));
       CHECK(values[1] == doctest::Approx(40.0));
-      CHECK((*table)->GetColumnByName("stage")->type()->id()
-            == arrow::Type::INT32);
+      CHECK(column_is_int32(*table, "stage"));
       const auto msgs = logs.messages();
       CHECK(std::ranges::count_if(
                 msgs,
@@ -393,9 +446,10 @@ TEST_CASE("csv_read_table reads the semicolon/decimal-comma dialect")  // NOLINT
 
 TEST_CASE("csv_read_table: LF, CRLF and lone-CR line endings")  // NOLINT
 {
-  // Arrow's CSV lexer ends a row at LF, CRLF or a lone CR.  Every
-  // combination below must read 2 rows with a DOUBLE `value` column (a
-  // '\r' left in the last field would turn it into a string column).
+  // Arrow's CSV lexer ends a row at LF, CRLF or a lone CR; the reader
+  // without Arrow refuses the lone CR.  Every other combination below must
+  // read 2 rows with a DOUBLE `value` column (a '\r' left in the last field
+  // would turn it into a string column).
   const auto dir = gtopt::test::unique_test_dir("csv_line_endings");
   const auto stem = dir / "pmax";
   for (const std::string_view eol : {"\n", "\r\n", "\r"}) {
@@ -422,10 +476,16 @@ TEST_CASE("csv_read_table: LF, CRLF and lone-CR line endings")  // NOLINT
             write_file(stem.string() + ".csv", body);
           }
           const auto table = csv_read_table(stem);
+#if !GTOPT_USE_ARROW
+          if (eol == "\r") {
+            REQUIRE_FALSE(table.has_value());
+            CHECK(contains(table.error(), "carriage return"));
+            continue;
+          }
+#endif
           REQUIRE(table.has_value());
           REQUIRE((*table)->num_rows() == 2);
-          REQUIRE((*table)->GetColumnByName("value")->type()->id()
-                  == arrow::Type::DOUBLE);
+          REQUIRE(column_is_double(*table, "value"));
           const auto values = values_of(*table);
           CHECK(values.at(0) == doctest::Approx(1.5));
           CHECK(values.at(1) == doctest::Approx(2.5));
@@ -437,14 +497,23 @@ TEST_CASE("csv_read_table: LF, CRLF and lone-CR line endings")  // NOLINT
   {
     // Input tables are numeric-only (a text column is rejected), so the
     // check is the type: a kept '\r' would make `uid` a string column.
-    write_file(stem.string() + ".csv", "stage,value,uid\r1,1.5,1\r2,2.5,2\r");
     std::filesystem::remove(stem.string() + ".csv.zst");
-    const auto table = csv_read_table(stem);
-    REQUIRE(table.has_value());
-    const auto uid = (*table)->GetColumnByName("uid");
-    REQUIRE(uid != nullptr);
-    CHECK(arrow::is_integer(uid->type()->id()));
-    CHECK(values_of(*table).at(1) == doctest::Approx(2.5));
+    for (const std::string_view eol : {"\r\n", "\r"}) {
+      CAPTURE(eol.size());
+      write_file(stem.string() + ".csv",
+                 std::format("stage,value,uid{0}1,1.5,1{0}2,2.5,2{0}", eol));
+      const auto table = csv_read_table(stem);
+#if !GTOPT_USE_ARROW
+      if (eol == "\r") {
+        REQUIRE_FALSE(table.has_value());
+        CHECK(contains(table.error(), "carriage return"));
+        continue;
+      }
+#endif
+      REQUIRE(table.has_value());
+      CHECK(column_is_integer(*table, "uid"));
+      CHECK(values_of(*table).at(1) == doctest::Approx(2.5));
+    }
   }
 
   std::filesystem::remove_all(dir);

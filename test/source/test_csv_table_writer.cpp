@@ -7,20 +7,26 @@
  *            see LICENSING.md
  */
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <limits>
+#include <memory>
 #include <optional>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include <arrow/api.h>
+#include <arrow/csv/api.h>
 #include <arrow/io/compressed.h>
 #include <arrow/io/file.h>
+#include <arrow/io/memory.h>
 #include <arrow/util/compression.h>
 #include <doctest/doctest.h>
 #include <gtopt/array_index_traits.hpp>
@@ -329,7 +335,12 @@ TEST_CASE("read_csv_table keeps text columns, infers numbers")  // NOLINT
 
   SUBCASE("a column typed by the schema is converted, not inferred")
   {
-    const auto types = arrow::schema({arrow::field("uid", arrow::float64())});
+    // The schema-driven typed read: force uid to double via the shared
+    // SchemaOverrides (the old arrow::schema argument predates the
+    // dual-backend reader of issue #1053).
+    const SchemaOverrides types {
+        {.name = "uid", .type = ColumnType::float64},
+    };
     const auto typed = read_csv_table(kOutputCsv, types);
     REQUIRE(typed.has_value());
     const auto tt = typed.value_or(nullptr);
@@ -427,4 +438,165 @@ TEST_CASE("read_csv_output_table: plain, .gz, .zst, missing")  // NOLINT
   }
 
   std::filesystem::remove_all(dir);
+}
+
+namespace
+{
+
+/// The column types of gtopt's tables, with the values that
+/// matter: nulls, NaN, inf, -0, denormals and text in need of quotes.
+[[nodiscard]] std::shared_ptr<arrow::Table> cst_table(bool tricky_text)
+{
+  using D = std::numeric_limits<double>;
+  constexpr int rows = 5000;  // several of Arrow's batches
+  // NOLINTNEXTLINE(bugprone-random-generator-seed)
+  std::mt19937_64 rng(7);
+  arrow::Int32Builder i32;
+  arrow::Int64Builder i64;
+  arrow::DoubleBuilder f64;
+  arrow::FloatBuilder f32;
+  arrow::StringBuilder text;
+  const std::vector<double> special {
+      0.0,
+      -0.0,
+      1e5,
+      1.5e-5,
+      1e10,
+      1e-7,
+      D::infinity(),
+      -D::infinity(),
+      D::quiet_NaN(),
+      D::denorm_min(),
+      D::max(),
+  };
+  for (int k = 0; k < rows; ++k) {
+    if (k % 17 == 3) {
+      REQUIRE(i32.AppendNull().ok());
+      REQUIRE(i64.AppendNull().ok());
+      REQUIRE(f64.AppendNull().ok());
+      REQUIRE(f32.AppendNull().ok());
+      REQUIRE(text.AppendNull().ok());
+      continue;
+    }
+    const auto u = static_cast<std::size_t>(k);
+    const double x = u < special.size()
+        ? special[u]
+        : std::bit_cast<double>(static_cast<std::uint64_t>(rng()));
+    REQUIRE(i32.Append(static_cast<std::int32_t>(rng())).ok());
+    REQUIRE(i64.Append(static_cast<std::int64_t>(rng())).ok());
+    REQUIRE(f64.Append(x).ok());
+    REQUIRE(f32.Append(std::bit_cast<float>(static_cast<std::uint32_t>(rng())))
+                .ok());
+    REQUIRE(text.Append(!tricky_text     ? std::format("n{}", k)
+                            : k % 3 == 0 ? std::format("a \"q\" {}", k)
+                            : k % 3 == 1 ? std::format("a,{}\nb", k)
+                                         : std::string {})
+                .ok());
+  }
+  return arrow::Table::Make(arrow::schema({
+                                arrow::field("uid", arrow::int32()),
+                                arrow::field("big", arrow::int64()),
+                                arrow::field("x", arrow::float64()),
+                                arrow::field("f", arrow::float32()),
+                                arrow::field("name", arrow::utf8()),
+                            }),
+                            {
+                                i32.Finish().ValueOrDie(),
+                                i64.Finish().ValueOrDie(),
+                                f64.Finish().ValueOrDie(),
+                                f32.Finish().ValueOrDie(),
+                                text.Finish().ValueOrDie(),
+                            });
+}
+
+[[nodiscard]] std::string cst_stream(const arrow::Table& t,
+                                     CsvStreamQuoting q,
+                                     bool header)
+{
+  auto out = arrow::io::BufferOutputStream::Create().ValueOrDie();
+  const auto st = write_csv_stream(t, q, header, *out);
+  REQUIRE_MESSAGE(st.ok(), st.ToString());
+  return out->Finish().ValueOrDie()->ToString();
+}
+
+[[nodiscard]] std::string cst_arrow(const arrow::Table& t,
+                                    CsvStreamQuoting q,
+                                    bool header)
+{
+  auto opts = arrow::csv::WriteOptions::Defaults();
+  opts.include_header = header;
+  opts.quoting_style = q == CsvStreamQuoting::none
+      ? arrow::csv::QuotingStyle::None
+      : arrow::csv::QuotingStyle::Needed;
+  if (q == CsvStreamQuoting::none) {
+    opts.quoting_header = arrow::csv::QuotingStyle::None;
+  }
+  auto out = arrow::io::BufferOutputStream::Create().ValueOrDie();
+  const auto st = arrow::csv::WriteCSV(t, opts, out.get());
+  REQUIRE_MESSAGE(st.ok(), st.ToString());
+  return out->Finish().ValueOrDie()->ToString();
+}
+
+}  // namespace
+
+TEST_CASE("write_csv_stream writes the bytes of arrow::csv")  // NOLINT
+{
+  for (const bool header : {true, false}) {
+    CAPTURE(header);
+    const auto plain = cst_table(/*tricky_text=*/false);
+    CHECK(cst_stream(*plain, CsvStreamQuoting::none, header)
+          == cst_arrow(*plain, CsvStreamQuoting::none, header));
+    for (const bool tricky : {false, true}) {
+      CAPTURE(tricky);
+      const auto t = cst_table(tricky);
+      CHECK(cst_stream(*t, CsvStreamQuoting::text, header)
+            == cst_arrow(*t, CsvStreamQuoting::text, header));
+    }
+  }
+  SUBCASE("a chunked table and a table without rows")
+  {
+    const auto t = cst_table(/*tricky_text=*/true);
+    const auto chunked =
+        arrow::ConcatenateTables({t->Slice(0, 7), t->Slice(7, 0), t->Slice(7)})
+            .ValueOrDie();
+    CHECK(cst_stream(*chunked, CsvStreamQuoting::text, true)
+          == cst_arrow(*t, CsvStreamQuoting::text, true));
+    CHECK(cst_stream(*t->Slice(0, 0), CsvStreamQuoting::text, true)
+          == cst_arrow(*t->Slice(0, 0), CsvStreamQuoting::text, true));
+  }
+  SUBCASE("a boolean column")
+  {
+    arrow::BooleanBuilder b;
+    REQUIRE(b.AppendValues(std::vector<bool> {true, false}).ok());
+    const auto t =
+        arrow::Table::Make(arrow::schema({arrow::field("b", arrow::boolean())}),
+                           {b.Finish().ValueOrDie()});
+    CHECK(cst_stream(*t, CsvStreamQuoting::none, true)
+          == cst_arrow(*t, CsvStreamQuoting::none, true));
+  }
+  SUBCASE("the text itself")
+  {
+    arrow::DoubleBuilder x;
+    REQUIRE(x.AppendValues({0.1, 1e5, 1.5e-5, 1e10, 1e-7, -0.0}).ok());
+    REQUIRE(x.AppendNull().ok());
+    arrow::StringBuilder name;
+    REQUIRE(
+        name.AppendValues({"a", "b,c", "q\"r", "", "l\nm", "d e", "f"}).ok());
+    const auto t = arrow::Table::Make(
+        arrow::schema({
+            arrow::field("x", arrow::float64()),
+            arrow::field("name", arrow::utf8()),
+        }),
+        {x.Finish().ValueOrDie(), name.Finish().ValueOrDie()});
+    CHECK(cst_stream(*t, CsvStreamQuoting::text, true)
+          == "\"x\",\"name\"\n0.1,\"a\"\n100000,\"b,c\"\n"
+             "0.000015,\"q\"\"r\"\n1e+10,\"\"\n1e-7,\"l\nm\"\n"
+             "-0,\"d e\"\n,\"f\"\n");
+  }
+  SUBCASE("without quotes a cell that needs them is an error")
+  {
+    const auto t = cst_table(/*tricky_text=*/true);
+    auto out = arrow::io::BufferOutputStream::Create().ValueOrDie();
+    CHECK_FALSE(write_csv_stream(*t, CsvStreamQuoting::none, true, *out).ok());
+  }
 }

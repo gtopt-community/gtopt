@@ -81,7 +81,7 @@ struct LossKnobs
 {
   std::string_view mode = "none";
   int loss_segments = 4;
-  double loss_cost_eps = 0.0;  ///< global model_options.loss_cost_eps
+  double loss_thermal_cost = 0.0;  ///< global model_options.loss_thermal_cost
   int loss_secant_segments = 1;
   bool loss_use_sos2 = false;
 };
@@ -186,7 +186,7 @@ private:
     opts.model_options.scale_objective = 1000.0;
     opts.model_options.demand_fail_cost = 1000.0;
     // Always explicit: 0 must disable ε (the unset default is 0.1).
-    opts.model_options.loss_cost_eps = knobs.loss_cost_eps;
+    opts.model_options.loss_thermal_cost = knobs.loss_thermal_cost;
     opts.lp_matrix_options.col_with_names = true;
     opts.lp_matrix_options.row_with_names = true;
     opts.lp_matrix_options.col_with_name_map = true;
@@ -220,6 +220,18 @@ private:
   auto& reg = SolverRegistry::instance();
   reg.load_all_plugins();
   return reg.has_solver("cplex");
+}
+
+[[nodiscard]] auto count_cols(const LinearInterface& li,
+                              std::string_view substr) -> int
+{
+  int count = 0;
+  for (const auto& [name, idx] : li.col_name_map()) {
+    if (name.contains(substr)) {
+      ++count;
+    }
+  }
+  return count;
 }
 
 [[nodiscard]] auto find_col(const LinearInterface& li, std::string_view substr)
@@ -376,7 +388,7 @@ TEST_CASE(
   // fp = fn = X earns 35·loss_n(X) at bus4 and pays 10·loss_p(X) at
   // bus1: strictly profitable, circulation runs to the caps and both
   // equality loss ladders fill completely (loss = c·env² each).
-  // Activation: pi_a + pi_b < −2ε (ε = loss_cost_eps = 0 here).
+  // Activation: pi_a + pi_b < −2ε (ε = loss_thermal_cost = 0 here).
   RingFixture fix(LossKnobs {.mode = "piecewise"});
   auto& li = fix.lp();
   auto result = li.resolve();
@@ -468,7 +480,10 @@ TEST_CASE(
   // comment claiming "arbitrage immunity still holds" for the chord
   // row (line_losses.cpp:1672-1675) is FALSE under negative LMPs —
   // the chord bounds ℓ by v, and nothing bounds v from above but its
-  // own column cap.
+  // own column cap.  Since the single-piece |f| proxy was dropped
+  // (drop_abs_proxy) the chord is gone too: ℓ is bounded by its column
+  // bound c·fmax², the same set projected on (f, ℓ), so the sink and
+  // these physical assertions are unchanged.
   // Fix path: loss_use_sos2 + loss_secant_segments ≥ 2 (exact
   // bracket, see the SOS2 guard below) or ε sized against the worst
   // credible negative pair-sum (see the eps=1 guard below).
@@ -481,16 +496,14 @@ TEST_CASE(
   const auto sol = li.get_col_sol_raw();
   const double f14 =
       sol[static_cast<std::size_t>(value_of(find_col(li, "line_flows_4_")))];
-  const double v14 =
-      sol[static_cast<std::size_t>(value_of(find_col(li, "line_flow_abs_4_")))];
+  // Two-sided single piece: no |f| proxy v any more (drop_abs_proxy
+  // in line_losses.cpp); the sink is ℓ itself, up to its column bound.
+  CHECK(count_cols(li, "line_flow_abs_4_") == 0);
   const double loss14 =
       sol[static_cast<std::size_t>(value_of(find_col(li, "line_lossp_4_")))];
   CAPTURE(f14);
-  CAPTURE(v14);
   CAPTURE(loss14);
 
-  // v decouples from |f| (the defect enabler)…
-  CHECK(v14 > std::abs(f14) + 100.0);
   // …and ℓ decouples from physics: booked ℓ vs c·f².
   const double physical = kCLoss * f14 * f14;
   CAPTURE(physical);
@@ -504,15 +517,15 @@ TEST_CASE(
 {
   // DEFECT-DOCUMENTING TEST — channel (D) threshold.
   //
-  // ε is loss-priced (the v columns carry only the 0.001 $/MWh
-  // loss_flow_abs_cost degeneracy pin), so the sink is profitable iff
+  // ε is loss-priced (no |f| proxy v exists by default), so the sink is
+  // profitable iff
   // |pi_a + pi_b|/2 > ε.  The plexos2gtopt production default
   // ε = 0.1 protects only up to a pair-sum of −0.2 $/MWh — a
   // −25 $/MWh congestion corridor blows straight through it: v
   // inflates to the envelope (the pin is no deterrent when ℓ-dumping
   // pays 12.5 $/MWh) and ℓ rides the chord to its c·env² cap.
   RingFixture fix(
-      LossKnobs {.mode = "tangent_signed_flow", .loss_cost_eps = 0.1});
+      LossKnobs {.mode = "tangent_signed_flow", .loss_thermal_cost = 0.1});
   auto& li = fix.lp();
   auto result = li.resolve();
   REQUIRE(result.has_value());
@@ -521,15 +534,14 @@ TEST_CASE(
   const auto sol = li.get_col_sol_raw();
   const double f14 =
       sol[static_cast<std::size_t>(value_of(find_col(li, "line_flows_4_")))];
-  const double v14 =
-      sol[static_cast<std::size_t>(value_of(find_col(li, "line_flow_abs_4_")))];
+  // Two-sided single piece: no |f| proxy v any more (drop_abs_proxy
+  // in line_losses.cpp); the sink is ℓ itself, up to its column bound.
+  CHECK(count_cols(li, "line_flow_abs_4_") == 0);
   const double loss14 =
       sol[static_cast<std::size_t>(value_of(find_col(li, "line_lossp_4_")))];
   CAPTURE(f14);
-  CAPTURE(v14);
   CAPTURE(loss14);
 
-  CHECK(v14 > std::abs(f14) + 100.0);
   CHECK(loss14 > 5.0);
 }
 
@@ -540,7 +552,7 @@ TEST_CASE(
   // DEFECT-DOCUMENTING TEST — channel (D), loss-priced ε semantics.
   //
   // Since the 2026-07 re-point, ε lands on the LOSS column only (the
-  // v columns carry the loss_flow_abs_cost pin, 0.001 $/MWh).  The single
+  // default has no |f| proxy v).  The single
   // closure condition is ε > |pi_a + pi_b|/2 = 12.5 here; ε = 1.0 is far below
   // it, so ℓ-dumping nets 11.5 $/MWh and the LP inflates v to the envelope and
   // ℓ to the c·env² cap — same exposure as ε = 0.1.
@@ -550,7 +562,7 @@ TEST_CASE(
   // physics survived — the toll bought only partial protection at
   // ~ε $/MWh per lossy line of LMP distortion.)
   RingFixture fix(
-      LossKnobs {.mode = "tangent_signed_flow", .loss_cost_eps = 1.0});
+      LossKnobs {.mode = "tangent_signed_flow", .loss_thermal_cost = 1.0});
   auto& li = fix.lp();
   auto result = li.resolve();
   REQUIRE(result.has_value());
@@ -559,20 +571,17 @@ TEST_CASE(
   const auto sol = li.get_col_sol_raw();
   const double f14 =
       sol[static_cast<std::size_t>(value_of(find_col(li, "line_flows_4_")))];
-  const double v14 =
-      sol[static_cast<std::size_t>(value_of(find_col(li, "line_flow_abs_4_")))];
+  // Two-sided single piece: no |f| proxy v any more (drop_abs_proxy
+  // in line_losses.cpp); the sink is ℓ itself, up to its column bound.
+  CHECK(count_cols(li, "line_flow_abs_4_") == 0);
   const double loss14 =
       sol[static_cast<std::size_t>(value_of(find_col(li, "line_lossp_4_")))];
   CAPTURE(f14);
-  CAPTURE(v14);
   CAPTURE(loss14);
 
   // The corridor still carries real flow…
   CHECK(std::abs(f14) > 10.0);
-  // DEFECT: v inflates past |f| (the 0.001 $/MWh pin is no deterrent
-  // against an 11.5 $/MWh loss-dumping incentive)…
-  CHECK(v14 > std::abs(f14) + 100.0);
-  // …and ℓ sits at the cap, far above physics.
+  // DEFECT: ℓ sits at the cap, far above physics.
   CHECK(loss14 > 5.0);
 }
 
@@ -590,7 +599,7 @@ TEST_CASE(
   // the incidence is loss-scaled (ε·2λ per marginal MWh), not a
   // flow toll.
   RingFixture fix(
-      LossKnobs {.mode = "tangent_signed_flow", .loss_cost_eps = 20.0});
+      LossKnobs {.mode = "tangent_signed_flow", .loss_thermal_cost = 20.0});
   auto& li = fix.lp();
   auto result = li.resolve();
   REQUIRE(result.has_value());
@@ -599,25 +608,15 @@ TEST_CASE(
   const auto sol = li.get_col_sol_raw();
   const double f14 =
       sol[static_cast<std::size_t>(value_of(find_col(li, "line_flows_4_")))];
-  const double v14 =
-      sol[static_cast<std::size_t>(value_of(find_col(li, "line_flow_abs_4_")))];
+  // Two-sided single piece: no |f| proxy v any more (drop_abs_proxy
+  // in line_losses.cpp); the sink is ℓ itself, up to its column bound.
+  CHECK(count_cols(li, "line_flow_abs_4_") == 0);
   const double loss14 =
       sol[static_cast<std::size_t>(value_of(find_col(li, "line_lossp_4_")))];
   CAPTURE(f14);
-  CAPTURE(v14);
   CAPTURE(loss14);
 
   CHECK(std::abs(f14) > 10.0);
-  // v is pinned to |f| by the loss_flow_abs_cost tie-break (0.001
-  // $/MWh, 1e-6 in LP units at scale_objective 1000).  Under the former
-  // internal 1e-6 $/MWh pin (1e-9 in the LP, below every solver's dual
-  // tolerance) HiGHS 1.12 returned v = the 1000 MW envelope.  Assert
-  // the abs row and that the pin is present, not the solver's
-  // tie-break.
-  CHECK(v14 >= std::abs(f14) - 0.01);
-  CHECK(li.get_obj_coeff()[static_cast<std::size_t>(
-            value_of(find_col(li, "line_flow_abs_4_")))]
-        > 0.0);
   // ℓ collapses to the tangent lower envelope: within c·f² from above.
   CHECK(loss14 <= (kCLoss * f14 * f14) + 1e-4);
 }
@@ -635,13 +634,13 @@ TEST_CASE(
   // was Δε · (Σ|f| + Σℓ) ≈ 5 · 360 ≈ 1800 $ on this fixture — a
   // regression to v-pricing trips the bound immediately.
   RingFixture fix15(
-      LossKnobs {.mode = "tangent_signed_flow", .loss_cost_eps = 15.0});
+      LossKnobs {.mode = "tangent_signed_flow", .loss_thermal_cost = 15.0});
   auto& li15 = fix15.lp();
   REQUIRE(li15.resolve().value_or(-1) == 0);
   const double obj15 = li15.get_obj_value();
 
   RingFixture fix20(
-      LossKnobs {.mode = "tangent_signed_flow", .loss_cost_eps = 20.0});
+      LossKnobs {.mode = "tangent_signed_flow", .loss_thermal_cost = 20.0});
   auto& li20 = fix20.lp();
   REQUIRE(li20.resolve().value_or(-1) == 0);
   const double obj20 = li20.get_obj_value();

@@ -2,11 +2,26 @@ repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
     hooks:
-      # Verbatim PLP input files are kept byte-for-byte.
+      # Byte-exact files are never touched by the whitespace fixers
+      # (end-of-file-fixer added a final newline to
+      # maule.tampl and changed the rendered PAMPL): verbatim PLP inputs,
+      # PAMPL templates (*.tampl), fuzz corpora, signed certification
+      # vectors and other test fixtures / data, solver goldens, vendored
+      # third-party assets.
       - id: trailing-whitespace
-        exclude: ^(docs/irrigation/sources|scripts/plp2gtopt/tests/fixtures)/plp_[0-9-]+/
+        exclude: &byte_exact |
+          (?x)^(
+            (docs/irrigation/sources|scripts/plp2gtopt/tests/fixtures)/plp_[0-9-]+/
+            | .*\.tampl$
+            | fuzz/corpus/
+            | test/fixtures/
+            | scripts/.*/tests/(data|fixtures)/
+            | tools/(test_data|sienna_goldens|powermodels_goldens)/
+            | cases/.*/golden[^/]*$
+            | guiservice/static/vendor/
+          )
       - id: end-of-file-fixer
-        exclude: ^(docs/irrigation/sources|scripts/plp2gtopt/tests/fixtures)/plp_[0-9-]+/
+        exclude: *byte_exact
       - id: check-yaml
       - id: check-added-large-files
         # Agreement texts (public acts) kept next to their analysis.
@@ -86,20 +101,41 @@ repos:
         files: (^|/)(CMakeLists\.txt|[^/]*\.cmake)$|^tools/dep_audit\.lock$
         pass_filenames: false
         verbose: true
+      # Every CPM dependency must be fetchable by an anonymous public
+      # checkout: https only, no git@ / ssh, no private repository (the
+      # gtopt-lu-dev pin).  --warn until gtopt-lu has its public URL;
+      # release.yml fails on it.
+      - id: check-public-cpm-urls
+        name: CPM dependency URLs are public (https, no private repo)
+        entry: python3 tools/generate_sbom.py --check-public-urls
+        language: system
+        files: (^|/)(CMakeLists\.txt|[^/]*\.cmake)$|^tools/generate_sbom\.py$
+        pass_filenames: false
+        verbose: true
+      # CHANGELOG: no truncated bullet, no link to a path the public repo
+      # does not carry, no internal wording; a never-released version
+      # (1.4.1 with 1.5.0 next) is a warning until the sibling 1.5.0
+      # fixes land, then drop --warn-versions.
+      - id: check-changelog
+        name: CHANGELOG lint (truncated bullets, unpublished links, versions)
+        entry: python3 tools/check_changelog.py --warn-versions
+        language: system
+        files: ^CHANGELOG\.md$
+        verbose: true
       - id: check-latex-math
         name: LaTeX math in Markdown (same as the Docs workflow)
         entry: python3 tools/check_latex_math.py
         language: system
         files: \.md$
         exclude: ^studies/
-      #: one atomic writer per language
+      # one atomic writer per language
       # (include/gtopt/atomic_file.hpp, gtopt_shared/atomic_write.py).
       - id: check-atomic-writes
         name: no hand-rolled temp + rename (use the atomic writer)
         entry: python3 tools/check_atomic_writes.py
         language: system
         files: ^(source|include|standalone|plugins|scripts|guiservice)/.*\.(cpp|hpp|h|cc|py)$
-      #: every C++ file write through the shared file layer
+      # every C++ file write through the shared file layer
       # (include/gtopt/file_io.hpp, atomic_file.hpp); allow list with reasons.
       - id: check-raw-file-io
         name: no raw file writes outside gtopt::fio (use the file layer)

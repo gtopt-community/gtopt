@@ -24,7 +24,9 @@ self-discharge, energy bounds and initial / final targets.  With `bus`
 set, gtopt creates the discharge generator, the charge demand and the
 linking converter by itself (unified definition); with
 `source_generator` as well, the battery is coupled behind the meter to
-a solar or wind plant through an internal bus.  Energy (`capacity`,
+a solar or wind plant through an internal bus.  `charge_source` instead
+caps the charge by the output of a co-located plant that keeps its own
+bus (`charge[b] ≤ generation[b]`, AC-coupled hybrid).  Energy (`capacity`,
 `expcap`, …) and power (`power_capacity`, `power_expcap`, …) are
 separate expansion axes.  Daily cycling (`daily_cycle`), cycle limits
 (`max_cycles_day`), per-mode commitment and reserve deliverability are
@@ -61,7 +63,9 @@ input reference: [input data §3.5](../input-data.md#35-battery).
 | `type` | string | — | — | Element type tag (free-form metadata; not used by the LP). |
 | `description` | string | — | — | Optional free-text description |
 | `bus` | integer or string (uid or name) | — | — | Connected bus uid or name (optional) |
+| `pricing_node` | integer or string (uid or name) | — | — | Pricing node (Pnode bus uid or name) whose marginal cost values this element's energy; unset = the connection bus. Metadata only: not read by the LP. |
 | `source_generator` | integer or string (uid or name) | — | — | Co-located generator uid or name for generation-coupled mode (solar+battery); when set, the generator feeds the battery directly |
+| `charge_source` | integer or string (uid or name) | — | — | Co-located generator uid or name bounding the charge: charge ≤ its generation per block; the plant keeps its own bus |
 | `input_efficiency` | number \| array \| filename | p.u. | 1.0 | Charge efficiency [p.u.] (default: 1.0) |
 | `output_efficiency` | number \| array \| filename | p.u. | 1.0 | Discharge efficiency [p.u.] (default: 1.0) |
 | `annual_standing_loss` | number \| array \| filename | p.u./year | — | Annual self-discharge loss factor [p.u./year] |
@@ -71,6 +75,7 @@ input reference: [input data §3.5](../input-data.md#35-battery).
 | `eini` | number | MWh | emin | Initial state-of-charge [MWh] (default: emin) |
 | `efin` | number | MWh | free | Required final state-of-charge [MWh] (default: free) |
 | `efin_cost` | number | \$/MWh | — | Penalty cost per unit of efin shortfall [\$/MWh] (soft end-of-horizon target; mirrors Reservoir.efin_cost) |
+| `efin_mode` | string | — | — | 'hard' or 'soft' end target. Unset: soft when efin_cost > 0, else hard; a bare efin_cost 0 is an error. |
 | `soft_emin` | number \| array \| filename | MWh | — | Soft minimum SoC [MWh] — allows SoC to drop below at a penalty cost |
 | `soft_emin_cost` | number \| array \| filename | \$/MWh | — | Penalty cost [\$/MWh] for SoC below soft_emin |
 | `pmax_charge` | number \| array \| filename | MW | — | Maximum charging power [MW] |
@@ -97,6 +102,7 @@ input reference: [input data §3.5](../input-data.md#35-battery).
 | `max_cycles_day` | number | cycles/day | — | Daily energy-throughput limit — PLEXOS ``Battery.Max Cycles Day`` [cycles/day]. |
 | `commitment` | boolean (true/false) | — | — | When true, pmin_charge / pmin_discharge become per-mode floors gated by per-block binaries (converter u_charge; the uc_<bat>_gen commitment status for discharge). |
 | `exclusive_charge_discharge` | boolean (true/false) | — | true when unset | With commitment = true: add the charge/discharge exclusivity constraint u_charge + u_discharge <= 1 per block (default true when unset; ignored without commitment). |
+| `mode_binary` | boolean (true/false) | — | — | One per-block charge/discharge mode binary z: p_discharge <= Pd*z, p_charge <= Pc*(1-z). Exclusive with one integer; no pmin floors, not with commitment. Unset: model_options.battery_mode_binary. |
 | `reserve_sustain_hours` | number | h | — | Native BESS reserve rows: sustain duration T [h] for the power-headroom and SoC-sufficiency rows (unset = legacy) |
 | `reserve_discharge_credit` | boolean (true/false) | — | false = charge-side only | Credit discharge in the BESS down-reserve headroom (default false = charge-side only) |
 | `reserve_energy_usage_up` | number | MWh/MW/h | — | Expected up-reserve deployment energy charged to the SoC [MWh/MW/h] |
@@ -252,7 +258,7 @@ input reference: [input data §3.6](../input-data.md#36-converter).
 | `battery` | integer or string (uid or name) | — | required | Battery uid or name linked by this converter |
 | `generator` | integer or string (uid or name) | — | required | Generator uid or name used for battery discharge |
 | `demand` | integer or string (uid or name) | — | required | Demand uid or name used for battery charge |
-| `conversion_rate` | number \| array \| filename | MWh/MWh | 1.0 | Energy conversion ratio [MWh/MWh] (default: 1.0) |
+| `conversion_rate` | number \| array \| filename | MWh/MWh | 1.0 | Grid-side per battery-side energy [MWh/MWh], same factor on charge and discharge: a rescaling, no loss (use Battery input_efficiency / output_efficiency) (default: 1.0) |
 | `capacity` | number \| array \| filename | MW | — | Initial converter capacity [MW] |
 | `expcap` | number \| array \| filename | MW/module | — | Capacity per expansion module [MW/module] |
 | `expmod` | number \| array \| filename | count | — | Maximum number of expansion modules [count] |
@@ -266,6 +272,7 @@ input reference: [input data §3.6](../input-data.md#36-converter).
 | `fixed_om_cost` | number \| array \| filename | \$/MW-year | — | Fixed O&M of the expansion capacity [\$/MW-year], charged with the annuity on the capacity built |
 | `commitment` | boolean (true/false) | — | — | When true, add per-block u_charge / u_discharge binaries to gate pmin_charge / pmin_discharge on the linked Battery. |
 | `exclusive_charge_discharge` | boolean (true/false) | — | true when unset | With commitment = true: add u_charge + u_discharge <= 1 per block (row charge_discharge_exclusive; default true when unset). |
+| `mode_binary` | boolean (true/false) | — | — | One per-block mode binary (column mode): gen <= Pd*z (mode_discharge), load <= Pc*(1-z) (mode_charge). Not with commitment. Unset: model_options.battery_mode_binary. |
 | `energy_power_ratio` | number | h | — | Fixed duration [h] of the linked battery (energy = ratio × power) |
 
 <!-- END generated-fields converter_array -->
@@ -310,6 +317,8 @@ dual, `_cost` reduced cost of the column; selected with
 | `generation_dual`, `demand_dual` | \$/MWh | Duals of the discharge and charge coupling rows | default |
 | `capacity_dual` | \$/MWh | Dual of the power-capacity row | default; capacity set |
 | `power_envelope_dual` | \$/MWh | Dual of the charge + discharge power envelope | default; `battery_power_envelope` on |
+| `mode_sol` | 0/1 | Single mode binary `z` (1 = discharge mode) | `mode_binary` / `battery_mode_binary` on |
+| `mode_discharge_dual`, `mode_charge_dual` | \$/MWh | Duals of `p_discharge ≤ Pd·z` / `p_charge ≤ Pc·(1 − z)`; after a MIP, from the fixed-integer pricing LP: nonzero = the bus price is conditional on the fixed mode | `mode_binary` on |
 | `reserve_up_headroom_dual`, `reserve_dn_headroom_dual`, `reserve_up_energy_dual`, `reserve_dn_energy_dual` | \$/MWh | Duals of the native BESS reserve rows | default; `reserve_sustain_hours` set |
 | `capainst_sol` | MW | Installed capacity per stage | only when expandable |
 | `capacost_sol` | \$/h | Hourly annuity of the capacity built so far | only when expandable |

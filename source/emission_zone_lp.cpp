@@ -360,6 +360,8 @@ bool EmissionZoneLP::add_cap_window_to_lp(SystemContext& sc,
       .variable_uid = uid(),
       .energy_scale = sc.options().variable_scale_map().lookup(
           cname, CumulativeName, uid()),
+      // tCO2: no energy meaning, never relaxed by the elastic clones.
+      .elastic_relax = false,
       .eini = 0.0,
       .free_level = true,
   };

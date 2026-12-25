@@ -70,7 +70,7 @@ struct Knobs
   std::optional<std::string> flow_direction {};
   double demand = 50.0;
   double gcost = 10.0;
-  std::optional<double> loss_cost_eps {};
+  std::optional<double> loss_thermal_cost {};
 };
 
 struct Fixture
@@ -163,8 +163,8 @@ private:
     if (k.line_tangent_points) {
       ln.line_losses_tangent_points = *k.line_tangent_points;
     }
-    if (k.loss_cost_eps) {
-      ln.loss_cost_eps = k.loss_cost_eps;
+    if (k.loss_thermal_cost) {
+      ln.loss_thermal_cost = k.loss_thermal_cost;
     }
     s.line_array = {ln};
     return s;
@@ -424,29 +424,38 @@ TEST_CASE("tsf lower bound — secant rows and coefficients")  // NOLINT
   auto& li = fix.lp();
   const auto loss = col_of(li, "line_lossp_");
   const auto flow = col_of(li, "line_flows_");
-  const auto v = col_of(li, "line_flow_abs_");
+  // Two-sided single piece: no |f| proxy (drop_abs_proxy), so the
+  // secant rows go on ±f — a row pair per piece.
+  CHECK(cols_with(li, "line_flow_abs_").empty());
   const auto rows = lower_rows(li);
-  REQUIRE(rows.size() == m);  // one row per piece on v (not ±f pairs)
+  REQUIRE(rows.size() == 2 * m);
 
   std::vector<std::pair<double, double>> got;
+  int n_pos = 0;
   for (const auto& r : rows) {
     const double a = li.get_coeff(r, loss);
-    CHECK(li.get_coeff(r, flow) == 0.0);
-    got.emplace_back(-li.get_coeff(r, v) / a,
-                     li.get_row_low()[value_of(r)] / a);
+    const double cf = li.get_coeff(r, flow);
+    n_pos += (cf < 0.0) ? 1 : 0;  // ``ℓ ≥ slope·f`` side
+    got.emplace_back(std::abs(cf) / a, li.get_row_low()[value_of(r)] / a);
   }
+  CHECK(n_pos == m);
   std::ranges::sort(got);
   for (int j = 1; j <= m; ++j) {
     const double lo = kF * (j - 1) / m;
     const double hi = kF * j / m;
     CAPTURE(j);
-    CHECK(got[j - 1].first == doctest::Approx(kC * (lo + hi)));
-    CHECK(got[j - 1].second == doctest::Approx(-kC * lo * hi));
+    for (const int side : {0, 1}) {
+      const auto& g = got[(2 * static_cast<std::size_t>(j - 1))
+                          + static_cast<std::size_t>(side)];
+      CHECK(g.first == doctest::Approx(kC * (lo + hi)));
+      CHECK(g.second == doctest::Approx(-kC * lo * hi));
+    }
   }
-  // Same LP size per line-block as the K tangents minus K − m rows.
+  // Same LP size as the K = 2m tangents (one row per tangent / per
+  // secant side).
   Fixture tan(Knobs {.K = K});
   CHECK(tan.lp().get_numcols() == li.get_numcols());
-  CHECK(tan.lp().get_numrows() - li.get_numrows() == K - m);
+  CHECK(tan.lp().get_numrows() == li.get_numrows());
   // The loss column bound is unchanged (c·F²).
   CHECK(li.get_col_upp()[value_of(loss)] == doctest::Approx(kC * kF * kF));
 }
@@ -645,28 +654,29 @@ TEST_CASE("tsf lower bound — one-way and asymmetric ratings")  // NOLINT
 
 TEST_CASE("tsf lower bound — chord variants and decoupled envelopes")  // NOLINT
 {
-  SUBCASE("L = 2 chord: secant rows on Σ v_l, m stays 4")
+  SUBCASE("L = 2 without SOS2: no |f| proxy, ±f row pairs, m stays 4")
   {
     Fixture fix(Knobs {.pwl = "secant", .secant_segments = 2});
     auto& li = fix.lp();
-    CHECK(cols_with(li, "line_flow_abs_").size() == 2);
-    CHECK(lower_rows(li).size() == 4);
+    CHECK(cols_with(li, "line_flow_abs_").empty());
+    CHECK(lower_rows(li).size() == 2 * 4);
     for (const double x : {-80.0, -10.0, 0.0, 37.5, kF}) {
       CHECK(envelope_at(li, x) == doctest::Approx(secant_pwl(x, 4)));
     }
     const auto s = solve(fix);
     CHECK(s.loss == doctest::Approx(secant_pwl(s.flow, 4)));
   }
-  SUBCASE("L = 3 chord: m rounded up to 6")
+  SUBCASE("L = 3 without SOS2: no chord, so m is NOT rounded up (4)")
   {
     Fixture fix(Knobs {.pwl = "secant", .secant_segments = 3});
     auto& li = fix.lp();
-    CHECK(lower_rows(li).size() == 6);
+    CHECK(cols_with(li, "line_flow_abs_").empty());
+    CHECK(lower_rows(li).size() == 2 * 4);
     for (const double x : {-kF, -50.0, 0.0, 1.0 / 3.0 * kF, 75.0}) {
-      CHECK(envelope_at(li, x) == doctest::Approx(secant_pwl(x, 6)));
+      CHECK(envelope_at(li, x) == doctest::Approx(secant_pwl(x, 4)));
     }
     const auto s = solve(fix);
-    CHECK(s.loss == doctest::Approx(secant_pwl(s.flow, 6)));
+    CHECK(s.loss == doctest::Approx(secant_pwl(s.flow, 4)));
   }
   SUBCASE("SOS2 λ-form: ±f row pairs (structure only)")
   {
@@ -751,18 +761,18 @@ TEST_CASE(  // NOLINT
   std::vector<Solved> open;
   for (const auto& k :
        {
-           Knobs {.demand = 30.0, .gcost = -100.0, .loss_cost_eps = 0.0},
+           Knobs {.demand = 30.0, .gcost = -100.0, .loss_thermal_cost = 0.0},
            Knobs {
                .pwl = "secant",
                .demand = 30.0,
                .gcost = -100.0,
-               .loss_cost_eps = 0.0,
+               .loss_thermal_cost = 0.0,
            },
            Knobs {
                .tangent_points = "minimax",
                .demand = 30.0,
                .gcost = -100.0,
-               .loss_cost_eps = 0.0,
+               .loss_thermal_cost = 0.0,
            },
        })
   {
@@ -782,7 +792,7 @@ TEST_CASE(  // NOLINT
       .pwl = "secant",
       .demand = 30.0,
       .gcost = -100.0,
-      .loss_cost_eps = 500.0,
+      .loss_thermal_cost = 500.0,
   });
   const auto c = solve(closed);
   CHECK(c.flow - (c.loss / 2.0) == doctest::Approx(30.0));
@@ -889,15 +899,15 @@ TEST_CASE("tsf centered — rows, coefficients and RHS")  // NOLINT
   auto& li = fix.lp();
   const auto loss = col_of(li, "line_lossp_");
   const auto flow = col_of(li, "line_flows_");
-  const auto v = col_of(li, "line_flow_abs_");
+  // Two-sided single piece: a ±f row pair per piece (no |f| proxy).
+  CHECK(cols_with(li, "line_flow_abs_").empty());
   const auto rows = lower_rows(li);
-  REQUIRE(rows.size() == m);  // one row per piece on v, as secant
+  REQUIRE(rows.size() == 2 * m);
 
   std::vector<std::pair<double, double>> got;
   for (const auto& r : rows) {
     const double a = li.get_coeff(r, loss);
-    CHECK(li.get_coeff(r, flow) == 0.0);
-    got.emplace_back(-li.get_coeff(r, v) / a,
+    got.emplace_back(std::abs(li.get_coeff(r, flow)) / a,
                      li.get_row_low()[value_of(r)] / a);
   }
   std::ranges::sort(got);
@@ -905,9 +915,12 @@ TEST_CASE("tsf centered — rows, coefficients and RHS")  // NOLINT
     const double lo = kF * (j - 1) / m;
     const double hi = kF * j / m;
     CAPTURE(j);
-    CHECK(got[j - 1].first == doctest::Approx(kC * (lo + hi)));
-    CHECK(got[j - 1].second
-          == doctest::Approx((-kC * lo * hi) - (kC * w * w / 8.0)));
+    for (const int side : {0, 1}) {
+      const auto& g = got[(2 * static_cast<std::size_t>(j - 1))
+                          + static_cast<std::size_t>(side)];
+      CHECK(g.first == doctest::Approx(kC * (lo + hi)));
+      CHECK(g.second == doctest::Approx((-kC * lo * hi) - (kC * w * w / 8.0)));
+    }
   }
   // Same size as secant; the loss column bound stays c·F².
   Fixture sec(Knobs {.K = K, .pwl = "secant"});
@@ -995,10 +1008,10 @@ TEST_CASE("tsf centered — unequal widths on the overflow ladder")  // NOLINT
     const double wmax = std::ranges::max(widths);
     CHECK(envelope_at(li, x) >= (kC * x * x) - (kC * wmax * wmax / 8.0) - 1e-9);
   }
-  // L = 3 chord rounding (m 4 → 6) keeps uniform pieces of F/6.
+  // L = 3 without SOS2 has no chord, so no rounding: pieces of F/4.
   const auto w3 = check_centered_shift(Knobs {.secant_segments = 3});
   REQUIRE(w3.size() == 1);
-  CHECK(w3.front() == doctest::Approx(kF / 6.0));
+  CHECK(w3.front() == doctest::Approx(kF / 4.0));
 }
 
 TEST_CASE(
@@ -1041,11 +1054,12 @@ TEST_CASE("tsf centered — one-way and SOS2 variants")  // NOLINT
     CHECK(s.flow > 0.0);
     CHECK(s.loss == doctest::Approx(centered_pwl(s.flow, 4)));
   }
-  SUBCASE("L = 2 chord on Σ v_l")
+  SUBCASE("L = 2 without SOS2: ±f row pairs (no |f| proxy)")
   {
     Fixture fix(Knobs {.pwl = "centered", .secant_segments = 2});
     auto& li = fix.lp();
-    CHECK(lower_rows(li).size() == 4);
+    CHECK(cols_with(li, "line_flow_abs_").empty());
+    CHECK(lower_rows(li).size() == 2 * 4);
     for (const double x : {-80.0, -10.0, 0.0, 37.5, kF}) {
       CHECK(envelope_at(li, x) == doctest::Approx(centered_pwl(x, 4)));
     }
@@ -1135,5 +1149,130 @@ TEST_CASE(  // NOLINT
       const auto s = solve(run);
       CHECK(s.loss == doctest::Approx(expected(s.flow)).scale(1.0));
     }
+  }
+}
+
+// ── No |f| proxy by default, any L ─────────────────────────────────────
+//
+// Without the opt-in ``loss_flow_abs_cost`` the abs-flow proxy ``v``, its
+// two abs rows and the chord are never emitted, for L = 1, 3 or 5 alike:
+// the fictitious-loss guard is the loss cost on ℓ (``loss_thermal_cost``),
+// and the chord only restated ℓ's column bound.  The secant rows go on ±f.
+
+TEST_CASE(  // NOLINT
+    "tsf default (L = 1, 3, 5) — no flow_abs column, abs rows or chord")
+{
+  const auto check_one = [](int L, const char* pwl)
+  {
+    CAPTURE(L);
+    CAPTURE(pwl);
+    Fixture fix(Knobs {.pwl = std::string {pwl}, .secant_segments = L});
+    auto& li = fix.lp();
+    CHECK(cols_with(li, "line_flow_abs_").empty());
+    int n_abs_rows = 0;
+    for (const auto& [name, idx] : li.row_name_map()) {
+      if (name.contains("flow_abs")) {
+        ++n_abs_rows;
+      }
+    }
+    CHECK(n_abs_rows == 0);
+    // Every loss_link row is a LOWER row of ℓ (no chord ``ℓ ≤ …``).
+    const auto loss = col_of(li, "line_lossp_");
+    const auto flow = col_of(li, "line_flows_");
+    int n_link = 0;
+    for (const auto& [name, idx] : li.row_name_map()) {
+      if (name.contains("line_loss_link")) {
+        ++n_link;
+        CHECK(li.get_coeff(idx, loss) > 0.0);
+        CHECK(li.get_coeff(idx, flow) != 0.0);
+      }
+    }
+    // K = 8: 8 tangents, or m = 4 secant pieces × 2 (±f pair).
+    CHECK(n_link == 8);
+    CHECK(lower_rows(li).size() == 8);
+    // ℓ's only upper limit is its column bound c·F².
+    CHECK(li.get_col_upp()[value_of(loss)] == doctest::Approx(kC * kF * kF));
+    // The solved loss sits in [lower envelope, c·F²].
+    const auto s = solve(fix);
+    CHECK(s.loss >= envelope_at(li, s.flow) - 1e-9);
+    CHECK(s.loss <= (kC * kF * kF) + 1e-9);
+  };
+  for (const int L : {1, 3, 5}) {
+    for (const auto* pwl : {"tangent", "secant", "centered"}) {
+      check_one(L, pwl);
+    }
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "tsf single piece — same (f, ℓ) as with the |f| proxy, objective "
+    "lower by the pin toll")
+{
+  // Rebuild the former formulation on top of the new LP: v ∈ [0, F]
+  // priced at ``pin``, ``v ≥ ±f`` and the chord ``ℓ ≤ c·F·v``.  Its
+  // optimum must have the same (f, ℓ) and an objective higher by exactly
+  // ``pin·|f|`` (1 h block, scale_objective = 1).
+  constexpr double kPin = 0.001;
+  for (const auto* pwl : {"tangent", "centered"}) {
+    for (const double demand : {20.0, 50.0, 90.0}) {
+      CAPTURE(pwl);
+      CAPTURE(demand);
+      const Knobs k {.pwl = std::string {pwl}, .demand = demand};
+      Fixture fresh(k);
+      const auto now = solve(fresh);
+
+      Fixture old(k);
+      auto& li = old.lp();
+      const auto flow = col_of(li, "line_flows_");
+      const auto loss = col_of(li, "line_lossp_");
+      const auto v = li.add_col(SparseCol {
+          .lowb = 0.0,
+          .uppb = kF,
+          .cost = kPin,
+      });
+      auto r1 = SparseRow {}.greater_equal(0.0);
+      r1[v] = 1.0;
+      r1[flow] = -1.0;
+      auto r2 = SparseRow {}.greater_equal(0.0);
+      r2[v] = 1.0;
+      r2[flow] = 1.0;
+      auto chord = SparseRow {}.greater_equal(0.0);
+      chord[v] = kC * kF;
+      chord[loss] = -1.0;
+      [[maybe_unused]] const auto i1 = li.add_row(r1);
+      [[maybe_unused]] const auto i2 = li.add_row(r2);
+      [[maybe_unused]] const auto i3 = li.add_row(chord);
+      const auto before = solve(old);
+
+      CHECK(now.flow == doctest::Approx(before.flow).epsilon(1e-7));
+      CHECK(now.loss == doctest::Approx(before.loss).epsilon(1e-7));
+      CHECK(before.obj - now.obj
+            == doctest::Approx(kPin * std::abs(now.flow)).epsilon(1e-6));
+    }
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "tsf default — no |f| proxy at L = 2 or past the envelope")
+{
+  SUBCASE("L = 2 segment form")
+  {
+    Fixture fix(Knobs {.pwl = std::string {"centered"},
+                       .secant_segments = 2,
+                       .loss_thermal_cost = 0.1});
+    CHECK(cols_with(fix.lp(), "line_flow_abs_").empty());
+  }
+  SUBCASE("decoupled envelope below the cap (overflow ladder)")
+  {
+    Fixture fix(Knobs {.pwl = std::string {"centered"}, .loss_envelope = 50.0});
+    CHECK(cols_with(fix.lp(), "line_flow_abs_").empty());
+    // The loss rows go on up to the cap: more than the 8 inner ones.
+    CHECK(lower_rows(fix.lp()).size() > 8);
+  }
+  SUBCASE("decoupled envelope above the cap: still no proxy")
+  {
+    Fixture fix(
+        Knobs {.pwl = std::string {"centered"}, .loss_envelope = 150.0});
+    CHECK(cols_with(fix.lp(), "line_flow_abs_").empty());
   }
 }

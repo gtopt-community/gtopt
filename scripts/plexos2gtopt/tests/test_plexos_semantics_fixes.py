@@ -28,6 +28,7 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
+from gtopt_shared.battery_loss import LITHIUM_ANNUAL_STANDING_LOSS
 from gtopt_shared.output_reader import read_stream_pandas
 from gtopt_shared.pampl_ident import pampl_ident_collisions, unique_pampl_idents
 from gtopt_shared.testing.roundtrip import gtopt_binary, solve_cost
@@ -345,6 +346,11 @@ def test_never_drain_by_name(tmp_path: Path) -> None:
     )
     assert spec.never_drain is True
     assert not hasattr(P, "_NEVER_DRAIN_RESERVOIRS")
+    # never_drain without a documented reason: no no_spill_reason, so the
+    # hydro check still warns about the missing spill route.
+    assert spec.no_spill_reason == ""
+    entry = W.build_reservoir_array((spec,))[0]
+    assert "no_spill_reason" not in entry
 
 
 def test_explicit_zero_initial_volume_is_data(tmp_path: Path) -> None:
@@ -784,7 +790,10 @@ def test_e2e_battery_arbitrage_asymmetric_efficiencies(tmp_path: Path) -> None:
 
     Charge 50 MW × 12 h = 600 MWh from G1 → 540 MWh stored → 513 MWh
     delivered in hours 13-24.  Cost = 12·100·20 + 600·20 + (1200 − 513)·40
-    = 24000 + 12000 + 27480 = 63480.
+    = 24000 + 12000 + 27480 = 63480.  Hand value without self-discharge
+    (``battery_self_discharge = plexos``).  The lithium default stores less:
+    each hour drains ``k = 0.24 / 8760`` of the SoC, so the cost rises by the
+    lost energy at 40 USD/MWh.
     """
     kit, bus = _merit_kit(100.0)
     _thermal(kit, bus, "G1", 200.0, 20.0)
@@ -808,8 +817,22 @@ def test_e2e_battery_arbitrage_asymmetric_efficiencies(tmp_path: Path) -> None:
         1,
         {"Gen_Rating.csv": rating, "BESS_IniValue.csv": soc},
     )
-    cost, _out, _ = _convert_and_solve(tmp_path, root, 1)
+    cost, _out, _ = _convert_and_solve(
+        tmp_path / "lossless", root, 1, battery_self_discharge="plexos"
+    )
     assert cost == pytest.approx(63_480.0, rel=1e-6)
+    k = LITHIUM_ANNUAL_STANDING_LOSS / 8760.0
+    full = sum(45.0 * (1.0 - k) ** (12 - h) for h in range(1, 13))
+    # discharged flat out: 12 h at d, or as early as 50 MW allows
+    soc, delivered = full, 0.0
+    for _ in range(12):
+        soc *= 1.0 - k
+        d = min(50.0, soc * 0.95)
+        soc -= d / 0.95
+        delivered += d
+    cost, _out, _ = _convert_and_solve(tmp_path / "lithium", root, 1)
+    assert delivered < 513.0
+    assert cost == pytest.approx(36_000.0 + (1200.0 - delivered) * 40.0, rel=1e-6)
 
 
 # ---------------------------------------------------------------------------
@@ -977,6 +1000,23 @@ def test_eltoro_never_drains_by_default(
     assert "spill_junction" not in entry
     names = {w.name for w in P.extract_waterways(kit.db, bundle(tmp_path))}
     assert "Vert_ELTORO" not in names
+    # No spill route on purpose: the reason of no_spill_by_design.csv.
+    assert spec.no_spill_reason == P.NO_SPILL_BY_DESIGN["ELTORO"]
+    assert "Lago Laja" in entry["no_spill_reason"]
+
+
+def test_no_spill_by_design_table_drives_never_drain() -> None:
+    """DEFAULT_NEVER_DRAIN is the CEN rows of the shared table."""
+    assert frozenset(P.NO_SPILL_BY_DESIGN) == P.DEFAULT_NEVER_DRAIN
+    assert P.NO_SPILL_BY_DESIGN["ELTORO"]
+
+
+def test_hard_zero_cap_reservoir_has_no_reason(tmp_path: Path) -> None:
+    """A data-driven never_drain (hard Max Flow 0) is not 'by design'."""
+    spec = _one(P.extract_reservoirs(_hydro_kit(0.0, -1.0).db, bundle(tmp_path)))
+    assert spec.never_drain is True
+    assert spec.no_spill_reason == ""
+    assert "no_spill_reason" not in W.build_reservoir_array((spec,))[0]
 
 
 def test_seepage_never_gets_traversal_time() -> None:

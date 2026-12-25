@@ -187,16 +187,32 @@ inline constexpr auto unlimited_line_losses_entries =
  *   `secant` or of the `midpoint` tangents.  Same rows and columns as
  *   `secant`.  Shifting by `c·w²/4` would give exactly the midpoint
  *   tangents; `c·w²/8` is the minimax in absolute error.
+ * - `mean_value` (3): the `secant` rows shifted down by `c·w_j²/6`,
+ *   the least-squares (mean-value, L2) line of `c·f²` on each piece:
+ *   `ℓ ≥ c·(x_{j−1} + x_j)·|f| − c·x_{j−1}·x_j − c·w_j²/6`.  Zero mean
+ *   error for flows spread uniformly inside a piece (the centred shift
+ *   keeps a bias of `+c·w²/24` per piece); the error lies in
+ *   `[−c·w²/6, +c·w²/12]` on each piece: the PWL falls BELOW `c·f²`
+ *   near the nodes (by up to `c·w²/6`, at the node itself, and at `F`)
+ *   and lies above it by up to `c·w²/12` at the piece midpoints (an
+ *   inner/outer mix, neither bound holds).  `ℓ ≥ 0` keeps it exact at
+ *   `0`.  The pieces always sit on the signed flow `f` as a `±f` row
+ *   pair (one-way lines: `s·f`): no |f| proxy `v`, chord or SOS2 λ
+ *   ladder (`loss_secant_segments` / `loss_use_sos2` are ignored), and
+ *   the loss column's only upper limit is its bound `c·F²`.
+ *   With `line_losses_secant_nodes = quadratic` this is the "P2L" layout.
  *
  * Resolution: per-line `Line.line_losses_pwl`, else
  * `model_options.line_losses_pwl`, else `tangent`.  Only
- * `tangent_signed_flow` reads it.
+ * `tangent_signed_flow` reads it.  The breakpoints of the
+ * secant-family shapes come from `LineLossSecantNodes`.
  */
 enum class LineLossPwl : uint8_t
 {
   tangent = 0,  ///< K tangent rows (underestimate; default)
   secant = 1,  ///< ⌈K/2⌉ secant rows per direction (overestimate)
   centered = 2,  ///< secants shifted down by c·w²/8 (± c·w²/8 error)
+  mean_value = 3,  ///< secants shifted down by c·w²/6 (zero mean error)
 };
 
 inline constexpr auto line_loss_pwl_entries =
@@ -204,6 +220,7 @@ inline constexpr auto line_loss_pwl_entries =
         {.name = "tangent", .value = LineLossPwl::tangent},
         {.name = "secant", .value = LineLossPwl::secant},
         {.name = "centered", .value = LineLossPwl::centered},
+        {.name = "mean_value", .value = LineLossPwl::mean_value},
     });
 
 [[nodiscard]] constexpr auto enum_entries(LineLossPwl /*tag*/) noexcept
@@ -213,17 +230,66 @@ inline constexpr auto line_loss_pwl_entries =
 
 /// Downward shift of a `tangent_signed_flow` secant row, in units of
 /// `c·w²` for a piece of width `w`: 0 for `secant`, 1/8 for `centered`
-/// (the minimax shift), unused for `tangent`.
+/// (the minimax shift), 1/6 for `mean_value` (the least-squares shift),
+/// unused for `tangent`.
 [[nodiscard]] constexpr double tsf_secant_shift(LineLossPwl pwl) noexcept
 {
-  return pwl == LineLossPwl::centered ? 0.125 : 0.0;
+  if (pwl == LineLossPwl::centered) {
+    return 0.125;
+  }
+  return pwl == LineLossPwl::mean_value ? 1.0 / 6.0 : 0.0;
 }
 
-/// True when `pwl` stamps secant-family rows on the |f| proxy (`secant`
-/// or `centered`) instead of the K tangents.
+/// True when `pwl` stamps secant-family rows (`secant`, `centered` or
+/// `mean_value`) instead of the K tangents.
 [[nodiscard]] constexpr bool tsf_uses_secant_rows(LineLossPwl pwl) noexcept
 {
-  return pwl == LineLossPwl::secant || pwl == LineLossPwl::centered;
+  return pwl == LineLossPwl::secant || pwl == LineLossPwl::centered
+      || pwl == LineLossPwl::mean_value;
+}
+
+/// True when `pwl` uses the strict signed-flow footprint: the pieces on
+/// `±f` only, no |f| proxy, chord or λ ladder, the loss column bound as
+/// the only upper limit (`mean_value`).
+[[nodiscard]] constexpr bool tsf_signed_flow_only(LineLossPwl pwl) noexcept
+{
+  return pwl == LineLossPwl::mean_value;
+}
+
+// ─── LineLossSecantNodes ─────────────────────────────────────────────
+
+/**
+ * @brief Breakpoints of the `tangent_signed_flow` secant-family pieces
+ *        (`line_losses_secant_nodes`).  Applies to `line_losses_pwl =
+ *        secant | centered | mean_value`; ignored under `tangent`.
+ *
+ * Per direction `m = ⌈K/2⌉` pieces of `[0, F]` (K = `loss_segments`):
+ *
+ * - `uniform` (0, default): `x_j = j·F/m`.  Historical LP, unchanged.
+ * - `quadratic` (1): `x_j = F·(j/m)²`, piece widths growing linearly
+ *   `w_j = F·(2j − 1)/m²`.  Narrow pieces near zero flow, where most
+ *   line-hours sit, so the per-piece error `∝ c·w_j²` is small where the
+ *   flows are; the last piece is `(2m − 1)/m` times as wide as a uniform
+ *   one.  With `mean_value` this is the "P2L" layout.
+ *
+ * Resolution: per-line `Line.line_losses_secant_nodes`, else
+ * `model_options.line_losses_secant_nodes`, else `uniform`.
+ */
+enum class LineLossSecantNodes : uint8_t
+{
+  uniform = 0,  ///< x_j = j·F/m (default)
+  quadratic = 1,  ///< x_j = F·(j/m)²: narrow pieces near zero flow
+};
+
+inline constexpr auto line_loss_secant_nodes_entries =
+    std::to_array<EnumEntry<LineLossSecantNodes>>({
+        {.name = "uniform", .value = LineLossSecantNodes::uniform},
+        {.name = "quadratic", .value = LineLossSecantNodes::quadratic},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(LineLossSecantNodes /*tag*/) noexcept
+{
+  return std::span {line_loss_secant_nodes_entries};
 }
 
 // ─── LineLossTangentPoints ───────────────────────────────────────────
@@ -620,9 +686,9 @@ inline constexpr auto line_overload_slack_bound_entries =
  *   `LinePwlLayout::tangent`, which has no per-direction counterpart.
  *   Segment k (1-based) has loss coefficient
  *   `(f_max/K) · R · (2k−1) / V²` (`uniform` layout).
- *   Ref: Macedo, Vallejos, Fernández, "A Dynamic Piecewise Linear
+ *   Ref: dos Santos & Diniz, "A Dynamic Piecewise Linear
  *        Model for DC Transmission Losses in Optimal Scheduling
- *        Problems", IEEE Trans. Power Syst., vol. 26, no. 1, 2011;
+ *        Problems", IEEE Trans. Power Syst., vol. 26, no. 2, 2011;
  *        FERC Staff Paper, "Optimal Power Flow Paper 2:
  *        Linearization", December 2012 (bidirectional shape).
  *
@@ -653,7 +719,7 @@ inline constexpr auto line_overload_slack_bound_entries =
  *   that track the current operating point.  Achieves higher accuracy
  *   with fewer segments than static PWL.  Currently a placeholder
  *   that falls back to `piecewise` with a log warning.
- *   Ref: Macedo et al. (2011), §III — dynamic cut adjustment.
+ *   Ref: dos Santos & Diniz (2011) — dynamic cut adjustment.
  *
  * - `piecewise_direct` (6): PLP-faithful two-direction piecewise-linear
  *   model for lines **without capacity expansion**.  Per direction, K
@@ -716,7 +782,7 @@ inline constexpr auto line_overload_slack_bound_entries =
  *   ⚠ Loss-side arbitrage is still OPEN under a negative bus-dual
  *   pair-sum: the abs-flow proxy `v` is only lower-bounded by `±f`,
  *   so the LP can inflate `v` past `|f|` and ride the loss up the
- *   chord row (idle line → sink of `c·env²` MW).  `loss_cost_eps`
+ *   chord row (idle line → sink of `c·env²` MW).  `loss_thermal_cost`
  *   (on the loss column, ≥ ½·|worst pair-sum|) closes it at
  *   loss-scaled cost (see `line.hpp`); the exact fix is the SOS2
  *   λ-form.  Demonstrated in
@@ -742,7 +808,7 @@ inline constexpr auto line_overload_slack_bound_entries =
  *   Refs:
  *   - Coffrin & Van Hentenryck, *A Linear-Programming Approximation of
  *     AC Power Flows*, INFORMS J. Computing, 2014 (arXiv:1206.3614).
- *   - Aigner & Van Hentenryck, *Line Loss Outer Approximation*,
+ *   - Zhao, Tanneau & Van Hentenryck, *Line Loss Outer Approximation*,
  *     arXiv:2112.10975 (2022).
  */
 enum class LineLossesMode : uint8_t
@@ -842,7 +908,7 @@ inline constexpr auto line_losses_mode_entries =
  * Theory references:
  *   - Imamura et al., *On piecewise linear approximation of quadratic
  *     functions* (2003).
- *   - Aigner & Van Hentenryck, *Line Loss Outer Approximation*,
+ *   - Zhao, Tanneau & Van Hentenryck, *Line Loss Outer Approximation*,
  *     arXiv:2112.10975 (2022) — for the `tangent` mode.
  *   - Fitiwi et al., *Dynamic PWL DC Transmission Losses*, IEEE 2010.
  */
@@ -1075,8 +1141,11 @@ inline constexpr auto ldf_mesh_form_entries =
  * @brief Reactive power at the DC / LinDistFlow boundary branches of the
  *        mixed per-zone model (`model_options.ldf_boundary_q`).
  *
- * - `pf_band` (default): `|Q| ≤ tan(acos pf) · (P⁺ + P⁻)` per boundary
- *   branch, pf = `ldf_boundary_pf` (0.95).
+ * - `pf_band` (default): `−k_cap·p⁺ − k_e·p⁻ ≤ Q_in ≤ k_ind·p⁺ + k_e·p⁻`
+ *   per boundary branch, with p⁺ / p⁻ the import / export into the
+ *   zone, k = tan(acos pf), pf = `ldf_boundary_pf_ind` /
+ *   `ldf_boundary_pf_cap` (both default `ldf_boundary_pf`, 0.95) and
+ *   k_e from `ldf_boundary_export_q` (see LdfBoundaryExportQ).
  * - `free`: no limit beyond the branch MVA polygon.
  */
 enum class LdfBoundaryQ : uint8_t
@@ -1094,6 +1163,68 @@ inline constexpr auto ldf_boundary_q_entries =
 [[nodiscard]] constexpr auto enum_entries(LdfBoundaryQ /*tag*/) noexcept
 {
   return std::span {ldf_boundary_q_entries};
+}
+
+// ─── LdfBoundaryExportQ ─────────────────────────────────────────────
+
+/**
+ * @brief Reactive power of a `pf_band` boundary branch while the
+ *        LinDistFlow zone exports (`model_options.ldf_boundary_export_q`,
+ *        #1044).
+ *
+ * The band is a withdrawal requirement (NTSyCS 2026, Art. 5-18): on
+ * import `−k_cap·p⁺ ≤ Q_in ≤ k_ind·p⁺`.  The export term `k_e·p⁻` is
+ * added to both rows:
+ * - `free` (default): `k_e` = 100, a cone that only the MVA polygon
+ *   binds once the export exceeds 1 % of the rating.
+ * - `band`: `k_e` = `tan(acos ldf_boundary_pf)`, the symmetric band on
+ *   export (the pre-#1044 LP of a directional-flow branch).
+ */
+enum class LdfBoundaryExportQ : uint8_t
+{
+  free = 0,  ///< on export only the MVA polygon bounds Q (default)
+  band = 1,  ///< the symmetric band also on export
+};
+
+inline constexpr auto ldf_boundary_export_q_entries =
+    std::to_array<EnumEntry<LdfBoundaryExportQ>>({
+        {.name = "free", .value = LdfBoundaryExportQ::free},
+        {.name = "band", .value = LdfBoundaryExportQ::band},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(LdfBoundaryExportQ /*tag*/) noexcept
+{
+  return std::span {ldf_boundary_export_q_entries};
+}
+
+// ─── LdfPhaseModel ──────────────────────────────────────────────────
+
+/**
+ * @brief Phase model of the LinDistFlow rows
+ *        (`model_options.ldf_phase_model`).
+ *
+ * - `balanced` (default): one drop row per line on its own flows; the
+ *   `Line.ldf_mutual_*` fields are ignored and the LP is unchanged.
+ * - `coupled`: three-phase LinDistFlow (Gan & Low 2014, Arnold et al.
+ *   2016) on a per-phase network: the drop row of a phase line also
+ *   takes the partner phases' flows through the mutual impedance,
+ *   rotated by the balanced-voltage phase angles (±120°).
+ */
+enum class LdfPhaseModel : uint8_t
+{
+  balanced = 0,  ///< self impedance only (default)
+  coupled = 1,  ///< mutual impedance between phase lines
+};
+
+inline constexpr auto ldf_phase_model_entries =
+    std::to_array<EnumEntry<LdfPhaseModel>>({
+        {.name = "balanced", .value = LdfPhaseModel::balanced},
+        {.name = "coupled", .value = LdfPhaseModel::coupled},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(LdfPhaseModel /*tag*/) noexcept
+{
+  return std::span {ldf_phase_model_entries};
 }
 
 // ─── LdfDisjunction ─────────────────────────────────────────────────
@@ -1125,6 +1256,70 @@ inline constexpr auto ldf_disjunction_entries =
 [[nodiscard]] constexpr auto enum_entries(LdfDisjunction /*tag*/) noexcept
 {
   return std::span {ldf_disjunction_entries};
+}
+
+// ─── ReliabilityMode ────────────────────────────────────────────────
+
+/**
+ * @brief Reliability indices of a radial distribution network
+ *        (`model_options.reliability_mode`; see `reliability_radial.hpp`).
+ *
+ * - `none` (default): no reliability rows; the reliability fields of
+ *   `Line`, `Demand` and `ReliabilityZone` are not read.
+ * - `radial_flow`: expected energy not supplied, SAIDI and SAIFI as
+ *   linear expressions of the LinDistFlow radial topology (Jooshaki et
+ *   al., IEEE TSG 2020 and IEEE TPWRS 2022), priced by the
+ *   `ReliabilityZone`.  Needs `network_model = "lindistflow"` and
+ *   `ldf_radiality`.
+ */
+enum class ReliabilityMode : uint8_t
+{
+  none = 0,  ///< no reliability rows (default)
+  radial_flow = 1,  ///< flow-based indices of the radial topology
+};
+
+inline constexpr auto reliability_mode_entries =
+    std::to_array<EnumEntry<ReliabilityMode>>({
+        {.name = "none", .value = ReliabilityMode::none},
+        {.name = "radial_flow", .value = ReliabilityMode::radial_flow},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(ReliabilityMode /*tag*/) noexcept
+{
+  return std::span {reliability_mode_entries};
+}
+
+// ─── ReliabilityUpstreamForm ────────────────────────────────────────
+
+/**
+ * @brief How the reliability rows write the load and customers upstream
+ *        of a section (`model_options.reliability_upstream_form`).
+ *
+ * - `feeder_label` (default): the feeder totals are propagated down the
+ *   spanning tree, O(edges) rows.
+ * - `first_branch`: the first-branch variables of Jooshaki et al. (IEEE
+ *   TSG 2020, eqs. (17)-(21)) over every path from a section to a head
+ *   section; exponential in meshed networks, kept to validate
+ *   `feeder_label` on small cases.
+ */
+enum class ReliabilityUpstreamForm : uint8_t
+{
+  feeder_label = 0,  ///< feeder totals down the tree (default)
+  first_branch = 1,  ///< path enumeration of the paper
+};
+
+inline constexpr auto reliability_upstream_form_entries =
+    std::to_array<EnumEntry<ReliabilityUpstreamForm>>({
+        {.name = "feeder_label",
+         .value = ReliabilityUpstreamForm::feeder_label},
+        {.name = "first_branch",
+         .value = ReliabilityUpstreamForm::first_branch},
+    });
+
+[[nodiscard]] constexpr auto enum_entries(
+    ReliabilityUpstreamForm /*tag*/) noexcept
+{
+  return std::span {reliability_upstream_form_entries};
 }
 
 // ─── LdfTieFloor ────────────────────────────────────────────────────

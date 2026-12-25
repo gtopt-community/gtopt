@@ -276,7 +276,7 @@ void LinearInterface::release_backend() noexcept
     // that was reconstructed to add α columns / dynamic rows / cuts (and
     // released unsolved) reporting the snapshot's counts — the cut
     // loader then numbered the inherited cuts short of their real rows
-    // and the cascade forget deleted structural rows.
+    // and the cascade forget deleted structural rows (internal #995).
     if (m_backend_) {
       m_cache_.set_numrows(get_numrows());
       m_cache_.set_numcols(get_numcols());
@@ -291,8 +291,8 @@ void LinearInterface::release_backend() noexcept
       // buffers are uninitialised (post-`load_flat`, pre-resolve) and
       // overwriting the cache with them silently corrupts the SDDP
       // forward/backward read surface — which is exactly the bug that
-      // caused the large hydrothermal case compress mode to diverge from `off`
-      // mode at iter ≥1 (zero-padded col_sol propagated via
+      // caused a large hydrothermal case compress mode to diverge from `off` mode at
+      // iter ≥1 (zero-padded col_sol propagated via
       // `propagate_trial_values`).  When `!backend_solution_fresh()`
       // the existing cache is the source of truth — leave it alone.
       if (m_cache_.backend_solution_fresh()) {
@@ -342,7 +342,7 @@ void LinearInterface::release_backend() noexcept
       // `if (!is_optimal()) return;` guard on a cell whose backend
       // had been reset, then `OutputContext`'s ctor called
       // `get_col_sol()` which fell through to `backend()` → null
-      // unique_ptr deref.  Observed on the large hydrothermal case iter i2
+      // unique_ptr deref.  Observed on a large hydrothermal case iter i2
       // post-CONVERGED write_out for cells that were optimal in iter
       // i0/i1 but went non-optimal in i2 (status 2 / no-recovery
       // forward failure → release_backend with `is_optimal()==false`).
@@ -528,6 +528,7 @@ void LinearInterface::invalidate_cached_optimal_on_mutation() noexcept
   }
   m_cache_.invalidate_optimal_on_mutation();
   m_cache_.clear_all_solution_vectors();
+  m_solution_installed_ = false;
 }
 
 void LinearInterface::populate_solution_cache_post_solve() noexcept
@@ -840,12 +841,12 @@ void LinearInterface::apply_post_load_replay(const LpReplayBuffer& source)
   //    Without this replay, iter-0-backward would solve with
   //    construction-time bounds while off mode (which never
   //    reloads) keeps the propagated pins — producing different
-  //    cuts and ultimately the large hydrothermal case compress LB stall.
+  //    cuts and ultimately the a large hydrothermal case compress LB stall.
   //    Uses the bulk `set_col_bounds_raw` API (one CPXchgbds call
   //    on CPLEX, one HighsLp update on HiGHS) instead of N pairs of
   //    `set_col_lower/upper` virtual dispatches — matters on cases
-  //    with many forward-pass dep_col pins (production large hydrothermal
-  //    case). The `ReplayGuard` above already makes the bulk call skip the
+  //    with many forward-pass dep_col pins (production a large hydrothermal case).
+  //    The `ReplayGuard` above already makes the bulk call skip the
   //    per-element `set_pending_col_*` re-record path.
   if (const auto& pending = source.pending_col_bounds(); !pending.empty()) {
     const auto n = pending.size();
@@ -875,7 +876,7 @@ void LinearInterface::apply_post_load_replay(const LpReplayBuffer& source)
   //    while the source's `update_lp` mutations stayed only on the
   //    pre-release backend → apertures saw construction-time
   //    seepage segment, producing structurally infeasible LPs
-  //    against the propagated forward state (the large hydrothermal case p51).
+  //    against the propagated forward state (a large hydrothermal case p51).
   //    Per-(row, col) raw writes — same cost as the original
   //    `set_coeff_raw` mutations they mirror, just re-issued.
   for (const auto& [rc, v] : source.pending_coeffs()) {
@@ -1029,7 +1030,7 @@ bool LinearInterface::update_dynamic_col_bounds(std::string_view class_name,
 // the bulk `add_rows_raw` fast path instead.
 //
 // Earlier (commit pre-2026-05-01), `add_rows` was the bulk equivalent
-// of `add_row_raw` (no compose_physical), causing the large hydrothermal case
+// of `add_row_raw` (no compose_physical), causing the a large hydrothermal case
 // 8.86×/iter LB compounding bug under low_memory_mode=compress because
 // every reconstruct replayed wrongly-scaled cut rows.  Fixed by
 // teaching `add_rows` to dispatch through compose_physical (same gate
@@ -1308,8 +1309,10 @@ LinearInterface LinearInterface::clone(CloneKind kind) const
   cloned.m_scaling_.equilibration_method = m_scaling_.equilibration_method;
   cloned.m_scaling_.pin_logic_rows = m_scaling_.pin_logic_rows;
   cloned.m_scaling_.drop_tiny_cut_coeffs = m_scaling_.drop_tiny_cut_coeffs;
+  cloned.m_scaling_.cut_coeff_raw_rel_eps = m_scaling_.cut_coeff_raw_rel_eps;
   cloned.m_base_numrows_ = m_base_numrows_;
   cloned.m_base_numrows_set_ = m_base_numrows_set_;
+  cloned.m_solver_scaling_skip_allowed_ = m_solver_scaling_skip_allowed_;
   cloned.m_log_tag_ = m_log_tag_;
   // Propagate label-maker configuration so clone-side `add_col` /
   // `add_row` honour the source's `LpNamesLevel`.  Without this the
@@ -1435,6 +1438,7 @@ LinearInterface LinearInterface::clone_from_flat(CloneKind kind) const
   // equivalent state for downstream consumers.
   cloned.m_base_numrows_ = m_base_numrows_;
   cloned.m_base_numrows_set_ = m_base_numrows_set_;
+  cloned.m_solver_scaling_skip_allowed_ = m_solver_scaling_skip_allowed_;
   cloned.m_log_tag_ = m_log_tag_;
   // `load_flat` already set `m_label_maker_` from the snapshot, but the
   // source may have changed it via `set_label_maker` after load.  Reapply
@@ -1682,6 +1686,7 @@ void LinearInterface::load_flat_impl(const FlatLinearProblem& flat_lp,
   m_scaling_.equilibration_method = flat_lp.equilibration_method;
   m_scaling_.pin_logic_rows = flat_lp.pin_logic_rows;
   m_scaling_.drop_tiny_cut_coeffs = flat_lp.drop_tiny_cut_coeffs;
+  m_scaling_.cut_coeff_raw_rel_eps = flat_lp.cut_coeff_raw_rel_eps;
 
   // Preserve VariableScaleMap for dynamic column auto-scaling.
   // `detach_for_write` is a no-op here in practice (load_flat runs
@@ -2072,15 +2077,16 @@ ColIndex LinearInterface::add_col(const SparseCol& col)
   //
   // Caller doesn't need to remember a follow-up `record_dynamic_col`
   // — historically that was a hidden requirement that silently
-  // dropped post-init cols on the first reconstruct (the large hydrothermal
-  // case SIGSEGV). 2026-05-11 fix — record unconditionally (no mode gate).
-  // Under `off`, `system_lp.cpp:560` still saves a snapshot, so the
+  // dropped post-init cols on the first reconstruct (a large hydrothermal case
+  // SIGSEGV).
+  // 2026-05-11 fix — record unconditionally (no mode gate).  Under
+  // `off`, `system_lp.cpp:560` still saves a snapshot, so the
   // aperture-path `clone_from_flat` consumes this buffer.  Without
   // recording α cols here, `apply_post_load_replay` re-installs cuts
   // that reference an α column index past the snapshot's numcols —
-  // silently corrupt at best, segfault at worst (the large hydrothermal case
-  // 2026-05-11). Throwaway clones (SDDP aperture chunk LP) skip recording —
-  // their replay buffer is never re-applied to any backend.
+  // silently corrupt at best, segfault at worst (a large hydrothermal case 2026-05-11).
+  // Throwaway clones (SDDP aperture chunk LP) skip recording — their
+  // replay buffer is never re-applied to any backend.
   if (!m_replay_.replaying() && !m_is_throwaway_clone_
       && m_snapshot_holder_.has_data())
   {
@@ -2631,14 +2637,91 @@ RowIndex LinearInterface::add_row_raw(const SparseRow& row, const double eps)
   return row_idx;
 }
 
+double LinearInterface::composite_row_scale(
+    const SparseRow& row, const SparseRow::cmap_t& scaled) const noexcept
+{
+  // Per-row equilibration norm — computed from post-col-scale,
+  // post-row.scale, post-scale_obj values.  Pivot-column normalisation
+  // when set (SDDP optimality cuts keep α at 1 and let the state links
+  // absorb the range); row-max otherwise.  A `pin_scale` row (pure
+  // commitment logic) keeps row factor 1, as in the bulk pass
+  // (`LpMatrixOptions::pin_logic_rows`).
+  const bool have_equilibration =
+      m_scaling_.equilibration_method != LpEquilibrationMethod::none;
+  double composite_scale = row.scale * m_scale_objective_;
+  if (have_equilibration && !(row.pin_scale && m_scaling_.pin_logic_rows)) {
+    const double inv_rs_so = 1.0 / composite_scale;
+    double norm = 0.0;
+    if (row.pivot_col != unknown_index) {
+      if (const auto it = scaled.find(row.pivot_col); it != scaled.end()) {
+        norm = std::abs(it->second * inv_rs_so);
+      }
+    }
+    if (norm == 0.0) {
+      for (const auto& kv : scaled) {
+        norm = std::max(norm, std::abs(kv.second * inv_rs_so));
+      }
+    }
+    if (norm > 0.0 && norm != 1.0) {
+      composite_scale *= norm;
+    }
+  }
+  return composite_scale;
+}
+
+CutRawCoeffStats LinearInterface::cut_rows_raw_stats() const
+{
+  CutRawCoeffStats out;
+  const auto cuts = active_cuts();
+  out.rows = cuts.size();
+  // Physical == LP-raw when `add_row` composes nothing (its gate).
+  const bool compose = m_base_numrows_set_
+      && (!m_scaling_.col_scales->empty()
+          || m_scaling_.equilibration_method != LpEquilibrationMethod::none
+          || m_scale_objective_ != 1.0);
+  const double tiny = m_validation_options_.effective_coeff_warn_min();
+  SparseRow::cmap_t scaled;
+  for (const auto& row : cuts) {
+    scaled.clear();
+    for (const auto& [col, a] : row.cmap) {
+      if (a != 0.0 && std::isfinite(a)) {
+        scaled.emplace(col, compose ? a * get_col_scale(col) : a);
+      }
+    }
+    if (scaled.empty()) {
+      continue;
+    }
+    const double cs = compose ? composite_row_scale(row, scaled) : row.scale;
+    const double inv = cs != 0.0 ? 1.0 / cs : 1.0;
+    double rmin = 0.0;
+    double rmax = 0.0;
+    for (const auto& [col, v] : scaled) {
+      const double r = std::abs(v * inv);
+      // `compose_physical_row` step 3 drops these on pivot rows.
+      if (compose && m_scaling_.drop_tiny_cut_coeffs
+          && row.pivot_col != unknown_index && col != row.pivot_col && r < tiny)
+      {
+        continue;
+      }
+      rmin = rmin == 0.0 ? r : std::min(rmin, r);
+      rmax = std::max(rmax, r);
+      ++out.nnz;
+    }
+    if (rmax > 0.0) {
+      out.min_abs = out.min_abs == 0.0 ? rmin : std::min(out.min_abs, rmin);
+      out.max_abs = std::max(out.max_abs, rmax);
+      out.max_row_ratio = std::max(out.max_row_ratio, rmax / rmin);
+    }
+  }
+  return out;
+}
+
 SparseRow LinearInterface::compose_physical_row(const SparseRow& row,
                                                 std::span<const double>& col_lo,
                                                 std::span<const double>& col_up,
                                                 const bool note_drops)
 {
   const bool have_col_scales = !m_scaling_.col_scales->empty();
-  const bool have_equilibration =
-      m_scaling_.equilibration_method != LpEquilibrationMethod::none;
   const bool drop_tiny = m_scaling_.drop_tiny_cut_coeffs;
   const double tiny = m_validation_options_.effective_coeff_warn_min();
   const double infy = m_backend_->infinity();
@@ -2676,32 +2759,9 @@ SparseRow LinearInterface::compose_physical_row(const SparseRow& row,
     c.cmap = row.cmap;
   }
 
-  // 2. Per-row equilibration norm — computed from post-col-scale,
-  //    post-row.scale, post-scale_obj values.  Pivot-column
-  //    normalisation when set (SDDP optimality cuts keep α at 1 and let
-  //    the state links absorb the range); row-max otherwise.  A
-  //    `pin_scale` row (pure commitment logic) keeps row factor 1, as
-  //    in the bulk pass (`LpMatrixOptions::pin_logic_rows`).
-  double composite_scale = row.scale * m_scale_objective_;
-  if (have_equilibration && !(row.pin_scale && m_scaling_.pin_logic_rows)) {
-    const double inv_rs_so = 1.0 / composite_scale;
-    double norm = 0.0;
-    if (row.pivot_col != unknown_index) {
-      if (const auto it = c.cmap.find(row.pivot_col); it != c.cmap.end()) {
-        norm = std::abs(it->second * inv_rs_so);
-      }
-    }
-    if (norm == 0.0) {
-      for (const auto& kv : c.cmap) {
-        norm = std::max(norm, std::abs(kv.second * inv_rs_so));
-      }
-    }
-    if (norm > 0.0 && norm != 1.0) {
-      composite_scale *= norm;
-    }
-  }
-
-  c.scale = composite_scale;
+  // 2. Per-row equilibration norm (`composite_row_scale`).
+  c.scale = composite_row_scale(row, c.cmap);
+  const double composite_scale = c.scale;
 
   // 3. Cut rows (`pivot_col` set): drop a non-pivot coefficient whose
   //    LP magnitude `v / composite_scale` is below the validator's tiny
@@ -2783,7 +2843,7 @@ void LinearInterface::add_rows(const std::span<const SparseRow> rows,
   // collapses N CPXaddrows calls into one and N×3 element walks into
   // N×1 (the previous fallback was per-row `add_row`, which dominated
   // the cut-replay cost under `LowMemoryMode::compress` — see the
-  // 2026-05 LB-overshoot investigation).
+  // 2026-05 LB-overshoot investigation in the internal case logs).
   //
   // Composition contract (`compose_physical_row`, shared with the
   // singular `add_row(SparseRow)`):
@@ -2868,7 +2928,7 @@ void LinearInterface::add_rows_raw(const std::span<const SparseRow> rows,
   // cycle.  Re-running `note_coeff` / `note_filtered` per-element on
   // every replay dominates the cut-replay cost under
   // `LowMemoryMode::compress` (1.2M coefs/cell × ~1670 cells × ~10ns/
-  // call ≈ 20s/iter at high cut counts on the large hydrothermal case).
+  // call ≈ 20s/iter at high cut counts on a large hydrothermal case).
   const bool validate =
       !m_replay_.replaying() && m_validation_options_.effective_enable();
 
@@ -3169,8 +3229,8 @@ void LinearInterface::set_coeff_raw(const RowIndex row,
   // piecewise seepage / production-factor coefficients while the live
   // backend carried the segment-corrected values — producing apertures
   // that were structurally infeasible against the propagated forward
-  // state (the large hydrothermal case p51 INFEAS-PROBE 2026-05-12).  Mirrors
-  // the `set_col_bounds_raw` replay-record path.
+  // state (a large hydrothermal case p51 INFEAS-PROBE 2026-05-12).  Mirrors the
+  // `set_col_bounds_raw` replay-record path.
   if (!m_replay_.replaying() && !m_is_throwaway_clone_) {
     m_replay_.set_pending_coeff(row, column, value);
   }
@@ -3475,8 +3535,7 @@ std::expected<LpModelView, std::string> LinearInterface::model_view(
         auto& out = rows[next];
         for (const auto& [col, val] : row.cmap) {
           if (val != 0.0) {
-            out.emplace_back(static_cast<int>(static_cast<Index>(col)),
-                             val * get_col_scale(col));
+            out.emplace_back(static_cast<Index>(col), val * get_col_scale(col));
           }
         }
         std::ranges::sort(out);
@@ -3535,7 +3594,7 @@ std::expected<LpModelView, std::string> LinearInterface::model_view(
       if (i < nflat_rows || i >= nr) {
         continue;
       }
-      const auto c = static_cast<int>(static_cast<Index>(rc.second));
+      const auto c = static_cast<Index>(rc.second);
       const double pv = val * get_row_scale(rc.first);
       auto& row = rows[i];
       const auto it =
@@ -3595,8 +3654,8 @@ void LinearInterface::throw_if_capturing(std::string_view what) const
 //            (only row-scale; col_scale never enters the RHS)
 //
 // Prior to 2026-05 these helpers had the col_scale direction inverted,
-// which left the large hydrothermal case cuts off by `col_scale × col_scale`
-// per SDDP iteration and produced LB > UB after iter 1.
+// which left a large hydrothermal case cuts off by `col_scale × col_scale` per
+// SDDP iteration and produced LB > UB after iter 1.
 
 void LinearInterface::set_coeff(const RowIndex row,
                                 const ColIndex column,
@@ -3762,7 +3821,7 @@ void LinearInterface::set_col_raw(const ColIndex index, const double value)
 // snap-to-existing-bound logic that e58add8f introduced, because the
 // aperture-backward pass calls these setters tens of thousands of
 // times per iteration and the extra virtual dispatches caused a ~20x
-// slowdown on the large hydrothermal case.  The propagation-noise problem that
+// slowdown on a large hydrothermal case.  The propagation-noise problem that
 // motivated the snap is already handled on the *read* side by
 // `get_col_sol()`'s optimal-only bound clamp.
 void LinearInterface::set_col_low(const ColIndex index,
@@ -4135,8 +4194,8 @@ Index LinearInterface::get_numcols() const
   // reader that observes a null `m_backend_` is guaranteed the cache
   // already carries the right value.  Without the null check this
   // function null-derefed at `m_backend_->get_num_cols()` and crashed
-  // the run on the large hydrothermal case at iter 4 with default
-  // `max_async_spread=2` (full stack trace + bisect: gdb session 2026-05-05).
+  // the run on a large hydrothermal case at iter 4 with default `max_async_spread=2`
+  // (full stack trace + bisect: gdb session 2026-05-05).
   if (m_backend_released_ || !m_backend_) {
     return m_cache_.numcols();
   }
@@ -4340,6 +4399,10 @@ void LinearInterface::ensure_duals()
 
 int LinearInterface::get_status() const
 {
+  // A solution installed by `install_solution` is optimal for this LP.
+  if (m_solution_installed_) {
+    return 0;
+  }
   if (m_backend_released_) {
     return m_cache_.is_optimal() ? 0 : -1;
   }
@@ -4486,6 +4549,9 @@ bool LinearInterface::is_optimal() const
   // alive (release_backend is a no-op), so this is a single in-line
   // CPLEX call (effectively free) and avoids carrying a parallel
   // cached flag whose only purpose would be to mirror the backend.
+  if (m_solution_installed_) {
+    return true;  // `install_solution` (numerical accept)
+  }
   if (m_low_memory_mode_ == LowMemoryMode::off) {
     return m_backend_ != nullptr && m_backend_->is_proven_optimal();
   }
@@ -4523,7 +4589,10 @@ double LinearInterface::get_obj_value_raw() const
   // `add_obj_constant`), so `m_backend_->obj_value()` ALREADY includes it.
   // Re-adding `m_scaling_.obj_constant_raw` here would double-count.  The
   // released-backend cache mirrors the same offset-inclusive value.
-  return m_backend_released_ ? m_cache_.obj_value() : m_backend_->obj_value();
+  // An installed solution (`install_solution`) carries its own value.
+  return (m_backend_released_ || m_solution_installed_)
+      ? m_cache_.obj_value()
+      : m_backend_->obj_value();
 }
 
 double LinearInterface::get_obj_value() const

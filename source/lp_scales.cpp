@@ -26,8 +26,12 @@
 #include <variant>
 #include <vector>
 
-#include <arrow/api.h>
-#include <arrow/io/api.h>
+#if GTOPT_USE_ARROW
+#  include <arrow/api.h>
+#endif
+#if GTOPT_USE_ARROW
+#  include <arrow/io/api.h>
+#endif
 #include <daw/json/daw_json_link.h>
 #include <gtopt/build_info.hpp>
 #include <gtopt/cost_helper.hpp>
@@ -41,10 +45,16 @@
 #include <gtopt/lp_matrix_enums.hpp>
 #include <gtopt/lp_scales.hpp>
 #include <gtopt/overload.hpp>
-#include <gtopt/path_sandbox_arrow.hpp>
+#if GTOPT_USE_ARROW
+#  include <gtopt/path_sandbox_arrow.hpp>
+#endif
+#include <gtopt/path_sandbox.hpp>
 #include <gtopt/system_lp.hpp>
+#include <gtopt/table_file_writer.hpp>
 #include <gtopt/unit_registry.hpp>
-#include <parquet/arrow/writer.h>
+#if GTOPT_USE_ARROW
+#  include <parquet/arrow/writer.h>
+#endif
 
 namespace gtopt
 {
@@ -172,6 +182,7 @@ template<std::ranges::input_range... Rs>
   };
 }
 
+#if GTOPT_USE_ARROW
 /// Appends @p value, or a null when it is unset.
 template<typename Builder, typename T>
 [[nodiscard]] auto append_opt(Builder& builder, const std::optional<T>& value)
@@ -179,12 +190,25 @@ template<typename Builder, typename T>
 {
   return value ? builder.Append(*value) : builder.AppendNull();
 }
+#else
+/// Appends @p value, or a null when it is unset.
+template<typename Builder, typename T>
+void append_opt(Builder& builder, const std::optional<T>& value)
+{
+  if (value) {
+    builder.append(static_cast<std::int32_t>(*value));
+  } else {
+    builder.append_null();
+  }
+}
+#endif
 
 /// Writes @p table to @p path as Parquet (zstd, no statistics: the
 /// tables are read whole, never filtered by min/max).  The increasing
 /// `index` column is delta-encoded and the unique `name` column is not
 /// dictionary-encoded: on a CEN-size case that cuts the rows table about
 /// 8x.
+#if GTOPT_USE_ARROW
 [[nodiscard]] auto write_parquet(const arrow::Table& table,
                                  const std::string& path) -> arrow::Status
 {
@@ -204,7 +228,22 @@ template<typename Builder, typename T>
   }
   return arrow::Status::OK();
 }
+#else
+/// Writes @p table to @p path as CSV (the no-Arrow build's sidecar
+/// format, issue #1053: same logical table, `.csv.zst`).
+[[nodiscard]] auto write_parquet(const Table& table, const std::string& path)
+    -> std::expected<void, std::string>
+{
+  return write_csv_table_file(table,
+                              path,
+                              TableCsvCodec::zstd,
+                              TableWriteOptions {.compression = "zstd"})
+      .and_then([&](const auto&)
+                { return std::expected<void, std::string> {}; });
+}
+#endif
 
+#if GTOPT_USE_ARROW
 [[nodiscard]] auto columns_table(const std::vector<LpScaledColumn>& columns,
                                  Uid scene_uid,
                                  Uid phase_uid)
@@ -285,7 +324,94 @@ template<typename Builder, typename T>
   ARROW_RETURN_NOT_OK(add("unit", unit_b));
   return arrow::Table::Make(arrow::schema(fields), arrays);
 }
+#else
+[[nodiscard]] auto columns_table(const std::vector<LpScaledColumn>& columns,
+                                 Uid scene_uid,
+                                 Uid phase_uid) -> ArrowTable
+{
+  Int32Builder scene_b;
+  Int32Builder phase_b;
+  Int32Builder index_b;
+  StringBuilder name_b;
+  StringBuilder class_b;
+  StringBuilder variable_b;
+  Int32Builder uid_b;
+  StringBuilder context_b;
+  Int32Builder scenario_b;
+  Int32Builder stage_b;
+  Int32Builder block_b;
+  Int32Builder ctx_scene_b;
+  Int32Builder ctx_phase_b;
+  Int32Builder element_b;
+  Int32Builder iteration_b;
+  Int32Builder aperture_b;
+  Int32Builder extra_b;
+  DoubleBuilder scale_b;
+  StringBuilder unit_b;
 
+  for (const auto& c : columns) {
+    scene_b.append(static_cast<std::int32_t>(scene_uid));
+    phase_b.append(static_cast<std::int32_t>(phase_uid));
+    index_b.append(static_cast<std::int32_t>(c.index));
+    name_b.append(c.name);
+    class_b.append(c.class_name);
+    variable_b.append(c.variable);
+    uid_b.append(static_cast<std::int32_t>(c.uid));
+    const auto ctx = c.context.value_or(LpScalesContext {});
+    if (c.context) {
+      context_b.append(ctx.type);
+    } else {
+      context_b.append_null();
+    }
+    append_opt(scenario_b, ctx.scenario);
+    append_opt(stage_b, ctx.stage);
+    append_opt(block_b, ctx.block);
+    append_opt(ctx_scene_b, ctx.scene);
+    append_opt(ctx_phase_b, ctx.phase);
+    append_opt(element_b, ctx.element);
+    append_opt(iteration_b, ctx.iteration);
+    append_opt(aperture_b, ctx.aperture);
+    append_opt(extra_b, ctx.extra);
+    scale_b.append(c.scale);
+    if (c.unit) {
+      unit_b.append(*c.unit);
+    } else {
+      unit_b.append_null();
+    }
+  }
+
+  std::vector<Field> fields;
+  std::vector<std::shared_ptr<ColumnArray>> arrays;
+  const auto add =
+      [&](std::string name, std::shared_ptr<ColumnArray> array, ColumnType type)
+  {
+    fields.push_back({.name = std::move(name), .type = type});
+    arrays.push_back(std::move(array));
+  };
+  add("scene_uid", scene_b.finish(), ColumnType::int32);
+  add("phase_uid", phase_b.finish(), ColumnType::int32);
+  add("index", index_b.finish(), ColumnType::int32);
+  add("name", name_b.finish(), ColumnType::string);
+  add("class", class_b.finish(), ColumnType::string);
+  add("variable", variable_b.finish(), ColumnType::string);
+  add("uid", uid_b.finish(), ColumnType::int32);
+  add("context", context_b.finish(), ColumnType::string);
+  add("scenario", scenario_b.finish(), ColumnType::int32);
+  add("stage", stage_b.finish(), ColumnType::int32);
+  add("block", block_b.finish(), ColumnType::int32);
+  add("scene", ctx_scene_b.finish(), ColumnType::int32);
+  add("phase", ctx_phase_b.finish(), ColumnType::int32);
+  add("element", element_b.finish(), ColumnType::int32);
+  add("iteration", iteration_b.finish(), ColumnType::int32);
+  add("aperture", aperture_b.finish(), ColumnType::int32);
+  add("extra", extra_b.finish(), ColumnType::int32);
+  add("scale", scale_b.finish(), ColumnType::float64);
+  add("unit", unit_b.finish(), ColumnType::string);
+  return make_table(std::move(fields), std::move(arrays));
+}
+#endif
+
+#if GTOPT_USE_ARROW
 [[nodiscard]] auto rows_table(const std::vector<LpScaledRow>& rows,
                               Uid scene_uid,
                               Uid phase_uid)
@@ -324,6 +450,35 @@ template<typename Builder, typename T>
                                 scale_a,
                             });
 }
+#else
+[[nodiscard]] auto rows_table(const std::vector<LpScaledRow>& rows,
+                              Uid scene_uid,
+                              Uid phase_uid) -> ArrowTable
+{
+  Int32Builder scene_b;
+  Int32Builder phase_b;
+  Int32Builder index_b;
+  StringBuilder name_b;
+  DoubleBuilder scale_b;
+  for (const auto& r : rows) {
+    scene_b.append(static_cast<std::int32_t>(scene_uid));
+    phase_b.append(static_cast<std::int32_t>(phase_uid));
+    index_b.append(static_cast<std::int32_t>(r.index));
+    name_b.append(r.name);
+    scale_b.append(r.scale);
+  }
+  return make_table({{.name = "scene_uid", .type = ColumnType::int32},
+                     {.name = "phase_uid", .type = ColumnType::int32},
+                     {.name = "index", .type = ColumnType::int32},
+                     {.name = "name", .type = ColumnType::string},
+                     {.name = "scale", .type = ColumnType::float64}},
+                    {scene_b.finish(),
+                     phase_b.finish(),
+                     index_b.finish(),
+                     name_b.finish(),
+                     scale_b.finish()});
+}
+#endif
 
 /// Creates the parent directory of @p path, if it has one.
 [[nodiscard]] auto ensure_parent_dir(const std::filesystem::path& path)
@@ -590,16 +745,25 @@ std::expected<void, Error> write_lp_scales_tables(const LpScalesDetail& detail,
     if (auto dir = ensure_parent_dir(target); !dir) {
       return dir;
     }
+#if GTOPT_USE_ARROW
     const auto status = [&] -> arrow::Status
     {
       ARROW_ASSIGN_OR_RAISE(const auto table, make_table());
       return write_parquet(*table, target);
     }();
-    if (!status.ok()) {
+    const auto failed = !status.ok();
+    const auto why = failed ? status.ToString() : std::string {};
+#else
+    const auto table = make_table();
+    const auto status = write_parquet(*table, target);
+    const auto failed = !status.has_value();
+    const auto why = failed ? status.error() : std::string {};
+#endif
+    if (failed) {
       std::error_code rm_ec;
       std::filesystem::remove(target, rm_ec);
-      return std::unexpected(file_io_error(std::format(
-          "lp_scales: cannot write '{}': {}", target, status.ToString())));
+      return std::unexpected(file_io_error(
+          std::format("lp_scales: cannot write '{}': {}", target, why)));
     }
     return {};
   };

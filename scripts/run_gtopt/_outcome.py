@@ -214,6 +214,12 @@ def classify(
         return Outcome(
             NOT_CONVERGED, "Finished — NOT converged (iteration limit)", lines
         )
+    if final == "stalled":
+        return Outcome(
+            NOT_CONVERGED,
+            "Finished — NOT converged (stalled: apertures dropped every iteration)",
+            lines,
+        )
     if final == "stopped" or stop_requested:
         return Outcome(
             STOPPED, "Stopped on request — NOT converged (cuts saved)", lines

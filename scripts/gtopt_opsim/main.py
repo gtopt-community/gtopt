@@ -32,6 +32,7 @@ from gtopt_opsim.metrics import compute
 from gtopt_opsim.output import report_markdown, write_outputs
 from gtopt_opsim.replay import ReplayError
 from gtopt_opsim.simulator import Simulator
+from gtopt_shared.check_options import parse_args_checked
 
 logger = logging.getLogger("gtopt_opsim")
 
@@ -147,7 +148,7 @@ def _run(args: argparse.Namespace) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point."""
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    args = build_parser().parse_args(argv)
+    args = parse_args_checked(build_parser(), argv)
     if args.cmd == "example":
         text = json.dumps(example_scenario(args.match_case), indent=2) + "\n"
         if args.out is None:

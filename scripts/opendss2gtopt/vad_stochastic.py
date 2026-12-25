@@ -78,13 +78,13 @@ import numpy as np
 from gtopt_shared.case_reader import TimeGrid
 from gtopt_shared.gtopt_binary import require_gtopt_binary
 from gtopt_shared.results_reader import GtoptResults
+from gtopt_shared.check_options import parse_args_checked
 
 from .vad_scenarios import (
     ClimateSet,
     JointScenario,
     apply_climate,
     climate_from_manifest,
-    climate_offset,
     features,
     joint_tree,
     load_climate,
@@ -678,10 +678,7 @@ def outcome(planning: dict[str, Any], obj: float, out: Path, seconds: float) -> 
             if "expcap" in el:  # zeros are dropped from the output
                 row = caps[uid][0] if uid in caps else np.zeros(len(hours))
                 plan[f"{arr}:{el['name']}"] = [round(float(v), 9) for v in row]
-    vg2 = vad_grid(planning)
-    sd = stage_discount(planning)
-    bw = [vg2.duration[i] * sd[vg2.stage_of[i]] for i in range(vg2.n)]
-    total = obj - export_offset(planning) - climate_offset(planning, vg2.counts, bw)
+    total = obj - export_offset(planning)
     return Outcome(total=total, investment=inv, plan=plan, seconds=seconds)
 
 
@@ -941,7 +938,7 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point."""
-    args = _parser().parse_args(argv)
+    args = parse_args_checked(_parser(), argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     vad = json.loads(args.vad.read_text(encoding="utf-8"))
     tpl = None

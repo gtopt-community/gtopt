@@ -163,8 +163,9 @@ restore_manifest()
 if(TEST_HOOKS)
   run_gtopt("GTOPT_TEST_FAIL_SOLVER_PROBE=highs" ${_solve})
   # The reason reaches the user: both attempts (retry once) and why.
+  # TSan builds probe in-process and say so in front of each reason.
   expect_rc("failed probe" 2 "${_strict_re}" "failed subprocess validation"
-            "forced by GTOPT_TEST_FAIL_SOLVER_PROBE; retry: probe failed")
+            "forced by GTOPT_TEST_FAIL_SOLVER_PROBE; retry: (in-process probe: )?probe failed")
 else()
   message(STATUS "check_plugin_trust_strict: test hooks compiled out, "
                  "probe failure not exercised")

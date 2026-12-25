@@ -22,6 +22,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -154,6 +155,47 @@ TEST_CASE("gtopt_main - json_file output written")
   const auto out_path =
       std::filesystem::path(json_out).replace_extension(".json");
   CHECK(std::filesystem::exists(out_path));
+}
+
+TEST_CASE("gtopt_main - default output format of the build")  // NOLINT
+{
+  // Parquet with Arrow, CSV without; an explicit parquet is never
+  // changed into another format
+  constexpr bool with_arrow = GTOPT_USE_ARROW != 0;
+  const auto stem = write_tmp_json("gtopt_main_default_format", minimal_json);
+  const auto files = [](const std::filesystem::path& dir)
+  {
+    int parquet = 0;
+    int csv = 0;
+    for (const auto& e : std::filesystem::recursive_directory_iterator(dir)) {
+      // a dataset may be a directory of leaves: look at the whole path
+      const auto name = e.path().lexically_relative(dir).string();
+      if (!e.is_regular_file() || !name.contains("_sol")) {
+        continue;
+      }
+      parquet += name.contains(".parquet") ? 1 : 0;
+      csv += name.contains(".csv") ? 1 : 0;
+    }
+    return std::pair {parquet, csv};
+  };
+  const auto run = [&](const char* tag, std::optional<std::string> format)
+  {
+    const auto dir = gtopt::test::unique_test_dir(tag);
+    auto r = gtopt_main(MainOptions {
+        .planning_files = {stem.string()},
+        .output_directory = dir.string(),
+        .output_format = std::move(format),
+        .use_single_bus = true,
+    });
+    return std::pair {r.has_value() && *r == 0, files(dir)};
+  };
+  const auto [ok, count] = run("default_format", std::nullopt);
+  REQUIRE(ok);
+  CHECK((count.first > 0) == with_arrow);
+  CHECK((count.second > 0) == !with_arrow);
+  const auto [explicit_ok, explicit_count] = run("parquet_format", "parquet");
+  CHECK(explicit_ok == with_arrow);
+  CHECK(explicit_count.second == 0);
 }
 
 TEST_CASE("gtopt_main - full solve with single-bus override")
@@ -1207,7 +1249,11 @@ TEST_CASE("gtopt_main - output_format=parquet full solve")  // NOLINT
       .use_single_bus = true,
   });
   REQUIRE(result.has_value());
+#if GTOPT_USE_ARROW
   CHECK(*result == 0);
+#else
+  CHECK(*result == exit_code::output_failure);  // no Parquet without Arrow
+#endif
 }
 
 TEST_CASE("gtopt_main - output_format=csv full solve")  // NOLINT

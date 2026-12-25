@@ -50,6 +50,9 @@ TEST_CASE("PlanningOptionsLP::sddp_basis_cross_mode defaults to off")  // NOLINT
   // forward-basis seed of the first aperture cost as much as a cold dual
   // and the crossed forward was ~2x slower; `off` (barrier forward without
   // crossover, barrier+crossover aperture anchor) is faster overall.
+  // This is the option-level default; `build_sddp_options` resolves an
+  // unset value to full_cross on HiGHS and CPLEX
+  // (`solver_defaults_to_full_cross`, test_planning_method_dispatch.cpp).
   CHECK(plp.options().sddp_basis_cross_mode() == BasisCrossMode::off);
   // The runtime SDDPOptions default agrees with the resolved one.
   const SDDPOptions rt;

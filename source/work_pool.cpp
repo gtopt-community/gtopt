@@ -4,7 +4,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <format>
+#include <future>
 #include <mutex>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -334,6 +337,121 @@ std::string format_throttle_summary(const ThrottleCounts& c)
   add("swap", c.process_swap);
   add("swap_io", c.swap_io);
   return parts;
+}
+
+// ─── get_all_futures_logged (#1196) ──────────────────────────────────────────
+
+void get_all_futures_logged(std::span<std::future<void>> futures,
+                            const BasicWorkPool<>& pool,
+                            std::string_view label,
+                            std::chrono::milliseconds report_every,
+                            std::chrono::milliseconds poll)
+{
+  using clock = std::chrono::steady_clock;
+  const auto t0 = clock::now();
+  const auto secs = [t0](clock::time_point t)
+  { return std::chrono::duration<double>(t - t0).count(); };
+  const auto counts_of = [](const BasicWorkPool<>::Statistics& st)
+  {
+    return ThrottleCounts {
+        .cpu = st.throttled_cpu,
+        .memory_pct = st.throttled_memory_pct,
+        .free_memory = st.throttled_free_memory,
+        .process_rss = st.throttled_process_rss,
+        .process_swap = st.throttled_process_swap,
+        .swap_io = st.throttled_swap_io,
+    };
+  };
+
+  bool started = false;
+  int reported_workers = 0;  // workers named in the last "grew" line
+  int seen_workers = pool.max_threads();
+  auto grown_at = t0;
+  auto next_report = t0 + report_every;
+  auto last_counts = counts_of(pool.get_statistics());
+
+  // One observation per poll tick: two atomic-ish reads and, at most once
+  // per `report_every`, one formatted line.  Logging must never break
+  // the join, hence the catch-all.
+  const auto observe = [&]
+  {
+    try {
+      const auto now = clock::now();
+      const auto stats = pool.get_statistics();
+      const int workers = pool.max_threads();
+      if (workers > seen_workers) {
+        seen_workers = workers;
+        grown_at = now;
+      }
+      if (!started && (stats.tasks_active > 0 || stats.tasks_completed > 0)) {
+        started = true;
+        reported_workers = workers;
+        SPDLOG_INFO(
+            "[{}] pool grew to {} workers after {:.1f} s (first task "
+            "running; ceiling {})",
+            label,
+            workers,
+            secs(now),
+            pool.max_threads_ceiling());
+      }
+      if (now < next_report) {
+        return;
+      }
+      next_report = now + report_every;
+      const auto counts = counts_of(stats);
+      const ThrottleCounts held {
+          .cpu = counts.cpu - last_counts.cpu,
+          .memory_pct = counts.memory_pct - last_counts.memory_pct,
+          .free_memory = counts.free_memory - last_counts.free_memory,
+          .process_rss = counts.process_rss - last_counts.process_rss,
+          .process_swap = counts.process_swap - last_counts.process_swap,
+          .swap_io = counts.swap_io - last_counts.swap_io,
+      };
+      last_counts = counts;
+      if (stats.tasks_pending == 0) {
+        return;  // every task dispatched: nothing waits on the pool
+      }
+      const auto summary = format_throttle_summary(held);
+      const double rss_limit = pool.max_process_rss_mb();
+      SPDLOG_INFO(
+          "[{}] waiting for workers after {:.0f} s: {} done, {} running, {} "
+          "pending; workers {}/{}; free memory {:.0f} MB ({:.1f}% used), "
+          "process RSS {:.0f} MB (budget {:.0f} MB, 0 = none), "
+          "CPU {:.1f}%; held back since last report: {}",
+          label,
+          secs(now),
+          stats.tasks_completed,
+          stats.tasks_active,
+          stats.tasks_pending,
+          workers,
+          pool.max_threads_ceiling(),
+          stats.available_memory_mb,
+          stats.current_memory_percent,
+          stats.process_rss_mb,
+          rss_limit,
+          stats.current_cpu_load,
+          summary.empty() ? std::string_view {"no gate (paced growth)"}
+                          : std::string_view {summary});
+    } catch (...) {  // NOLINT(bugprone-empty-catch)
+      // Diagnostics only: never let a logging failure break the join.
+    }
+  };
+
+  for (auto& fut : futures) {
+    if (!fut.valid()) {
+      continue;
+    }
+    while (fut.wait_for(poll) != std::future_status::ready) {
+      observe();
+    }
+  }
+  if (started && seen_workers > reported_workers) {
+    SPDLOG_INFO("[{}] pool grew to {} workers after {:.1f} s",
+                label,
+                seen_workers,
+                secs(grown_at));
+  }
+  get_all_futures(futures);
 }
 
 // ─── Explicit instantiations ─────────────────────────────────────────────────

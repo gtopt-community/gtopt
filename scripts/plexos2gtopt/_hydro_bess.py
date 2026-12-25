@@ -26,8 +26,8 @@ co-located plant — the same BESS PLEXOS models from 2025 on as a
 ``CRCA_<bat>: Load(bat) − Generation(plant) ≤ 0`` row.
 
 The converter therefore translates every *standard* online group into a
-gtopt ``Battery`` (bus = node of ``G``) plus the charge-source row
-``battery(S).charge − generator(P).generation ≤ 0``, drops the hydro
+gtopt ``Battery`` (bus = node of ``G``) with ``charge_source = P`` (the
+native ``charge ≤ generation`` row of the plant), drops the hydro
 objects, absorbs the two loss rows into the efficiencies, and rewrites
 other constraint references (``Generation(G)`` → ``battery(S).discharge``,
 ``Generation(L)`` → ``eff_L · input_efficiency · battery(S).charge``).
@@ -58,7 +58,7 @@ import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from .entities import BatterySpec, GeneratorSpec, UserConstraintSpec
+from .entities import BatterySpec, GeneratorSpec
 from .plexos_csv import bundle_start, read_long
 from .plexos_loader import PlexosBundle
 from .plexos_xml import PlexosDataRow, PlexosDb
@@ -460,10 +460,16 @@ def build_battery(
     )
 
 
-def charge_source_constraint(
+def charge_source_generator(
     group: HydroBessGroup, emitted_generators: frozenset[str]
-) -> UserConstraintSpec | None:
-    """``battery(S).charge − generator(P).generation ≤ 0`` (PLEXOS 2025+ CRCA)."""
+) -> str | None:
+    """The co-located plant bounding the charge (``Battery.charge_source``).
+
+    The 2024 hydro-emulated BESS charges from storage ``source_storage``
+    whose inflow is the plant's ``Gen_Rating``: the generator named after
+    it bounds the charge, the same rule as the PLEXOS 2025+
+    ``CRCA_<battery>`` row.  ``None`` when no such generator is emitted.
+    """
     src = group.source_storage
     if src is None or src not in emitted_generators:
         if group.charge_gen is not None:
@@ -474,20 +480,7 @@ def charge_source_constraint(
                 src,
             )
         return None
-    return UserConstraintSpec(
-        name=f"bess_charge_source_{group.storage}",
-        expression=(
-            f'1 * battery("{group.storage}").charge '
-            f'- 1 * generator("{src}").generation <= 0'
-        ),
-        description=(
-            f"2024 hydro-emulated BESS '{group.storage}': charged only from "
-            f"co-located plant '{src}' (PLEXOS charge generator "
-            f"'{group.charge_gen}' draws from storage '{src}' whose inflow is "
-            f"the plant's Gen_Rating) — same row as the PLEXOS 2025+ "
-            f"CRCA_{group.storage} (File: DBSEN_PRGDIARIO.xml)"
-        ),
-    )
+    return src
 
 
 def generator_aliases(

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
 /**
  * @file      test_compressed_json_input.cpp
- * @brief JSON input read from `.json.zst` / `.json.gz` 
+ * @brief     JSON input read from `.json.zst` / `.json.gz` (#857)
  * @date      2026-12-05
  *
  * Every JSON input reader accepts a compressed file: planning files
@@ -405,6 +405,45 @@ TEST_CASE("system_file and user_constraint_file: compressed JSON")  // NOLINT
     REQUIRE(load_user_constraints(absolute).has_value());
     CHECK(absolute.system.user_constraint_array.size() == 2);
   }
+
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE(  // NOLINT
+    "[regression] plain system_file / user_constraint_file honour "
+    "max_input_file_size")
+{
+  // #1214: a PLAIN .json system_file or user-constraint file was
+  // read whole whatever resource_limits.max_input_file_size said (only
+  // .gz / .zst content was capped), and both loaders ignored the case's
+  // own option.
+  const auto dir = test::unique_test_dir("cjson_plain_cap");
+  cjson_write_plain(dir / "sys.json", kPlanning);
+  cjson_write_plain(dir / "uc.json",
+                    R"([{"uid": 10, "name": "ucA", "expression": "0 <= 1"}])");
+
+  // The reader itself: a plain file over the cap is refused.
+  CHECK_FALSE(read_json_input_text(dir / "sys.json", 10).has_value());
+  CHECK(read_json_input_text(dir / "sys.json", std::nullopt).value_or("")
+        == kPlanning);
+
+  PlanningOptions capped {};
+  capped.resource_limits.max_input_file_size = 10.0;
+  CHECK_THROWS_AS(
+      (void)load_system_with_model_options("sys.json", dir.string(), capped),
+      std::runtime_error);
+  // Unset: the 8 GiB default applies, the small file loads.
+  CHECK(load_system_with_model_options("sys.json", dir.string())
+            .system.bus_array.size()
+        == 1);
+
+  Planning planning {};
+  planning.options.input_directory = dir.string();
+  planning.options.resource_limits.max_input_file_size = 10.0;
+  planning.system.user_constraint_file = "uc.json";
+  CHECK_FALSE(load_user_constraints(planning).has_value());
+  planning.options.resource_limits.max_input_file_size = 0.0;  // unlimited
+  CHECK(load_user_constraints(planning).has_value());
 
   std::filesystem::remove_all(dir);
 }

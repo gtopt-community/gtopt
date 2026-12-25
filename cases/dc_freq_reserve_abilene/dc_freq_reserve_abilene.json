@@ -1,0 +1,1060 @@
+{
+  "options": {
+    "output_format": "csv",
+    "output_compression": "uncompressed",
+    "model_options": {
+      "use_single_bus": false,
+      "use_kirchhoff": true,
+      "line_impedance_units": "pu",
+      "ac_check_base_mva": 100.0,
+      "line_losses_mode": "tangent_signed_flow",
+      "loss_segments": 4,
+      "line_losses_pwl": "secant",
+      "demand_fail_cost": 5000.0,
+      "reserve_shortage_cost": 5000.0,
+      "scale_objective": 1000.0,
+      "contingency_mode": "off",
+      "contingency_rating": "normal"
+    }
+  },
+  "simulation": {
+    "block_array": [
+      {
+        "uid": 1,
+        "duration": 1.0
+      },
+      {
+        "uid": 2,
+        "duration": 1.0
+      },
+      {
+        "uid": 3,
+        "duration": 1.0
+      },
+      {
+        "uid": 4,
+        "duration": 1.0
+      },
+      {
+        "uid": 5,
+        "duration": 1.0
+      },
+      {
+        "uid": 6,
+        "duration": 1.0
+      },
+      {
+        "uid": 7,
+        "duration": 1.0
+      },
+      {
+        "uid": 8,
+        "duration": 1.0
+      },
+      {
+        "uid": 9,
+        "duration": 1.0
+      },
+      {
+        "uid": 10,
+        "duration": 1.0
+      },
+      {
+        "uid": 11,
+        "duration": 1.0
+      },
+      {
+        "uid": 12,
+        "duration": 1.0
+      },
+      {
+        "uid": 13,
+        "duration": 1.0
+      },
+      {
+        "uid": 14,
+        "duration": 1.0
+      },
+      {
+        "uid": 15,
+        "duration": 1.0
+      },
+      {
+        "uid": 16,
+        "duration": 1.0
+      },
+      {
+        "uid": 17,
+        "duration": 1.0
+      },
+      {
+        "uid": 18,
+        "duration": 1.0
+      },
+      {
+        "uid": 19,
+        "duration": 1.0
+      },
+      {
+        "uid": 20,
+        "duration": 1.0
+      },
+      {
+        "uid": 21,
+        "duration": 1.0
+      },
+      {
+        "uid": 22,
+        "duration": 1.0
+      },
+      {
+        "uid": 23,
+        "duration": 1.0
+      },
+      {
+        "uid": 24,
+        "duration": 1.0
+      }
+    ],
+    "stage_array": [
+      {
+        "uid": 1,
+        "first_block": 0,
+        "count_block": 24,
+        "chronological": true
+      }
+    ],
+    "scenario_array": [
+      {
+        "uid": 1,
+        "probability_factor": 1.0
+      }
+    ]
+  },
+  "system": {
+    "name": "dc_freq_reserve_abilene",
+    "bus_array": [
+      {
+        "uid": 1,
+        "name": "main_13kv",
+        "voltage": 13.8
+      },
+      {
+        "uid": 2,
+        "name": "renewables_13kv",
+        "voltage": 13.8
+      },
+      {
+        "uid": 3,
+        "name": "inference_hall",
+        "voltage": 13.8
+      },
+      {
+        "uid": 4,
+        "name": "training_hall",
+        "voltage": 13.8
+      },
+      {
+        "uid": 5,
+        "name": "cooling_plant",
+        "voltage": 13.8
+      },
+      {
+        "uid": 6,
+        "name": "auxiliaries",
+        "voltage": 13.8
+      }
+    ],
+    "line_array": [
+      {
+        "uid": 1,
+        "name": "Main-to-Renewables",
+        "bus_a": "main_13kv",
+        "bus_b": "renewables_13kv",
+        "resistance": 0.014,
+        "reactance": 0.02,
+        "tmax_ab": 85.0,
+        "tmax_ba": 85.0
+      },
+      {
+        "uid": 2,
+        "name": "Main-to-InferenceHall",
+        "bus_a": "main_13kv",
+        "bus_b": "inference_hall",
+        "resistance": 0.009,
+        "reactance": 0.014,
+        "tmax_ab": 110.0,
+        "tmax_ba": 110.0
+      },
+      {
+        "uid": 3,
+        "name": "Inference-to-TrainingHall",
+        "bus_a": "inference_hall",
+        "bus_b": "training_hall",
+        "resistance": 0.011,
+        "reactance": 0.016,
+        "tmax_ab": 60.0,
+        "tmax_ba": 60.0
+      },
+      {
+        "uid": 4,
+        "name": "Main-to-CoolingPlant",
+        "bus_a": "main_13kv",
+        "bus_b": "cooling_plant",
+        "resistance": 0.014,
+        "reactance": 0.02,
+        "tmax_ab": 35.0,
+        "tmax_ba": 35.0
+      },
+      {
+        "uid": 5,
+        "name": "Cooling-to-Auxiliaries",
+        "bus_a": "cooling_plant",
+        "bus_b": "auxiliaries",
+        "resistance": 0.018,
+        "reactance": 0.024,
+        "tmax_ab": 15.0,
+        "tmax_ba": 15.0
+      }
+    ],
+    "fuel_array": [
+      {
+        "uid": 1,
+        "name": "natural_gas",
+        "price": 4.5
+      }
+    ],
+    "generator_array": [
+      {
+        "uid": 1,
+        "name": "lm2500_1",
+        "bus": "main_13kv",
+        "type": "gas_aeroderivative",
+        "pmin": 0.0,
+        "pmax": 25.0,
+        "capacity": 25.0,
+        "fuel": "natural_gas",
+        "pmax_segments": [
+          6.25,
+          12.5,
+          18.75,
+          25.0
+        ],
+        "heat_rate_segments": [
+          7.259333333333332,
+          7.425999999999999,
+          7.592666666666666,
+          7.759333333333332
+        ],
+        "gcost": 3.5,
+        "inertia_constant": 3.5,
+        "rated_power": 25.0
+      },
+      {
+        "uid": 2,
+        "name": "lm2500_2",
+        "bus": "main_13kv",
+        "type": "gas_aeroderivative",
+        "pmin": 0.0,
+        "pmax": 25.0,
+        "capacity": 25.0,
+        "fuel": "natural_gas",
+        "pmax_segments": [
+          6.25,
+          12.5,
+          18.75,
+          25.0
+        ],
+        "heat_rate_segments": [
+          7.259333333333332,
+          7.425999999999999,
+          7.592666666666666,
+          7.759333333333332
+        ],
+        "gcost": 3.5,
+        "inertia_constant": 3.5,
+        "rated_power": 25.0
+      },
+      {
+        "uid": 3,
+        "name": "lm2500_3",
+        "bus": "main_13kv",
+        "type": "gas_aeroderivative",
+        "pmin": 0.0,
+        "pmax": 25.0,
+        "capacity": 25.0,
+        "fuel": "natural_gas",
+        "pmax_segments": [
+          6.25,
+          12.5,
+          18.75,
+          25.0
+        ],
+        "heat_rate_segments": [
+          7.259333333333332,
+          7.425999999999999,
+          7.592666666666666,
+          7.759333333333332
+        ],
+        "gcost": 3.5,
+        "inertia_constant": 3.5,
+        "rated_power": 25.0
+      },
+      {
+        "uid": 4,
+        "name": "lm2500_4",
+        "bus": "main_13kv",
+        "type": "gas_aeroderivative",
+        "pmin": 0.0,
+        "pmax": 25.0,
+        "capacity": 25.0,
+        "fuel": "natural_gas",
+        "pmax_segments": [
+          6.25,
+          12.5,
+          18.75,
+          25.0
+        ],
+        "heat_rate_segments": [
+          7.259333333333332,
+          7.425999999999999,
+          7.592666666666666,
+          7.759333333333332
+        ],
+        "gcost": 3.5,
+        "inertia_constant": 3.5,
+        "rated_power": 25.0
+      },
+      {
+        "uid": 5,
+        "name": "wind_campus",
+        "bus": "renewables_13kv",
+        "type": "wind",
+        "pmin": 0.0,
+        "pmax": 35.0,
+        "capacity": 35.0,
+        "gcost": 0.0
+      },
+      {
+        "uid": 6,
+        "name": "solar_campus",
+        "bus": "renewables_13kv",
+        "type": "solar",
+        "pmin": 0.0,
+        "pmax": 40.0,
+        "capacity": 40.0,
+        "gcost": 0.0
+      }
+    ],
+    "commitment_array": [
+      {
+        "uid": 1,
+        "name": "lm2500_1_uc",
+        "generator": "lm2500_1",
+        "pmin": 5.0,
+        "noload_cost": 227.7,
+        "noload_fuel": 50.6,
+        "startup_cost": 1200.0,
+        "shutdown_cost": 0.0,
+        "ramp_up": 48.0,
+        "ramp_down": 48.0,
+        "startup_ramp": 25.0,
+        "shutdown_ramp": 25.0,
+        "min_up_time": 1,
+        "min_down_time": 1,
+        "initial_status": 1,
+        "initial_power": 20.0,
+        "initial_hours": 4
+      },
+      {
+        "uid": 2,
+        "name": "lm2500_2_uc",
+        "generator": "lm2500_2",
+        "pmin": 5.0,
+        "noload_cost": 227.7,
+        "noload_fuel": 50.6,
+        "startup_cost": 1200.0,
+        "shutdown_cost": 0.0,
+        "ramp_up": 48.0,
+        "ramp_down": 48.0,
+        "startup_ramp": 25.0,
+        "shutdown_ramp": 25.0,
+        "min_up_time": 1,
+        "min_down_time": 1,
+        "initial_status": 1,
+        "initial_power": 20.0,
+        "initial_hours": 4
+      },
+      {
+        "uid": 3,
+        "name": "lm2500_3_uc",
+        "generator": "lm2500_3",
+        "pmin": 5.0,
+        "noload_cost": 227.7,
+        "noload_fuel": 50.6,
+        "startup_cost": 1200.0,
+        "shutdown_cost": 0.0,
+        "ramp_up": 48.0,
+        "ramp_down": 48.0,
+        "startup_ramp": 25.0,
+        "shutdown_ramp": 25.0,
+        "min_up_time": 1,
+        "min_down_time": 1,
+        "initial_status": 1,
+        "initial_power": 20.0,
+        "initial_hours": 4
+      },
+      {
+        "uid": 4,
+        "name": "lm2500_4_uc",
+        "generator": "lm2500_4",
+        "pmin": 5.0,
+        "noload_cost": 227.7,
+        "noload_fuel": 50.6,
+        "startup_cost": 1200.0,
+        "shutdown_cost": 0.0,
+        "ramp_up": 48.0,
+        "ramp_down": 48.0,
+        "startup_ramp": 25.0,
+        "shutdown_ramp": 25.0,
+        "min_up_time": 1,
+        "min_down_time": 1,
+        "initial_status": 1,
+        "initial_power": 20.0,
+        "initial_hours": 4
+      }
+    ],
+    "generator_profile_array": [
+      {
+        "uid": 1,
+        "name": "era5_wind_cf",
+        "generator": "wind_campus",
+        "profile": [
+          [
+            [
+              0.05,
+              0.06609655987212125,
+              0.15757202469323967,
+              0.292200092531438,
+              0.19536129128162877,
+              0.33045248672947714,
+              0.3719056125233094,
+              0.28814181630698427,
+              0.27228445866991835,
+              0.28814181630698427,
+              0.2459535430555791,
+              0.1801848358989992,
+              0.13207383909973067,
+              0.09150051463850174,
+              0.05,
+              0.05,
+              0.05,
+              0.05,
+              0.05,
+              0.05,
+              0.05,
+              0.05,
+              0.05,
+              0.05
+            ]
+          ]
+        ],
+        "scost": 5.0
+      },
+      {
+        "uid": 2,
+        "name": "era5_solar_cf",
+        "generator": "solar_campus",
+        "profile": [
+          [
+            [
+              0.29834999999999995,
+              0.12239999999999998,
+              0.009349999999999999,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.051,
+              0.2074,
+              0.38675,
+              0.5525,
+              0.68765,
+              0.77945,
+              0.8193999999999999,
+              0.8049499999999999,
+              0.73695,
+              0.6222,
+              0.47005
+            ]
+          ]
+        ],
+        "scost": 5.0
+      }
+    ],
+    "battery_array": [
+      {
+        "uid": 1,
+        "name": "gfm_bess",
+        "bus": "main_13kv",
+        "type": "bess_gfm_lfp",
+        "capacity": 100.0,
+        "power_capacity": 25.0,
+        "pmax_charge": 25.0,
+        "pmax_discharge": 25.0,
+        "eini": 55.0,
+        "emin": 15.0,
+        "emax": 90.0,
+        "efin": 55.0,
+        "input_efficiency": 0.96,
+        "output_efficiency": 0.96,
+        "annual_standing_loss": 0.0,
+        "discharge_cost": 20.0,
+        "reserve_sustain_hours": 0.25
+      }
+    ],
+    "demand_array": [
+      {
+        "uid": 1,
+        "name": "it_fixed",
+        "bus": "inference_hall",
+        "type": "critical_it",
+        "lmax": [
+          [
+            15.0,
+            15.0,
+            15.0,
+            15.0,
+            15.0,
+            15.0,
+            15.0,
+            15.0,
+            15.0,
+            15.0,
+            15.0,
+            15.0,
+            15.0,
+            15.0,
+            15.0,
+            15.0,
+            15.0,
+            15.0,
+            15.0,
+            15.0,
+            15.0,
+            15.0,
+            15.0,
+            15.0
+          ]
+        ],
+        "forced": true
+      },
+      {
+        "uid": 2,
+        "name": "it_inference",
+        "bus": "inference_hall",
+        "type": "critical_it",
+        "lmax": [
+          [
+            24.0,
+            24.0,
+            24.0,
+            24.0,
+            24.0,
+            24.0,
+            24.0,
+            24.0,
+            24.0,
+            24.0,
+            24.0,
+            24.0,
+            24.0,
+            24.0,
+            24.0,
+            24.0,
+            24.0,
+            24.0,
+            24.0,
+            24.0,
+            24.0,
+            24.0,
+            24.0,
+            24.0
+          ]
+        ],
+        "lmin": [
+          [
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0
+          ]
+        ],
+        "fcost": 5000.0
+      },
+      {
+        "uid": 3,
+        "name": "it_training",
+        "bus": "training_hall",
+        "type": "elastic_ddl",
+        "lmax": [
+          [
+            28.40744627619288,
+            32.37575981352064,
+            24.88704258201445,
+            37.55627395734227,
+            13.268984465659605,
+            12.922090679915982,
+            29.811832042441015,
+            12.892036152053809,
+            12.866088542910765,
+            12.901634299712994,
+            12.857904806536627,
+            12.855869024570367,
+            12.842647089010045,
+            13.178272864663418,
+            14.497710200739089,
+            12.814536564330673,
+            18.077272391436736,
+            28.626007219221872,
+            13.392330141453519,
+            35.801484883180805,
+            37.67244911520575,
+            15.516603690049779,
+            37.52008706196495,
+            29.164499030011765
+          ]
+        ],
+        "lmin": [
+          [
+            11.4,
+            11.4,
+            11.4,
+            11.4,
+            11.4,
+            11.4,
+            11.4,
+            11.4,
+            11.4,
+            11.4,
+            11.4,
+            11.4,
+            11.4,
+            11.4,
+            11.4,
+            11.4,
+            11.4,
+            11.4,
+            11.4,
+            11.4,
+            11.4,
+            11.4,
+            11.4,
+            11.4
+          ]
+        ],
+        "fcost": 65.0
+      },
+      {
+        "uid": 4,
+        "name": "liquid_cooling",
+        "bus": "cooling_plant",
+        "type": "cooling",
+        "lmax": [
+          [
+            17.410226,
+            17.818751,
+            15.90671,
+            17.97591,
+            13.051421,
+            12.797614,
+            15.755582,
+            12.470991,
+            12.33,
+            12.269584,
+            12.195947,
+            12.114521,
+            12.032494,
+            12.059218,
+            12.605501,
+            12.704425,
+            14.16165,
+            16.68399,
+            13.973008,
+            19.010722,
+            19.721274,
+            15.084232,
+            19.976047,
+            18.008615
+          ]
+        ],
+        "lmin": [
+          [
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0,
+            3.0
+          ]
+        ],
+        "fcost": 5000.0
+      },
+      {
+        "uid": 5,
+        "name": "campus_auxiliary",
+        "bus": "auxiliaries",
+        "type": "auxiliary",
+        "lmax": [
+          [
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0,
+            4.0
+          ]
+        ],
+        "forced": true
+      }
+    ],
+    "inertia_zone_array": [
+      {
+        "uid": 1,
+        "name": "iz_campus",
+        "requirement": 0.0,
+        "cost": 0.0
+      }
+    ],
+    "inertia_provision_array": [
+      {
+        "uid": 1,
+        "name": "lm2500_1_inertia",
+        "generator": "lm2500_1",
+        "inertia_zones": [
+          "iz_campus"
+        ],
+        "inertia_constant": 3.5,
+        "rated_power": 25.0,
+        "provision_factor": 3.5,
+        "provision_max": 25.0,
+        "cost": 0.0
+      },
+      {
+        "uid": 2,
+        "name": "lm2500_2_inertia",
+        "generator": "lm2500_2",
+        "inertia_zones": [
+          "iz_campus"
+        ],
+        "inertia_constant": 3.5,
+        "rated_power": 25.0,
+        "provision_factor": 3.5,
+        "provision_max": 25.0,
+        "cost": 0.0
+      },
+      {
+        "uid": 3,
+        "name": "lm2500_3_inertia",
+        "generator": "lm2500_3",
+        "inertia_zones": [
+          "iz_campus"
+        ],
+        "inertia_constant": 3.5,
+        "rated_power": 25.0,
+        "provision_factor": 3.5,
+        "provision_max": 25.0,
+        "cost": 0.0
+      },
+      {
+        "uid": 4,
+        "name": "lm2500_4_inertia",
+        "generator": "lm2500_4",
+        "inertia_zones": [
+          "iz_campus"
+        ],
+        "inertia_constant": 3.5,
+        "rated_power": 25.0,
+        "provision_factor": 3.5,
+        "provision_max": 25.0,
+        "cost": 0.0
+      }
+    ],
+    "reserve_zone_array": [
+      {
+        "uid": 1,
+        "name": "rz_n1_energy",
+        "description": "N-1 largest turbine replacement + 5 MW regulating margin",
+        "contingency_generators": [
+          "lm2500_1",
+          "lm2500_2",
+          "lm2500_3",
+          "lm2500_4"
+        ],
+        "urreq_planes": [
+          {
+            "alpha": 5.0,
+            "contingency_coef": 1.0
+          }
+        ],
+        "drreq": 0.0,
+        "urcost": 5000.0,
+        "drcost": 5000.0,
+        "demand_load_factor": 1.0,
+        "load_term": "exogenous"
+      },
+      {
+        "uid": 2,
+        "name": "rz_fast_ffr",
+        "description": "Swing-equation FFR for nadir >= 59.35 Hz (+1.5 MW filtered-relay margin)",
+        "contingency_generators": [
+          "lm2500_1",
+          "lm2500_2",
+          "lm2500_3",
+          "lm2500_4"
+        ],
+        "inertia_zone": "iz_campus",
+        "inertia_term": "commitment",
+        "urreq_planes": [
+          {
+            "alpha": 0.710887,
+            "inertia_coef": -0.01539676,
+            "contingency_coef": 1.21321
+          },
+          {
+            "alpha": 1.175,
+            "inertia_coef": 0.0,
+            "contingency_coef": 1.0
+          },
+          {
+            "alpha": 1.175,
+            "inertia_coef": 0.0,
+            "contingency_coef": 1.0
+          },
+          {
+            "alpha": -0.166637,
+            "inertia_coef": -0.00987395,
+            "contingency_coef": 1.136717
+          },
+          {
+            "alpha": 1.175,
+            "inertia_coef": 0.0,
+            "contingency_coef": 1.0
+          },
+          {
+            "alpha": 1.175,
+            "inertia_coef": 0.0,
+            "contingency_coef": 1.0
+          },
+          {
+            "alpha": -1.024295,
+            "inertia_coef": -0.00902369,
+            "contingency_coef": 1.124944
+          },
+          {
+            "alpha": -0.265854,
+            "inertia_coef": -0.01630772,
+            "contingency_coef": 1.225803
+          },
+          {
+            "alpha": 1.175,
+            "inertia_coef": 0.0,
+            "contingency_coef": 1.0
+          }
+        ],
+        "urcost": 5000.0,
+        "demand_load_factor": 1.0,
+        "load_term": "exogenous"
+      }
+    ],
+    "reserve_provision_array": [
+      {
+        "uid": 1,
+        "name": "lm2500_1_n1_energy",
+        "generator": "lm2500_1",
+        "reserve_zones": [
+          "rz_n1_energy"
+        ],
+        "urmax": 20.0,
+        "ur_provision_factor": 1.0,
+        "urcost": 0.0,
+        "shared_headroom": true
+      },
+      {
+        "uid": 2,
+        "name": "lm2500_1_fast_slew",
+        "generator": "lm2500_1",
+        "reserve_zones": [
+          "rz_fast_ffr"
+        ],
+        "urmax": 1.25,
+        "ur_provision_factor": 1.0,
+        "urcost": 0.0,
+        "shared_headroom": true
+      },
+      {
+        "uid": 3,
+        "name": "lm2500_2_n1_energy",
+        "generator": "lm2500_2",
+        "reserve_zones": [
+          "rz_n1_energy"
+        ],
+        "urmax": 20.0,
+        "ur_provision_factor": 1.0,
+        "urcost": 0.0,
+        "shared_headroom": true
+      },
+      {
+        "uid": 4,
+        "name": "lm2500_2_fast_slew",
+        "generator": "lm2500_2",
+        "reserve_zones": [
+          "rz_fast_ffr"
+        ],
+        "urmax": 1.25,
+        "ur_provision_factor": 1.0,
+        "urcost": 0.0,
+        "shared_headroom": true
+      },
+      {
+        "uid": 5,
+        "name": "lm2500_3_n1_energy",
+        "generator": "lm2500_3",
+        "reserve_zones": [
+          "rz_n1_energy"
+        ],
+        "urmax": 20.0,
+        "ur_provision_factor": 1.0,
+        "urcost": 0.0,
+        "shared_headroom": true
+      },
+      {
+        "uid": 6,
+        "name": "lm2500_3_fast_slew",
+        "generator": "lm2500_3",
+        "reserve_zones": [
+          "rz_fast_ffr"
+        ],
+        "urmax": 1.25,
+        "ur_provision_factor": 1.0,
+        "urcost": 0.0,
+        "shared_headroom": true
+      },
+      {
+        "uid": 7,
+        "name": "lm2500_4_n1_energy",
+        "generator": "lm2500_4",
+        "reserve_zones": [
+          "rz_n1_energy"
+        ],
+        "urmax": 20.0,
+        "ur_provision_factor": 1.0,
+        "urcost": 0.0,
+        "shared_headroom": true
+      },
+      {
+        "uid": 8,
+        "name": "lm2500_4_fast_slew",
+        "generator": "lm2500_4",
+        "reserve_zones": [
+          "rz_fast_ffr"
+        ],
+        "urmax": 1.25,
+        "ur_provision_factor": 1.0,
+        "urcost": 0.0,
+        "shared_headroom": true
+      },
+      {
+        "uid": 9,
+        "name": "gfm_bess_n1_energy",
+        "generator": "gfm_bess_gen",
+        "reserve_zones": [
+          "rz_n1_energy"
+        ],
+        "urmax": 25.0,
+        "drmax": 25.0,
+        "ur_provision_factor": 1.0,
+        "dr_provision_factor": 1.0,
+        "urmax_response": 25.0,
+        "urmax_charge_response": 0.0,
+        "urcost": 0.0,
+        "drcost": 0.0
+      },
+      {
+        "uid": 10,
+        "name": "gfm_bess_fast_ffr",
+        "generator": "gfm_bess_gen",
+        "reserve_zones": [
+          "rz_fast_ffr"
+        ],
+        "urmax": 25.0,
+        "ur_provision_factor": 1.0,
+        "urmax_response": 25.0,
+        "urmax_charge_response": 0.0,
+        "urcost": 0.0
+      }
+    ]
+  }
+}

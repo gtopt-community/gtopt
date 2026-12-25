@@ -36,6 +36,10 @@
 
 #pragma once
 
+#include <memory>
+#include <optional>
+
+#include <gtopt/ampl_options.hpp>
 #include <gtopt/cascade_options.hpp>
 #include <gtopt/gas_options.hpp>
 #include <gtopt/input_options.hpp>
@@ -53,6 +57,8 @@
 
 namespace gtopt
 {
+
+class DemandLossEstimate;  // demand_loss_estimate.hpp
 
 // ─── PlanningOptions struct ─────────────────────────────────────────────────
 
@@ -486,6 +492,29 @@ struct PlanningOptions
    * Parsed via `parse_output_selection()`. */
   std::optional<OutputSelection> write_out {};
 
+  /** @brief Values of the PAMPL run-time options, module -> param ->
+   * value (`ampl.<module>.<param>`, see ampl_options.hpp).  Merged key by
+   * key; `--set ampl.<module>.<param>=v` writes here.  Applied before the
+   * PAMPL files are parsed; an unknown key is an error.
+   *
+   * ```json
+   * { "options": { "ampl": { "conv_laja": { "costo_ahorro_tucap": 100 } } } }
+   * ```
+   */
+  OptAmplOptions ampl {};
+
+  /// In memory only, never read from or written to JSON: the analytic
+  /// network losses a cascade level adds to its demands' loss factors
+  /// (`transition.demand_loss_estimate`).  Set by the cascade on the
+  /// level's own copy of the options, so it never reaches another level.
+  std::shared_ptr<const DemandLossEstimate> demand_loss_estimate {};
+
+  /// In memory only: record a `DemandLossPlan` in every cell, for the
+  /// estimate of the NEXT cascade level.  Set by the cascade on each level
+  /// it builds; unset (the caller's own LP, which level 0 may reuse):
+  /// `PlanningOptionsLP::capture_demand_losses` reads the cascade levels.
+  std::optional<bool> capture_demand_losses {};
+
   void merge(PlanningOptions&& opts)
   {
     // Merge input-related options (always moving string values)
@@ -583,6 +612,9 @@ struct PlanningOptions
 
     // Merge write_out
     merge_opt(write_out, opts.write_out);
+
+    // PAMPL run-time options: key by key
+    merge_ampl_options(ampl, std::move(opts.ampl));
 
     // Merge variable scales (append incoming entries)
     if (!opts.variable_scales.empty()) {

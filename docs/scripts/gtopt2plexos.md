@@ -82,7 +82,7 @@ hours is an error.
 | `demand_fail_cost`, Demand `fcost` | `Region.VoLL`, one Region per distinct value |
 | Generator | `Generator` + `Nodes`; `min(pmax, profile × capacity)` → `Gen_Rating.csv` and `Max Capacity`; `gcost` → `VO&M Charge` |
 | Line | `Line` + `Node From` / `Node To`; `tmax_ab` / `-tmax_ba` → `Max Flow` / `Min Flow` (or the rating files); `Enforce Limits = 2`; reactance, resistance per unit on 100 MVA (`X_pu = 100 X / V²`) |
-| Battery | `Battery` + `Nodes`: `Capacity` (emax), `Max Power` (discharge), `Max Load` (charge), `Charge` / `Discharge Efficiency` [%], `Self Discharge Rate` [%/h] (`annual_standing_loss`, default 0.48 p.u./yr), `Max Cycles Day` |
+| Battery | `Battery` + `Nodes`: `Capacity` (emax), `Max Power` (discharge), `Max Load` (charge), `Charge` / `Discharge Efficiency` [%], `Self Discharge Rate` [%/h] (`annual_standing_loss`, default 0.24 p.u./yr), `Max Cycles Day` |
 | Reservoir | `Storage`: `Max` / `Min` / `Initial Volume` in CMD (`× 1 / (24 · flow_conversion_rate)`) |
 | Turbine | its Generator gets `Head Storage` (and `Tail Storage` when the outlet junction has a reservoir); `production_factor` → `Efficiency Incr` |
 | Flow into a reservoir junction | `Hydro_WaterFlows.csv` |

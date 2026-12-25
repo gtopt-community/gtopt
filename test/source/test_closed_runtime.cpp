@@ -2,7 +2,7 @@
 /**
  * @file      test_closed_runtime.cpp
  * @brief     Closed by default: own-tree plugin search, loader-env verdict
- * and the CLI opt-ins 
+ *            and the CLI opt-ins (#798)
  */
 
 #include <algorithm>
@@ -496,4 +496,23 @@ TEST_CASE("closed_runtime - CLI opt-ins")  // NOLINT
     CHECK(r.out.contains("--allow-external-plugins"));
     CHECK(r.out.contains("--strict-loader"));
   }
+}
+
+TEST_CASE(  // NOLINT
+    "closed_runtime - an installed sealed gtopt implies the strict loader "
+    "[regression]")
+{
+  // #1214 (H11): an installed sealed gtopt only WARNED about
+  // LD_LIBRARY_PATH, which lets libhighs's run-time dlopen of an
+  // unlisted companion take an unverified library.
+  using gtopt::OwnTreeKind;
+  CHECK(gtopt::strict_loader_implied(OwnTreeKind::install, true));
+  CHECK_FALSE(gtopt::strict_loader_implied(OwnTreeKind::install, false));
+  CHECK_FALSE(gtopt::strict_loader_implied(OwnTreeKind::build_tree, true));
+  const std::vector<std::string> vars {"LD_LIBRARY_PATH=/x"};
+  const auto v = gtopt::loader_env_verdict(
+      vars,
+      OwnTreeKind::install,
+      gtopt::strict_loader_implied(OwnTreeKind::install, true));
+  CHECK(v.level == gtopt::LoaderEnvVerdict::Level::error);
 }

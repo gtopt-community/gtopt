@@ -5,6 +5,7 @@
       "level_array": [
         {
           "model_options": {
+            "lossless": true,
             "use_single_bus": true
           },
           "name": "uninodal",
@@ -12,6 +13,7 @@
         },
         {
           "model_options": {
+            "lossless": true,
             "use_kirchhoff": false,
             "use_line_losses": false,
             "use_single_bus": false
@@ -24,6 +26,7 @@
         },
         {
           "model_options": {
+            "lossless": false,
             "use_kirchhoff": true,
             "use_line_losses": true,
             "use_single_bus": false

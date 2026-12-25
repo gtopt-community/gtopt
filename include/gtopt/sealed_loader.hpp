@@ -13,8 +13,9 @@
  *     symbolic link, owner root or the user gtopt runs as, not writable
  *     by group or others; the file is a regular file;
  *  2. it must be a subject of the signed install manifest (the running
- *     install's `install-manifest.json`; a broken signature, or a missing
- *     one under `$GTOPT_SEALED_REQUIRE_SIGNATURE`, refuses everything);
+ *     install's `install-manifest.json`; a broken signature refuses
+ *     everything, and so does a missing or untrusted one unless
+ *     `$GTOPT_SEALED_REQUIRE_SIGNATURE=0` opts out, #1214 H11);
  *  3. it is opened `O_RDONLY | O_NOFOLLOW | O_CLOEXEC`, `fstat`ed (same
  *     inode as step 1, same ownership rules) and hashed **from that
  *     descriptor**; the SHA-256 must equal the manifest's;
@@ -46,11 +47,19 @@
 namespace gtopt::sealed
 {
 
-/// `1` / `true` / `on` / `yes`: refuse every module unless a trusted key
-/// verifies the install manifest (default: an unsigned or untrusted
-/// manifest is accepted with a warning; a broken signature never is).
+/// A sealed install refuses every module unless a key of the release
+/// trust directory verifies its install manifest (#1214 H11).  `0` /
+/// `false` / `off` / `no` opts out: an unsigned or untrusted manifest is
+/// then accepted with a warning (a broken signature never is).  Unset,
+/// empty, `1` / `true` / `on` / `yes` or an unparsable value: required.
 inline constexpr std::string_view require_signature_env =
     "GTOPT_SEALED_REQUIRE_SIGNATURE";
+
+/// Whether a sealed gtopt requires a verified install manifest when
+/// `$GTOPT_SEALED_REQUIRE_SIGNATURE` is @p env_value (nullptr = unset):
+/// true unless the value is an explicit opt-out (`0` / `false` / `off` /
+/// `no`); an unparsable value fails closed (true, with a warning).
+[[nodiscard]] bool require_signature_for(const char* env_value);
 
 /// The files a sealed gtopt may load: the subjects of the signed install
 /// manifest, by absolute (lexically normal) path.
@@ -73,7 +82,9 @@ struct TrustedFiles
 
 /// Read @p manifest_path (signature checked against @p trust_dir) into
 /// the trusted file list.  @p require_signature: only a `verified`
-/// signature is accepted.
+/// signature is accepted; the refusal names what is missing and the
+/// `$GTOPT_SEALED_REQUIRE_SIGNATURE=0` opt-out.  Without it an unsigned or
+/// untrusted manifest is accepted with a warning naming the opt-out.
 [[nodiscard]] std::expected<TrustedFiles, std::string> load_trusted_files(
     const std::filesystem::path& manifest_path,
     const std::filesystem::path& trust_dir,

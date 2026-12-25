@@ -26,6 +26,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -76,6 +77,27 @@ inline constexpr std::string_view k_solver_fallback_on_refused_env =
 /// True when `$GTOPT_SOLVER_FALLBACK_ON_REFUSED` is true (an unparsable
 /// value logs a warning and counts as false).
 [[nodiscard]] bool solver_fallback_on_refused_from_env();
+
+/// Environment variable: upper bound, in seconds, on one solver-validation
+/// probe child (`gtopt --solvers` and every plugin load); default 60 s
+/// (`SolverRegistry::default_validation_timeout`).  A child that has not
+/// answered by then is killed and its solver is reported as "validation
+/// timed out".  Bounds ONLY this administrative probe,
+/// never a solve.
+inline constexpr std::string_view k_solver_probe_timeout_env =
+    "GTOPT_SOLVER_PROBE_TIMEOUT";
+
+/// Parse a `$GTOPT_SOLVER_PROBE_TIMEOUT` value: a positive, finite number
+/// of seconds (fractions allowed), clamped to
+/// `SolverRegistry::max_validation_timeout`.  `std::nullopt` for anything
+/// else (empty, zero, negative, not a number).
+[[nodiscard]] std::optional<std::chrono::milliseconds>
+parse_solver_probe_timeout(std::string_view text) noexcept;
+
+/// The validation-probe timeout: `$GTOPT_SOLVER_PROBE_TIMEOUT` when set
+/// and valid, else `SolverRegistry::default_validation_timeout`.  An
+/// invalid value logs one warning and keeps the default.
+[[nodiscard]] std::chrono::milliseconds solver_probe_timeout_from_env();
 
 /// Decide what an unavailable `GTOPT_SOLVER=<solver_name>` does: true
 /// (fail, like an explicit `--solver`) when its plugin was refused by an
@@ -192,6 +214,22 @@ public:
    * to enumerate every solver (e.g. for --solvers).
    */
   void load_all_plugins();
+
+  /** @brief Load ONLY the pending plugins named in @p plugin_names
+   * (file `libgtopt_solver_<name>`), without the validation probe.
+   *
+   * For `gtopt --version`, which must stay cheap and side-effect free:
+   * dlopen and the identity checks (build info, library detail) run, but
+   * no backend is created, no solver environment opened and no licence
+   * touched; plugins not named (the commercial ones) are not even
+   * opened.  A solver loaded here is probed before its first use
+   * (`create`, `load_all_plugins`), exactly as one loaded on demand.
+   */
+  void load_plugins_unprobed(std::span<const std::string_view> plugin_names);
+
+  /** @brief Forget a discovered, not yet loaded plugin path.  Returns
+   * true when @p path was pending.  Used by the unit tests. */
+  bool forget_pending_plugin(const std::filesystem::path& path);
 
   /** @brief Run the validation probe of the loaded solver @p solver_name
    * again (a fork child on POSIX, in-process in TSan / Windows builds),
@@ -386,12 +424,44 @@ public:
    */
   static void reset_default_logger_after_fork() noexcept;
 
+  /** @brief Make every logger of a fork child safe, then reset the
+   * default.
+   *
+   * The FIRST call of the validation child, before any code that may
+   * log.  `reset_default_logger_after_fork` only swaps the DEFAULT
+   * logger; a logger reached any other way — by name from spdlog's
+   * registry, through a pointer taken before the fork, or a retired
+   * default kept alive by `install_default_logger` — would still own
+   * the parent's sinks, and a `stderr_color_sink_mt` among them locks
+   * spdlog's process-wide console mutex, which a parent thread (e.g. an
+   * async-log worker writing to the console) may have held at `fork()`
+   * time: the child then blocks forever in `ansicolor_sink::log`.  This
+   * points the sinks of every such logger at one fresh fd-2 sink with a
+   * `null_mutex` (`redirect_loggers_after_fork`), then resets the
+   * default logger onto that same sink.
+   *
+   * Child-only: in the parent it would redirect every logger for good.
+   * `noexcept`; spdlog's registry mutex is still taken (`apply_all`,
+   * `drop_all`), so a child can only block on that lock, and the
+   * parent's watchdog (`wait_child_with_timeout`) bounds that case.
+   *
+   * @post `spdlog::default_logger_raw() != nullptr`.
+   */
+  static void isolate_logging_after_fork() noexcept;
+
   /// Upper bound on how long the parent waits for one solver-validation
   /// child (`validate_solver_subprocess`).  GPU backends (cuOpt) may take
   /// several seconds to initialise, hence the generous default.  This is
   /// an administrative startup probe ONLY — it never bounds a real solve.
+  /// Overridden by `$GTOPT_SOLVER_PROBE_TIMEOUT` (seconds).
   static constexpr std::chrono::milliseconds default_validation_timeout {
       std::chrono::seconds {60},
+  };
+
+  /// Largest `$GTOPT_SOLVER_PROBE_TIMEOUT` honoured: a longer value is
+  /// clamped to it, so the probe stays bounded whatever the setting.
+  static constexpr std::chrono::milliseconds max_validation_timeout {
+      std::chrono::hours {24},
   };
 
 #if !defined(_WIN32)  // fork-based probe: POSIX only
@@ -479,6 +549,13 @@ private:
     /// thread-local state without the threads behind it (the HiGHS
     /// scheduler SIGSEGV of `validate_loaded_solvers`).
     bool validated {false};
+    /// Loaded by `load_plugins_unprobed` (`gtopt --version`) and not
+    /// probed yet: `ensure_solver_loaded` probes it before its first use.
+    /// Only such plugins are probed there: a built-in backend
+    /// (`register_builtin_plugin`) is never probed on first use (its
+    /// factory may call back into this registry, whose mutex the probing
+    /// thread holds across the fork: the probe child would deadlock).
+    bool probe_deferred {false};
   };
 
   /// Pre-dlopen check of @p path against its build-id manifest.  Returns

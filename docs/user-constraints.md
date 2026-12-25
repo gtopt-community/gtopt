@@ -131,18 +131,43 @@ flow column with coefficient `k_dry[7]`; the next stage reads its own
 month's entry. A param also multiplies a wrapper (`a * sum(...)`,
 `a * abs(...)`, `a * max(...)`, `a * sum{b in stage} ...`).
 
+**Element parameters are coefficients too.** An element attribute that
+is a registered parameter, not an LP variable (`generator('G1').gcost`,
+`generator('G1').heat_rate`, `operating_map('m').ratio_2`, ...), may
+multiply a variable on either side and in any order. It is read per
+scenario, stage and block like a bare parameter term, so a scheduled
+value gives each block its own coefficient:
+
+<!-- pampl-check: lines -->
+```text
+generator('G1').gcost * generator('G1').generation <= 1000     # param x variable
+generator('G1').generation * generator('G1').gcost <= 1000     # variable x param
+2 * generator('G1').gcost * generator('G1').gcost * generator('G1').generation <= 1000
+```
+
+The parser cannot tell an element parameter from an element variable
+(both are `class('id').attr`), so it accepts a product of single element
+references and the LP build classifies each one: at most one factor of a
+product may be an LP variable (or a `prev(...)` / `state(...)` lag), all
+the others must be registered parameters. Two variables fail the LP build
+with `user_constraint '<name>': non-linear product: ...`, naming both
+references. An attribute that is both a parameter and an LP variable
+(`lng_terminal('T').delivery`) counts as the variable.
+
 **Linearity is enforced.** A product is linear when at most one factor
 contains a decision variable. The parser rejects, with
 `Non-linear product: ...`:
 
-- A product of two variable-bearing expressions:
-  `generator('G1').generation * generator('G2').generation` is an error,
-  and so is `a * generator('G1').generation * line('L1').flow`. Element
-  attributes (`generator('G1').pmax`, even a parameter of the element) and
-  the scalars `options.X`, `system.X` and `stage.X` count as
-  variable-bearing here: the parser cannot tell a variable from a parameter
-  of the element, so write the number or a named param instead. The only
-  scalar that may multiply a variable is `block.duration`.
+- A product of two variable-bearing expressions that are not both single
+  element references: `(generator('G1').generation + 1) *
+  (generator('G2').generation + 1)` is an error. The scalars `options.X`,
+  `system.X` and `stage.X` count as variable-bearing here; write the
+  number or a named param instead. The only scalar that may multiply a
+  variable is `block.duration`. A product of single element references
+  (`generator('G1').generation * generator('G2').generation`,
+  `a * generator('G1').generation * line('L1').flow`) parses and is
+  rejected by the LP build when two factors are variables (see "Element
+  parameters are coefficients too" above).
 - `block.duration * block.duration`, and a per-block profile `[...]` times
   another profile or times a sum of several terms.
 - Division by a variable or by a parameter:
@@ -152,9 +177,7 @@ contains a decision variable. The parser rejects, with
 
 <!-- pampl-check: rejected -->
 ```text
-generator('G1').generation * generator('G2').generation <= 100
-a * generator('G1').generation * line('L1').flow <= 100
-generator('G1').pmax * generator('G1').generation <= 100
+(generator('G1').generation + 1) * (generator('G2').generation + 1) <= 100
 stage.month * generator('G1').generation <= 100
 block.duration * block.duration * generator('G1').generation <= 100
 [1, 2] * [3, 4] * generator('G1').generation <= 100
@@ -165,7 +188,7 @@ generator('G1').generation / (2 - 2) <= 100
 ```
 
 At least one side of every `*` must be free of decision variables (numbers,
-params and `[...]` profiles only). Every `/` divisor must collapse to a
+params, element parameters and `[...]` profiles only). Every `/` divisor must collapse to a
 nonzero numeric constant.
 
 ### Range constraints
@@ -322,7 +345,7 @@ ramp-down row couples the two phases there, and the native `Commitment` ramp
 rows (C4/C5) are not written at a later-phase start either (`initial_power`
 applies at the horizon start only).  Earlier builds read the constant 0
 there: a ramp row `gen − gen_prev ≤ R` became `gen ≤ R`, and with
-`pmin > R` the phase LP was infeasible (found by a CPLEX IIS
+`pmin > R` the phase LP was infeasible (#1099, found by a CPLEX IIS
 of a CEN PCP validation case: the `pangueramp_constraint` row with
 `generation_prev` forced to 0). The LP build logs one WARN per affected
 constraint:
@@ -652,6 +675,33 @@ stays continuous.
 Integer columns need a MIP-capable solver (CPLEX, HiGHS, CBC, Gurobi, …);
 CLP solves only the LP relaxation.
 
+**Recipe: forbidden (prohibited / vibration) operating zones.**  A
+committed unit has the native field `Commitment.prohibited_zones`
+(band binaries, envelope and in-band reserve headroom; see
+[Unit commitment](unit-commitment.md#prohibited-operating-zones)); use
+it when the unit has a Commitment.  The recipe below is for a unit
+without one.  A unit
+of capacity `pmax` that must not run inside `(lo, hi)` MW gets one
+binary per block and two rows (Lee & Breipohl 1993):
+
+```json
+{ "uid": 10, "name": "fz_D4_1", "lower_bound": 0, "upper_bound": 1,
+  "integer": true }
+```
+
+```text
+generator('D4').generation - (pmax - lo) * decision_variable('fz_D4_1').value <= lo
+generator('D4').generation - hi * decision_variable('fz_D4_1').value >= 0
+```
+
+`y = 0` keeps the unit at or below `lo` (off included), `y = 1` at or
+above `hi`.  For several zones sorted by `lo`, add one binary per zone
+and `y_{k+1} <= y_k`.  Worked case with a hand-solved check:
+`cases/hydro_pumped_wpv_24h` (`fz_d4_3h`).  With several identical
+units in a plant the zones rarely change the plant optimum (the output
+can be split around them); they bind for single units or together with
+minimum-output / start-stop rules.
+
 ### Element references
 
 Elements are referenced by type and identifier (name or UID):
@@ -696,13 +746,14 @@ Resolution rules, identical for every class:
 - **Errors.**  An unknown class, an unknown element name or uid, or an
   attribute that is neither a variable nor a parameter of the class is
   a hard error naming the term, with a "did you mean" / "valid
-  attributes are" hint.  `drain` exists only on `reservoir`,
-  `lng_terminal` and `junction`: the other storages never build a
-  drain column, so `battery(...).drain` (or `volume_right`,
-  `allowance_pool`, the carrier storages) is an error too, and so is
+  attributes are" hint.  `drain` exists only on `reservoir` and
+  `junction`: the other storages never build a drain column, so
+  `battery(...).drain` (or `lng_terminal`, whose flare is the gas-side
+  `flare`, `volume_right`, `allowance_pool`, the carrier storages) is an
+  error too, and so is
   `reserve_zone(...).up` / `.dn` on a hard requirement (no shortage
-  cost: the row has no "requirement met" column).  An optional parameter left unset is an error
-  too ("parameter ... has no value"), never a silent 0.
+  cost: the row has no "requirement met" column).  An optional parameter
+  left unset is an error too ("parameter ... has no value"), never a silent 0.
 - **Variables shadow parameters.**  When a name is both an LP variable
   and a parameter of the class (`lng_terminal.delivery`: a rate in m³/h
   as a variable, a volume per stage in m³ as a parameter;
@@ -768,6 +819,9 @@ Resolution rules, identical for every class:
 | `reserve_zone` | `dn` | `drequirement`, `dn_requirement`, `down` | block | Down-reserve requirement met (MW); priced zones only (`drcost` or `reserve_shortage_cost`): on a hard requirement it is an error, not 0 |
 | `inertia_zone` | `req` | | block | Inertia requirement met (MW·s) |
 | `inertia_provision` | `prov` | | block | Inertia-providing capacity committed (MW) |
+| `reliability_zone` | `eens` | | stage | Expected energy not supplied (MWh/yr); `reliability_mode = "radial_flow"` only |
+| `reliability_zone` | `saidi` | | stage | System average interruption duration index (h/(cust·yr)) |
+| `reliability_zone` | `saifi` | | stage | System average interruption frequency index (int./(cust·yr)) |
 | `reservoir` | `volume` | | block | Stored water at the end of the block (hm³) |
 | `reservoir` | `energy` | | block | Same column as `volume` (storage-generic name) |
 | `reservoir` | `eini` | | stage | Volume at the start of the stage (hm³) |
@@ -803,12 +857,13 @@ Resolution rules, identical for every class:
 | `lng_terminal` | `energy` | | block | Same column as `volume` |
 | `lng_terminal` | `eini` | | stage | Tank level at the start of the stage (m³) |
 | `lng_terminal` | `efin` | | stage | Tank level at the end of the stage (m³) |
-| `lng_terminal` | `drain` | `spill` | block | Venting (m³/h) |
 | `lng_terminal` | `soft_emin` | | stage | Shortfall below the soft minimum level (m³) |
 | `lng_terminal` | `delivery` | | block | Scheduled LNG inflow rate (m³/h); a constant under `lp_reduction` |
 | `lng_terminal` | `fuel` | | block | LNG drawn by the linked generators `Σ heat_rate · generation` (m³/h); no LP column |
 | `lng_terminal` | `spot` | | stage | Spot cargoes bought in the stage (cargoes) |
+| `lng_terminal` | `diversion` | | stage | Share of the stage delivery rerouted before it lands (p.u. in [0, `diversion_max`]; binary with `diversion_integer`); `surplus_mode = "reroute"` with a delivery landing in the stage |
 | `lng_terminal` | `regas` | | block | Send-out into the attached `gas_node` (m³/h of LNG; injects `regas_factor · regas` km³/h) |
+| `lng_terminal` | `flare` | | block | Gas-side flare at the attached `gas_node` (km³/h of gas); `surplus_mode = "flare"` |
 | `gas_node` | `pi` | | block | Squared pressure π = p² (bar²) |
 | `gas_supply` | `flow` | | block | Gas injection (km³/h) |
 | `gas_demand` | `served` | | block | Served gas `load − fail` (km³/h); no LP column, the load rides on the RHS |
@@ -923,7 +978,51 @@ also accept the input-key aliases of the naming dialects
 | `commodity_demand` | `lmax`, `lmin`, `price`, `min_energy`, `max_energy`, `min_energy_cost` |
 | `carrier_converter` | `efficiency`, `ocost` |
 | `carrier_process` | `vcost`, `capacity_factor`, `capacity_to_activity`, `annual_fixed_cost`, `capmin` |
+| `operating_map` | `ratio_1` … `ratio_8` (effective ratio value × factor of flow binding i, per block; one-mode maps only), `state_1` … `state_4` (state of axis j, schedule axes only), `capacity_value` (the `capacity_value` column at the block's state) — written out: `ratio_1`, `ratio_2`, `ratio_3`, `ratio_4`, `ratio_5`, `ratio_6`, `ratio_7`, `ratio_8`, `state_1`, `state_2`, `state_3`, `state_4`, `capacity_value` |
+| `diesel_supply` | `fmin`, `fmax` (m³/h), `cost` ($/m³), `volume` (m³ per stage) |
+| `diesel_tank` | `emin`, `emax` (m³), `ecost` ($/m³), `input_efficiency`, `output_efficiency` (p.u.) |
+| `diesel_route` | `fmin`, `fmax` (m³/h), `cost` ($/m³ freight), `efficiency` (p.u.) |
+| `diesel_demand` | `load` (m³/h), `fail_cost` ($/m³) |
+| `diesel_generator_link` | `heat_rate` (m³/MWh), `fuel_active` (0/1, from the generator fuel_schedule) |
+| `fuel_oil_supply` | `fmin`, `fmax` (m³/h), `cost` ($/m³), `volume` (m³ per stage) |
+| `fuel_oil_tank` | `emin`, `emax` (m³), `ecost` ($/m³), `input_efficiency`, `output_efficiency` (p.u.) |
+| `fuel_oil_route` | `fmin`, `fmax` (m³/h), `cost` ($/m³ freight), `efficiency` (p.u.) |
+| `fuel_oil_demand` | `load` (m³/h), `fail_cost` ($/m³) |
+| `fuel_oil_generator_link` | `heat_rate` (m³/MWh), `fuel_active` (0/1, from the generator fuel_schedule) |
+| `coal_supply` | `fmin`, `fmax` (t/h), `cost` ($/t), `volume` (t per stage) |
+| `coal_stockpile` | `emin`, `emax` (t), `ecost` ($/t), `input_efficiency`, `output_efficiency` (p.u.) |
+| `coal_route` | `fmin`, `fmax` (t/h), `cost` ($/t freight), `efficiency` (p.u.) |
+| `coal_demand` | `load` (t/h), `fail_cost` ($/t) |
+| `coal_generator_link` | `heat_rate` (GJ/MWh; t/MWh on one ungraded node), `max_sulfur` (p.u. of the blend), `min_heating_value` (GJ/t), `fuel_active` (0/1) |
+| `firewood_supply` | `fmin`, `fmax` (t/h), `cost` ($/t), `volume` (t per stage) |
+| `firewood_demand` | `load` (t/h), `fail_cost` ($/t) |
+| `firewood_generator_link` | `heat_rate` (t/MWh), `fuel_active` (0/1) |
+| `lpg_supply` | `fmin`, `fmax` (t/h), `cost` ($/t), `volume` (t per stage) |
+| `lpg_demand` | `load` (t/h), `fail_cost` ($/t) |
+| `kerosene_supply` | `fmin`, `fmax` (m³/h), `cost` ($/m³), `volume` (m³ per stage) |
+| `kerosene_demand` | `load` (m³/h), `fail_cost` ($/m³) |
+| `thermal_demand` | `load` (MW_th), `fail_cost` ($/MWh_th) |
 | `user_constraint` | `rhs` |
+
+**Operation table outputs.**  `operation_table('table').output` is a
+number that gtopt computes at the start of each stage from the state and
+the inflows ([input data §3.46](input-data.md#346-operation-table)):
+
+```
+constraint lake_cap: generator('hydro').generation <= operation_table('lake_rule').cap;
+constraint energy:   sum{b in stage} dur[b] * generator('hydro').generation
+                       <= 24 * operation_table('lake_rule').cap;
+```
+
+It is data of the right-hand side, written again before every solve (each
+stage of the forward pass, sampled inflow and aperture), so it adds no
+variable.  It takes the unit the table gives it.  Limits, each an error
+at LP build:
+
+- it may be multiplied by numbers and params, never by another element;
+- it cannot go inside `abs`, `min` or `max`: compute that in the table;
+- the constraint has `scope` block (default) or stage;
+- the table and the output must exist.
 
 Singleton scalars (no element id): `options.annual_discount_rate`,
 `options.scale_objective`, `options.scale_theta`,
@@ -1623,7 +1722,9 @@ colon, in any order:
 
 | Clause | Effect |
 |--------|--------|
-| `penalty <value>` | Soft constraint with a per-unit slack cost (`UserConstraint.penalty`) |
+| `penalty <value>` | Soft constraint with a per-unit slack cost `> 0` (`UserConstraint.penalty`) |
+| `penalty soft <value>` | Soft constraint at the cost `>= 0` (`penalty_mode: soft`); `penalty soft 0` is a FREE slack |
+| `penalty hard` | Hard constraint, spelled out (`penalty_mode: hard`; same as no `penalty` clause) |
 | `rhs [v]` | Right-hand side `v` in every stage and block (`UserConstraint.rhs` as a scalar) |
 | `rhs [v0, v1, ...]` | Per-block scheduled right-hand side (`UserConstraint.rhs` as `[[v0, v1, ...]]`): one value per block of a single stage.  On a multi-stage case the build fails naming the stage with no value; restrict the constraint with `for(stage in {...})` or use the nested form below |
 | `rhs [[s1b1, s1b2, ...], [s2b1, ...], ...]` | Multi-stage scheduled right-hand side: one inner list per stage (in stage order), one value per block of that stage -- the JSON TB matrix `[[stage 1 blocks], [stage 2 blocks], ...]` verbatim.  Entries are value expressions (literals, params, arithmetic).  Rows may differ in length; a stage or block without a value fails the build naming the constraint and the (stage, block) |
@@ -1648,6 +1749,55 @@ constraint avg_cap "stage-average cap" scope stage:
     - sum{b in stage} dur[b] * flow_right('qmax').flow <= 0;
 ```
 
+#### Table data: numeric sets, n-D params and `table` (OperatingMap)
+
+Data for operating maps (internal #1147) uses standard AMPL syntax.  A
+numeric set is a sorted list of breakpoints; a multi-dimensional param
+over numeric sets is stored sparse, and `.` marks a missing entry
+(absent, never zero):
+
+```pampl
+set TGEN := 48.6 51.31;
+set TCOND := 22 24.21 26.41;
+
+# Table form (two dimensions): rows TGEN, columns TCOND
+param cop{TGEN, TCOND}:  22     24.21  26.41 :=
+                 48.6    0.651  0.601  .
+                 51.31   0.680  0.640  0.590 ;
+
+# List form (any dimension): keys then value
+param qcap{TGEN, TCOND} := 48.6 22 34.77   48.6 24.21 28.9 ;
+```
+
+The same data from an external table (a separate `.pampl` file: a set
+is declared once), read through Arrow (CSV or Parquet, by extension)
+relative to the `.pampl` file; key columns fill the sets (sorted unique
+values when the set is empty or new), value columns the params;
+`p ~ col` reads column `col` into param `p`:
+
+```ampl
+set TGEN;  set TCOND;
+table ads_map IN "ads_map.csv": [TGEN, TCOND], cop, qcap ~ QCAP_kW;
+read table ads_map;   # optional: the table statement already read it
+```
+
+An `OperatingMap` references this data by name (`"param": "param:cop"`
+on a value, `"grid": "set:TGEN"` on an axis); units are declared in the
+JSON map.  `interp(T, x1, ..., xn)` evaluates T at data arguments
+(numbers, params, per-block profiles `[v0, v1, ...]`) with the same
+weights as the native map, as a per-block coefficient of a variable
+term; `pwl(x, T)` is `interp(T, x)` for a one-dimensional T:
+
+```pampl
+constraint ads_cold "cooling output of the ADS":
+  cold_out - interp(cop, [48.6, 48.6], [24.1, 25.3])
+           * carrier_process('ads').activity = 0;
+```
+
+A variable argument (the λ lowering) is stage 2 of the operating map.
+Errors name the file and line: a ragged table row, a key outside its
+set, an entry given twice, a non-numeric column.
+
 PAMPL files are loaded automatically when referenced:
 
 ```json
@@ -1657,6 +1807,89 @@ PAMPL files are loaded automatically when referenced:
   }
 }
 ```
+
+#### Run-time options: `module` and `default` params
+
+A PAMPL file can expose some of its numbers as run-time options, so a
+case, the command line or a cascade level changes them without a new
+conversion.  The file declares its module once, as its first statement,
+and writes each option as an AMPL param with a `default`:
+
+```pampl
+module conv_laja;
+
+# options: the converter writes only the default
+param costo_ahorro_tucap >= 0, default 50 "Tucapel savings cost [USD/hm3]";
+param cap_frac >= 0, <= 1, default 1;
+param mixto_en_cap binary, default 0;
+
+# fixed data: `=` (not an option)
+param vol_max = 5582;
+
+constraint laja_cap "capped share of the requirement":
+  flow_right('laja_der_riego').flow
+  - cap_frac * flow_right('laja_qdefm').flow <= 0;
+```
+
+- `module NAME;` must be the first statement and appears once.  Every
+  param of the file is stored as `NAME.<param>` (`conv_laja.vol_max`),
+  and a bare name inside the file resolves to the file's module first,
+  then to a global param (a JSON `user_param_array` entry).  Two modules
+  can therefore declare the same param name.  `module` is not a
+  reserved word: only the exact form `module NAME;` is the statement.
+- An option is a scalar `param p ... default v;`.  The attributes come in
+  any order, commas optional: `>= a`, `<= b`, `binary`, `integer` and a
+  trailing doc string.  The default must satisfy them.  A `default` param
+  needs the `module` line (options are named `ampl.<module>.<param>`).
+- A param written with `=` (scalar, `[month]` or `{SET}`) is fixed data:
+  setting it as an option is an error.
+
+The value of `ampl.conv_laja.costo_ahorro_tucap` comes from, lowest
+precedence first:
+
+1. the PAMPL default;
+2. the planning JSON, `options.ampl` (module -> param -> number), merged
+   key by key over several planning files:
+   `{"options": {"ampl": {"conv_laja": {"costo_ahorro_tucap": 100}}}}`;
+3. the command line, `--set ampl.conv_laja.costo_ahorro_tucap=100`;
+4. a cascade level, `cascade_options.level_array[i].ampl` (same map
+   type, that level only: the next level starts again from 1-3).  A
+   level with an `ampl` map always builds its own LP.
+
+The global values (2 and 3) are known before the PAMPL files are parsed:
+the parser substitutes them for the default, so they reach every use,
+also the values it folds into numbers (a `penalty <expr>`, a param
+defined from other params, `rhs [...]` lists).  A level value reaches
+only the uses resolved when the LP is built (coefficients, constants,
+`state()` arguments).  Setting a folded param per level is therefore an
+error that names the use, for example `'ampl.conv_laja.pen' cannot be
+set per level: the PAMPL parser folded it into a number in penalty of
+constraint 'c'`.
+
+Checks (every run, O(number of keys)):
+
+- an unknown module or param in `options.ampl` or a level map is an
+  error that lists the nearest declared options (`did you mean
+  'ampl.conv_laja.costo_ahorro_tucap'?`); a level key whose module that
+  level's `exclude_files` / `only_files` left out is only a warning;
+- a value outside the declared `>=` / `<=` / `binary` / `integer` is an
+  error;
+- a case reloaded from `gtopt_state.json` has no PAMPL file to parse
+  again: a new value (`--set` or JSON) of an option that was folded into a
+  number is an error that names the use; the options resolved at LP build
+  can still be changed there;
+- one INFO line per option with its effective value and source
+  (`ampl.conv_laja.cap_frac = 1 (default; default 1)`); the source
+  (`default`, `json`, `cli`, `level:<name>`) and the declared default
+  are stored on the param (`user_param_array[].source` / `default`), so
+  `gtopt_state.json` records the effective values.
+
+`gtopt --list-ampl-options case.json` loads the case and prints every
+declared option (module, name, default, effective value, domain, source,
+doc) without building an LP.
+
+A case without a `module` line and without `options.ampl` behaves exactly
+as before: no param is renamed, no new JSON member is written.
 
 ### Multiple external files
 
@@ -1738,10 +1971,13 @@ primary        := number
 --   * At most one operand of every '*' may contain a decision variable;
 --     the other must be free of variables: numbers, named params (scalar,
 --     monthly, stage-indexed — resolved per stage at LP build) and
---     `[...]` profiles.  Element attributes and options./system./stage.
---     scalars count as variable-bearing; `block.duration` is the one
---     scalar that may multiply a single variable term (recorded as a
---     per-block Δt weight).
+--     `[...]` profiles.  options./system./stage. scalars count as
+--     variable-bearing; `block.duration` is the one scalar that may
+--     multiply a single variable term (recorded as a per-block Δt
+--     weight).  A single element reference may be an element
+--     parameter: the product is kept and the LP build allows at most
+--     one LP-variable factor per term (element parameters are read
+--     per block).
 --   * The right operand of every '/' must fold to a nonzero numeric
 --     constant (no variable, no param).
 --   * `IDENT[month]` is a synonym of the bare IDENT for a monthly param
@@ -1844,14 +2080,15 @@ for backward compatibility). The error's `what()` includes:
 4. An optional `hint:` line suggesting a fix.
 
 For example, the non-linear product
-`generator('G1').generation * generator('G2').generation <= 100` yields:
+`(generator('G1').generation + 1) * (generator('G2').generation + 1) <= 100`
+yields:
 
 ```text
-Parse error at column 28: Non-linear product: both sides of '*' contain
+Parse error at column 34: Non-linear product: both sides of '*' contain
 decision variables; a product is linear only when at most one factor is a
 variable (constants and params are coefficients)
-  generator('G1').generation * generator('G2').generation <= 100
-                             ^
+  (generator('G1').generation + 1) * (generator('G2').generation + 1) <= 100
+                                   ^
   hint: at least one operand of '*' must be a constant or a param (no
   decision variable)
 ```
@@ -1992,6 +2229,9 @@ absence is a crash or a poisoned LP, which are always on:
   (`rhs [40 -10 60]` used to read as `[30, 60]`);
 - a `penalty` is a finite cost `>= 0` (a negative one used to make the
   constraint hard silently);
+- a bare `penalty 0` is an error (#1104): it used to make the constraint
+  hard, but 0 always means 0 -- write `penalty soft 0` (free slack) or
+  `penalty hard`.  `hard` and `soft` are reserved words;
 - control characters (NUL, ESC, newline, ...) inside a quoted string are
   errors, and diagnostics never echo a raw control byte (no terminal
   escape injection through an error message);

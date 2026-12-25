@@ -202,6 +202,36 @@ TEST_CASE("AsciiNameCache - lookups by (class, uid)")  // NOLINT
   CHECK(first.data() == second.data());
 }
 
+TEST_CASE("AsciiNameCache - colliding names are made unique")  // NOLINT
+{
+  AmplElementNameMap names;
+  names.insert_or_assign(AmplElementNameKey {"commitment", "uc CC 1"},
+                         Uid {11});
+  names.insert_or_assign(AmplElementNameKey {"commitment", "uc CC-1"},
+                         Uid {12});
+  names.insert_or_assign(AmplElementNameKey {"commitment", "uc_CC_2"},
+                         Uid {13});
+  // already carries the suffixed form of the collision above
+  names.insert_or_assign(AmplElementNameKey {"commitment", "uc_CC_1_11"},
+                         Uid {14});
+  // the same text in another class is no collision
+  names.insert_or_assign(AmplElementNameKey {"generator", "uc CC 1"}, Uid {11});
+  // two names of ONE element are no collision either
+  names.insert_or_assign(AmplElementNameKey {"bus", "a b"}, Uid {1});
+  names.insert_or_assign(AmplElementNameKey {"bus", "a-b"}, Uid {1});
+  const AsciiNameCache cache {names};
+  CHECK(cache.lookup("commitment", Uid {11}) == "uc_CC_1_11_");
+  CHECK(cache.lookup("commitment", Uid {12}) == "uc_CC_1_12");
+  CHECK(cache.lookup("commitment", Uid {13}) == "uc_CC_2");
+  CHECK(cache.lookup("commitment", Uid {14}) == "uc_CC_1_11");
+  CHECK(cache.lookup("generator", Uid {11}) == "uc_CC_1");
+  CHECK(cache.lookup("bus", Uid {1}) == "a_b");
+
+  const LabelMaker ext {LpNamesLevel::all, LpLabelStyle::extended, &cache};
+  CHECK(ext.make_col_label(lls_col("Commitment", "generation", Uid {11}))
+        != ext.make_col_label(lls_col("Commitment", "generation", Uid {12})));
+}
+
 TEST_CASE("AsciiNameCache - empty registry")  // NOLINT
 {
   const AmplElementNameMap names;

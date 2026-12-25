@@ -448,7 +448,11 @@ def build_step(
             elem["efin"] = target
             if cfg.storage_coupling == "value" and up.has(cls, dual):
                 k = int(block_index_at(up.durations, np.array([t_end - 1e-9]))[0])
-                elem["efin_cost"] = abs(float(up.block_values(cls, dual, uid)[k]))
+                value = abs(float(up.block_values(cls, dual, uid)[k]))
+                # A 0 dual keeps `efin` hard: a bare `efin_cost: 0` is an
+                # input error in gtopt (#1104).
+                if value > 0.0:
+                    elem["efin_cost"] = value
     return planning
 
 

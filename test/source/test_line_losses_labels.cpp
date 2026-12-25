@@ -147,7 +147,7 @@ void emit_line(LinearProblem& lp,
                                                /*fmax=*/20.0,
                                                /*loss_row_scale=*/1.0,
                                                lc.loss_envelope,
-                                               /*loss_cost_eps=*/0.0,
+                                               /*loss_thermal_cost=*/0.0,
                                                lc.nseg_secant,
                                                /*use_sos2=*/false,
                                                lc.loss_overflow_cost);

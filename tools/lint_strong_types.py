@@ -106,9 +106,19 @@ class Rule:
 # ─── Per-rule scanners ──────────────────────────────────────────────────────
 
 
+# `Uid` is the raw `std::int32_t`; only `UidOf<Tag>` (what `.uid()`,
+# `uid_of(...)` and `*_uid` / `uid` variables hold) is strong.  A cast of
+# a double, a size_t or an arithmetic expression to `Uid` is a real
+# conversion, so the rule looks only at operands that name a uid.
+_UID_CAST_RX = re.compile(
+    r"static_cast<Uid>\("
+    r"(?:[\w.\->]*\buid\(\)|[\w.\->]*\buid_of\([^()]*\)|\w*uid)\)"
+)
+
+
 def scan_redundant_uid_cast(rule: Rule, files: list[Path]) -> None:
-    """Rule 1: no `static_cast<Uid>(…)` — UidOf<Tag> is formattable."""
-    rx = re.compile(r"static_cast<Uid>\(")
+    """Rule 1: no `static_cast<Uid>(<UidOf>)` — use `.value()` or nothing."""
+    rx = _UID_CAST_RX
     allow = {
         "source/inertia_provision_lp.cpp",
         "source/reserve_provision_lp.cpp",
@@ -603,13 +613,13 @@ def scan_redundant_size_t_subscript(rule: Rule, files: list[Path]) -> None:
 
 RULES: list[tuple[str, str, str, callable]] = [
     (
-        "redundant static_cast<Uid>(...)",
+        "redundant static_cast<Uid>(UidOf<Tag>)",
         (
-            "UidOf<Tag> ships with a `std::formatter` specialisation, so the "
-            "cast is never needed when feeding a strong Uid into `std::format` / "
-            "spdlog / logs."
+            "UidOf<Tag> converts implicitly to the raw `Uid` (int32) and "
+            "ships with a `std::formatter` specialisation, so the cast is "
+            "never needed; casts of doubles / sizes to `Uid` are not flagged."
         ),
-        "drop the cast — std::format, spdlog, etc. handle UidOf<Tag> directly.",
+        "drop the cast, or write `.value()` where the raw uid is wanted.",
         scan_redundant_uid_cast,
     ),
     (

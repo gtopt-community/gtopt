@@ -1,4 +1,4 @@
-# lng_econ_room_regas_flare — Regas capped under room pressure: burn to the cap, flare the rest
+# lng_econ_room_regas_flare — Regas capped under room pressure: the flare needs the vaporizers
 
 Group **R room pressure** of the LNG economics matrix
 ([docs/methods/lng-economics.md](../../docs/methods/lng-economics.md)).
@@ -24,32 +24,16 @@ to 15 000 m³ when week 1 ends, i.e. 15 000 m³ out in week 1.  Load
 350 MW, free solar 100 MW, CCGT 400 MW (max burn at load:
 300 · 168 · 0.3 = 15 120 m³/week).
 
-Here the gas displaces coal (40 USD/MWh), so burning it is worth
-(40 − 3) / 0.3 = 123.33 USD/m³, but the send-out is capped at 60 m³/h
-(200 MW).  The CCGT runs at the cap, coal 50 MW is marginal (LMP 40),
-and the 4 920 m³ the cap leaves are flared (29.29 m³/h).
-
-* tank value −1.1 USD/m³ (week 1), LMP 40 USD/MWh;
-* send-out dual −(40 − 3 + 0.33) / 0.3 = −124.43 USD/m³ (week 1);
-* objective 6 665 812 USD.
+The send-out (vaporizer) capacity is capped at 60 m³/h.  The flare is
+on the gas side, downstream of the vaporizers, so burning and flaring
+share the cap: at most 60 · 168 = 10 080 m³ leave the tank in week 1,
+less than the 15 000 m³ the room bound needs → **infeasible**.  A
+terminal short of vaporizer capacity cannot flare its way out of a
+cargo; the outlet for that is ``reroute`` (the cargo never lands).
 
 ## Reference LP (scipy HiGHS, `gtopt_lng_econ.lp_ref`)
 
-Objective 6 665 812.00 USD.
-
-| block | h | LMP b1 [USD/MWh] | ccgt [MW] | coal [MW] | solar [MW] | gnl vol [m³] | gnl value [USD/m³] | gnl flare [m³/h] |
-|---|---|---|---|---|---|---|---|---|
-| 1 | 168 | 40.0000 | 200.000 | 50.000 | 100.000 | 15 000.0 | -1.1000 | 29.2857 |
-| 2 | 168 | 40.0000 | 200.000 | 50.000 | 100.000 | 29 920.0 | 0.0000 | 0.0000 |
-| 3 | 168 | 40.0000 | 200.000 | 50.000 | 100.000 | 19 840.0 | 0.0000 | 0.0000 |
-
-- `gnl` room dual per stage: —, -1.1000, — USD/m³
-- `gnl` chain: power revenue 4 032 000.00 USD + gas sales 0.00 USD + resale
-  net-back 0.00 USD − VOM 302 400.00 USD − flare 5 412.00 USD − cargo 5 350
-  000.00 USD = rent -1 625 812.00 USD
-
-Plausibility (`gtopt_lng_econ.checks`): all rules hold; LMP floor 0.0000
-USD/MWh.
+Status: **infeasible**.
 
 ## Files and run
 

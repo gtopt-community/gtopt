@@ -499,9 +499,9 @@ class TestProcessBoundaryCuts:
 
     def test_default_mode_is_phi_expectation_with_raw_csv(self, tmp_path):
         """Without --boundary-cuts-mode the writer defaults to
-        phi_expectation and emits the CSV RAW (no 1/NVarPhi
-        pre-division) — gtopt's p_s/NVarPhi column pricing carries the
-        probability composition instead."""
+        phi_expectation and emits the CSV at unit probability (no
+        1/NVarPhi pre-division) — gtopt's p_s/NVarPhi column pricing
+        carries the probability composition instead."""
         writer, opts = self._make_planos_writer(tmp_path)
         writer.process_boundary_cuts(opts)
         fcf = writer.planning["system"]["future_cost_array"][0]
@@ -512,17 +512,35 @@ class TestProcessBoundaryCuts:
         rhs = self._read_rhs(Path(opts["output_dir"]) / "boundary_cuts.csv")
         assert rhs == [100.0, 200.0]  # raw — NOT divided by NVarPhi=2
 
-    def test_explicit_combined_keeps_nvarphi_predivision(self, tmp_path):
-        """--boundary-cuts-mode combined keeps the legacy 1/NVarPhi
-        pre-division — existing combined-mode cases stay numerically
-        unchanged."""
+    def test_explicit_combined_writes_unit_probability(self, tmp_path):
+        """--boundary-cuts-mode combined writes the same unit-probability
+        planes as phi_expectation (no 1/NVarPhi pre-division, also under
+        unequal scene probabilities): gtopt weighs each cut at load by
+        its scene's probability in the run (2026-12-19)."""
         writer, opts = self._make_planos_writer(tmp_path)
+        writer.planning["simulation"]["scenario_array"] = [
+            {"uid": 1, "probability_factor": 0.7},
+            {"uid": 2, "probability_factor": 0.3},
+        ]
         opts["boundary_cuts_mode"] = "combined"
         writer.process_boundary_cuts(opts)
         fcf = writer.planning["system"]["future_cost_array"][0]
         assert fcf["mode"] == "combined"
         rhs = self._read_rhs(Path(opts["output_dir"]) / "boundary_cuts.csv")
-        assert rhs == [50.0, 100.0]  # divided by NVarPhi = max(scene) = 2
+        assert rhs == [100.0, 200.0]  # full magnitude, mode-independent
+
+    def test_average_mode_and_cut_filter(self, tmp_path):
+        """--boundary-cuts-mode average / --boundary-cut-filter dominated land
+        on the FutureCost element; average counts as a loaded mode."""
+        writer, opts = self._make_planos_writer(tmp_path)
+        opts["boundary_cuts_mode"] = "average"
+        opts["boundary_cut_filter"] = "dominated"
+        writer.process_boundary_cuts(opts)
+        fcf = writer.planning["system"]["future_cost_array"][0]
+        assert fcf["mode"] == "average"
+        assert fcf["cut_filter"] == "dominated"
+        rhs = self._read_rhs(Path(opts["output_dir"]) / "boundary_cuts.csv")
+        assert rhs == [100.0, 200.0]  # unit probability in every mode
 
     def test_boundary_max_iterations_becomes_iteration_limit(self, tmp_path):
         """--boundary-max-iterations lands on FutureCost.iteration_limit and

@@ -1,6 +1,7 @@
 """Tests for the PLP boundary-cuts (planos) parser and writer."""
 
 import csv
+import inspect
 from pathlib import Path
 
 import pytest
@@ -374,19 +375,18 @@ class TestPlanosWriter:
 # typed Parquet path on the gtopt side).
 
 
-class TestProbabilityScaling:
-    """Tests for the ``num_scenarios`` (NVarPhi) scaling at write time.
+class TestUnitProbabilityContract:
+    """The CSV holds every PLP plane at UNIT probability (2026-12-19).
 
-    PLP and gtopt put the scenario probability in different places: PLP's
-    α-column carries ``1/NVarPhi`` as its LP objective coefficient, while
-    gtopt's per-scene α-column carries ``1.0``.  The writer must therefore
-    divide both ``rhs`` and every gradient coefficient by ``NVarPhi`` so
-    each per-scene gtopt LP loads only its own share of the expected
-    future cost.  See ``planos_writer`` module docstring.
+    A plane is written at full magnitude: ``rhs`` verbatim and every
+    gradient times the uniform ``grad_scale`` unit conversion only.  No
+    scenario weight (the former ``1/NVarPhi`` pre-division) is applied:
+    gtopt weighs each cut at load by the probability its scene has in
+    the run that reads the file.  See the ``planos_writer`` docstring.
     """
 
-    def test_default_unscaled(self, tmp_path):
-        """Without ``num_scenarios`` the writer is a verbatim pass-through."""
+    def test_default_verbatim(self, tmp_path):
+        """With the default ``grad_scale=1`` the writer is a pass-through."""
         cuts = [
             {
                 "name": "bc_1_1",
@@ -403,27 +403,19 @@ class TestProbabilityScaling:
         assert float(row["R1"]) == pytest.approx(0.5)
         assert float(row["R2"]) == pytest.approx(0.25)
 
-    def test_num_scenarios_four_divides_rhs_and_grads(self, tmp_path):
-        """``num_scenarios=4`` divides ``rhs`` and every gradient by 4."""
-        cuts = [
-            {
-                "name": "bc_1_1",
-                "iteration": 1,
-                "scene": 1,
-                "rhs": 1.0,
-                "coefficients": {"R1": 0.5, "R2": 0.25},
-            }
-        ]
-        csv_path = write_boundary_cuts_csv(
-            cuts, ["R1", "R2"], tmp_path / "scaled.csv", num_scenarios=4
+    def test_no_num_scenarios_parameter(self, tmp_path):
+        """The NVarPhi divisor is gone from the writer's signature."""
+        assert (
+            "num_scenarios" not in inspect.signature(write_boundary_cuts_csv).parameters
         )
-        with open(csv_path, newline="", encoding="utf-8") as f:
-            row = next(csv.DictReader(f))
-        # Round-trip: rhs = 1.0 / 4 = 0.25
-        assert float(row["rhs"]) == pytest.approx(0.25)
-        # Gradients are scaled by the same factor.
-        assert float(row["R1"]) == pytest.approx(0.125)
-        assert float(row["R2"]) == pytest.approx(0.0625)
+        cuts = [{"iteration": 1, "scene": 1, "rhs": 1.0, "coefficients": {}}]
+        with pytest.raises(TypeError):
+            write_boundary_cuts_csv(  # pylint: disable=unexpected-keyword-arg
+                cuts,
+                ["R1"],
+                tmp_path / "bad.csv",
+                num_scenarios=4,  # type: ignore[call-arg]
+            )
 
     def test_grad_scale_uniform_dam3_to_hm3(self, tmp_path):
         """``grad_scale=1000`` scales every gradient (never the rhs).
@@ -452,68 +444,30 @@ class TestProbabilityScaling:
         assert float(row["R1"]) == pytest.approx(-97800.0)
         assert float(row["R2"]) == pytest.approx(-54200.0)
 
-    def test_grad_scale_composes_with_num_scenarios(self, tmp_path):
-        """The unit conversion and the 1/NVarPhi divisor compose."""
+    def test_many_scenes_full_magnitude(self, tmp_path):
+        """Planes of NVarPhi = 4 hydrologies keep their full magnitude."""
         cuts = [
             {
                 "iteration": 1,
-                "scene": 1,
-                "rhs": 4.0,
-                "coefficients": {"R1": -2.0},
+                "scene": scene,
+                "rhs": 4.0 * scene,
+                "coefficients": {"R1": -2.0 * scene},
             }
+            for scene in range(1, 5)
         ]
         csv_path = write_boundary_cuts_csv(
-            cuts,
-            ["R1"],
-            tmp_path / "gs2.csv",
-            num_scenarios=4,
-            grad_scale=1000.0,
+            cuts, ["R1"], tmp_path / "gs2.csv", grad_scale=1000.0
         )
         with open(csv_path, newline="", encoding="utf-8") as f:
-            row = next(csv.DictReader(f))
-        assert float(row["rhs"]) == pytest.approx(1.0)  # /4 only
-        assert float(row["R1"]) == pytest.approx(-500.0)  # /4 × 1000
-
-    def test_num_scenarios_one_no_op(self, tmp_path):
-        """``num_scenarios=1`` is a no-op (single-scene case)."""
-        cuts = [
-            {
-                "name": "bc_1_1",
-                "iteration": 1,
-                "scene": 1,
-                "rhs": 100.0,
-                "coefficients": {"R1": 2.0},
-            }
-        ]
-        csv_path = write_boundary_cuts_csv(
-            cuts, ["R1"], tmp_path / "n1.csv", num_scenarios=1
+            rows = list(csv.DictReader(f))
+        assert [int(r["scene"]) for r in rows] == [1, 2, 3, 4]
+        assert [float(r["rhs"]) for r in rows] == pytest.approx([4.0, 8.0, 12.0, 16.0])
+        assert [float(r["R1"]) for r in rows] == pytest.approx(
+            [-2000.0, -4000.0, -6000.0, -8000.0]
         )
-        with open(csv_path, newline="", encoding="utf-8") as f:
-            row = next(csv.DictReader(f))
-        assert float(row["rhs"]) == pytest.approx(100.0)
-        assert float(row["R1"]) == pytest.approx(2.0)
 
-    def test_num_scenarios_zero_no_op(self, tmp_path):
-        """``num_scenarios=0`` is a no-op (degenerate guard)."""
-        cuts = [
-            {
-                "name": "bc_1_1",
-                "iteration": 1,
-                "scene": 1,
-                "rhs": 7.0,
-                "coefficients": {"R1": 3.0},
-            }
-        ]
-        csv_path = write_boundary_cuts_csv(
-            cuts, ["R1"], tmp_path / "n0.csv", num_scenarios=0
-        )
-        with open(csv_path, newline="", encoding="utf-8") as f:
-            row = next(csv.DictReader(f))
-        assert float(row["rhs"]) == pytest.approx(7.0)
-        assert float(row["R1"]) == pytest.approx(3.0)
-
-    def test_num_scenarios_preserves_other_columns(self, tmp_path):
-        """Scaling does not affect ``iteration`` / ``scene``.
+    def test_preserves_other_columns(self, tmp_path):
+        """``iteration`` / ``scene`` pass through; no ``name`` column.
 
         The legacy leading ``name`` column was retired in 2026-05; the
         writer silently ignores any ``name`` key present on the input
@@ -529,18 +483,14 @@ class TestProbabilityScaling:
                 "coefficients": {"R1": 4.0},
             }
         ]
-        csv_path = write_boundary_cuts_csv(
-            cuts, ["R1"], tmp_path / "id.csv", num_scenarios=4
-        )
+        csv_path = write_boundary_cuts_csv(cuts, ["R1"], tmp_path / "id.csv")
         with open(csv_path, newline="", encoding="utf-8") as f:
             row = next(csv.DictReader(f))
-        # No ``name`` field in the CSV row (column was dropped).
         assert "name" not in row
         assert row["iteration"] == "2"
         assert row["scene"] == "3"
-        # Scaled column
-        assert float(row["rhs"]) == pytest.approx(4.0)
-        assert float(row["R1"]) == pytest.approx(1.0)
+        assert float(row["rhs"]) == pytest.approx(16.0)
+        assert float(row["R1"]) == pytest.approx(4.0)
 
 
 class TestNameAlias:
@@ -721,3 +671,129 @@ class TestLowerBoundWaterValueByReservoir:
 
         out = parser.lower_bound_water_value_by_reservoir(grad_scale=1.0)
         assert out == {"R1": pytest.approx(100.0)}
+
+
+class TestComplementCutStates:
+    """balance_cost: cut columns of states written as r = A - g."""
+
+    _CUTS = [
+        {
+            "iteration": 1,
+            "scene": 1,
+            "rhs": 1000.5,
+            "coefficients": {"ELTORO": -0.1, "IVGAF": 0.3},
+        },
+    ]
+
+    def test_flip_and_rhs(self):
+        # pylint: disable-next=import-outside-toplevel
+        from plp2gtopt.planos_writer import complement_cut_states
+
+        out, rec = complement_cut_states(
+            self._CUTS,
+            ["ELTORO", "IVGAF"],
+            {"laja_vol_gasto_anticipado": 5000.0},
+            grad_scale=1000.0,
+        )
+        assert out[0]["coefficients"] == {"ELTORO": -0.1, "IVGAF": -0.3}
+        assert out[0]["rhs"] == pytest.approx(1000.5 + 300.0 * 5000.0)
+        assert rec == [
+            {
+                "state": "laja_vol_gasto_anticipado",
+                "plp_column": "IVGAF",
+                "rewrite": "complement r = A - g: coefficient -c, rhs += c*A",
+                "A_hm3": 5000.0,
+                "scale": 1000.0,
+            }
+        ]
+        assert self._CUTS[0]["coefficients"]["IVGAF"] == 0.3  # input untouched
+
+    @pytest.mark.parametrize("g0", [0.0, 1234.5, 5000.0])
+    def test_same_alpha_at_a_state_point(self, g0):
+        # pylint: disable-next=import-outside-toplevel
+        from plp2gtopt.planos_writer import complement_cut_states
+
+        scale, cap, v = 1000.0, 5000.0, 4321.0
+        (new,), _ = complement_cut_states(
+            self._CUTS,
+            ["ELTORO", "IVGAF"],
+            {"laja_vol_gasto_anticipado": cap},
+            grad_scale=scale,
+        )
+        old = self._CUTS[0]
+
+        def alpha(cut, x):  # alpha >= rhs + sum c_i x_i (CSV convention)
+            return cut["rhs"] + sum(
+                scale * c * x[k] for k, c in cut["coefficients"].items()
+            )
+
+        a_old = alpha(old, {"ELTORO": v, "IVGAF": g0})
+        a_new = alpha(new, {"ELTORO": v, "IVGAF": cap - g0})
+        assert a_new == pytest.approx(a_old)
+
+    def test_alias_and_no_complement(self):
+        # pylint: disable-next=import-outside-toplevel
+        from plp2gtopt.planos_writer import complement_cut_states
+
+        out, rec = complement_cut_states(self._CUTS, ["ELTORO", "IVGAF"], {})
+        assert out is self._CUTS and not rec
+        out, rec = complement_cut_states(
+            [{**self._CUTS[0], "coefficients": {"X": 0.3}}],
+            ["X"],
+            {"laja_vol_gasto_anticipado": 10.0},
+            name_alias={"X": "laja_vol_gasto_anticipado"},
+        )
+        assert out[0]["coefficients"]["X"] == -0.3
+        assert out[0]["rhs"] == pytest.approx(1000.5 + 3.0)
+        assert rec[0]["plp_column"] == "X"
+
+
+@pytest.mark.parametrize("form", ["balance_cost", "legacy"])
+def test_conversion_rewrites_ivgaf_cut(form, tmp_path):
+    """A PLP FCF with an IVGAF column: flipped under balance_cost only."""
+    # pylint: disable=import-outside-toplevel
+    import json
+    import shutil
+
+    from plp2gtopt.main import main as plp2gtopt_main
+
+    case = tmp_path / "case"
+    shutil.copytree(
+        Path(__file__).resolve().parents[2] / "cases" / "plp_min_irrigation", case
+    )
+    (case / "plpplem1.dat").write_text(
+        "#Numero, Nombre, Tipo\n  1,ELTORO,E\n  2,IVGAF,E\n", encoding="ascii"
+    )
+    (case / "plpplem2.dat").write_text(
+        "#IPDNumIte, IEtapa, ISimul, LDPhiPrv, GradX...\n"
+        "  1, 12, 1, 1000.5, -0.10, 0.30\n",
+        encoding="ascii",
+    )
+    alias = case / "alias.json"
+    alias.write_text(
+        json.dumps({"IVGAF": "laja_vol_gasto_anticipado"}), encoding="utf-8"
+    )
+    out = tmp_path / "out"
+    args = ["-i", str(case), "-o", str(out), "--expand-water-rights"]
+    args += ["-F", "csv", "-M", "cascade", "--irrigation-sign-form", form]
+    args += ["--alias-file", str(alias)]
+    try:
+        plp2gtopt_main(args)
+    except SystemExit:
+        pass  # balance_cost: reset_debit_mode is not in the C++ contract yet
+    with open(out / "boundary_cuts.csv", newline="", encoding="utf-8") as f:
+        row = next(csv.DictReader(f))
+    src = json.loads(
+        (out / "boundary_cuts.csv.manifest.json").read_text(encoding="utf-8")
+    )["source"]
+    if form == "legacy":
+        assert float(row["laja_vol_gasto_anticipado"]) == pytest.approx(300.0)
+        assert float(row["rhs"]) == pytest.approx(1000.5)
+        assert "state_rewrites" not in src
+    else:
+        assert float(row["laja_vol_gasto_anticipado"]) == pytest.approx(-300.0)
+        assert float(row["rhs"]) == pytest.approx(1000.5 + 300.0 * 5000.0)
+        (rec,) = src["state_rewrites"]
+        assert rec["state"] == "laja_vol_gasto_anticipado"
+        assert rec["A_hm3"] == pytest.approx(5000.0)
+        assert rec["scale"] == pytest.approx(1000.0)

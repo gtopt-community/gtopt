@@ -16,8 +16,9 @@ and its
 [§5.19](../formulation/mathematical-formulation.md#519-gas-network-nodes-pipes-compressors-gas-turbines):
 flows in km³/h (standard), pressure $`p`$ in bar abs, squared pressure
 $`\varpi = p^2`$ in bar², $`\pi_s \delta_t \Delta_b`$ the probability,
-discount and duration weight of a block.  The gas network is a pure
-LP; it is opt-in (a case without gas arrays builds no gas rows).  The
+discount and duration weight of a block.  The gas network is an
+LP, except one binary per fuel plane and block of a `saldarriaga`
+compressor; it is opt-in (a case without gas arrays builds no gas rows).  The
 [gas network guide](../gas-network.md) explains the model choices and
 the benchmark cases.
 
@@ -266,7 +267,11 @@ equation is relaxed to a convex outer approximation by tangent planes;
 for loops a pipe can be linearised around a reference flow and refined
 by a sequential LP (`weymouth_mode: linearized`).  With `linepack` the
 gas stored in the pipe is modelled, so inflow and outflow may differ
-within the day.  `weymouth_mode: none` makes a capacity-only arc.
+within the day.  `weymouth_mode: none` makes a capacity-only arc,
+one-way a → b unless `bidirectional: true` (one signed flow column in
+[−fmax, fmax], no reverse arc needed).  `linearized` flows are signed
+already; `radial` pipes stay one-way (see
+[flow direction](../gas-network.md#flow-direction-bidirectional)).
 
 **JSON example**
 
@@ -296,7 +301,7 @@ input reference: [input data §3.27](../input-data.md#327-gas-network).
 | `name` | string | — | required | Pipe name |
 | `active` | integer \| array \| filename | — | 1 | 1 = active, 0 = inactive (default: 1) |
 | `type` | string | — | — | Optional element type/category tag |
-| `gas_node_a` | integer or string (uid or name) | — | required | Inlet gas node (flow a → b) |
+| `gas_node_a` | integer or string (uid or name) | — | required | Inlet gas node (positive flow a → b) |
 | `gas_node_b` | integer or string (uid or name) | — | required | Outlet gas node |
 | `weymouth_k` | number | bar²/(km³/h)² | from geometry | Weymouth constant [bar²/(km³/h)²]; default from geometry |
 | `length` | number | km | — | Length [km] |
@@ -310,12 +315,14 @@ input reference: [input data §3.27](../input-data.md#327-gas-network).
 | `segments` | integer | — | 8 | Weymouth tangents (default 8) |
 | `tangent_layout` | string | — | — | uniform (default) or relative_pressure |
 | `weymouth_mode` | string | — | — | radial (default), linearized (meshed, SLP) or none (capacity arc) |
+| `bidirectional` | boolean (true/false) | — | — | Signed flow in [-fmax, fmax], no reverse arc needed. Unset: one-way for none and radial, signed for linearized; radial rejects true |
 | `linearization` | string | — | — | secant (default) or tangent (linearized mode) |
 | `reference_flow` | number | km³/h | — | Signed reference flow f0 [km³/h] (linearized mode) |
 | `linepack` | boolean (true/false) | — | false | Model line pack (default false) |
 | `linepack_coeff` | number | km³/bar | — | Line pack per bar [km³/bar] |
 | `linepack_pressure_ref` | number | bar | mean node band | Linearisation pressure [bar] (default: mean node band) |
 | `linepack_ini` | number | km³ | — | Initial line pack [km³] |
+| `energy_equivalent_factor` | number | MWh/km³ | — | Energy equivalent factor of the line pack [MWh/km³]: prices the SDDP state slack (demand_fail_cost × factor). Unset: mean 1/heat_rate of the gas turbines. |
 
 <!-- END generated-fields gas_pipe_array -->
 
@@ -445,6 +452,7 @@ input reference: [input data §3.27](../input-data.md#327-gas-network).
 | `bus` | integer or string (uid or name) | —, —, MW | — | Electric bus of an electric drive |
 | `motor_efficiency` | number | p.u. | — | Motor efficiency (0.95) [p.u.] |
 | `power_max` | number | MW | — | Motor rating [MW] |
+| `vom_cost` | number \| array \| filename | \$/MWh | 0 | Maintenance per MWh of shaft work, >= 0 (default 0) [\$/MWh] |
 
 <!-- END generated-fields gas_compressor_array -->
 
@@ -464,9 +472,12 @@ Fuel: $`LC = \gamma^{ff}\Psi`$ (`fixed_fraction`), or one plane per
 operating ratio $`\beta_0`$ (`saldarriaga`):
 
 ```math
-LC \ge c_\Psi \Psi + c_\varpi(\varpi_{out} - r_0\varpi_{in}),
-\qquad LC \ge 0
+LC = \max\bigl(0,\ c_\Psi \Psi + c_\varpi(\varpi_{out} - r_0\varpi_{in})\bigr)
 ```
+
+The maximum is exact (one binary per plane and block), so a negative
+price cannot make the station burn fuel that moves no gas.  `vom_cost`
+prices the shaft work $`LC \cdot \text{LHV} \cdot \eta_{driver}`$.
 
 A gas drive draws $`LC`$ at the suction node; an electric drive enters
 the bus balance with $`-P^{el}`$ and $`P^{el} = \kappa\, LC`$.
@@ -601,6 +612,17 @@ that node's balance.  The tank level is a state
 variable carried between stages and, under SDDP, between phases.
 Integer spot cargoes (`spot_integer`) make the case a MIP.
 
+> **Experimental surplus outlets (1.5.0, breaking for LNG inputs).**  The
+> flare is a column of the terminal's `gas_node` in km³ of gas, no longer
+> a tank drain: `spillway_cost` / `spillway_capacity` are removed (an
+> input that sets them is rejected) and replaced by `flare_cost` /
+> `flare_capacity`; the output is `LngTerminal/flare_sol` (was
+> `drain_sol`) and the user-constraint attribute is
+> `lng_terminal(...).flare` (`drain` / `spill` are errors).
+> `surplus_mode` unset means `hard`, and every m³ lost to boil-off pays
+> `boil_off_handling_cost` (default 1.1 \$/m³; `0` restores the free
+> boil-off).  Inputs and outputs of the surplus outlets may still change.
+
 **JSON example**
 
 ```json
@@ -609,7 +631,7 @@ Integer spot cargoes (`spot_integer`) make the case a MIP.
     {
       "uid": 1, "name": "lng1", "emin": 0, "emax": 150000,
       "eini": 80000, "delivery": 50000, "annual_standing_loss": 0.001,
-      "spillway_cost": 100,
+      "gas_node": "lng1_gas", "surplus_mode": "flare",
       "generators": [{"generator": "ccgt", "heat_rate": 180}]
     }
   ]
@@ -635,6 +657,7 @@ input reference: [input data §3.35](../input-data.md#335-lng-terminal).
 | `eini` | number | m³ | — | Initial tank level [m³] |
 | `efin` | number | m³ | — | End-of-horizon minimum level [m³] |
 | `efin_cost` | number | \$/m³ | — | Penalty cost per unit of efin shortfall [\$/m³]. When set (and > 0) the hard vol_end >= efin row becomes soft. |
+| `efin_mode` | string | — | — | 'hard' or 'soft' end target. Unset: soft when efin_cost > 0, else hard; a bare efin_cost 0 is an error. |
 | `annual_standing_loss` | number \| array \| filename | p.u./year | — | Boil-off gas rate [p.u./year] |
 | `sendout_max` | number | m³/h | — | Max regasification rate [m³/h] |
 | `sendout_min` | number | m³/h | — | Min regasification rate [m³/h] |
@@ -646,20 +669,20 @@ input reference: [input data §3.35](../input-data.md#335-lng-terminal).
 | `delivery_cost` | number \| array \| filename | \$/m³ | — | Contract purchase price of the deliveries [\$/m³] |
 | `delivery_mode` | string | — | — | When delivery lands: uniform (rate over the stage, default) or arrival (whole cargo at the stage start) |
 | `room_bound` | boolean (true/false) | — | 1 | Hard room for an arriving cargo, V_start + cargo <= emax (arrival mode; default 1) |
-| `diversion_cost` | number \| array \| filename | \$/m³ | — | Avoidable cost of rerouting (diverting / cancelling) the stage delivery, never its purchase price [\$/m³] (default 3.21 under surplus_mode reroute: 0.15 \$/MMBtu) |
-| `diversion_value` | number \| array \| filename | \$/m³ | — | Resale net-back of a released cargo [\$/m³] |
-| `diversion_max` | number | p.u. | 1 | Largest releasable share of the stage delivery (default 1) [p.u.] |
-| `diversion_integer` | boolean (true/false) | — | 0 | All-or-nothing cargo release (binary, MIP) when 1; continuous when 0 (default 0) |
-| `surplus_mode` | string | — | — | Outlet of the gas the plants cannot use before a ship: hard (take-or-pay, else infeasible), reroute (diversion_cost) or flare (spillway_cost O&M); unset = from the diversion_* / spillway_* data, none = hard |
+| `diversion_cost` | number \| array \| filename | \$/m³ | 0 | Optional separate reroute cost [\$/m³], a component of the net-back split out as data (default 0); never the purchase price |
+| `diversion_value` | number \| array \| filename | \$/m³ | — | Net-back of a rerouted cargo [\$/m³], required under surplus_mode reroute: resale price - freight/regas differential - seller profit share; must cover diversion_cost |
+| `diversion_max` | number | p.u. | 1 | Largest reroutable share of the stage delivery (default 1) [p.u.] |
+| `diversion_integer` | boolean (true/false) | — | 0 | All-or-nothing cargo reroute (binary, MIP) when 1; continuous when 0 (default 0) |
+| `surplus_mode` | string | — | — | Outlet of the gas the plants cannot use before a ship: hard (default; take-or-pay, else infeasible), reroute (the cargo is sold elsewhere at diversion_value net of diversion_cost) or flare (gas-side flare at gas_node, flare_cost O&M) |
 | `spot_cargo_volume` | number | m³ | — | Volume of one spot cargo [m³] |
 | `spot_cargo_max` | number \| array \| filename | cargoes/stage | — | Spot cargo arrival slots per stage (0 = none) [cargoes/stage] |
 | `spot_cost` | number \| array \| filename | \$/m³ | — | Spot LNG purchase price [\$/m³] |
 | `spot_integer` | boolean (true/false) | — | 0 | Whole spot cargoes (MIP) when 1, continuous when 0 (default 0) |
 | `spot_annual_max` | number | cargoes/year | — | Maximum spot cargoes per planning year (8760 h) [cargoes/year] |
-| `spillway_cost` | number | \$/m³ LNG | 1.1 | Flare O&M cost [\$/m³ LNG] (default 1.1) of the flare outlet (surplus_mode flare); the gas itself is paid on delivery |
-| `spillway_capacity` | number | m³/h | 1000 | Max flaring rate [m³/h] of the flare outlet (default 1000; 0 = no flare column) |
-| `flare_co2_factor` | number | tCO2/m³ LNG flared | 1.224 | Flare CO2 [tCO2/m³ LNG flared] (default 1.224); IPCC 56.1 t/TJ at 96.5 % combustion; reported only (flare_co2_sol), never priced |
-| `flare_ch4_factor` | number | tCH4/m³ LNG flared | 0.0083 | Flare methane slip [tCH4/m³ LNG flared] (default 0.0083); 2 % unburnt at 98 % destruction; reported only (flare_ch4_sol), never priced |
+| `flare_cost` | number | \$/km³ gas | — | Gas-side flare O&M cost [\$/km³ gas] (default 1.83 = 1.1 \$/m³ LNG / 0.6); the gas itself is paid on delivery |
+| `flare_capacity` | number | km³ gas/h | 12 = 20 m³ LNG/h | Sustained flaring rate at gas_node [km³ gas/h] (default 12 = 20 m³ LNG/h; 0 = no flare column) |
+| `flare_co2_factor` | number | tCO2/km³ gas flared | 2.04 | Flare CO2 [tCO2/km³ gas flared] (default 2.04); IPCC 56.1 t/TJ at 96.5 % combustion; reported (flare_co2_sol) in cost mode, counted in the emissions objective |
+| `flare_ch4_factor` | number | tCH4/km³ gas flared | 0.0138 | Flare methane slip [tCH4/km³ gas flared] (default 0.0138); 2 % unburnt at 98 % destruction; reported (flare_ch4_sol) in cost mode, counted in the emissions objective |
 | `use_state_variable` | boolean (true/false) | — | — | SDDP state (1=yes, 0=no) |
 | `energy_equivalent_factor` | number | MWh/m³ | — | Energy equivalent factor [MWh/m³]: prices the SDDP state slack (demand_fail_cost × factor) and sets the carrier scale. Unset: mean 1/heat_rate of the consuming units. |
 | `soft_emin` | number \| array \| filename | m³ | — | Soft minimum tank level [m³] |
@@ -669,6 +692,11 @@ input reference: [input data §3.35](../input-data.md#335-lng-terminal).
 | `gas_node` | integer or string (uid or name) | — | — | GasNode fed by the regasified send-out (unset = no gas network) |
 | `regas_factor` | number | km³/m³ | 0.6 | Gas per m³ of LNG regasified [km³/m³] (default 0.6) |
 | `combustion_co2_factor` | number | tCO2/m³ LNG | — | CO2 of burning one m³ of the tank LNG in a linked plant [tCO2/m³ LNG] (default 1.268 = 56.1 tCO2/TJ x 22.6 GJ/m³); a linked plant without emission data of its own emits link heat_rate x this factor (no fuel price needed) |
+| `regas_fuel_share` | number | p.u. | 0 | Vaporizer own fuel gas, share of the gas regasified [p.u.] (default 0); seawater ORV 0, SCV 0.015-0.02 set explicitly; linked units draw heat_rate/(1 - share) |
+| `regas_co2_factor` | number | tCO2/km³ fuel gas | 2.11 | Vaporizer fuel CO2 [tCO2/km³ fuel gas] (default 2.11); reported in cost mode, counted in the emissions objective |
+| `regas_ch4_factor` | number | tCH4/km³ fuel gas | 0.00097 | Vaporizer burner methane slip [tCH4/km³ fuel gas] (default 0.00097); reported in cost mode, counted in the emissions objective |
+| `regas_fugitive_factor` | number | tCH4/km³ gas regasified | 0.000124 | Terminal fugitive methane [tCH4/km³ gas regasified] (default 0.000124); 0.018 % of the throughput (Innocenti et al. 2023; liquefaction 0.070 %); reported in cost mode, counted in the emissions objective |
+| `boil_off_handling_cost` | number | \$/m³ LNG boiled off | — | Boil-off handling cost [\$/m³ LNG boiled off] (default 1.1 = the flare O&M flare_cost x regas_factor); charged on the BOG lost by annual_standing_loss (recondensed or flared at worst); 0 = free |
 | `mean_production_factor` | number | MWh/m³ | — | Deprecated alias of energy_equivalent_factor [MWh/m³] |
 
 <!-- END generated-fields lng_terminal_array -->
@@ -677,36 +705,56 @@ input reference: [input data §3.35](../input-data.md#335-lng-terminal).
 
 Variables: the tank volume $`e^{\text{lng}}_{\tau,s,t,b}`$ within
 `emin` / `emax`, the delivery column $`d^{\text{lng}}_{\tau,s,t,b}`$
-(fixed at the stage rate $`D_{\tau,t}/T_t`$), the flare column
-$`\text{fl}_{\tau,s,t,b} \in [0, \overline{F}_\tau]`$ (always, unless
-`spillway_capacity = 0`) and the spot-cargo count $`n_{\tau,s,t}`$
-(when spot cargoes are set).  Tank balance, with boil-off
-$`\lambda^h_\tau = \lambda_\tau/8760`$ and the draw of the linked
+(fixed at the stage rate $`D_{\tau,t}/T_t`$), the send-out
+(vaporizer) column $`r_{\tau,s,t,b} \ge 0`$ [m³ LNG/h] (with
+`gas_node`), the flare column
+$`\text{fl}_{\tau,s,t,b} \in [0, \overline{F}_\tau]`$ [km³ gas/h] at
+the gas node (``surplus_mode = "flare"``), the reroute share
+$`x_{\tau,s,t} \in [0, \overline{x}_\tau]`$ (``surplus_mode =
+"reroute"``) and the spot-cargo count $`n_{\tau,s,t}`$ (when spot
+cargoes are set).  Tank balance, with boil-off
+$`\lambda^h_\tau = \lambda_\tau/8760`$, the vaporizer fuel share
+$`\alpha_\tau`$ (`regas_fuel_share`) and the draw of the linked
 generators $`g \in \mathcal{G}_\tau`$:
 
 ```math
 \begin{aligned}
 e^{\text{lng}}_{\tau,s,t,b} ={}& e^{\text{lng}}_{\tau,s,t,b-1}\,(1 - \lambda^h_\tau \Delta_b)
 + \rho_\tau \Delta_b\, d^{\text{lng}}_{\tau,s,t,b}
-- \rho_\tau \Delta_b\, \text{fl}_{\tau,s,t,b} \\
-&- \rho_\tau \Delta_b \sum_{g \in \mathcal{G}_\tau} \eta^{hr}_g\, p_{g,s,t,b}
+- \rho_\tau D_{\tau,t}\, x_{\tau,s,t}\,[b = b_1] \\
+&- \rho_\tau \Delta_b \sum_{g \in \mathcal{G}_\tau}
+   \frac{\eta^{hr}_g}{1 - \alpha_\tau}\, p_{g,s,t,b}
 - \rho_\tau \Delta_b\, r_{\tau,s,t,b}
 \end{aligned}
 ```
 
-$`r_{\tau,s,t,b} \ge 0`$ is the send-out into the attached `gas_node`
-(only with `gas_node`); it enters that node's gas balance as
-$`+\rho^g_\tau r_{\tau,s,t,b}`$ [km³/h] with `regas_factor` $`\rho^g_\tau`$.
-Send-out limits per block, when set:
+The regasification stage is explicit: $`r`$ enters the gas balance of
+`gas_node` as $`+(1-\alpha_\tau)\rho^g_\tau r`$ [km³/h] (`regas_factor`
+$`\rho^g_\tau`$, default 0.6 km³/m³); the flare leaves the same node
+($`-\text{fl}`$), downstream of the vaporizers, so gas flared plus gas
+sent out can never exceed what the vaporizers deliver.  The vaporizer
+capacity is the send-out row, whose dual (`sendout_dual`) is the regas
+rent:
 
 ```math
-\underline{S}_\tau \le \sum_{g \in \mathcal{G}_\tau} \eta^{hr}_g\, p_{g,s,t,b}
+\underline{S}_\tau \le \sum_{g \in \mathcal{G}_\tau}
+\frac{\eta^{hr}_g}{1 - \alpha_\tau}\, p_{g,s,t,b}
 + r_{\tau,s,t,b} \le \overline{S}_\tau
 ```
 
+A linked unit's price when the tank gas is marginal is
+`VOM + heat_rate / (1 − α) · ϑ` (ϑ the tank value): the vaporizer fuel
+raises the effective heat rate.  A separate `Regasifier` element would
+add nothing the terminal-owned send-out column, its capacity row and
+its dual do not already carry, and would duplicate the state (the
+tank) it draws from; it stays one element.
+
 Objective: the delivery contract cost (a constant), the flare O&M
-$`\Delta_b c^{\text{fl}}_\tau \text{fl}`$ (`spillway_cost`, default
-1.1 \$/m³; its emissions are only reported), the storage cost
+$`\Delta_b c^{\text{fl}}_\tau \text{fl}`$ (`flare_cost`, default
+1.1/0.6 \$/km³ = 1.1 \$/m³ LNG; its emissions are only reported), the
+reroute
+$`(c^{\text{dv}}_{\tau,t} - v^{\text{dv}}_{\tau,t}) D_{\tau,t} x_{\tau,s,t} \le 0`$
+(a revenue), the storage cost
 $`c^{e}_\tau e^{\text{lng}}`$, the soft end-of-stage floor and final
 target slacks, and the spot cargoes
 $`c^{\text{sp}}_{\tau,t} V^{\text{sp}}_\tau n_{\tau,s,t}`$, each
@@ -720,52 +768,111 @@ used first (linked plants, the attached gas network).  What they cannot
 take before a ship goes out by the terminal's `surplus_mode`, never by
 a penalty-priced slack:
 
-| `surplus_mode` | Outlet | Room dual bound |
+| `surplus_mode` | Outlet | Effect on prices |
 |---|---|---|
-| `hard` | none (take-or-pay): the gas must be used; more than the plants and the network can take before the ship is an infeasible LP — a real data / physics signal (SDDP's elastic filter handles it as usual) | the burn's own cost |
-| `reroute` | release column at `diversion_cost` (default 3.21 \$/m³ = 0.15 \$/MMBtu × 21.4 MMBtu/m³, the middle of the 0.05–0.25 \$/MMBtu physical-diversion range), net of `diversion_value` | ≥ −`diversion_cost` |
-| `flare` | flare column at its O&M `spillway_cost` (default 1.1 \$/m³) | ≥ −`spillway_cost` |
+| `hard` (default, also when unset) | none (take-or-pay): the gas must be used; more than the plants and the network can take before the ship is an infeasible LP — a real data / physics signal (SDDP's elastic filter handles it as usual) | the burn's own cost; with free renewables curtailed the bus price is 0, not negative |
+| `reroute` | the cargo is sold elsewhere before it lands: column $`x`$ at $`c - v \le 0`$, `diversion_value` (net-back) **required** | tank value ≥ net-back ≥ 0; CMg = VOM + heat_rate · net-back when the gas is marginal; never negative |
+| `flare` | gas-side flare at `gas_node` (**required**), `flare_cost` O&M, `flare_capacity` (default 12 km³/h = 20 m³ LNG/h) | lowers a linked unit's price by at most 1.1 \$/m³ · (1 − α) · heat_rate (0.33 \$/MWh for a CCGT at 0.3 m³/MWh) while the flare is not binding; when it binds the surplus is absorbed earlier by the burn |
 
-Unset, the former LP: a release column iff `diversion_*` is set, a flare
-column iff `spillway_cost` is set or `spillway_capacity > 0`; neither =
-`hard`.  An explicit mode with another outlet's fields is a validation
-error.  **CMg argument:** the room dual enters a linked unit's dispatch
-cost as `VOM + heat_rate · ϑ`, so with a cheap outlet the room lowers
-its bus price by at most `outlet cost × heat_rate` (flare:
-1.1 · 0.3 = 0.33 \$/MWh for a CCGT): no strongly negative CMg, which a
-high flare penalty would create.  In `flare` mode the LP may flare
-rather than curtail free renewables (1.1 \$/m³ against 3/0.3 = 10 \$/m³
-of VOM): the cheap physical outcome.  Never give a tank-fed unit a
-priced `Fuel` (validation warns): it would pay the gas twice.  Import
-terminals never cold-vent and flare only in upsets (IFC/WBG EHS
-Guidelines for LNG Facilities, 2017, ¶23).  Examples:
-[`lng_bog_room_2w`](../../cases/lng_bog_room_2w/README.md) (hard),
-[`lng_bog_divert_2w`](../../cases/lng_bog_divert_2w/README.md)
-(reroute), [`lng_bog_flare_2w`](../../cases/lng_bog_flare_2w/README.md)
-(flare).
+Data of another outlet (`diversion_*` / `flare_*`) is a validation
+error; no mode is inferred from the data.  Never give a tank-fed unit a
+priced `Fuel` (validation warns): it would pay the gas twice.
 
-**Flaring.** The flare outlet is the tank's drain column:
-`spillway_cost` (default 1.1 \$/m³ = 0.05 \$/MMBtu × 21.4 MMBtu/m³, a
-marginal O&M: pilot, purge and labour are fixed costs, EPA Air
-Pollution Control Cost Manual §3.2 ch. 1 *Flares*, 2019) and
-`spillway_capacity` (default 1 000 m³/h; `0` removes the column).  That
-O&M is the flare's whole LP cost.  Its emissions are **reported, never priced** (no emission-zone
-price, cap or pool term, even when a zone exists):
-`LngTerminal/flare_co2_sol` and `flare_ch4_sol` [t per block] =
-factor × LNG flared, with `flare_co2_factor` (default 1.224 tCO₂/m³:
-IPCC 2006 56.1 tCO₂/TJ × 22.6 GJ/m³ × 96.5 % combustion efficiency,
-40 CFR 98.233(n) / AP-42 §13.5) and `flare_ch4_factor` (default
-0.0083 tCH₄/m³: the 2 % unburnt of 414 kg CH₄/m³ at 98 % destruction
-efficiency), and `flare_co2e_sol` = CO₂ + 29.8 · CH₄ (GWP100, IPCC AR6
-WG1 Table 7.15).  Example:
-[`cases/lng_flare_2s`](../../cases/lng_flare_2s/README.md).
+**Reroute.** A rerouted share earns its net-back `diversion_value`
+[\$/m³]: the resale or destination price − the freight / regas
+differential − the seller's profit share under the SPA (DES diversions
+share the upside); for a cancelled FOB cargo it is the variable part
+saved (≈ 115 % Henry Hub + freight), the fixed liquefaction fee being
+sunk.  It is required and never defaulted to the historical cargo price
+(`delivery_cost`, sunk under take-or-pay).  `diversion_cost` is an
+optional component of the net-back split out as data (default 0): no
+published source fixes a physical "diversion cost" constant.  The
+column acts on the cargo before it enters the tank (landing block and
+room row).  Limitation: the reroute is decided with the information of
+the arrival stage; SPAs require advance notice (the Chilean NT GNL 2021
+works with 4 days of best efforts and a 6-week horizon), so under SDDP
+a reroute whose notice reaches into an earlier phase anticipates the
+arrival phase's inflows.  A `diversion_notice` lag (the decision taken
+in the phase that contains *arrival − notice* and carried as a state)
+is not implemented yet.  Examples:
+[`lng_diversion_2s`](../../cases/lng_diversion_2s/README.md),
+[`lng_bog_divert_2w`](../../cases/lng_bog_divert_2w/README.md).
+
+**Flaring.** The flare burns regasified vapour at the terminal's gas
+node, so a flare terminal needs a `gas_node` (validation error
+otherwise; converters create a terminal-local `<name>_gas` node).
+Terminal practice handles vapour by displacement return to the ship,
+recondensation into the send-out, compression to the pipeline and only
+then the flare, for boil-off, unloading vapour and upsets (KBR, *LNG
+Import Terminals – Recent Developments*; SMA fiscalización GNL Quintero
+2022: the flare "solo con pilotos encendidos", only in critical
+situations; IFC/WBG EHS Guidelines for LNG Facilities 2017 ¶23):
+flaring a cargo is not a realistic disposal route.  Hence the capacity
+default is at the BOG / upset scale: 12 km³/h = 20 m³ LNG/h ≈ 9 t/h
+(BOG 0.05 %/day of a 334 000 m³ tank ≈ 7 m³ LNG/h; Freeport's
+~5 MMscf/d ≈ 10 m³ LNG/h, DOE/EA-1650), `0` removes the column.  The
+O&M `flare_cost` (default 1.1/0.6 \$/km³: 0.05 \$/MMBtu × 21.4
+MMBtu/m³ ÷ 0.6, a marginal O&M; EPA Air Pollution Control Cost Manual
+§3.2 ch. 1 *Flares*, 2019) is the flare's whole LP cost.
+
+**Emissions — no emission-zone price, cap or pool term**, even when a
+zone exists.  One helper keeps the gas legs [km³ per block] of the flare
+and of the gas regasified; the outputs are factor × gas (how the
+emissions objective counts them is below):
+
+| Output [t per block] | Gas | Factor (default) | Source |
+|---|---|---|---|
+| `flare_co2_sol` | flared | `flare_co2_factor` 2.04 tCO₂/km³ | IPCC 2006 56.1 tCO₂/TJ × 37.7 GJ/km³ × 96.5 % (40 CFR 98.233(n), AP-42 §13.5) |
+| `flare_ch4_sol` | flared | `flare_ch4_factor` 0.0138 tCH₄/km³ | the 2 % unburnt at 98 % destruction; sensitivity: ≈ 91 % effective in the field (Plant et al. 2022, *Science* 377:1566, doi:10.1126/science.abq0385, upstream flares) = 0.062 tCH₄/km³ |
+| `regas_co2_sol` | regasified × α | `regas_co2_factor` 2.11 tCO₂/km³ fuel | IPCC 2006 natural gas, full combustion |
+| `regas_ch4_sol` | regasified | α · `regas_ch4_factor` (0.00097 tCH₄/km³ fuel) + `regas_fugitive_factor` (0.000124 tCH₄/km³) | burner slip 0.14 %; terminal fugitive methane 0.018 % of the throughput (Innocenti et al. 2023, *ES&T* 57(8):3301, doi:10.1021/acs.est.2c05446, DIAL, two regasification sites, whole site incl. tanks and BOG handling; their liquefaction sites 0.070 %) |
+| `*_co2e_sol` | — | CO₂ + 29.8 · CH₄ | GWP100 fossil CH₄, IPCC AR6 WG1 Table 7.15 |
+
+The fugitive factor is counted by default (0 = none); it is whole-site,
+so no separate tank / BOG fugitive factor is added.  Vaporizers
+(`regas_fuel_share` α, the gas burnt by the vaporizer itself):
+
+| Vaporizer | α | Note |
+|---|---|---|
+| Open-rack (ORV, seawater) | 0 (default) | seawater pumps ≈ 3.5 kWh/t LNG (electricity, not modelled) |
+| Submerged combustion (SCV) | 0.015–0.02 (set explicitly) | burns 1.5–2 % of the send-out; methane slip ≈ 0.14 % |
+
+Gas out of the vaporizers is $`(1-\alpha)\rho`$ per m³ LNG.  Examples:
+[`cases/lng_flare_2s`](../../cases/lng_flare_2s/README.md),
+[`cases/lng_bog_flare_2w`](../../cases/lng_bog_flare_2w/README.md)
+(binding flare: the burn takes the rest, bus price 0 \$/MWh).
+
+**Boil-off.** BOG is the tank's `annual_standing_loss` (destroyed in
+the tank).  Physically it is recondensed into the send-out or flared;
+moving it to the gas side needs a recondenser coupling and would make
+hard-mode cases with low send-out infeasible, so it stays a tank loss
+(follow-up).  It is not free: each m³ of LNG lost costs its handling,
+`boil_off_handling_cost` [\$/m³ LNG], by default the flare O&M per m³
+of LNG (`flare_cost · regas_factor` = 1.1 \$/m³), charged on the stock
+the loss term reads, $`c^{\text{bog}}\lambda^h\Delta_b\,e_{b-1}`$
+(money only: 0 tCO₂-eq under `objective_mode = emissions`; `0` = the
+former free sink).  A free BOG made the LP keep the tank full to boil
+more off; priced, the boil-off is an outlet like the others: it still
+beats burning against free energy (10 \$/m³ at VOM 3 \$/MWh, 0.3
+m³/MWh), so a `hard` surplus is still burnt as late as possible, and it
+ties with the flare (same 1.1 \$/m³), so the flare timing stays
+degenerate; only a handling cost above the outlet cost moves the gas
+early (`docs/methods/lng-economics.md`, *Degeneracy*).  A holding gas
+cost of 0.7 %/week · 1.1 = 0.0077 \$/m³ shows up in the price of a
+tank-fed unit as `VOM − HR · 0.0077` when the gas is carried into the
+next week (`cases/lng_bog_divert_2w`).
 
 **Emissions: reported in the cost objective, counted in the emissions
 objective.**  Nobody is charged for the flare, so the cost objective
 only reports its emissions.  Under `model_options.objective_mode =
 emissions` the LP minimizes physical tCO₂-eq, so the flare's O&M is
-replaced there by its CO₂-eq, $`(f^{\text{co2}} + 29.8 f^{\text{ch4}})\rho`$
-per m³ (1.47134 tCO₂-eq/m³ by default).  If the flare were left
+replaced there by its CO₂-eq, $`f^{\text{co2}} + 29.8 f^{\text{ch4}}`$
+per km³ of gas (2.45223 tCO₂-eq/km³ = 1.47134 tCO₂-eq/m³ LNG by
+default), and every km³ regasified costs its vaporizer fuel and
+fugitive CO₂-eq,
+$`\alpha f^{\text{co2}}_{\text{rg}} + 29.8 (\alpha f^{\text{ch4}}_{\text{rg}} + f^{\text{fug}})`$
+(0.0037 tCO₂-eq/km³ with
+α = 0, the fugitives only).  If the flare were left
 emission-free, the emissions solve would flare gas a plant could burn
 at 1.268 tCO₂/m³, which inverts the result.  The purchase costs
 (`delivery_cost`, `spot_cost`) and the reroute (`diversion_cost` −
@@ -774,8 +881,9 @@ burnt, and a rerouted cargo leaves the national inventory.  The tank
 balance dual of that run is the **emission value of the stored LNG**
 [tCO₂-eq/m³_LNG] (`gtopt_emission_dual`, `LngTerminal`).  All these
 columns use one switch, `reported_emission_cost`
-(`include/gtopt/reported_emission.hpp`).  Other reported-only emitters,
-such as the regasifier fuel gas, use the same switch.
+(`include/gtopt/reported_emission.hpp`), with one `ReportedEmission`
+per km³ for the flare and the regasification (`flare_emission()`,
+`regas_emission()`), the same factors the outputs use.
 
 **Plant emissions.**  A linked plant pays no fuel price, but it burns
 the gas, so it emits.  When it has no emission data of its own (no
@@ -812,10 +920,12 @@ Files under `<output_directory>/LngTerminal/`:
 | `efin_dual` | \$/m³ | Dual of the `efin` target row | when `efin` is set |
 | `efin_slack_sol` | m³ | Shortfall below `efin` | when `efin_cost` is set |
 | `soft_emin_sol` / `soft_emin_dual` | m³ / \$/m³ | Shortfall below `soft_emin` and the dual of its row | when `soft_emin` is set |
-| `drain_sol` | m³/h | LNG flared per block | with the flare outlet |
-| `flare_co2_sol`, `flare_ch4_sol`, `flare_co2e_sol` | t | Flare emissions per block (reported, not priced; CO₂-eq with GWP100 29.8) | with the flare outlet |
+| `flare_sol` | km³/h | Gas flared at `gas_node` per block | flare mode |
+| `flare_co2_sol`, `flare_ch4_sol`, `flare_co2e_sol` | t | Flare emissions per block (reported, not priced; CO₂-eq with GWP100 29.8) | flare mode |
 | `regas_sol` | m³/h | Send-out into the attached gas node (LNG volume) | when `gas_node` is set |
-| `gas_injection_sol` | km³/h | Gas injected into that node, `regas_factor · regas_sol` | when `gas_node` is set |
+| `gas_injection_sol` | km³/h | Gas injected into that node, `(1 − regas_fuel_share) · regas_factor · regas_sol` | when `gas_node` is set |
+| `regas_co2_sol`, `regas_ch4_sol`, `regas_co2e_sol` | t | Regasification emissions per block: vaporizer fuel + terminal fugitive methane (reported, not priced) | when gas is regasified |
+| `diversion_sol` | p.u. | Rerouted share of the stage cargo | reroute mode |
 | `<name>_cost` of the columns above | \$/unit of the column | Reduced costs | reduced costs |
 
 The tank level is written as `energy_sol` (the `volume` PAMPL attribute is the
@@ -824,7 +934,8 @@ same column).
 **PAMPL attributes**
 
 Variables `volume` (= `energy`), `eini`, `efin`, `soft_emin`, `delivery`,
-`drain` (alias `spill`), `spot`, `regas` (with `gas_node`), `fuel` (no
+`spot`, `regas` (with `gas_node`), `flare` (flare mode), `diversion`
+(reroute mode), `fuel` (no
 column); parameters `emin`, `emax`,
 `ecost`, `delivery`, `delivery_cost`, `spot_cost`, `spot_cargo_max`
 ([user constraints §3](../user-constraints.md#3-element-types-and-attributes)).

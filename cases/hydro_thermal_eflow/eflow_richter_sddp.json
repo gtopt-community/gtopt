@@ -10,6 +10,7 @@
       "demand_fail_cost": 1000.0
     },
     "sddp_options": {
+      "min_iterations": 30,
       "max_iterations": 30,
       "convergence_tol": 1e-06,
       "alpha_min": 0.0

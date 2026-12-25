@@ -30,10 +30,17 @@
  * π_s = (1 − λ) p_s + μ_s (Σ_s π_s = P), and every per-scenario dual
  * gtopt reports (÷ p_s) carries the factor ζ_s = π_s / p_s.
  *
- * Default `expected` builds nothing (byte-identical LP).  Monolithic only:
- * the end-of-horizon CVaR couples the scenarios of a scene, which the
- * SDDP / cascade decomposition cannot represent (see
- * docs/formulation/mathematical-formulation.md, "Risk-averse objective").
+ * Default `expected` builds nothing (byte-identical LP).  The
+ * end-of-horizon form above is the MONOLITHIC one (single phase): it
+ * couples the scenarios of a scene, which the SDDP / cascade
+ * decomposition cannot represent.  Under `method = sddp` / `cascade`
+ * (experimental) the same `cvar` option is the NESTED (stage-wise)
+ * mean-CVaR instead: every per-cell LP keeps its expected-cost objective
+ * and each backward cell weights its aperture cuts by the maximiser of
+ * ρ = (1 − λ)·E + λ·CVaR_α at the trial point
+ * (include/gtopt/sddp_nested_cvar.hpp; `trim` and the index ranking stay
+ * monolithic only).  See docs/formulation/mathematical-formulation.md
+ * §4.5 and docs/methods/sddp.md §4.17.
  */
 
 #pragma once

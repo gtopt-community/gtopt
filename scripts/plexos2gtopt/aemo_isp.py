@@ -1324,7 +1324,11 @@ def _price_end_volume(out: dict[str, list[dict[str, Any]]], water_value: float) 
             continue
         e = energy.get(r["junction"], 0.0) or MWH_PER_HM3_PER_PF
         r["efin"] = r["eini"]
-        r["efin_cost"] = round(water_value * e, 3)
+        cost = round(water_value * e, 3)
+        if cost > 0.0:
+            # 0 is never written: a bare ``efin_cost: 0`` is an input error
+            # in gtopt (#1104); no cost keeps the end target hard.
+            r["efin_cost"] = cost
 
 
 # ---------------------------------------------------------------------------

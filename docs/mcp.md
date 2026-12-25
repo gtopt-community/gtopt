@@ -123,8 +123,9 @@ gtopt-mcp --root ~/gtopt-workspace --http --port 8765
 | `--docs-dir DIR` | gtopt `docs/` directory used for the resources |
 | `--max-read-mb MB` | Largest case or results tree a tool reads or copies (default 2048) |
 | `--max-json-mb MB` | Largest JSON file a tool reads (default 64) |
-| `--http`, `--port`, `--token-env NAME` | Streamable HTTP on 127.0.0.1 with a bearer token from `$NAME` (default `GTOPT_MCP_TOKEN`, at least 16 characters) |
+| `--http`, `--port N`, `--token-env NAME` | Streamable HTTP on 127.0.0.1 (port default 8765) with a bearer token from `$NAME` (default `GTOPT_MCP_TOKEN`, at least 16 characters) |
 | `--list-tools` | Print the tools as JSON and exit |
+| `--check-options`, `--version` | Validate the options and print them as JSON / print the version, and exit |
 
 ## Security model
 
@@ -177,7 +178,7 @@ Read-only tools (`readOnlyHint: true`):
 | `job_status` | `job_id` | `state` (queued / running / finished / failed / cancelled), command, exit description, elapsed time, log path; once ended, `solution` (status, objective) from `solution.csv` |
 | `job_log` | `job_id`, `tail = 50` | Last lines gtopt printed (stdout + stderr) |
 | `list_jobs` | (none) | Every job of this server session |
-| `summarize_results` | `output_dir`, `top = 20` | `kpi` (status, objective, generation cost, load, unserved energy, LMP min/max/mean, element counts), `dispatch` per generator, `investments` (installed capacity of every `capainst_sol`, last stage), `emissions` (totals of the `Emission*` tables), `tables`, `notes` |
+| `summarize_results` | `output_dir`, `top = 20` | `kpi` (status, objective, generation cost, load, unserved energy, LMP min/max/mean, element counts), `dispatch` per generator, `investments` (installed capacity of every `capainst_sol`, last stage; probability-weighted over the scenes of an SDDP run), `emissions` (totals of the `Emission*` tables), `tables`, `notes` |
 | `unit_economics` | `output_dir`, `unit` (name or uid), `planning?`, `per_year = false` | `unit`: the cost-recovery record (revenue, opex, fixed O&M, capex, margin, profit, make-whole, capacity / failure rent, value per unit); `bus`, `energy_mwh`, `capture_price`, `mean_lmp`, `capture_ratio`; `assumptions` |
 | `diff_cases` | `a`, `b`, `max_changes = 200` | Changes between the two planning JSON files, with elements matched by name: added / removed / changed fields, with counts per array |
 

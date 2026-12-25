@@ -6,7 +6,7 @@ removes the leaves of a radial LinDistFlow network
 optimum.  It runs alone: no clustering, no `--target-buses`, no
 `--bus-ratio`.  The kept constraints are user constraints over
 `bus.vsq`, `generator.generation`, `demand.load` and `generator.qgen`
-(PAMPL variables since the `pampl-bus-vsq-qgen` work).
+(PAMPL variables since the PAMPL bus voltage work).
 `gtopt-net recover-leaves` rebuilds the leaf voltages and flows from the
 reduced solution and writes the loss certificate.
 
@@ -107,7 +107,7 @@ $`f - \ell(f) = w`$, and the booked loss is $`\ell(f)`$, not
 $`\ell(w)`$; an injecting leaf is the sending end and books
 $`\ell(|w|)`$ (`LossModel.sending_flow` / `branch_loss`).  Lines with a
 `sender` or `split` `loss_allocation_mode` have no mirror and keep their
-leaf.  The reduced objective also lacks the `loss_cost_eps` tie-break
+leaf.  The reduced objective also lacks the `loss_thermal_cost` tie-break
 cost of the eliminated loss columns ($`\varepsilon`$ per MWh of booked
 loss): with the default $`\varepsilon = 0.1`$ USD/MWh it is below the
 objective by that amount even when the certificate is zero.

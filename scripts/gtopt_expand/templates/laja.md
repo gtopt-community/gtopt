@@ -52,9 +52,9 @@ where $R_{\text{base}}$ is the base right at dead volume, $f_i$ is the
 allocation factor for zone $i$, $V_i$ is the volume in zone $i$, and
 $W_i$ is the zone width.
 
-The hydrological year runs **April–March**.  At April 1st, volume rights
-(`IVDRF`, `IVDEF`, `IVDMF`, `IVGAF`) are re-provisioned based on
-current reservoir volume via the `bound_rule`.
+The irrigation season opens on **December 1st**.  Then the volume rights
+(`IVDRF`, `IVDEF`, `IVDMF`) are set again from the reservoir volume; the
+counter of the water taken in advance (`IVGAF`) restarts in September.
 
 ### Related Documentation
 
@@ -72,10 +72,15 @@ current reservoir volume via the `bound_rule`.
 ### Key Design Difference: PLP vs gtopt
 
 PLP uses a monolithic Fortran module with procedural bound setting
-(`FijaLajaMBloA`) that modifies LP column bounds each stage.  gtopt uses
-declarative `bound_rule` segments on VolumeRight entities evaluated during
-`update_lp()` — mathematically equivalent but data-driven rather than
-procedural.
+(`FijaLajaMBloA`) that modifies LP column bounds each stage.  gtopt keeps
+the same calculation as data, in one of two forms
+(`--irrigation-option operation_tables=tables|rules`):
+
+- **Operation table** `laja_eltoro` (default of the `plp` model with SDDP):
+  the values PLP computes between stages, as named expressions.  See
+  [Operation Table](#operation-table-laja_eltoro).
+- **Bound rules**: `bound_rule` segments and `reset_month` on the
+  VolumeRight entities, evaluated during `update_lp()`.
 
 ```pampl laja_agreement.tampl
 # -*- mode: ampl; -*-
@@ -268,17 +273,49 @@ PLP: `plp-laja1.f` / `FijaLajaMBloA` — called each stage before LP solve.
 Reads current reservoir volume, evaluates the zone formula, and sets column
 upper bounds for `qdr`/`qde`/`qdm`/`qga`.
 
-gtopt: Each VolumeRight with a `bound_rule` has the `HasUpdateLP` concept.
-During `SystemLP::update_lp()`, the `bound_rule` is re-evaluated using the
-current reservoir volume (`physical_eini` or `physical_efin`), and the
-VolumeRight's `emax` is updated via `set_col_upp`.
+gtopt with the operation table: before each solve the table is evaluated
+with the stage-start volume, the inflow and the balances, and its outputs
+are written into the bounds and the stage-start balances of the rights.
+
+gtopt with bound rules: each VolumeRight with a `bound_rule` has the
+`HasUpdateLP` concept.  During `SystemLP::update_lp()`, the `bound_rule` is
+evaluated at the stage-start volume, and the VolumeRight's `emax` is
+updated via `set_col_upp`.
 
 **Reset behavior** (`reset_month=december` for the rights buckets,
 `september` for the anticipado counter — PLP INICIOTEMP/INICIOANTIC,
-`genpdlajam.f:624-661`): When the stage month matches
-"april", the VolumeRight is re-provisioned — `eini` is recomputed from the
-`bound_rule` evaluated at current reservoir volume.  This mirrors PLP's
-April 1st re-initialization of `IVDRF`/`IVDEF`/`IVDMF`/`IVGAF`.
+`genpdlajam.f:624-661`): in that month the VolumeRight starts at the value
+of the `bound_rule` (or of the table) at the current reservoir volume.
+
+### Operation Table (`laja_eltoro`)
+
+Written to `laja_water_rights.json` under `operation_table_array`, next to
+the rights that use it.  Shortened (the converter writes the full zone
+formula, segments and inflow list):
+
+```json
+{
+  "name": "laja_eltoro",
+  "params": {"mes_riego": 12, "riego_max": 5000},
+  "inputs": [{"name": "v", "volume": "ELTORO"}],
+  "outputs": [
+    {"name": "derechos_set", "expr": "month == mes_riego and month_start"},
+    {"name": "der_riego",
+     "expr": "min(570 + 0.4 * clamp(v - 1200, 0, 700) + 0.25 * max(v - 1900, 0), riego_max)"}
+  ]
+}
+```
+
+| Output | Unit | Used by |
+|--------|------|---------|
+| `derechos_set` | 0 / 1 | `start_set_if` of the irrigation, electric and mixed rights |
+| `der_riego` | hm³ | `start_set` of `laja_vol_der_riego`, less the water taken in advance |
+| `der_electrico` | hm³ | `start_set` of `laja_vol_der_electrico` |
+| `der_mixto` | hm³ | `start_set` of `laja_vol_der_mixto` |
+| `q_defm` | m³/s | `fmin_table` and `fmax_table` of `laja_qdefm` |
+
+A set right has no cut slope on its incoming balance, but keeps the slope
+of the water taken in advance (`reset_debit_right`), as in PLP.
 
 
 ## Volume Zone Model

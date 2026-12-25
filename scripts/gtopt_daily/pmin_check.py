@@ -34,6 +34,7 @@ Every remaining ``Generator.pmin > P`` row of the horizon is reported
 from __future__ import annotations
 
 import re
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +43,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from gtopt_shared.battery_loss import LITHIUM_ANNUAL_STANDING_LOSS
 from gtopt_shared.dataframe import int32_table
 
 _KEYS = ["stage", "block", "uid"]
@@ -156,7 +158,10 @@ def reconcile_pmin(
     them only phase 0 is reconciled.
     """
     keys = all_keys or [(h // 24 + 1, h + 1) for h in range(n_hours)]
-    p0 = set(range(1, n_hours // 24 + 1))
+    # phase-0 stages: those of the first n_hours blocks (one per day, or
+    # one for the whole week with --phase0-stages week)
+    stage_of = {int(b): int(s) for s, b in keys}
+    p0 = {stage_of[b] for b in range(1, n_hours + 1) if b in stage_of}
     names = {int(g["uid"]): str(g["name"]) for g in system["generator_array"]}
     pmax = _pmax_table(system, in_dir)
     smax = _scalar_upper(system)
@@ -198,7 +203,7 @@ def reconcile_pmin(
         key = gp[_KEYS].copy()
         key["pmin"] = gp["value"]
         chk = _cap_rows(_with_pmax(key, pmax, smax, "uid"), system, "uid")
-        off = _fixed_off(system, in_dir, n_hours)
+        off = _fixed_off(system, in_dir, n_hours, stage_of)
         if not off.empty:
             off = off.drop_duplicates(_KEYS)
             m = chk[_KEYS].astype("int64").merge(off, on=_KEYS, how="left")["off"]
@@ -409,8 +414,10 @@ def _reconcile_commitments(
     * a unit forced on (``must_run`` or ``fixed_status = 1``) while
       ``P = 0`` is released in those hours (``fixed_status = 0``);
     * ``initial_power`` is clamped to ``[0, P(hour 1)]`` and raised to
-      ``pmin(hour 1) - ramp_up`` when the unit is on and forced on, so the
-      first-hour ramp rows are feasible.
+      ``pmin(hour 1) - ramp_up`` when the unit is on and forced on in
+      hour 1 (``must_run``, ``fixed_status = 1``, or the min up carry-over
+      of :func:`carry_on_first_hour`), so the first-hour ramp rows are
+      feasible.
     """
     n_hours = len(stages)
     cap = _scalar(system, "capacity")
@@ -456,7 +463,10 @@ def _reconcile_commitments(
         if c.get("must_run"):
             forced[:] = True
         if fs is not None:
-            forced = np.where(np.isnan(fs), forced, fs > 0.5)
+            # gtopt pins u only for a value in [0, 1] (rounded at 0.5);
+            # anything else (-1, the "free" sentinel) leaves must_run
+            pinned = np.isfinite(fs) & (fs >= 0.0) & (fs <= 1.0)
+            forced = np.where(pinned, fs >= 0.5, forced)
         dead = forced & (up <= 1e-9)
         if dead.any():
             new_fs = np.where(dead, 0.0, fs if fs is not None else np.nan)
@@ -482,7 +492,8 @@ def _reconcile_commitments(
             ru = c.get("ramp_up")
             on0 = _is_num(c.get("initial_status")) and float(c["initial_status"]) > 0.5
             need = float(lo[0]) if lo is not None and not np.isnan(lo[0]) else 0.0
-            if forced[0] and on0 and _is_num(ru) and need - new_ip > float(ru) + 1e-9:
+            forced0 = bool(forced[0]) or carry_on_first_hour(c)
+            if forced0 and on0 and _is_num(ru) and need - new_ip > float(ru) + 1e-9:
                 ramp.append(
                     {
                         "field": "Commitment.initial_power",
@@ -519,6 +530,26 @@ def _reconcile_commitments(
     rep["commitment_forced_on_released"] = released
     rep["commitment_initial_power_clamped"] = initial
     rep["commitment_initial_ramp_adjusted"] = ramp
+
+
+def carry_on_first_hour(c: dict[str, Any]) -> bool:
+    """True when the min up carry-over keeps the unit on in hour 1.
+
+    gtopt keeps an online unit ON over the first ``min_up_time -
+    initial_hours`` hours (``initial_hours`` = hours already ON at t = 0;
+    unset = no carry-over), so the first-hour ramp from ``initial_power``
+    must reach ``pmin`` exactly as for a must-run unit.
+    """
+    on0 = _is_num(c.get("initial_status")) and float(c["initial_status"]) >= 0.5
+    hours = c.get("initial_hours")
+    mut = c.get("min_up_time")
+    if (
+        not on0
+        or not isinstance(hours, (int, float))
+        or not isinstance(mut, (int, float))
+    ):
+        return False
+    return abs(float(hours)) < float(mut) - 1e-9
 
 
 def _stage1_bound(
@@ -724,8 +755,17 @@ def is_hydro(gen: dict[str, Any]) -> bool:
     return _HYDRO_TAG in str(gen.get("type") or "").lower()
 
 
-def _fixed_off(system: dict[str, Any], in_dir: Path, n_hours: int) -> pd.DataFrame:
-    """Phase-0 ``(stage, block, generator uid)`` rows fixed off by a commitment."""
+def _fixed_off(
+    system: dict[str, Any],
+    in_dir: Path,
+    n_hours: int,
+    stage_of: dict[int, int] | None = None,
+) -> pd.DataFrame:
+    """Phase-0 ``(stage, block, generator uid)`` rows fixed off by a commitment.
+
+    *stage_of* maps a block uid to its stage uid (default: 24 blocks per
+    stage).
+    """
     fs = _read(in_dir / "Commitment" / "fixed_status.parquet")
     rows = []
     for c in system.get("commitment_array", []):
@@ -736,28 +776,40 @@ def _fixed_off(system: dict[str, Any], in_dir: Path, n_hours: int) -> pd.DataFra
             rows.append(pd.DataFrame({"block": np.arange(1, n_hours + 1), "uid": g}))
         elif isinstance(v, str) and fs is not None:
             r = fs[(fs["uid"] == c["uid"]) & (fs["block"] <= n_hours)]
-            r = r[r["value"] < 0.5]
+            r = r[(r["value"] >= 0.0) & (r["value"] < 0.5)]  # -1 = free
             rows.append(pd.DataFrame({"block": r["block"].to_numpy(), "uid": g}))
     if not rows:
         return pd.DataFrame(columns=["stage", "block", "uid", "off"])
     out = pd.concat(rows, ignore_index=True).astype("int64")
-    out["stage"] = (out["block"] - 1) // 24 + 1
+    if stage_of:
+        out["stage"] = out["block"].map(stage_of).astype("int64")
+    else:
+        out["stage"] = (out["block"] - 1) // 24 + 1
     out["off"] = True
     return out
 
 
-#: gtopt's ``model_options.battery_annual_standing_loss`` default [p.u./year].
-DEFAULT_BATTERY_STANDING_LOSS = 0.48
-
-
 def _charge_sources(system: dict[str, Any]) -> dict[str, str]:
-    """Battery name -> generator bounding its charge (``*_charge_source``)."""
+    """Battery name -> generator bounding its charge.
+
+    ``Battery.charge_source`` (uid or name) and the PLP
+    ``<battery>_charge_source`` user constraints.
+    """
     out = {}
     for u in system.get("user_constraint_array", []):
         name = str(u.get("name", ""))
         m = re.search(r"generator\('([^']+)'\)", str(u.get("expression", "")))
         if name.endswith("_charge_source") and m:
             out[name[: -len("_charge_source")]] = m.group(1)
+    gen_name = {
+        g.get("uid"): str(g.get("name")) for g in system.get("generator_array", [])
+    }
+    for bat in system.get("battery_array", []):
+        src = bat.get("charge_source")
+        if isinstance(src, str):
+            out[str(bat.get("name"))] = src
+        elif isinstance(src, int) and src in gen_name:
+            out[str(bat.get("name"))] = gen_name[src]
     return out
 
 
@@ -804,8 +856,11 @@ def reconcile_battery_close(
     system: dict[str, Any],
     in_dir: Path,
     n_stages: int,
-    default_loss: float = DEFAULT_BATTERY_STANDING_LOSS,
+    default_loss: float = LITHIUM_ANNUAL_STANDING_LOSS,
     apply: bool = True,
+    hold: Mapping[str, Collection[int]] | None = None,
+    close_no_loss: Collection[str] = (),
+    n_pinned: int = 0,
 ) -> list[dict[str, Any]]:
     """Batteries whose daily-cycle close cannot hold; optionally no loss there.
 
@@ -823,22 +878,34 @@ def reconcile_battery_close(
     With *apply* ``Battery.annual_standing_loss`` becomes a per-stage
     schedule that is 0 in those stages (a stop-gap until gtopt can relax
     the close per stage); otherwise the batteries are only returned.
+
+    Two sets get the 0 without *apply*: *hold*, ``{battery: stages}`` whose
+    hard SoC rows cannot hold with the loss (``reason = soc_hold``), and
+    *close_no_loss*, batteries that were lossless in the source case: they
+    keep 0 in the conflicting stages among the first *n_pinned* (the stages
+    chained to ``eini``), so the daily close stays feasible.
     """
+    hold = hold or {}
     sources = _charge_sources(system)
     out: list[dict[str, Any]] = []
     rows = []
     for bat in system.get("battery_array", []):
+        name = str(bat["name"])
+        held = set(hold.get(name, ()))
         e0 = bat.get("eini")
-        if not (_is_num(e0) and float(e0) > 0.0):
+        pinned = _is_num(e0) and float(e0) > 0.0
+        if not pinned and not held:
             continue
         loss = bat.get("annual_standing_loss", default_loss)
         if not _is_num(loss) or float(loss) <= 0.0:
             continue
         uid = int(bat["uid"])
-        cap, scal = _charge_cap(system, in_dir, bat, sources.get(str(bat["name"])))
+        cap, scal = _charge_cap(system, in_dir, bat, sources.get(name))
         dead: set[int] = set()
         reason = "no_charge"
-        if cap is None:
+        if not pinned:
+            pass
+        elif cap is None:
             if scal <= 0.0:
                 dead = set(range(1, n_stages + 1))
         else:
@@ -852,19 +919,35 @@ def reconcile_battery_close(
                 if tail and float(e0) > reach + 1e-9:
                     dead.add(1)
                     reason = "eini_full" if not dead - {1} else "no_charge+eini_full"
-        if not dead:
-            continue
-        out.append(
-            {
-                "field": "Battery.annual_standing_loss" if apply else "Battery.eini",
-                "name": str(bat["name"]),
-                "eini": float(e0),
-                "reason": reason,
-                "stages_without_charge": len(dead),
-                "first_stage": min(dead),
-            }
-        )
-        if not apply:
+        if dead:
+            zero = set(dead) if apply else set()
+            if not apply and name in close_no_loss:
+                zero = {st for st in dead if st <= n_pinned}
+            out.append(
+                {
+                    "field": "Battery.annual_standing_loss" if zero else "Battery.eini",
+                    "name": name,
+                    "eini": float(e0),
+                    "reason": reason,
+                    "stages_without_charge": len(dead),
+                    "first_stage": min(dead),
+                    "stages_without_loss": len(zero),
+                }
+            )
+        else:
+            zero = set()
+        if held:
+            out.append(
+                {
+                    "field": "Battery.annual_standing_loss",
+                    "name": name,
+                    "reason": "soc_hold",
+                    "first_stage": min(held),
+                    "stages_without_loss": len(held),
+                }
+            )
+        zero |= held
+        if not zero:
             continue
         st = np.arange(1, n_stages + 1)
         rows.append(
@@ -872,7 +955,7 @@ def reconcile_battery_close(
                 {
                     "stage": st,
                     "uid": uid,
-                    "value": np.where(np.isin(st, list(dead)), 0.0, float(loss)),
+                    "value": np.where(np.isin(st, list(zero)), 0.0, float(loss)),
                 }
             )
         )

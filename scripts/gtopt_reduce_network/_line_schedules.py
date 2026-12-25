@@ -33,6 +33,18 @@ v1 scope (locked):
     ``"corridor"`` node over its members: any active, parallel X / R,
     capacity SUM over the active members (the cluster equivalent's
     capacity rule, as in ``_aggregate``).
+  * A schedule is a ``Line/<field>.parquet`` column or an inline list in
+    the JSON (``active: [0, 1]``, ``tmax_ab: [[..], ..]``; positional on
+    the case's stages and blocks).
+  * A line that is expanded changes the whole equivalent, not only the
+    field that is scheduled: a circuit commissioned by ``active`` alone
+    changes the parallel X / R and the capacity of the corridor, and a
+    new reactance changes the susceptance shares behind its capacity.
+    X / R are therefore written per stage when ``active``, ``voltage``,
+    ``tap_ratio`` or ``reactance`` changes them, and ``tmax_ab`` /
+    ``tmax_ba`` per (stage, block) when any of those changes the
+    capacity.  The rows come from the tmax schedule, else from the
+    case's ``simulation``.
   * Missing data is an error, never a silent 0 (see :class:`_Leaves`).
   * Unhandled (warned and skipped — reduced JSON keeps scalar):
     ``tcost``, ``lossfactor``, ``phase_shift_deg``,
@@ -71,7 +83,7 @@ from gtopt_shared.dataframe import to_long_layout
 
 from gtopt_reduce_network._aggregate import AggregatedLine
 from gtopt_reduce_network._local_simplify import MergeNode
-from gtopt_reduce_network._topology import MVA_BASE, PU_LINE_VOLTAGE
+from gtopt_reduce_network._topology import MVA_BASE, PU_LINE_VOLTAGE, flat_numbers
 
 logger = logging.getLogger(__name__)
 
@@ -200,6 +212,7 @@ class _AggResult:
 
 def _scalars_from_line_array(
     line_array: list[dict[str, Any]],
+    default_voltage: float = _DEFAULT_V,
 ) -> dict[int, _ScalarsFor]:
     out: dict[int, _ScalarsFor] = {}
     for ln in line_array:
@@ -207,7 +220,7 @@ def _scalars_from_line_array(
             continue
         uid = int(ln["uid"])
         v_active = _coerce_bool_or_int(ln.get("active"), default=1)
-        v_volt = _coerce_float(ln.get("voltage"), default=_DEFAULT_V)
+        v_volt = _coerce_float(ln.get("voltage"), default=default_voltage)
         v_tap = _coerce_float(ln.get("tap_ratio"), default=1.0)
         v_react = _coerce_float(ln.get("reactance"), default=1.0)
         v_res = _coerce_float(ln.get("resistance"), default=0.0)
@@ -220,7 +233,7 @@ def _scalars_from_line_array(
         cap = cap if math.isfinite(cap) else 1.0
         out[uid] = _ScalarsFor(
             active=float(v_active),
-            voltage=float(v_volt) if v_volt > 0 else _DEFAULT_V,
+            voltage=float(v_volt) if v_volt > 0 else default_voltage,
             tap_ratio=float(v_tap) if v_tap > 0 else 1.0,
             reactance=float(v_react) if v_react > 0 else 1.0,
             resistance=float(v_res),
@@ -256,6 +269,32 @@ def _coerce_float(v: Any, *, default: float) -> float:
 # ---------------------------------------------------------------------------
 
 
+@dataclass(slots=True)
+class _TimeAxis:
+    """The case's stage uids and (stage uid, block uid) pairs, in order."""
+
+    stages: list[int]
+    stage_blocks: list[tuple[int, int]]
+
+    @classmethod
+    def from_simulation(cls, simulation: Mapping[str, Any] | None) -> _TimeAxis | None:
+        """None when the simulation has no usable stage / block arrays."""
+        sim = simulation or {}
+        stage_array = sim.get("stage_array")
+        block_array = sim.get("block_array")
+        if not isinstance(stage_array, list) or not stage_array:
+            return None
+        blocks = [int(b["uid"]) for b in block_array or []]
+        stages = [int(s["uid"]) for s in stage_array]
+        pairs: list[tuple[int, int]] = []
+        for uid, st in zip(stages, stage_array):
+            first = int(st.get("first_block") or 0)
+            count = st.get("count_block")
+            last = len(blocks) if count is None else first + int(count)
+            pairs.extend((uid, b) for b in blocks[first:last])
+        return cls(stages=stages, stage_blocks=pairs)
+
+
 class _Leaves:
     """Values of the rule fields for each ORIGINAL line, on the stage axis
     (``active``, ``voltage``, ``reactance``, ``resistance``) or on the
@@ -275,10 +314,13 @@ class _Leaves:
         line_array: list[dict[str, Any]],
         stage_axis: np.ndarray,
         sb_keys: list[tuple[int, int]],
+        time_axis: _TimeAxis | None = None,
+        default_voltage: float = _DEFAULT_V,
     ) -> None:
         self.tables = tables
+        self.time_axis = time_axis
         self.lines = {int(ln["uid"]): ln for ln in line_array if "uid" in ln}
-        self.scalars = _scalars_from_line_array(line_array)
+        self.scalars = _scalars_from_line_array(line_array, default_voltage)
         self.stage_axis = stage_axis
         self.sb_keys = sb_keys
         stage_idx = {int(s): i for i, s in enumerate(stage_axis)}
@@ -346,6 +388,32 @@ class _Leaves:
             raise ValueError(f"Line/{field}.parquet: uid:{uid} has missing values")
         return out
 
+    def _inline(self, field: str, uid: int, raw: list[Any], keys: list[Any]):
+        """An inline list on ``keys``: positional on the case's stages
+        (stage fields) or on its (stage, block) pairs (tmax)."""
+        flat = flat_numbers(raw)
+        axis = self.time_axis
+        if flat is None or axis is None:
+            raise ValueError(
+                f"line uid {uid}: inline {field} schedule cannot be read "
+                + ("(non-numeric entry)" if flat is None else "without stage_array")
+            )
+        if _RULES[field]["axis"] == "stage":
+            where: dict[Any, int] = {s: i for i, s in enumerate(axis.stages)}
+        else:
+            where = {k: i for i, k in enumerate(axis.stage_blocks)}
+        if len(flat) != len(where):
+            raise ValueError(
+                f"line uid {uid}: inline {field} schedule has {len(flat)} "
+                f"entries, the case has {len(where)}"
+            )
+        missing = [k for k in keys if k not in where]
+        if missing:
+            raise ValueError(
+                f"line uid {uid}: inline {field} schedule has no entry for {missing[0]}"
+            )
+        return flat[[where[k] for k in keys]]
+
     def value(self, field: str, uid: int) -> np.ndarray:
         """``field`` of original line ``uid`` on its axis."""
         key = (field, uid)
@@ -362,6 +430,8 @@ class _Leaves:
             if table.stage_col is None:
                 raise ValueError(f"Line/{field}.parquet has no stage column")
             out = self._aligned(field, uid, table, keys)
+        elif isinstance(ln.get(field), list):
+            out = self._inline(field, uid, ln[field], keys)
         else:
             out = np.full(len(keys), self._scalar(field, uid, ln), dtype=float)
         self._cache[key] = out
@@ -561,6 +631,8 @@ def aggregate_line_schedules(
     original_line_array: list[dict[str, Any]],
     merge_trees: Mapping[int, MergeNode] | None = None,
     corridor_capacity: str = "share",
+    simulation: Mapping[str, Any] | None = None,
+    default_voltage: float = _DEFAULT_V,
 ) -> dict[str, str]:
     """Discover ``Line/*.parquet`` schedules in the original case,
     aggregate per corridor, and write ``Line/<field>_<tag>.parquet``
@@ -571,6 +643,11 @@ def aggregate_line_schedules(
     (``SimplifyResult.surviving_trees``); any other member uid must be an
     original line of ``original_line_array``.
 
+    ``simulation`` (the case's ``simulation`` object) gives the stages and
+    blocks of inline schedules, and of the capacities when no tmax
+    schedule exists; ``default_voltage`` is the ``V`` of a line without
+    ``voltage`` (:func:`~gtopt_reduce_network._topology.default_line_voltage`).
+
     Returns a ``{field_name: new_stem}`` map so the caller can rewrite
     the reduced JSON's per-line field references.  Empty dict if
     nothing was aggregated.
@@ -578,20 +655,50 @@ def aggregate_line_schedules(
     if not reduced_tag:
         return {}
     line_dir = (case_dir / input_directory / "Line").resolve()
-    if not line_dir.is_dir():
-        logger.info("no Line/ subdir under '%s'; no schedules to aggregate", line_dir)
+    discovered = _discover(line_dir, f"_{reduced_tag}") if line_dir.is_dir() else {}
+    if not aggregated_lines:
+        return {}
+    members = {
+        u
+        for eq in aggregated_lines
+        for u in _corridor_tree(eq, merge_trees or {}).leaf_uids()
+    }
+    inline = {
+        f
+        for ln in original_line_array
+        if ln.get("uid") in members
+        for f in _RULES
+        if isinstance(ln.get(f), list)
+    }
+    scheduled = inline | discovered.keys()
+    if not scheduled:
+        logger.info("no line schedule to aggregate (Line/ dir '%s')", line_dir)
         return {}
 
-    discovered = _discover(line_dir, f"_{reduced_tag}")
-    if not discovered or not aggregated_lines:
-        return {}
-
+    time_axis = _TimeAxis.from_simulation(simulation)
     stage_axis = _build_stage_axis(discovered)
+    if stage_axis.size == 0 and time_axis is not None:
+        stage_axis = np.asarray(time_axis.stages, dtype=np.int64)
     n_stages = len(stage_axis)
     tmax_fields = [f for f in ("tmax_ab", "tmax_ba") if f in discovered]
-    sb_table = discovered[tmax_fields[0]] if tmax_fields else None
-    sb_keys = _sb_keys_of(sb_table) if sb_table is not None else []
-    leaves = _Leaves(discovered, original_line_array, stage_axis, sb_keys)
+    sb_frame: pd.DataFrame | None = None
+    sb_keys: list[tuple[int, int]] = []
+    if tmax_fields:
+        sb_table = discovered[tmax_fields[0]]
+        sb_frame = sb_table.df
+        sb_keys = _sb_keys_of(sb_table)
+    elif time_axis is not None:
+        on_axis = {int(s) for s in stage_axis}
+        sb_keys = [k for k in time_axis.stage_blocks if k[0] in on_axis]
+        sb_frame = pd.DataFrame(sb_keys, columns=["stage", "block"])
+    leaves = _Leaves(
+        discovered,
+        original_line_array,
+        stage_axis,
+        sb_keys,
+        time_axis,
+        default_voltage,
+    )
     trees = [_corridor_tree(eq, merge_trees or {}) for eq in aggregated_lines]
     eq_uids = [eq.uid for eq in aggregated_lines]
 
@@ -611,7 +718,7 @@ def aggregate_line_schedules(
         )
 
     # ``active`` is emitted only when scheduled.
-    if "active" in discovered:
+    if "active" in scheduled:
         act = np.vstack([_fold_active(t, leaves, n_stages) for t in trees])
         _emit_stage("active", act.astype(int), list(range(len(trees))))
 
@@ -621,10 +728,10 @@ def aggregate_line_schedules(
     # matter how the originals mix V = 10 p.u., kV + Ω or V = 1.  A
     # scheduled voltage therefore changes X_pu / R_pu per stage (it is an
     # INPUT here) but is never emitted.  DC equivalents carry no impedance.
-    impedance_scheduled = bool(
-        {"voltage", "reactance", "tap_ratio"} & discovered.keys()
-    )
-    if impedance_scheduled or "resistance" in discovered:
+    # ``active`` alone also moves the parallel X / R of a corridor whose
+    # members enter or leave at different stages.
+    impedance_scheduled = bool({"voltage", "reactance", "tap_ratio"} & scheduled)
+    if impedance_scheduled or {"active", "resistance"} & scheduled:
         ac_rows = [
             i
             for i, eq in enumerate(aggregated_lines)
@@ -634,7 +741,7 @@ def aggregate_line_schedules(
         b = np.vstack([f[0] for f in folded])
         x_pu_eq = np.where(b > 0, 1.0 / np.where(b > 0, b, 1.0), 1.0)
         to_eq = PU_LINE_VOLTAGE**2 / MVA_BASE
-        if impedance_scheduled:
+        if impedance_scheduled or any(_varies(x_pu_eq[i], b[i] > 0) for i in ac_rows):
             _emit_stage("reactance", x_pu_eq * to_eq, ac_rows)
         has_r = "resistance" in discovered or any(
             np.any(leaves.value("resistance", u) > 0)
@@ -643,12 +750,23 @@ def aggregate_line_schedules(
         )
         if has_r:
             r_eq = np.vstack([f[1] for f in folded]) * to_eq
-            _emit_stage("resistance", r_eq, ac_rows)
+            if (
+                impedance_scheduled
+                or "resistance" in scheduled
+                or any(_varies(r_eq[i], b[i] > 0) for i in ac_rows)
+            ):
+                _emit_stage("resistance", r_eq, ac_rows)
 
     # Stage-block outputs: both directions whenever either is scheduled —
     # a member written B→A feeds the equivalent's A→B from its tmax_ba,
     # and the active gating changes both.
-    if sb_table is not None:
+    tmax_scheduled = bool({"tmax_ab", "tmax_ba"} & scheduled)
+    moves_tmax = {"active", "voltage", "reactance", "tap_ratio"} & scheduled
+    if sb_frame is None and (tmax_scheduled or moves_tmax):
+        if tmax_scheduled:
+            raise ValueError("inline tmax schedules need stage_array / block_array")
+        _require_constant_capacity(trees, leaves, n_stages, eq_uids)
+    elif sb_frame is not None and (tmax_scheduled or moves_tmax):
         n_sb = len(sb_keys)
         # DC (controllable) equivalents always add their members' capacity
         share = corridor_capacity == "share"
@@ -656,12 +774,16 @@ def aggregate_line_schedules(
             _fold_tmax(t, leaves, n_sb, share=share and not eq.is_dc)
             for t, eq in zip(trees, aggregated_lines, strict=True)
         ]
-        for k, field in ((1, "tmax_ab"), (2, "tmax_ba")):
+        if not tmax_scheduled and not any(
+            _varies(f[k], f[0]) for f in folded_t for k in (1, 2)
+        ):
+            folded_t = []
+        for k, field in ((1, "tmax_ab"), (2, "tmax_ba")) if folded_t else ():
             eq_sb = np.vstack([f[k] for f in folded_t])
             # An equivalent with an unlimited member stays unlimited.
             finite = [j for j in range(len(eq_uids)) if np.all(np.isfinite(eq_sb[j]))]
             df = _stage_block_df_from_matrix(
-                sb_table.df, [eq_uids[j] for j in finite], eq_sb[finite]
+                sb_frame, [eq_uids[j] for j in finite], eq_sb[finite]
             )
             results[field] = _AggResult(
                 field=field, df=df, output_stem=f"{field}_{reduced_tag}"
@@ -687,6 +809,31 @@ def aggregate_line_schedules(
         )
         out_map[field] = res.output_stem
     return out_map
+
+
+def _varies(values: np.ndarray, closed: np.ndarray) -> bool:
+    """True when ``values`` differ between the rows where the equivalent
+    is in service."""
+    used = values[closed]
+    return bool(used.size) and not bool(
+        np.all(np.isclose(used, used[0], rtol=1e-9, atol=0.0))
+    )
+
+
+def _require_constant_capacity(
+    trees: list[MergeNode], leaves: _Leaves, n: int, eq_uids: list[int]
+) -> None:
+    """Without stages and blocks to write a capacity schedule on, refuse a
+    corridor of several members that changes over time."""
+    for uid, tree in zip(eq_uids, trees, strict=True):
+        if len(tree.leaf_uids()) < 2:
+            continue
+        b, _ = _fold_impedance(tree, leaves, n)
+        if _varies(b, b > 0):
+            raise ValueError(
+                f"equivalent line {uid}: its members change over time, but the "
+                "case has no stage_array / block_array to write the capacity on"
+            )
 
 
 def _discover(line_dir: Path, suffix: str) -> dict[str, _ScheduleTable]:

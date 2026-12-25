@@ -11,7 +11,10 @@ COMMITTED JSON, sibling of ``tools/check_committed_csv.py``:
 * a smaller one stays plain ``<name>.json``, so a ``.json.zst`` holding
   less is refused too;
 * ``.json.gz`` is refused at any size (zstd is the one codec);
-* signed / hashed / tool-owned JSON (``NEVER_COMPRESS``) stays plain.
+* signed / hashed / tool-owned JSON (``NEVER_COMPRESS``) stays plain,
+  but under the same size cap: one >= ``MIN_JSON_ZST_BYTES`` is refused
+  (it cannot be compressed, so it must shrink or be allow-listed), and
+  ``--fix`` never compresses it.
 
 ``MIN_JSON_ZST_BYTES`` is 1 MiB (owner decision, 2026-12-05).  Why so
 much higher than the 4 KiB of CSV: a planning JSON is the file people
@@ -43,7 +46,11 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import importlib
+import io
 import os
+import shutil
+import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -65,6 +72,9 @@ from check_committed_csv import (
 MIN_JSON_ZST_BYTES: int | None = 1 << 20
 #: zstd level of committed files (same as the CSV rule).
 ZSTD_LEVEL = 19
+#: Trees the rule does not cover.  ``studies/`` holds study inputs and
+#: results committed as their authors wrote them (owner, 2026-12-16).
+EXCLUDED_DIRS = ("studies/",)
 ALLOW_FILE = "tools/json_uncompressed_allow.txt"
 ZST = ".json.zst"
 FORBIDDEN = (".json.gz",)
@@ -79,7 +89,8 @@ NEVER_COMPRESS = (
     "package.json",
     "package-lock.json",
     "tsconfig.json",
-    "catalog.json",
+    "element_catalog.json",
+    "units_catalog.json",
     "install-manifest.json",
 )
 
@@ -93,18 +104,86 @@ def json_suffix(name: str) -> str | None:
 
 
 def never_compress(name: str) -> bool:
-    """True for JSON that must stay plain whatever its size."""
-    return any(name == s or name.endswith(s) for s in NEVER_COMPRESS)
+    """True for JSON that must stay plain whatever its size.
+
+    Entries starting with ``.`` are suffixes (``x.cred.json``); the others
+    are exact file names, so ``options-catalog.json`` (committed as
+    ``.json.zst``) is not mistaken for the GUI's ``element_catalog.json``.
+    """
+    return any(
+        name.endswith(s) if s.startswith(".") else name == s for s in NEVER_COMPRESS
+    )
 
 
-def raw_bytes(path: Path) -> bytes:
-    """The uncompressed content of a JSON file in any committed form."""
+#: Ceiling on the DECOMPRESSED size of a committed ``.json.zst`` /
+#: ``.json.gz`` the guard reads (the largest committed JSON is a few MB):
+#: a small crafted file expanding to gigabytes fails the check instead of
+#: exhausting the memory of the pre-commit hook or CI.
+MAX_RAW_JSON_BYTES = 1 << 30
+
+
+def _read_capped(stream: io.RawIOBase | io.BufferedIOBase, max_bytes: int) -> bytes:
+    """Read *stream* to its end, refusing past *max_bytes*."""
+    out = bytearray()
+    while len(out) <= max_bytes:
+        chunk = stream.read(min(1 << 20, max_bytes + 1 - len(out)))
+        if not chunk:
+            return bytes(out)
+        out += chunk
+    raise ValueError(f"decompresses past the {max_bytes} byte cap")
+
+
+def _zstd_decompress_capped(data: bytes, max_bytes: int) -> bytes:
+    """zstd frames of *data*, decoded incrementally under *max_bytes*."""
+    try:
+        std = importlib.import_module("compression.zstd")
+    except ImportError:
+        std = None
+    if std is not None:
+        with std.ZstdFile(io.BytesIO(data)) as f:  # type: ignore[attr-defined]
+            return _read_capped(f, max_bytes)
+    try:
+        zst = importlib.import_module("zstandard")
+    except ImportError:
+        zst = None
+    if zst is not None:
+        dctx = zst.ZstdDecompressor()  # type: ignore[attr-defined]
+        with dctx.stream_reader(io.BytesIO(data), read_across_frames=True) as f:
+            return _read_capped(f, max_bytes)
+    if shutil.which("zstd") is None:  # the shared helper's error message
+        return zstd_decompress(data)
+    with subprocess.Popen(
+        ["zstd", "-d", "-c", "-q"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    ) as proc:
+        assert proc.stdin is not None and proc.stdout is not None
+        try:
+            proc.stdin.write(data)
+            proc.stdin.close()
+        except BrokenPipeError:
+            pass
+        try:
+            out = _read_capped(proc.stdout, max_bytes)
+        except ValueError:
+            proc.kill()
+            raise
+        if proc.wait() != 0:
+            raise ValueError("zstd -d failed")
+        return out
+
+
+def raw_bytes(path: Path, max_bytes: int = MAX_RAW_JSON_BYTES) -> bytes:
+    """The uncompressed content of a JSON file in any committed form
+    (decompressed under *max_bytes*: ``ValueError`` past it)."""
     data = path.read_bytes()
     suffix = json_suffix(path.name)
     if suffix == ZST:
-        return zstd_decompress(data)
+        return _zstd_decompress_capped(data, max_bytes)
     if suffix == ".json.gz":
-        return gzip.decompress(data)
+        with gzip.GzipFile(fileobj=io.BytesIO(data)) as f:
+            return _read_capped(f, max_bytes)
     return data
 
 
@@ -120,6 +199,12 @@ def verdict(  # pylint: disable=too-many-return-statements
     if never_compress(path.name.removesuffix(".zst")):
         if suffix == ZST:
             return "signed / tool-owned JSON is committed plain"
+        size = path.stat().st_size
+        if size >= min_bytes:
+            return (
+                f"signed / tool-owned JSON of {size} bytes >= {min_bytes}: it "
+                f"stays plain, so shrink it or list it in {ALLOW_FILE}"
+            )
         return None
     if suffix == ".json":
         size = path.stat().st_size
@@ -127,7 +212,7 @@ def verdict(  # pylint: disable=too-many-return-statements
             return f"plain JSON of {size} bytes >= {min_bytes}: store it as .json.zst"
     elif suffix == ZST:
         try:
-            size = len(raw_bytes(path))
+            size = len(raw_bytes(path, MAX_RAW_JSON_BYTES))
         except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-exception-caught
             return f"not a valid zstd file ({exc})"
         if size < min_bytes:
@@ -155,7 +240,14 @@ def fix(root: Path, rel: str, min_bytes: int) -> str:
 
 def tracked_jsons(root: Path) -> list[str]:
     """Every tracked regular file with a JSON suffix, sorted."""
-    out = _git(root, "ls-files", "-z", "--", *(f"*{s}" for s in JSON_SUFFIXES))
+    out = _git(
+        root,
+        "ls-files",
+        "-z",
+        "--",
+        *(f"*{s}" for s in JSON_SUFFIXES),
+        *(f":(exclude){d}" for d in EXCLUDED_DIRS),
+    )
     return sorted(
         p
         for p in out.split("\0")
@@ -266,7 +358,8 @@ def main(argv: list[str] | None = None) -> int:
         if allow.match(rel) is not None:
             continue
         why = verdict(root / rel, MIN_JSON_ZST_BYTES)
-        if why is not None and args.fix:
+        # --fix never compresses a NEVER_COMPRESS file: reported instead.
+        if why is not None and args.fix and not never_compress(Path(rel).name):
             print(f"fixed: {fix(root, rel, MIN_JSON_ZST_BYTES)}")
         elif why is not None:
             errors.append(f"{rel}: {why}")

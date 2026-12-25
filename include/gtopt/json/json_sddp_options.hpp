@@ -30,8 +30,10 @@ using gtopt::ApertureFcutCellCut;
 using gtopt::ApertureInfeasibilityMode;
 using gtopt::ApertureRescueMode;
 using gtopt::ApertureSolveMode;
+using gtopt::ApertureTimeoutRetry;
 using gtopt::ApiStatusMode;
 using gtopt::ApiStopAuth;
+using gtopt::BackwardSeedSource;
 using gtopt::BasisCrossMode;
 using gtopt::BoundaryCutSharingMode;
 using gtopt::BoundaryCutsMode;
@@ -61,11 +63,10 @@ using gtopt::MissingCutVarMode;
 using gtopt::RecoveryMode;
 using gtopt::RollbackScope;
 using gtopt::SddpOptions;
-using gtopt::SimulationStateMode;
+using gtopt::SharedRootPhase;
 using gtopt::SimulationUbCheck;
 using gtopt::SolverOptions;
 using gtopt::StatelessMode;
-using gtopt::StateVariableLookupMode;
 using gtopt::StationaryBound;
 using gtopt::StationaryWindowScope;
 using gtopt::StopSimulationMode;
@@ -108,7 +109,9 @@ struct SddpOptionsConstructor
       std::optional<Array<Uid>> apertures,
       OptInt num_apertures,
       OptName aperture_selection_mode,
+      OptReal aperture_quantile,
       OptName aperture_order_check,
+      OptName aperture_order,
       OptName aperture_solve_order,
       OptName dependent_hydrology_mode,
       OptName aperture_directory,
@@ -138,6 +141,13 @@ struct SddpOptionsConstructor
       OptName feasibility_cut_links_str,
       OptName basis_cross_mode_str,
       OptName forward_param_profile_str,
+      OptReal forward_warm_fallback_ratio,
+      OptName backward_seed_source_str,
+      OptReal backward_warm_fallback_ratio,
+      OptReal aperture_timeout_barrier_factor,
+      OptInt aperture_barrier_after_timeouts,
+      OptReal aperture_timeout_floor,
+      OptBool aperture_barrier_reset,
       OptBool forward_crossover_with_simulation,
       OptInt algorithm_switch_iteration,
       OptName algorithm_after_switch_str,
@@ -165,11 +175,11 @@ struct SddpOptionsConstructor
       OptBool memory_checksum,
       OptReal cut_coeff_eps,
       OptName convergence_mode_str,
-      OptName state_variable_lookup_mode_str,
       OptReal stationary_tol,
       OptInt stationary_window,
       OptReal convergence_confidence,
-      OptReal stationary_gap_ceiling,
+      OptReal stationary_lb_tol,
+      OptBool stationary_stop_with_fcuts,
       OptReal stationary_gap_floor,
       OptName stationary_bound_str,
       OptName stationary_ub_best_filter_str,
@@ -178,6 +188,7 @@ struct SddpOptionsConstructor
       OptName cut_audit_oracle_str,
       OptName cut_sharing_sync_str,
       OptName exchangeability_check_str,
+      OptName shared_root_phase_str,
       OptInt terminal_failure_threshold,
       OptInt forward_max_fallbacks,
       OptBool forward_fail_stop,
@@ -189,6 +200,7 @@ struct SddpOptionsConstructor
       OptBool multi_cut_projection,
       OptBool fcut_deepen,
       OptBool fcut_skip_implied,
+      OptBool cut_sign_check,
       OptName fcut_box_check_str,
       OptName elastic_algorithm_str,
       OptName elastic_second_pass_str,
@@ -219,6 +231,7 @@ struct SddpOptionsConstructor
       OptName aperture_failure_dump_str,
       OptInt aperture_failure_dump_max,
       OptName aperture_rescue_str,
+      OptName aperture_timeout_retry_str,
       OptInt infeasibility_dump_after,
       OptBool infeasibility_dump_iis,
       OptReal infeasibility_dump_factor,
@@ -318,7 +331,9 @@ struct SddpOptionsConstructor
     opts.apertures = std::move(apertures);
     opts.num_apertures = num_apertures;
     opts.aperture_selection_mode = std::move(aperture_selection_mode);
+    opts.aperture_quantile = aperture_quantile;
     opts.aperture_order_check = std::move(aperture_order_check);
+    opts.aperture_order = std::move(aperture_order);
     opts.aperture_solve_order = std::move(aperture_solve_order);
     opts.dependent_hydrology_mode = std::move(dependent_hydrology_mode);
     opts.aperture_directory = std::move(aperture_directory);
@@ -370,16 +385,25 @@ struct SddpOptionsConstructor
       opts.forward_param_profile = gtopt::require_enum<ForwardParamProfile>(
           "forward_param_profile", *forward_param_profile_str);
     }
+    opts.forward_warm_fallback_ratio = forward_warm_fallback_ratio;
+    if (backward_seed_source_str) {
+      opts.backward_seed_source = gtopt::require_enum<BackwardSeedSource>(
+          "backward_seed_source", *backward_seed_source_str);
+    }
+    opts.backward_warm_fallback_ratio = backward_warm_fallback_ratio;
+    opts.aperture_timeout_barrier_factor = aperture_timeout_barrier_factor;
+    opts.aperture_barrier_after_timeouts = aperture_barrier_after_timeouts;
+    opts.aperture_timeout_floor = aperture_timeout_floor;
+    opts.aperture_barrier_reset = aperture_barrier_reset;
     opts.forward_crossover_with_simulation = forward_crossover_with_simulation;
     opts.algorithm_switch_iteration = algorithm_switch_iteration;
     if (algorithm_after_switch_str) {
       opts.algorithm_after_switch = gtopt::require_enum<LPAlgo>(
           "algorithm_after_switch", *algorithm_after_switch_str);
     }
-    if (simulation_state_mode_str) {
-      opts.simulation_state_mode = gtopt::require_enum<SimulationStateMode>(
-          "simulation_state_mode", *simulation_state_mode_str);
-    }
+    // Removed in 1.5.0: parsed so 1.4 inputs load, ignored (warning in
+    // validate_planning).
+    opts.simulation_state_mode = std::move(simulation_state_mode_str);
     if (simulation_ub_check_str) {
       opts.simulation_ub_check = gtopt::require_enum<SimulationUbCheck>(
           "simulation_ub_check", *simulation_ub_check_str);
@@ -428,15 +452,11 @@ struct SddpOptionsConstructor
       opts.convergence_mode = gtopt::require_enum<ConvergenceMode>(
           "convergence_mode", *convergence_mode_str);
     }
-    if (state_variable_lookup_mode_str) {
-      opts.state_variable_lookup_mode =
-          gtopt::require_enum<StateVariableLookupMode>(
-              "state_variable_lookup_mode", *state_variable_lookup_mode_str);
-    }
     opts.stationary_tol = stationary_tol;
     opts.stationary_window = stationary_window;
     opts.convergence_confidence = convergence_confidence;
-    opts.stationary_gap_ceiling = stationary_gap_ceiling;
+    opts.stationary_lb_tol = stationary_lb_tol;
+    opts.stationary_stop_with_fcuts = stationary_stop_with_fcuts;
     opts.stationary_gap_floor = stationary_gap_floor;
     if (stationary_bound_str) {
       opts.stationary_bound = gtopt::require_enum<StationaryBound>(
@@ -463,6 +483,10 @@ struct SddpOptionsConstructor
       opts.exchangeability_check = gtopt::require_enum<ExchangeabilityCheck>(
           "exchangeability_check", *exchangeability_check_str);
     }
+    if (shared_root_phase_str) {
+      opts.shared_root_phase = gtopt::require_enum<SharedRootPhase>(
+          "shared_root_phase", *shared_root_phase_str);
+    }
     opts.terminal_failure_threshold = terminal_failure_threshold;
     opts.forward_max_fallbacks = forward_max_fallbacks;
     opts.forward_fail_stop = forward_fail_stop;
@@ -474,6 +498,7 @@ struct SddpOptionsConstructor
     opts.multi_cut_projection = multi_cut_projection;
     opts.fcut_deepen = fcut_deepen;
     opts.fcut_skip_implied = fcut_skip_implied;
+    opts.cut_sign_check = cut_sign_check;
     if (elastic_algorithm_str) {
       opts.elastic_algorithm = gtopt::require_enum<ElasticAlgorithm>(
           "elastic_algorithm", *elastic_algorithm_str);
@@ -524,6 +549,10 @@ struct SddpOptionsConstructor
     if (aperture_rescue_str) {
       opts.aperture_rescue = gtopt::require_enum<ApertureRescueMode>(
           "aperture_rescue", *aperture_rescue_str);
+    }
+    if (aperture_timeout_retry_str) {
+      opts.aperture_timeout_retry = gtopt::require_enum<ApertureTimeoutRetry>(
+          "aperture_timeout_retry", *aperture_timeout_retry_str);
     }
     opts.infeasibility_dump_after = infeasibility_dump_after;
     opts.infeasibility_dump_iis = infeasibility_dump_iis;
@@ -593,7 +622,9 @@ struct json_data_contract<SddpOptions>
                       json_number_no_name<Uid>>,
       json_number_null<"num_apertures", OptInt>,
       json_string_null<"aperture_selection_mode", OptName>,
+      json_number_null<"aperture_quantile", OptReal>,
       json_string_null<"aperture_order_check", OptName>,
+      json_string_null<"aperture_order", OptName>,
       json_string_null<"aperture_solve_order", OptName>,
       json_string_null<"dependent_hydrology_mode", OptName>,
       json_string_null<"aperture_directory", OptName>,
@@ -623,6 +654,13 @@ struct json_data_contract<SddpOptions>
       json_string_null<"feasibility_cut_links", OptName>,
       json_string_null<"basis_cross_mode", OptName>,
       json_string_null<"forward_param_profile", OptName>,
+      json_number_null<"forward_warm_fallback_ratio", OptReal>,
+      json_string_null<"backward_seed_source", OptName>,
+      json_number_null<"backward_warm_fallback_ratio", OptReal>,
+      json_number_null<"aperture_timeout_barrier_factor", OptReal>,
+      json_number_null<"aperture_barrier_after_timeouts", OptInt>,
+      json_number_null<"aperture_timeout_floor", OptReal>,
+      json_bool_null<"aperture_barrier_reset", OptBool>,
       json_bool_null<"forward_crossover_with_simulation", OptBool>,
       json_number_null<"algorithm_switch_iteration", OptInt>,
       json_string_null<"algorithm_after_switch", OptName>,
@@ -650,11 +688,11 @@ struct json_data_contract<SddpOptions>
       json_bool_null<"memory_checksum", OptBool>,
       json_number_null<"cut_coeff_eps", OptReal>,
       json_string_null<"convergence_mode", OptName>,
-      json_string_null<"state_variable_lookup_mode", OptName>,
       json_number_null<"stationary_tol", OptReal>,
       json_number_null<"stationary_window", OptInt>,
       json_number_null<"convergence_confidence", OptReal>,
-      json_number_null<"stationary_gap_ceiling", OptReal>,
+      json_number_null<"stationary_lb_tol", OptReal>,
+      json_bool_null<"stationary_stop_with_fcuts", OptBool>,
       json_number_null<"stationary_gap_floor", OptReal>,
       json_string_null<"stationary_bound", OptName>,
       json_string_null<"stationary_ub_best_filter", OptName>,
@@ -663,6 +701,7 @@ struct json_data_contract<SddpOptions>
       json_string_null<"cut_audit_oracle", OptName>,
       json_string_null<"cut_sharing_sync", OptName>,
       json_string_null<"exchangeability_check", OptName>,
+      json_string_null<"shared_root_phase", OptName>,
       json_number_null<"terminal_failure_threshold", OptInt>,
       json_number_null<"forward_max_fallbacks", OptInt>,
       json_bool_null<"forward_fail_stop", OptBool>,
@@ -674,6 +713,7 @@ struct json_data_contract<SddpOptions>
       json_bool_null<"multi_cut_projection", OptBool>,
       json_bool_null<"fcut_deepen", OptBool>,
       json_bool_null<"fcut_skip_implied", OptBool>,
+      json_bool_null<"cut_sign_check", OptBool>,
       json_string_null<"fcut_box_check", OptName>,
       json_string_null<"elastic_algorithm", OptName>,
       json_string_null<"elastic_second_pass", OptName>,
@@ -708,6 +748,7 @@ struct json_data_contract<SddpOptions>
       json_string_null<"aperture_failure_dump", OptName>,
       json_number_null<"aperture_failure_dump_max", OptInt>,
       json_string_null<"aperture_rescue", OptName>,
+      json_string_null<"aperture_timeout_retry", OptName>,
       json_number_null<"infeasibility_dump_after", OptInt>,
       json_bool_null<"infeasibility_dump_iis", OptBool>,
       json_number_null<"infeasibility_dump_factor", OptReal>,
@@ -759,7 +800,9 @@ struct json_data_contract<SddpOptions>
         opt.apertures,
         opt.num_apertures,
         opt.aperture_selection_mode,
+        opt.aperture_quantile,
         opt.aperture_order_check,
+        opt.aperture_order,
         opt.aperture_solve_order,
         opt.dependent_hydrology_mode,
         opt.aperture_directory,
@@ -789,10 +832,17 @@ struct json_data_contract<SddpOptions>
         detail::enum_to_opt_name(opt.feasibility_cut_links),
         detail::enum_to_opt_name(opt.basis_cross_mode),
         detail::enum_to_opt_name(opt.forward_param_profile),
+        opt.forward_warm_fallback_ratio,
+        detail::enum_to_opt_name(opt.backward_seed_source),
+        opt.backward_warm_fallback_ratio,
+        opt.aperture_timeout_barrier_factor,
+        opt.aperture_barrier_after_timeouts,
+        opt.aperture_timeout_floor,
+        opt.aperture_barrier_reset,
         opt.forward_crossover_with_simulation,
         opt.algorithm_switch_iteration,
         detail::enum_to_opt_name(opt.algorithm_after_switch),
-        detail::enum_to_opt_name(opt.simulation_state_mode),
+        opt.simulation_state_mode,
         detail::enum_to_opt_name(opt.simulation_ub_check),
         opt.boundary_cuts_file,
         detail::enum_to_opt_name(opt.boundary_cuts_mode),
@@ -816,11 +866,11 @@ struct json_data_contract<SddpOptions>
         opt.memory_checksum,
         opt.cut_coeff_eps,
         detail::enum_to_opt_name(opt.convergence_mode),
-        detail::enum_to_opt_name(opt.state_variable_lookup_mode),
         opt.stationary_tol,
         opt.stationary_window,
         opt.convergence_confidence,
-        opt.stationary_gap_ceiling,
+        opt.stationary_lb_tol,
+        opt.stationary_stop_with_fcuts,
         opt.stationary_gap_floor,
         detail::enum_to_opt_name(opt.stationary_bound),
         detail::enum_to_opt_name(opt.stationary_ub_best_filter),
@@ -829,6 +879,7 @@ struct json_data_contract<SddpOptions>
         detail::enum_to_opt_name(opt.cut_audit_oracle),
         detail::enum_to_opt_name(opt.cut_sharing_sync),
         detail::enum_to_opt_name(opt.exchangeability_check),
+        detail::enum_to_opt_name(opt.shared_root_phase),
         opt.terminal_failure_threshold,
         opt.forward_max_fallbacks,
         opt.forward_fail_stop,
@@ -840,6 +891,7 @@ struct json_data_contract<SddpOptions>
         opt.multi_cut_projection,
         opt.fcut_deepen,
         opt.fcut_skip_implied,
+        opt.cut_sign_check,
         detail::enum_to_opt_name(opt.fcut_box_check),
         detail::enum_to_opt_name(opt.elastic_algorithm),
         detail::enum_to_opt_name(opt.elastic_second_pass),
@@ -870,6 +922,7 @@ struct json_data_contract<SddpOptions>
         detail::enum_to_opt_name(opt.aperture_failure_dump),
         opt.aperture_failure_dump_max,
         detail::enum_to_opt_name(opt.aperture_rescue),
+        detail::enum_to_opt_name(opt.aperture_timeout_retry),
         opt.infeasibility_dump_after,
         opt.infeasibility_dump_iis,
         opt.infeasibility_dump_factor,

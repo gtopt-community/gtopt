@@ -15,9 +15,13 @@
  */
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <format>
+#include <limits>
 #include <map>
 #include <optional>
 #include <ranges>
@@ -26,7 +30,9 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <gtopt/cell_partition.hpp>
@@ -50,8 +56,10 @@ namespace gtopt
 CommitmentLP::CommitmentLP(const Commitment& commitment, const InputContext& ic)
     : Base(commitment, ic, Element::class_name)
     , targets_demand_(object().demand.has_value())
-    , generator_index_(targets_demand_ ? ElementIndex<GeneratorLP> {}
-                                       : ic.element_index(generator_sid()))
+    , is_configuration_(object().is_configuration())
+    , generator_index_((targets_demand_ || is_configuration_)
+                           ? ElementIndex<GeneratorLP> {}
+                           : ic.element_index(generator_sid()))
     , demand_index_(targets_demand_
                         ? ic.element_index(DemandLPSId {
                               object().demand.value_or(SingleId {})})
@@ -100,6 +108,32 @@ bool CommitmentLP::has_chronological_data() const noexcept
 
 namespace
 {
+/// Process-wide count behind `CommitmentLP::block_note_count` (#1200).
+/// Function-local static: constant-initialised, race-free.
+[[nodiscard]] std::atomic<std::size_t>& commitment_lp_block_note_hits() noexcept
+{
+  static std::atomic<std::size_t> hits {0};
+  return hits;
+}
+
+/// True for 10^k with k >= 3 (1000, 10000, ...): the suppressed-count
+/// checkpoints of the non-chronological note.
+[[nodiscard]] constexpr bool commitment_lp_note_checkpoint(
+    std::size_t n) noexcept
+{
+  if (n < 1000) {
+    return false;
+  }
+  while (n % 10 == 0) {
+    n /= 10;
+  }
+  return n == 1;
+}
+
+/// Hour tolerance of the min up / down carry-over window [h] (and the
+/// "no capacity" / "Generator.pmin > 0" tests of its conflicts [MW]).
+constexpr double commitment_carry_tol = 1e-9;
+
 /// Position of the stage with uid @p suid in the simulation stage list.
 template<typename Stages, typename SUid>
 [[nodiscard]] std::size_t stage_position(const Stages& stages, SUid suid)
@@ -462,9 +496,11 @@ void commitment_reserve_wear_holders(bool has_wear,
 
 /// `commitment_cross_stage`: what a stage leaves to the next stage of the
 /// phase — the trailing periods (with those inherited from linked earlier
-/// stages, @p linked) whose min up / down window of @p window hours can
-/// still run past the stage end (the last period always: the next
-/// stage's incoming status), and the last block's dispatch / status.
+/// stages, @p linked) whose min up / down or start-tier window of
+/// @p window hours can still run past the stage end (the last period
+/// always: the next stage's incoming status), the last block's dispatch /
+/// status, and the hours since the last restart point (@p since_restart_in
+/// = hours before this stage, unset when unknown).
 [[nodiscard]] CommitmentCrossTail make_cross_tail(
     const CommitmentCrossTail* linked,
     std::span<const BlockLP> blocks,
@@ -476,11 +512,19 @@ void commitment_reserve_wear_holders(bool has_wear,
     std::span<const ColIndex> period_wcol,
     const BIndexHolder<ColIndex>& generation_cols,
     const BIndexHolder<ColIndex>& block_ucol,
-    double window)
+    double window,
+    std::optional<double> since_restart_in)
 {
   CommitmentCrossTail tail;
   if (linked != nullptr) {
     tail.history = linked->history;
+  }
+  if (since_restart_in.has_value()) {
+    double stage_hours = 0.0;
+    for (const double h : period_real) {
+      stage_hours += h;
+    }
+    tail.since_restart = *since_restart_in + stage_hours;
   }
   for (size_t p = 0; p < period_starts.size(); ++p) {
     const auto buid = blocks[period_starts[p]].uid();
@@ -563,6 +607,21 @@ void add_cross_min_windows(LinearProblem& lp,
     row[up ? hist[i].vcol : hist[i].wcol] = up ? -n : n;
     std::ignore = lp.add_row(std::move(row));
   }
+}
+
+/// Hours before a stage since the last restart point: 0 at a restart
+/// (no predecessor: the stage starts from `initial_status`), the linked
+/// predecessor's count when linked, unknown after an OFF stage.
+[[nodiscard]] std::optional<double> commitment_lp_hours_since_restart(
+    const CommitmentCrossTail* prev, bool linked) noexcept
+{
+  if (prev == nullptr) {
+    return 0.0;
+  }
+  if (linked) {
+    return prev->since_restart;
+  }
+  return std::nullopt;
 }
 
 }  // namespace
@@ -739,13 +798,108 @@ void CommitmentLP::add_operation_wear(LinearProblem& lp,
   wear_pmin[buid] = wb.pmin;
 }
 
+namespace
+{
+/// Scale the heat-rate breakpoints of @p gen with the status in
+/// @p status_cols: `p − δ_k ≤ bp_k`  →  `p − δ_k − bp_k·u ≤ 0`.
+void gate_heat_rate_kinks(const GeneratorLP& gen,
+                          const std::tuple<ScenarioUid, StageUid>& st_key,
+                          const BIndexHolder<ColIndex>& status_cols,
+                          LinearProblem& lp)
+{
+  const auto& kink_rows = gen.heat_rate_kink_rows();
+  const auto& breakpoints = gen.heat_rate_kink_breakpoints();
+  if (status_cols.empty() || kink_rows.size() != breakpoints.size()) {
+    return;
+  }
+  for (std::size_t k = 0; k < kink_rows.size(); ++k) {
+    const auto kit = kink_rows[k].find(st_key);
+    if (kit == kink_rows[k].end()) {
+      continue;
+    }
+    for (const auto& [buid, krow] : kit->second) {
+      const auto ucol_it = status_cols.find(buid);
+      if (ucol_it == status_cols.end()) {
+        continue;
+      }
+      auto& row = lp.row_at(krow);
+      row[ucol_it->second] = -breakpoints[k];
+      row.uppb = 0.0;
+    }
+  }
+}
+
+/// Gated columns and name of a commitment target (see add_to_lp).
+struct CommitmentGatedTarget
+{
+  const BIndexHolder<ColIndex>* cols;
+  std::string_view name;
+};
+
+/// The gated columns of a Generator, a Demand or (neither) the
+/// configuration aggregate, with the name used by the big-M errors.
+[[nodiscard]] CommitmentGatedTarget commitment_gated_target(
+    const ScenarioLP& scenario,
+    const StageLP& stage,
+    const GeneratorLP* generator_ptr,
+    const DemandLP* demand_ptr,
+    const BIndexHolder<ColIndex>& aggregate_cols,
+    std::string_view commitment_name)
+{
+  if (generator_ptr != nullptr) {
+    return {
+        .cols = &generator_ptr->lookup_generation_cols(scenario, stage),
+        .name = generator_ptr->generator().name,
+    };
+  }
+  if (demand_ptr != nullptr) {
+    return {
+        .cols = &demand_ptr->lookup_load_cols(scenario, stage),
+        .name = demand_ptr->demand().name,
+    };
+  }
+  return {
+      .cols = &aggregate_cols,
+      .name = commitment_name,
+  };
+}
+}  // namespace
+
+// One linear pass over the u/v/w model; the configuration and member
+// parts live in add_aggregate_cols / add_member_to_lp /
+// add_member_coupling.
+// NOLINTNEXTLINE(readability-function-size)
 bool CommitmentLP::add_to_lp(SystemContext& sc,
                              const ScenarioLP& scenario,
                              const StageLP& stage,
                              LinearProblem& lp)
 {
-  if (!is_active(stage)) {
+  // `commitment_cross_stage` (#1214): a chronological stage where
+  // the commitment (or its unit) is out of service leaves the unit OFF,
+  // so the next stage of the phase comes in off (it does not restart
+  // from `initial_status`, which would hand it a free start).
+  // The min up / down carry-over window (`initial_hours`) runs on over
+  // an out-of-service stage: an OFF window elapses there (the unit is
+  // off), an ON window is cut (the unit cannot stay on; warned).
+  const auto leave_off = [&]
+  {
+    if (stage.is_chronological() && !commitment().is_cyclic()) {
+      const auto* prev = sc.options().commitment_cross_stage()
+          ? cross_stage_prev(sc, scenario, stage)
+          : nullptr;
+      cross_tails_[{scenario.uid(), stage.uid()}] = CommitmentCrossTail {
+          .off = true,
+          .history = {},
+          .last_gcol = {},
+          .last_ucol = {},
+          .since_restart = {},
+          .carry_left = carry_left_out_of_service(sc, stage, prev),
+      };
+    }
     return true;
+  };
+  if (!is_active(stage)) {
+    return leave_off();
   }
 
   // The formulation follows the stage.  A chronological stage gets the
@@ -763,20 +917,28 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
   // a battery charge mode).  The u/v/w model is the same; the
   // generator-only parts (initial generation, heat-rate kinks, reserve
   // headroom, power-based rows) are skipped for a Demand.
+  // A configuration commitment gates neither: its gated column is the
+  // aggregate output Σ_k p_k it builds itself (add_aggregate_cols).
   const GeneratorLP* generator_ptr = nullptr;
   const DemandLP* demand_ptr = nullptr;
   if (targets_demand_) {
     demand_ptr = &sc.element(demand_index_);
     // cppcheck-suppress danglingTemporaryLifetime ; element() is a ref
     if (!demand_ptr->is_active(stage)) {
-      return true;
+      return leave_off();
     }
-  } else {
+  } else if (!is_configuration_) {
     generator_ptr = &sc.element(generator_index_);
     // cppcheck-suppress danglingTemporaryLifetime ; element() is a ref
     if (!generator_ptr->is_active(stage)) {
-      return true;
+      return leave_off();
     }
+  }
+  const bool skip_all =
+      sc.options().model_options().skip_commitment.value_or(false);
+  BIndexHolder<ColIndex> aggregate_cols;
+  if (is_configuration_ && !skip_all) {
+    aggregate_cols = add_aggregate_cols(sc, scenario, stage, lp);
   }
 
   // Tolerant lookup: same rationale as the patch at
@@ -789,14 +951,30 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
   // per-block ``generation_cols.find(buid)`` checks below safely
   // iterate zero times and no commitment row is emitted for blocks
   // without a dispatchable gen column.
-  const auto& generation_cols = generator_ptr != nullptr
-      ? generator_ptr->lookup_generation_cols(scenario, stage)
-      : demand_ptr->lookup_load_cols(scenario, stage);
-  // Gated element's name, for the unbounded-big-M error.
-  const std::string_view target_name = generator_ptr != nullptr
-      ? std::string_view {generator_ptr->generator().name}
-      : std::string_view {demand_ptr->demand().name};
+  const auto [generation_cols_ptr, target_name] =
+      commitment_gated_target(scenario,
+                              stage,
+                              generator_ptr,
+                              demand_ptr,
+                              aggregate_cols,
+                              commitment().name);
+  const auto& generation_cols = *generation_cols_ptr;
   const auto& blocks = stage.blocks();
+
+  // `skip_commitment` (gtopt-daily LP levels): the commitment contributes
+  // nothing — not even its pmin as a floor (that would drag the u-gating
+  // back in).  Only Generator.pmin applies, as if the element had no
+  // commitment at all.
+  if (skip_all) {
+    return true;
+  }
+
+  // Member of a configuration commitment: its continuous share u_k and
+  // committed band only; the configuration owns y, v, w and the rest.
+  if (is_member()) {
+    return add_member_to_lp(
+        sc, scenario, stage, lp, generation_cols, target_name);
+  }
 
   // Time structure.  Every stage is a partition into cells of length
   // `step[k]` = the block's real duration (on `Stage.sampling = "point"`
@@ -904,21 +1082,35 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
   // column" (wide) — the natural zero, matching the absent generation.
   if (generation_cols.empty()) {
     // `commitment_cross_stage`: the unit ends this stage OFF.
-    if (chronological && !commitment().is_cyclic()) {
-      cross_tails_[{scenario.uid(), stage.uid()}] = CommitmentCrossTail {
-          .off = true, .history = {}, .last_gcol = {}, .last_ucol = {}};
-    }
-    return true;
+    return leave_off();
   }
 
-  if (!chronological && !block_note_logged_ && has_chronological_data()) {
-    block_note_logged_ = true;
-    SPDLOG_INFO(
-        "Commitment '{}': non-chronological stage {} uses the per-block "
-        "formulation; startup/shutdown/ramp/min up-down data is ignored "
-        "there (no-load cost / fuel is charged per block)",
-        commitment().name,
-        stage.uid());
+  // ONE INFO note per process (#1200): LPs rebuilt per cell / iteration
+  // repeated a per-instance note 11M times.  The run-level WARNING (or
+  // error) listing every affected commitment comes from
+  // `validate_planning` (`model_options.uc_nonchronological_data`,
+  // #1159); later hits are only counted, with a checkpoint line at
+  // 1000, 10000, ...
+  if (!chronological && has_chronological_data()) {
+    const auto hits =
+        commitment_lp_block_note_hits().fetch_add(1, std::memory_order_relaxed)
+        + 1;
+    if (hits == 1) {
+      SPDLOG_INFO(
+          "Commitment '{}': non-chronological stage {} uses the per-block "
+          "formulation; startup/shutdown/ramp/min up-down data is ignored "
+          "there (no-load cost / fuel is charged per block; see "
+          "model_options.uc_nonchronological_data).  Logged once per run: "
+          "validate_planning lists every affected commitment",
+          commitment().name,
+          stage.uid());
+    } else if (commitment_lp_note_checkpoint(hits)) {
+      SPDLOG_INFO(
+          "Commitment non-chronological per-block note: {} occurrences so "
+          "far ({} suppressed)",
+          hits,
+          hits - 1);
+    }
   }
 
   static constexpr std::string_view cname = Element::class_name.full_name();
@@ -959,7 +1151,7 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
   const auto [prev_stage_ptr, prev_stage_phase] =
       sc.simulation().prev_stage(stage);
   const bool horizon_start = prev_stage_ptr == nullptr;
-  // The first stage of a LATER phase: its predecessor's
+  // The first stage of a LATER phase (#1099): its predecessor's
   // dispatch lives in another LP and generation is no state variable, so
   // there is no previous-block value here.  `initial_power` /
   // `initial_generation` describe the HORIZON start only: re-applying
@@ -997,6 +1189,17 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
                     { return enum_from_name<TransitionIntegrality>(n); })
           .value_or(sc.options().transition_integrality());
   const auto binary_transitions = transition_cols_binary(ti_mode);
+  // `selective` on a MIP build: continuous v / w now, the integrality
+  // decided per unit once the whole LP exists
+  // (`promote_selective_transitions`).  A relaxed unit / continuous phase
+  // builds them like `auto` (registered, relaxed).
+  const bool selective_transitions =
+      transition_cols_selective(ti_mode) && !is_relax;
+  const bool continuous_transitions =
+      !binary_transitions && !transition_cols_selective(ti_mode);
+  if ((selective_transitions || continuous_transitions) && !is_relax) {
+    m_continuous_transitions_ = true;
+  }
   // Integrality of the hot / warm / cold tier selectors
   // (`startup_tier_integrality`, default continuous: the tier rows are
   // an interval matrix — TU — once v / w are integral).
@@ -1022,6 +1225,15 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
       && commitment().is_power_based(sc.options().uc_power_based())
       && power_based_applies(
           stage, point, generator_ptr->capacity_col_at(stage).has_value());
+
+  // Prohibited operating zones: integer energy-block commitments only.
+  const bool zones_on = zones_apply(sc,
+                                    stage,
+                                    chronological,
+                                    is_relax,
+                                    power_based,
+                                    generator_ptr != nullptr);
+  std::map<BlockUid, ZoneBlock> zone_blocks;
 
   // Resolve piecewise heat rate curve.
   //
@@ -1174,6 +1386,86 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
   const bool cross_same_cell = cross_link
       && cross_boundary_inside_cell(daily_breaks, stage.start_hour());
 
+  // ── Min up / down carry-over from before the horizon
+  // (`initial_hours`, see Commitment::initial_carry_hours) ──
+  // The first `carry_hours` hours of this stage keep the status the unit
+  // has at t = 0: u = 1 (online, min up time not yet served) or u = 0
+  // (offline, min down time not yet served).  Column bounds, not rows:
+  // the MIP-start dive and the presolve see them directly, and a fixed u
+  // with C1 also fixes v / w.  A period that STARTS inside the window is
+  // fixed whole (conservative rule).  Explicit data wins: the first
+  // period whose data contradicts the window ends it (warned).
+  const bool initial_on = initial_u >= 0.5;
+  const double carry_hours = carry_in_hours(sc, stage, cross_prev);
+  bool carry_open = carry_hours > commitment_carry_tol;
+  double carry_t = 0.0;  ///< stage-local start of the current period [h]
+  // A period of the window that contradicts it: the reason, else empty.
+  const auto carry_conflict =
+      [&](size_t pstart, size_t pend, double lowb, double uppb) -> std::string
+  {
+    if (!initial_on) {
+      if (lowb >= 0.5) {
+        return "must_run / fixed_status = 1 / a long-transition ON status "
+               "keeps it on";
+      }
+      for (size_t i = pstart; i < pend; ++i) {
+        const auto it = generation_cols.find(blocks[i].uid());
+        if (it != generation_cols.end()
+            && lp.get_col_lowb(it->second) > commitment_carry_tol)
+        {
+          return std::format("Generator.pmin > 0 forces it on in block {}",
+                             blocks[i].uid());
+        }
+      }
+      return {};
+    }
+    if (uppb < 0.5) {
+      return "fixed_status = 0 / a long-transition OFF status keeps it off";
+    }
+    for (size_t i = pstart; i < pend; ++i) {
+      const auto buid = blocks[i].uid();
+      const auto it = generation_cols.find(buid);
+      if (it == generation_cols.end()) {
+        return std::format("it has no dispatch (pmax = 0) in block {}", buid);
+      }
+      const double ub = lp.get_col_uppb(it->second);
+      if (ub <= commitment_carry_tol) {
+        return std::format("pmax = 0 in block {}", buid);
+      }
+      const double cpmin = pmin_.optval(stage.uid(), buid).value_or(0.0);
+      if (cpmin > ub + commitment_carry_tol) {
+        return std::format(
+            "pmax {} < Commitment.pmin {} in block {}", ub, cpmin, buid);
+      }
+    }
+    // First block of the horizon: the ramp-up row from `initial_power`
+    // (p[0] ≤ initial_power + RU·Δt with u fixed on) must reach the
+    // committed floor.
+    if (pstart == 0 && cross_prev == nullptr && !phase_boundary_start
+        && !power_based && !sc.options().ramp_central2())
+    {
+      const auto buid = blocks[0].uid();
+      const auto ru = ramp_up_.optval(stage.uid(), buid);
+      const auto it = generation_cols.find(buid);
+      if (ru.has_value() && it != generation_cols.end()) {
+        const double reach = initial_p + (*ru * back_step[0]);
+        const double floor =
+            std::max(pmin_.optval(stage.uid(), buid).value_or(0.0),
+                     lp.get_col_lowb(it->second));
+        if (floor > reach + commitment_carry_tol) {
+          return std::format(
+              "ramp_up {} MW/h from initial_power {} MW cannot reach the "
+              "pmin {} MW of block {}",
+              *ru,
+              initial_p,
+              floor,
+              buid);
+        }
+      }
+    }
+    return {};
+  };
+
   // ── Phase A: Create u/v/w per commitment period, C1 and C3 ──
   BIndexHolder<ColIndex> ucols;  // period representative buid → u col
   BIndexHolder<ColIndex> vcols;
@@ -1213,6 +1505,8 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
     BlockUid buid;
   };
   FirstPeriod cyc_first {};
+  // `selective`: the continuous v / w awaiting the per-unit decision.
+  std::vector<SelectiveTransition> selective_pending;
 
   for (size_t p = 0; p < nperiods; ++p) {
     const auto pstart = period_starts[p];
@@ -1238,8 +1532,22 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
 
     // Resolve commitment bounds (fixed_status > must_run > default; a
     // declared long-transition status wins over both).
-    const auto [u_lowb, u_uppb] = status_bounds(
+    auto [u_lowb, u_uppb] = status_bounds(
         fixed_status_.optval(stage.uid(), rep_buid), is_must_run, long_mode);
+    // Min up / down carry-over (see `carry_hours` above).
+    if (carry_open && carry_t < carry_hours - commitment_carry_tol) {
+      if (const auto why = carry_conflict(pstart, pend, u_lowb, u_uppb);
+          !why.empty())
+      {
+        carry_open = false;
+        warn_carry_cut(stage, blocks, pstart, carry_hours - carry_t, why);
+      } else if (initial_on) {
+        u_lowb = 1.0;
+      } else {
+        u_uppb = 0.0;
+      }
+    }
+    carry_t += period_real[p];
 
     const auto ucol =
         sc.add_integer_col(lp,
@@ -1292,7 +1600,10 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
     // reward, so "auto" (default) declares v / w BINARY — the exact
     // three-binary model (UnitCommitment.jl's Gar1962).  "continuous"
     // keeps them in [0, 1] (smaller MIP, not exact with start / stop
-    // ramps); "binary" = "auto".  Binary v / w go through
+    // ramps); "binary" = "auto"; "selective" builds them continuous and
+    // `promote_selective_transitions` makes binary, after the whole LP
+    // is assembled, the units whose v / w need it (ramp, tier, power-based,
+    // min-starts or user rows, negative cost).  Binary v / w go through
     // `add_integer_col` with u's domain, so `relax`, relaxed phases and
     // `--no-mip` relax all three together.
     //
@@ -1322,7 +1633,8 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
         * cycle_weight
         * CostHelper::cost_factor(scenario.probability_factor(),
                                   stage.discount_factor());
-    // Binary with ramp rows, continuous otherwise (see above).  Pin
+    // Binary (`auto` / `binary`), continuous (`continuous`), or
+    // continuous and pending the per-unit decision (`selective`).  Pin
     // ``scale = 1.0`` either way so the C1 coefficient invariants survive
     // Ruiz / VariableScaleMap — task #50.
     const auto add_transition_col = [&](std::string_view name,
@@ -1339,18 +1651,31 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
           .variable_uid = cuid,
           .context = ctx,
       };
-      if (!binary_transitions) {
+      if (continuous_transitions) {
         return lp.add_col(std::move(col));
+      }
+      const auto key = IntegerVariable::key(scenario,
+                                            stage,
+                                            Element::class_name,
+                                            cuid,
+                                            name,
+                                            period_scope,
+                                            rep_buid);
+      if (selective_transitions) {
+        const auto idx = lp.add_col(std::move(col));
+        selective_pending.push_back(SelectiveTransition {
+            .col = idx,
+            .key = key,
+            .scope = period_scope,
+            .group = rep_buid,
+            .blocks = std::vector<BlockUid>(period_block_uids[p].begin(),
+                                            period_block_uids[p].end()),
+        });
+        return idx;
       }
       return sc.add_integer_col(
           lp,
-          IntegerVariable::key(scenario,
-                               stage,
-                               Element::class_name,
-                               cuid,
-                               name,
-                               period_scope,
-                               rep_buid),
+          key,
           std::move(col),
           period_domain,
           period_scope,
@@ -1458,16 +1783,32 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
     }
   }
 
+  // `selective`: hand the continuous v / w to the post-assembly pass
+  // (rebuilds of the cell overwrite the entry).
+  if (selective_pending.empty()) {
+    m_selective_pending_.erase(st_key);
+  } else {
+    m_selective_pending_[st_key] = std::move(selective_pending);
+  }
+
   // `commitment_cross_stage`: what this stage leaves to the next stage
   // of the phase — the trailing periods a min up / down window starting
   // in them can still carry over (and those inherited from linked
   // earlier stages), and the last block's dispatch / status for the
   // ramps.
   if (chronological && !cyclic) {
+    // The start tiers look back cold_start_time hours for a shutdown
+    // (#1214): keep that much history too.
     const double window = std::max(
-        drops("min_up_time") ? 0.0 : commitment().min_up_time.value_or(0.0),
-        drops("min_down_time") ? 0.0
-                               : commitment().min_down_time.value_or(0.0));
+        {drops("min_up_time") ? 0.0 : commitment().min_up_time.value_or(0.0),
+         drops("min_down_time") ? 0.0
+                                : commitment().min_down_time.value_or(0.0),
+         has_startup_tiers ? opt_cold_time.value_or(0.0) : 0.0});
+    // Hours before this stage since the last restart point: none at a
+    // restart (this stage starts from initial_status), the linked
+    // predecessor's count when linked, unknown after an OFF stage.
+    const std::optional<double> since_restart_in =
+        commitment_lp_hours_since_restart(cross_prev, cross_link);
     cross_tails_[st_key] = make_cross_tail(cross_link ? cross_prev : nullptr,
                                            blocks,
                                            stage.uid(),
@@ -1478,7 +1819,11 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
                                            period_wcol,
                                            generation_cols,
                                            block_ucol,
-                                           window);
+                                           window,
+                                           since_restart_in);
+    // What is left of the carry-over window past this stage's end.
+    cross_tails_[st_key].carry_left =
+        carry_open ? std::max(0.0, carry_hours - carry_t) : 0.0;
   }
 
   // ── Phase B: Per-block constraints (C2, ramp, emission, segments) ──
@@ -1653,6 +1998,18 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
       row[gcol] = 1.0;
       row[ucol] = -gen_pmin;
       glrows[buid] = lp.add_row(std::move(row));
+    }
+
+    // ── Prohibited zones: the output lies in one allowed band ──
+    if (zones_on && !vacuous_gate) {
+      add_zone_block(sc,
+                     scenario,
+                     stage,
+                     lp,
+                     buid,
+                     {gcol, ucol},
+                     {gen_pmin, gen_pmax},
+                     zone_blocks);
     }
 
     if (ramp_central2) {
@@ -1924,27 +2281,8 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
   // power_based: the generation column is the trapezoid energy, which is
   // positive in start-up / shut-down blocks with u = 0 — keep the constant
   // breakpoints there.
-  if (!block_ucol.empty() && !power_based && generator_ptr != nullptr) {
-    const auto& kink_rows = generator_ptr->heat_rate_kink_rows();
-    const auto& breakpoints = generator_ptr->heat_rate_kink_breakpoints();
-    if (!kink_rows.empty() && kink_rows.size() == breakpoints.size()) {
-      for (size_t k = 0; k < kink_rows.size(); ++k) {
-        const auto kit = kink_rows[k].find(st_key);
-        if (kit == kink_rows[k].end()) {
-          continue;
-        }
-        const double breakpoint_k = breakpoints[k];
-        for (const auto& [buid, krow] : kit->second) {
-          const auto ucol_it = block_ucol.find(buid);
-          if (ucol_it == block_ucol.end()) {
-            continue;
-          }
-          auto& row = lp.row_at(krow);
-          row[ucol_it->second] = -breakpoint_k;
-          row.uppb = 0.0;
-        }
-      }
-    }
+  if (!power_based && generator_ptr != nullptr) {
+    gate_heat_rate_kinks(*generator_ptr, st_key, block_ucol, lp);
   }
 
   // ── Reserve-UC integration ──
@@ -1970,6 +2308,15 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
           return std::max(gen_floor,
                           pmin_.optval(stage.uid(), buid).value_or(gen_floor));
         });
+  }
+  // Reserve headroom inside the selected band (after the gating above).
+  if (zones_on && generator_ptr != nullptr) {
+    add_zone_reserve_rows(sc,
+                          scenario,
+                          stage,
+                          lp,
+                          generator_ptr->capacity_col_at(stage),
+                          zone_blocks);
   }
 
   if (power_based) {
@@ -2069,18 +2416,31 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
     const auto hot_time = *opt_hot_time;
     const auto cold_time = *opt_cold_time;
 
-    // Validate: cold_time must be >= hot_time (cold = longer offline)
-    if (cold_time < hot_time) {
-      SPDLOG_WARN(
-          "Commitment {}: cold_start_time ({}) < hot_start_time ({}), "
-          "skipping startup tiers",
-          commitment().name,
-          cold_time,
-          hot_time);
-      return true;
+    // `has_startup_tiers` already requires cold_time >= hot_time; an
+    // inverted set takes the warned flat-cost fallback above and skips
+    // only this block.  Never `return` from here: the max/min-starts
+    // rows, fast-start registration and the PAMPL variables below must
+    // still be emitted.
+    const auto initial_hours_offline = (initial_u < 0.5)
+        ? std::abs(commitment().initial_hours.value_or(1e6))
+        : 0.0;
+    // `commitment_cross_stage` (#1214): the initial offline time
+    // is the state at the last restart point (the horizon start, or a
+    // stage that started from initial_status).  A linked stage reaches it
+    // after `before_stage` hours of earlier linked stages; after a stage
+    // spent OFF the offline time is unknown, the start is priced by the
+    // in-window shutdowns only (cold otherwise).
+    const std::optional<double> before_stage =
+        commitment_lp_hours_since_restart(cross_prev, cross_link);
+    // Earlier linked periods, most recent first: a start early in the
+    // stage looks back past the boundary for a shutdown (a 3 h outage
+    // across midnight is a hot start, as in one stage).
+    std::vector<const CommitmentCrossPeriod*> cross_back;
+    if (cross_link && !cyclic) {
+      for (const auto& h : cross_prev->history | std::views::reverse) {
+        cross_back.push_back(&h);
+      }
     }
-    const auto initial_hours_offline =
-        (initial_u < 0.5) ? commitment().initial_hours.value_or(1e6) : 0.0;
 
     const auto& pdur = period_real;
 
@@ -2207,9 +2567,10 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
       for (size_t q = 0; q < p; ++q) {
         t_before_p += pdur[q];
       }
-      const bool initially_off = initial_u < 0.5;
-      const double offline_since_initial =
-          initially_off ? t_before_p + initial_hours_offline : 0.0;
+      const bool initially_off = initial_u < 0.5 && before_stage.has_value();
+      const double offline_since_initial = initially_off
+          ? t_before_p + before_stage.value_or(0.0) + initial_hours_offline
+          : 0.0;
 
       // A shutdown in period q (w[q] = 1: off from the start of q) leaves
       // the unit offline D(q) = Σ pdur[q .. p-1] hours when it starts at
@@ -2223,14 +2584,32 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
       // P − 1 periods).
       const auto back = [&](size_t s) { return (p + nperiods - s) % nperiods; };
       const size_t max_back = cyclic ? nperiods - 1 : p;
+      // Look-back s = 1 .. max_back are this stage's periods; past them
+      // (`commitment_cross_stage`) the linked earlier periods.
+      const size_t max_look = max_back + cross_back.size();
+      const auto look_hours = [&](size_t s)
+      {
+        return s <= max_back ? pdur[back(s)]
+                             : cross_back[s - max_back - 1]->hours;
+      };
+      const auto look_wcol = [&](size_t s) -> std::optional<ColIndex>
+      {
+        if (s > max_back) {
+          return cross_back[s - max_back - 1]->wcol;
+        }
+        const auto q_buid = blocks[period_starts[back(s)]].uid();
+        const auto wcol_it = wcols.find(q_buid);
+        return wcol_it != wcols.end() ? std::optional {wcol_it->second}
+                                      : std::nullopt;
+      };
       const auto periods_below = [&](double limit)
       {
         double offline = 0.0;
         size_t count = 0;
-        for (size_t s = 1; s <= max_back && offline + pdur[back(s)] < limit;
+        for (size_t s = 1; s <= max_look && offline + look_hours(s) < limit;
              ++s)
         {
-          offline += pdur[back(s)];
+          offline += look_hours(s);
           ++count;
         }
         return count;
@@ -2251,10 +2630,8 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
                 .less_equal(0.0);
         row[hcol] = 1.0;
         for (size_t s = 1; s <= hot_periods; ++s) {
-          const auto q_buid = blocks[period_starts[back(s)]].uid();
-          const auto wcol_it = wcols.find(q_buid);
-          if (wcol_it != wcols.end()) {
-            row[wcol_it->second] = -1.0;
+          if (const auto wcol = look_wcol(s)) {
+            row[*wcol] = -1.0;
           }
         }
         if (!cyclic && initially_off && offline_since_initial < hot_time) {
@@ -2276,10 +2653,8 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
                 .less_equal(0.0);
         row[wmcol] = 1.0;
         for (size_t s = hot_periods + 1; s <= cold_periods; ++s) {
-          const auto q_buid = blocks[period_starts[back(s)]].uid();
-          const auto wcol_it = wcols.find(q_buid);
-          if (wcol_it != wcols.end()) {
-            row[wcol_it->second] = -1.0;
+          if (const auto wcol = look_wcol(s)) {
+            row[*wcol] = -1.0;
           }
         }
         if (!cyclic && initially_off && offline_since_initial >= hot_time
@@ -2462,6 +2837,28 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
       }
     }
     lp.add_fast_start_cols(fs_cols);
+    // `selective`: v / w join the fast-start set if they are promoted.
+    if (const auto it = m_selective_pending_.find(st_key);
+        it != m_selective_pending_.end())
+    {
+      for (auto& pending : it->second) {
+        pending.fast_start = true;
+      }
+    }
+  }
+
+  // Configuration commitment: couple the member shares to y.
+  if (is_configuration_) {
+    add_member_coupling(sc,
+                        scenario,
+                        stage,
+                        lp,
+                        block_ucol,
+                        period_starts,
+                        period_vcol,
+                        cycle_weight,
+                        chronological);
+    gate_member_reserves(sc, scenario, stage, lp, block_ucol);
   }
 
   // Store index holders
@@ -2523,6 +2920,416 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
   }
 
   return true;
+}
+
+std::span<const std::size_t> CommitmentLP::member_positions(
+    const SystemContext& sc)
+{
+  if (!members_resolved_) {
+    members_resolved_ = true;
+    const auto& all = sc.elements<CommitmentLP>();
+    for (std::size_t i = 0; i < all.size(); ++i) {
+      if (all[i].commitment().configuration == uid()) {
+        member_pos_.push_back(i);
+      }
+    }
+  }
+  return member_pos_;
+}
+
+BIndexHolder<ColIndex> CommitmentLP::add_aggregate_cols(
+    SystemContext& sc,
+    const ScenarioLP& scenario,
+    const StageLP& stage,
+    LinearProblem& lp)
+{
+  static constexpr std::string_view cname = Element::class_name.full_name();
+  const auto cuid = uid();
+  const auto& all = sc.elements<CommitmentLP>();
+  const auto positions = member_positions(sc);
+  const auto inf_lim = std::min(lp.infinity(), LinearProblem::DblMax);
+
+  BIndexHolder<ColIndex> cols;
+  BIndexHolder<RowIndex> rows;
+  for (const auto& block : stage.blocks()) {
+    const auto buid = block.uid();
+    const auto ctx = make_block_context(scenario.uid(), stage.uid(), buid);
+    auto row =
+        SparseRow {
+            .class_name = cname,
+            .constraint_name = AggregateName,
+            .variable_uid = cuid,
+            .context = ctx,
+        }
+            .equal(0.0);
+    bool any = false;
+    bool unbounded = false;
+    double pmax = 0.0;
+    for (const auto pos : positions) {
+      const auto& member = all[pos];
+      if (!member.is_active(stage)) {
+        continue;
+      }
+      const auto& gen = sc.element<GeneratorLP>(member.generator_sid());
+      if (!gen.is_active(stage)) {
+        continue;
+      }
+      const auto gcol = gen.lookup_generation_col(scenario, stage, buid);
+      if (!gcol) {
+        continue;
+      }
+      any = true;
+      row[*gcol] = -1.0;
+      const auto ub = lp.get_col_uppb(*gcol);
+      if (std::isfinite(ub) && !is_infinity(ub, inf_lim)) {
+        pmax = std::max(pmax, ub);
+      } else {
+        unbounded = true;
+      }
+    }
+    if (!any) {
+      continue;
+    }
+    // One member carries the unit at a time (Σ u_k = y ≤ 1, p_k ≤
+    // pmax_k·u_k): the configuration output never exceeds max_k pmax_k.
+    const auto col = lp.add_col(SparseCol {
+        .lowb = 0.0,
+        .uppb = unbounded ? LinearProblem::DblMax : pmax,
+        .class_name = cname,
+        .variable_name = GenerationName,
+        .variable_uid = cuid,
+        .context = ctx,
+    });
+    row[col] = 1.0;
+    rows[buid] = lp.add_row(std::move(row));
+    cols[buid] = col;
+  }
+  const auto st_key = std::tuple {scenario.uid(), stage.uid()};
+  if (!cols.empty()) {
+    aggregate_cols_[st_key] = cols;
+    aggregate_rows_[st_key] = std::move(rows);
+  } else {
+    aggregate_cols_.erase(st_key);
+    aggregate_rows_.erase(st_key);
+  }
+  return cols;
+}
+
+bool CommitmentLP::add_member_to_lp(
+    SystemContext& sc,
+    const ScenarioLP& scenario,
+    const StageLP& stage,
+    LinearProblem& lp,
+    const BIndexHolder<ColIndex>& generation_cols,
+    std::string_view target_name)
+{
+  static constexpr std::string_view cname = Element::class_name.full_name();
+  const auto cuid = uid();
+  const auto noload = commitment().noload_cost.value_or(0.0);
+
+  BIndexHolder<ColIndex> ucols;
+  BIndexHolder<RowIndex> gurows;
+  BIndexHolder<RowIndex> glrows;
+  for (const auto& block : stage.blocks()) {
+    const auto buid = block.uid();
+    const auto git = generation_cols.find(buid);
+    if (git == generation_cols.end()) {
+      continue;
+    }
+    const auto gcol = git->second;
+    const auto ctx = make_block_context(scenario.uid(), stage.uid(), buid);
+    // Continuous share of the configuration status: the integrality
+    // lives on the configuration's y (Σ_k u_k = y).
+    const auto ucol = lp.add_col(SparseCol {
+        .lowb = 0.0,
+        .uppb = 1.0,
+        .cost = CostHelper::block_ecost(scenario, stage, block, noload),
+        .pin_scale = true,
+        .class_name = cname,
+        .variable_name = StatusName,
+        .variable_uid = cuid,
+        .context = ctx,
+    });
+    ucols[buid] = ucol;
+
+    // p_k ≤ pmax_k·u_k: the member dispatches only on its share, so its
+    // Pmax must be finite.
+    const auto pmax =
+        finite_gated_pmax(lp, scenario, stage, gcol, buid, target_name);
+    {
+      auto row =
+          SparseRow {
+              .class_name = cname,
+              .constraint_name = GenUpperName,
+              .variable_uid = cuid,
+              .context = ctx,
+          }
+              .less_equal(0.0);
+      row[gcol] = 1.0;
+      row[ucol] = -pmax;
+      gurows[buid] = lp.add_row(std::move(row));
+    }
+    // p_k ≥ pmin_k·u_k (member pmin, else the column's lower bound).
+    const auto pmin =
+        pmin_.optval(stage.uid(), buid).value_or(lp.get_col_lowb(gcol));
+    {
+      auto row =
+          SparseRow {
+              .class_name = cname,
+              .constraint_name = GenLowerName,
+              .variable_uid = cuid,
+              .context = ctx,
+          }
+              .greater_equal(0.0);
+      row[gcol] = 1.0;
+      row[ucol] = -pmin;
+      glrows[buid] = lp.add_row(std::move(row));
+    }
+  }
+  if (ucols.empty()) {
+    return true;
+  }
+  const auto st_key = std::tuple {scenario.uid(), stage.uid()};
+  // The member burns its heat-rate curve on its share: breakpoints
+  // bp_k·u_k, or a fuel mix would run both fuels on their cheap segment.
+  gate_heat_rate_kinks(sc.element(generator_index_), st_key, ucols, lp);
+  // PAMPL `commitment("<member>").status` reads the share u_k.
+  static constexpr auto ampl_name = Element::class_name.snake_case();
+  sc.add_ampl_variable(ampl_name, cuid, StatusName, scenario, stage, ucols);
+  block_status_cols_[st_key] = ucols;
+  gen_upper_rows_[st_key] = std::move(gurows);
+  gen_lower_rows_[st_key] = std::move(glrows);
+  status_cols_[st_key] = std::move(ucols);
+  return true;
+}
+
+void CommitmentLP::gate_member_reserves(
+    SystemContext& sc,
+    const ScenarioLP& scenario,
+    const StageLP& stage,
+    LinearProblem& lp,
+    const BIndexHolder<ColIndex>& block_ucol)
+{
+  // The members ran before their configuration, so u_k exists for all of
+  // them; the gating waits until here because the cold reserve needs y.
+  const auto& all = sc.elements<CommitmentLP>();
+  for (const auto pos : member_positions(sc)) {
+    const auto& member = all[pos];
+    const auto* member_ucols = member.find_status_cols(scenario, stage);
+    if (member_ucols == nullptr || member_ucols->empty()) {
+      continue;
+    }
+    const auto& gen = sc.element(member.generator_index_);
+    // The configuration pmin holds on Σ_k p_k: taken as pmin·u_k on each
+    // member it adds up to pmin·y over the fuel mix.
+    const auto floor_at = [&](BlockUid buid, double gen_floor)
+    {
+      return std::max({
+          gen_floor,
+          member.pmin_.optval(stage.uid(), buid).value_or(gen_floor),
+          pmin_.optval(stage.uid(), buid).value_or(gen_floor),
+      });
+    };
+    gate_reserve_provisions_by_status(
+        sc,
+        scenario,
+        stage,
+        lp,
+        member.generator_index_,
+        *member_ucols,
+        gen.lookup_generation_cols(scenario, stage),
+        gen.capacity_col_at(stage),
+        floor_at,
+        &block_ucol);
+  }
+}
+
+void CommitmentLP::add_member_coupling(
+    SystemContext& sc,
+    const ScenarioLP& scenario,
+    const StageLP& stage,
+    LinearProblem& lp,
+    const BIndexHolder<ColIndex>& block_ucol,
+    std::span<const std::size_t> period_starts,
+    std::span<const ColIndex> period_vcol,
+    double cycle_weight,
+    bool chronological)
+{
+  static constexpr std::string_view cname = Element::class_name.full_name();
+  const auto cuid = uid();
+  const auto& all = sc.elements<CommitmentLP>();
+  const auto positions = member_positions(sc);
+  const auto st_key = std::tuple {scenario.uid(), stage.uid()};
+
+  // Σ_k u_{k,b} − y_b = 0: on with one fuel mix, or off.
+  BIndexHolder<RowIndex> share_rows;
+  for (const auto& block : stage.blocks()) {
+    const auto buid = block.uid();
+    const auto yit = block_ucol.find(buid);
+    if (yit == block_ucol.end()) {
+      continue;
+    }
+    auto row =
+        SparseRow {
+            .pin_scale = true,  // pure commitment logic
+            .class_name = cname,
+            .constraint_name = MemberShareName,
+            .variable_uid = cuid,
+            .context = make_block_context(scenario.uid(), stage.uid(), buid),
+        }
+            .equal(0.0);
+    bool any = false;
+    for (const auto pos : positions) {
+      if (const auto uk = all[pos].lookup_status_col(scenario, stage, buid)) {
+        row[*uk] = 1.0;
+        any = true;
+      }
+    }
+    if (!any) {
+      continue;
+    }
+    row[yit->second] = -1.0;
+    share_rows[buid] = lp.add_row(std::move(row));
+  }
+  if (!share_rows.empty()) {
+    member_share_rows_[st_key] = std::move(share_rows);
+  }
+
+  // Member start (`startup_cost_mode = "member"`): s_k = u_k·v at each
+  // period's first block, exact for v binary and u_k ∈ [0, 1]:
+  //   s_k ≥ u_k + v − 1,  s_k ≤ u_k,  s_k ≤ v.
+  // A start on a fuel mix gives s_k = u_k (priced c_k), a fuel switch
+  // while on (v = 0) gives s_k = 0.  s_k is the member's PAMPL
+  // `commitment("<member>").startup` (a start of the unit in that fuel),
+  // fanned over the blocks of the period like the configuration's v.
+  if (!chronological || !commitment().member_startup_cost()) {
+    return;
+  }
+  const auto& blocks = stage.blocks();
+  const auto cost_factor = cycle_weight
+      * CostHelper::cost_factor(scenario.probability_factor(),
+                                stage.discount_factor());
+  static constexpr auto ampl_name = Element::class_name.snake_case();
+  std::vector<BIndexHolder<ColIndex>> member_scols(positions.size());
+  for (std::size_t p = 0; p < period_starts.size(); ++p) {
+    const auto vcol = period_vcol[p];
+    const auto first = period_starts[p];
+    const auto last =
+        (p + 1 < period_starts.size()) ? period_starts[p + 1] : blocks.size();
+    const auto buid = blocks[first].uid();
+    const auto ctx = make_block_context(scenario.uid(), stage.uid(), buid);
+    for (std::size_t m = 0; m < positions.size(); ++m) {
+      const auto& member = all[positions[m]];
+      const auto uk = member.lookup_status_col(scenario, stage, buid);
+      if (!uk) {
+        continue;
+      }
+      const auto ck =
+          member.member_startup_cost_at(stage.uid(), buid).value_or(0.0);
+      const auto scol = lp.add_col(SparseCol {
+          .lowb = 0.0,
+          .uppb = 1.0,
+          .cost = ck * cost_factor,
+          .class_name = cname,
+          .variable_name = MemberStartupName,
+          .variable_uid = member.uid(),
+          .context = ctx,
+      });
+      auto lower =
+          SparseRow {
+              .class_name = cname,
+              .constraint_name = MemberStartupName,
+              .variable_uid = member.uid(),
+              .context = ctx,
+          }
+              .greater_equal(-1.0);
+      lower[scol] = 1.0;
+      lower[*uk] = -1.0;
+      lower[vcol] = -1.0;
+      std::ignore = lp.add_row(std::move(lower));
+      auto upper_u =
+          SparseRow {
+              .pin_scale = true,
+              .class_name = cname,
+              .constraint_name = MemberStartupUName,
+              .variable_uid = member.uid(),
+              .context = ctx,
+          }
+              .less_equal(0.0);
+      upper_u[scol] = 1.0;
+      upper_u[*uk] = -1.0;
+      std::ignore = lp.add_row(std::move(upper_u));
+      auto upper_v =
+          SparseRow {
+              .pin_scale = true,
+              .class_name = cname,
+              .constraint_name = MemberStartupVName,
+              .variable_uid = member.uid(),
+              .context = ctx,
+          }
+              .less_equal(0.0);
+      upper_v[scol] = 1.0;
+      upper_v[vcol] = -1.0;
+      std::ignore = lp.add_row(std::move(upper_v));
+      for (auto b = first; b < last; ++b) {
+        member_scols[m][blocks[b].uid()] = scol;
+      }
+    }
+  }
+  for (std::size_t m = 0; m < positions.size(); ++m) {
+    if (!member_scols[m].empty()) {
+      sc.add_ampl_variable(ampl_name,
+                           all[positions[m]].uid(),
+                           StartupName,
+                           scenario,
+                           stage,
+                           member_scols[m]);
+    }
+  }
+}
+
+std::vector<Commitment> expand_commitment_members(
+    std::span<const Commitment> commitments)
+{
+  if (std::ranges::none_of(commitments, &Commitment::is_configuration)) {
+    return {};
+  }
+  Uid next = 0;
+  for (const auto& c : commitments) {
+    next = std::max(next, c.uid);
+  }
+  std::vector<Commitment> out;
+  out.reserve(commitments.size());
+  for (const auto& c : commitments) {
+    for (const auto& m : c.members) {
+      ++next;
+      const auto gen_label = std::visit(
+          [](const auto& v) -> std::string
+          {
+            if constexpr (std::is_same_v<std::decay_t<decltype(v)>, Name>) {
+              return v;
+            } else {
+              return std::to_string(v);
+            }
+          },
+          m.generator);
+      out.push_back(Commitment {
+          .uid = next,
+          .name = m.name.value_or(std::format("{}:{}", c.name, gen_label)),
+          .active = c.active,
+          .type = c.type,
+          .description = std::format("member of configuration '{}'", c.name),
+          .generator = m.generator,
+          .startup_cost = m.startup_cost,
+          .noload_cost = m.noload_cost,
+          .pmin = m.pmin,
+          .relax = OptBool {true},
+          .configuration = c.uid,
+      });
+    }
+    out.push_back(c);
+  }
+  return out;
 }
 
 bool CommitmentLP::power_based_applies(const StageLP& stage,
@@ -2595,7 +3402,7 @@ void CommitmentLP::add_power_based(
   unit.has_ramp_down = ramp_down_.has_value();
   const auto& gen = sc.element(generator_index_).generator();
   // At an internal phase boundary the initial power is unknown (P̂_0
-  // free), never the horizon's `initial_power` again.
+  // free), never the horizon's `initial_power` again (#1099).
   const bool phase_boundary_start =
       sc.simulation().prev_stage(stage).second != nullptr;
   if (!cyclic && !phase_boundary_start) {
@@ -2648,13 +3455,19 @@ void CommitmentLP::add_power_based(
     unit.dt.push_back(stage.real_duration(blocks[i]));
     unit.pmax.push_back(pmax);
     unit.pmin.push_back(pmin);
-    unit.ramp_up.push_back(ramp_up_.optval(stage.uid(), buid).value_or(pmax));
-    unit.ramp_down.push_back(
-        ramp_down_.optval(stage.uid(), buid).value_or(pmax));
-    unit.startup_cap.push_back(
-        startup_ramp_.optval(stage.uid(), buid).value_or(pmax));
-    unit.shutdown_cap.push_back(
-        shutdown_ramp_.optval(stage.uid(), buid).value_or(pmax));
+    const auto ru = ramp_up_.optval(stage.uid(), buid);
+    const auto rd = ramp_down_.optval(stage.uid(), buid);
+    unit.ramp_up.push_back(ru.value_or(pmax));
+    unit.ramp_down.push_back(rd.value_or(pmax));
+    // SU / SD default (§4.6): a ramp-limited unit starts / stops through
+    // at most P + RU·Δ_b (P + RD·Δ_b), so a start or a stop cannot jump
+    // past its own ramp; without a ramp the unit is quick (P̄).  The
+    // clamp to [P, P̄] is applied by add_power_based_rows.
+    const auto dt_b = unit.dt.back();
+    unit.startup_cap.push_back(startup_ramp_.optval(stage.uid(), buid)
+                                   .value_or(ru ? pmin + (*ru * dt_b) : pmax));
+    unit.shutdown_cap.push_back(shutdown_ramp_.optval(stage.uid(), buid)
+                                    .value_or(rd ? pmin + (*rd * dt_b) : pmax));
     unit.period.push_back(block_period[i]);
 
     std::vector<ColIndex> rup;
@@ -2711,6 +3524,126 @@ void CommitmentLP::add_power_based(
   }
 }
 
+std::vector<ColIndex> CommitmentLP::selective_transition_cols() const
+{
+  std::vector<ColIndex> cols;
+  for (const auto& [st_key, pending] : m_selective_pending_) {
+    for (const auto& entry : pending) {
+      cols.push_back(entry.col);
+    }
+  }
+  return cols;
+}
+
+void CommitmentLP::promote_transitions(SystemContext& sc, LinearProblem& lp)
+{
+  for (const auto& [st_key, pending] : m_selective_pending_) {
+    std::vector<ColIndex> fs_cols;
+    for (const auto& entry : pending) {
+      lp.set_col_integer(entry.col);
+      sc.add_integer_variable(entry.key,
+                              entry.col,
+                              IntegerDomain::Binary,
+                              entry.scope,
+                              entry.group,
+                              std::span<const BlockUid> {entry.blocks});
+      if (entry.fast_start) {
+        fs_cols.push_back(entry.col);
+      }
+    }
+    if (!fs_cols.empty()) {
+      lp.add_fast_start_cols(fs_cols);
+    }
+  }
+  m_selective_pending_.clear();
+  m_continuous_transitions_ = false;
+}
+
+bool transition_tie_safe_row(std::string_view constraint_name)
+{
+  static constexpr auto safe = std::to_array<std::string_view>({
+      CommitmentLP::LogicName,
+      CommitmentLP::ExclusionName,
+      CommitmentLP::MinUpTimeName,
+      CommitmentLP::MinDownTimeName,
+      CommitmentLP::MinUpCrossName,
+      CommitmentLP::MinDownCrossName,
+      CommitmentLP::MaxStartsName,
+  });
+  return std::ranges::contains(safe, constraint_name);
+}
+
+std::size_t promote_selective_transitions(std::span<CommitmentLP> commitments,
+                                          SystemContext& sc,
+                                          LinearProblem& lp)
+{
+  // Candidate columns → owning unit (index into @p commitments), over the
+  // column range the candidates span.
+  constexpr auto none = std::numeric_limits<std::uint32_t>::max();
+  std::vector<std::pair<std::size_t, std::uint32_t>> candidates;
+  [[maybe_unused]] std::size_t n_units = 0;
+  for (std::size_t unit = 0; unit < commitments.size(); ++unit) {
+    const auto cols = commitments[unit].selective_transition_cols();
+    n_units += cols.empty() ? 0 : 1;
+    for (const auto& col : cols) {
+      candidates.emplace_back(to_size(col), static_cast<std::uint32_t>(unit));
+    }
+  }
+  if (candidates.empty()) {
+    return 0;
+  }
+  const auto [lo_it, hi_it] = std::ranges::minmax_element(
+      candidates, {}, &std::pair<std::size_t, std::uint32_t>::first);
+  const auto lo = lo_it->first;
+  const auto hi = hi_it->first;
+  std::vector<std::uint32_t> owner(hi - lo + 1, none);
+  std::vector<bool> needs_binary(commitments.size(), false);
+  for (const auto& [col, unit] : candidates) {
+    owner[col - lo] = unit;
+    // A negative start / stop cost rewards v = w > 0; a positive lower
+    // bound (set after the build) forbids lowering a tie to 0.
+    const auto& sc_col = lp.col_at(ColIndex {static_cast<Index>(col)});
+    if (sc_col.cost < 0.0 || sc_col.lowb > 0.0) {
+      needs_binary[unit] = true;
+    }
+  }
+
+  // Every row but the unit's own tie-safe rows: a candidate there needs
+  // integrality (ramp SU·v / SD·w, startup tiers, power-based rows,
+  // min starts, user / PAMPL rows, any other element's row).
+  static constexpr auto cname = CommitmentLP::Element::class_name.full_name();
+  for (const auto& row : lp.get_rows()) {
+    if (row.class_name == cname && transition_tie_safe_row(row.constraint_name))
+    {
+      continue;
+    }
+    for (const auto& [col, coef] : row.cmap) {
+      const auto c = to_size(col);
+      if (coef == 0.0 || c < lo || c > hi) {
+        continue;
+      }
+      if (const auto unit = owner[c - lo]; unit != none) {
+        needs_binary[unit] = true;
+      }
+    }
+  }
+
+  std::size_t promoted = 0;
+  for (std::size_t unit = 0; unit < commitments.size(); ++unit) {
+    if (needs_binary[unit]) {
+      commitments[unit].promote_transitions(sc, lp);
+      ++promoted;
+    }
+  }
+  SPDLOG_DEBUG(
+      "transition_integrality = selective: {} of {} units keep binary "
+      "startup / shutdown ({} continuous columns considered)",
+      promoted,
+      n_units,
+      candidates.size());
+  return promoted;
+}
+
 bool CommitmentLP::add_to_output(OutputContext& out) const
 {
   static constexpr std::string_view cname = Element::class_name.full_name();
@@ -2724,10 +3657,25 @@ bool CommitmentLP::add_to_output(OutputContext& out) const
   // ``OutputContext::add_col_sol_integer`` for the rationale.
   out.add_col_sol_integer(cname, StatusName, pid, status_cols_, relaxed);
   out.add_col_cost(cname, StatusName, pid, status_cols_);
-  out.add_col_sol_integer(cname, StartupName, pid, startup_cols_, relaxed);
-  out.add_col_cost(cname, StartupName, pid, startup_cols_);
-  out.add_col_sol_integer(cname, ShutdownName, pid, shutdown_cols_, relaxed);
-  out.add_col_cost(cname, ShutdownName, pid, shutdown_cols_);
+  // Continuous v / w (`transition_integrality = continuous`, or
+  // `selective` not promoted): remove v = w ties before snapping, so a
+  // tie x = ½ is written 0 / 0 (the exact model's value), not 1 / 1.
+  if (has_continuous_transitions()) {
+    out.add_transition_sol_integer(cname,
+                                   StartupName,
+                                   ShutdownName,
+                                   pid,
+                                   startup_cols_,
+                                   shutdown_cols_,
+                                   relaxed);
+    out.add_col_cost(cname, StartupName, pid, startup_cols_);
+    out.add_col_cost(cname, ShutdownName, pid, shutdown_cols_);
+  } else {
+    out.add_col_sol_integer(cname, StartupName, pid, startup_cols_, relaxed);
+    out.add_col_cost(cname, StartupName, pid, startup_cols_);
+    out.add_col_sol_integer(cname, ShutdownName, pid, shutdown_cols_, relaxed);
+    out.add_col_cost(cname, ShutdownName, pid, shutdown_cols_);
+  }
 
   // Max-starts cap row duals (one per scope window, indexed by the
   // window-ending block).  Empty when ``commitment.max_starts`` is
@@ -2759,6 +3707,11 @@ bool CommitmentLP::add_to_output(OutputContext& out) const
   out.add_col_sol(cname, ColdStartName, pid, cold_start_cols_);
   out.add_col_cost(cname, ColdStartName, pid, cold_start_cols_);
   out.add_row_dual(cname, StartupTypeName, pid, startup_type_rows_);
+
+  // Configuration commitment: the configuration output Σ_k p_k and the
+  // dual of the share row Σ_k u_k = y.
+  out.add_col_sol(cname, GenerationName, pid, aggregate_cols_);
+  out.add_row_dual(cname, MemberShareName, pid, member_share_rows_);
   out.add_row_dual(cname, HotStartName, pid, hot_start_rows_);
   out.add_row_dual(cname, WarmStartName, pid, warm_start_rows_);
 
@@ -2785,6 +3738,9 @@ std::optional<ColIndex> CommitmentLP::gated_col(const SystemContext& sc,
                                                 const StageLP& stage,
                                                 BlockUid buid) const
 {
+  if (is_configuration_) {
+    return lookup_aggregate_col(scenario, stage, buid);
+  }
   if (!targets_demand_) {
     return sc.element(generator_index_)
         .lookup_generation_col(scenario, stage, buid);
@@ -2854,7 +3810,7 @@ void CommitmentLP::add_usage_to_output(OutputContext& out) const
   const auto& sc = out.system_context();
   const auto& sys = sc.system();
   const GeneratorLP* gen =
-      targets_demand_ ? nullptr : &sc.element(generator_index_);
+      targets_generator() ? &sc.element(generator_index_) : nullptr;
 
   STBIndexHolder<double> pmin_values;
   STBIndexHolder<double> at_pmin_values;
@@ -3104,6 +4060,389 @@ const CommitmentCrossTail* CommitmentLP::cross_stage_prev(
   }
   const auto it = cross_tails_.find({scenario.uid(), prev->uid()});
   return it != cross_tails_.end() ? &it->second : nullptr;
+}
+
+double CommitmentLP::carry_in_hours(const SystemContext& sc,
+                                    const StageLP& stage,
+                                    const CommitmentCrossTail* prev) const
+{
+  if (!stage.is_chronological() || commitment().is_cyclic()) {
+    return 0.0;
+  }
+  if (prev != nullptr) {
+    return prev->carry_left;  // the linked (or off) stage before
+  }
+  // Only the horizon start opens the window: a phase boundary or an
+  // unlinked stage restarts from `initial_status` without it.
+  const auto [prev_stage, prev_phase] = sc.simulation().prev_stage(stage);
+  return prev_stage == nullptr ? commitment().initial_carry_hours() : 0.0;
+}
+
+double CommitmentLP::carry_left_out_of_service(const SystemContext& sc,
+                                               const StageLP& stage,
+                                               const CommitmentCrossTail* prev)
+{
+  const double carry = carry_in_hours(sc, stage, prev);
+  if (carry <= commitment_carry_tol) {
+    return 0.0;
+  }
+  const auto& blocks = stage.blocks();
+  if (commitment().initial_status.value_or(0.0) >= 0.5) {
+    if (!blocks.empty()) {
+      warn_carry_cut(stage,
+                     blocks,
+                     0,
+                     carry,
+                     "the unit is out of service over the whole stage");
+    }
+    return 0.0;
+  }
+  double hours = 0.0;
+  for (const auto& block : blocks) {
+    hours += stage.real_duration(block);
+  }
+  return std::max(0.0, carry - hours);
+}
+
+void CommitmentLP::warn_carry_cut(const StageLP& stage,
+                                  std::span<const BlockLP> blocks,
+                                  std::size_t first,
+                                  double hours_left,
+                                  std::string_view why)
+{
+  if (carry_warned_) {
+    return;
+  }
+  carry_warned_ = true;
+  // Last block of the stage still inside the cut window.
+  auto last = first;
+  double t = 0.0;
+  for (auto i = first; i < blocks.size(); ++i) {
+    if (t >= hours_left - commitment_carry_tol) {
+      break;
+    }
+    last = i;
+    t += stage.real_duration(blocks[i]);
+  }
+  const auto& c = commitment();
+  const bool on = c.initial_status.value_or(0.0) >= 0.5;
+  SPDLOG_WARN(
+      "Commitment '{}': initial_status {} with initial_hours {} h < {} {} h "
+      "keeps the unit {} for {} more h, but {} — the carry-over window is "
+      "cut at stage {} blocks {}..{} (explicit data wins)",
+      c.name,
+      on ? 1 : 0,
+      std::abs(c.initial_hours.value_or(0.0)),
+      on ? "min_up_time" : "min_down_time",
+      (on ? c.min_up_time : c.min_down_time).value_or(0.0),
+      on ? "ON" : "OFF",
+      hours_left,
+      why,
+      stage.uid(),
+      blocks[first].uid(),
+      blocks[last].uid());
+}
+
+namespace
+{
+/// Reasons a commitment's prohibited zones are not emitted, each logged
+/// once per run (INFO).
+enum class ZoneSkip : std::uint8_t
+{
+  option_off = 0,
+  not_generator,
+  non_chronological,
+  relaxed,
+  power_based,
+  decomposition,
+  count_,
+};
+
+std::array<std::atomic<bool>, static_cast<std::size_t>(ZoneSkip::count_)>&
+zone_skip_logged() noexcept
+{
+  static std::array<std::atomic<bool>,
+                    static_cast<std::size_t>(ZoneSkip::count_)>
+      flags {};
+  return flags;
+}
+
+/// Lower bound below which a band end counts as zero (no coefficient).
+constexpr double zone_coef_tol = 1e-12;
+}  // namespace
+
+bool CommitmentLP::zones_apply(const SystemContext& sc,
+                               const StageLP& stage,
+                               bool chronological,
+                               bool is_relax,
+                               bool power_based,
+                               bool has_generator) const
+{
+  const auto& zones = commitment().prohibited_zones;
+  if (zones.empty()) {
+    return false;
+  }
+  const auto method = sc.options().method_type_enum();
+  std::optional<std::pair<ZoneSkip, std::string_view>> skip;
+  if (!sc.options().use_prohibited_zones()) {
+    skip = {ZoneSkip::option_off, "model_options.use_prohibited_zones = false"};
+  } else if (!has_generator || !commitment().targets_generator()) {
+    skip = {ZoneSkip::not_generator,
+            "the commitment gates no single Generator"};
+  } else if (method == MethodType::sddp || method == MethodType::cascade) {
+    skip = {ZoneSkip::decomposition,
+            "method sddp / cascade: no integer commitment there"};
+  } else if (!chronological) {
+    skip = {ZoneSkip::non_chronological, "non-chronological stage"};
+  } else if (is_relax) {
+    skip = {ZoneSkip::relaxed,
+            "relaxed commitment (relax, continuous phase or --no-mip)"};
+  } else if (power_based) {
+    skip = {ZoneSkip::power_based,
+            "power-based UC formulation (energy_block only)"};
+  }
+  if (!skip) {
+    return true;
+  }
+  auto& flag = zone_skip_logged()[static_cast<std::size_t>(skip->first)];
+  if (!flag.exchange(true, std::memory_order_relaxed)) {
+    SPDLOG_INFO(
+        "Commitment '{}': prohibited operating zones not emitted on stage {} "
+        "({}); the unit runs in [pmin, pmax].  Logged once per run for this "
+        "reason.",
+        commitment().name,
+        stage.uid(),
+        skip->second);
+  }
+  return false;
+}
+
+void CommitmentLP::add_zone_block(SystemContext& sc,
+                                  const ScenarioLP& scenario,
+                                  const StageLP& stage,
+                                  LinearProblem& lp,
+                                  BlockUid buid,
+                                  std::pair<ColIndex, ColIndex> gen_and_status,
+                                  std::pair<double, double> range,
+                                  std::map<BlockUid, ZoneBlock>& zones)
+{
+  const auto [gcol, ucol] = gen_and_status;
+  const auto [pmin, pmax] = range;
+  // A degenerate range (unit out, pmax = pmin) has no zone to avoid.
+  if (pmax - pmin <= 1e-9) {
+    return;
+  }
+  const auto bands =
+      allowed_operating_bands(pmin, pmax, commitment().prohibited_zones);
+  // The zones leave the whole range: nothing to emit.
+  if (bands.size() == 1 && bands.front().lower - pmin <= 1e-9
+      && pmax - bands.front().upper <= 1e-9)
+  {
+    return;
+  }
+  const auto cname = Element::class_name;
+  const auto cuid = uid();
+  const auto ctx = make_block_context(scenario.uid(), stage.uid(), buid);
+
+  // No band left: the unit cannot run in this block (u = 0).
+  if (bands.empty()) {
+    SPDLOG_WARN(
+        "Commitment '{}': the prohibited zones cover the whole range [{}, {}] "
+        "MW at stage {} block {}: the unit is kept off there",
+        commitment().name,
+        pmin,
+        pmax,
+        stage.uid(),
+        buid);
+    auto row =
+        SparseRow {
+            .class_name = cname,
+            .constraint_name = ZoneSelectName,
+            .variable_uid = cuid,
+            .context = ctx,
+        }
+            .less_equal(0.0);
+    row[ucol] = 1.0;
+    std::ignore = lp.add_row(std::move(row));
+    return;
+  }
+
+  ZoneBlock zb {
+      .ucol = ucol,
+      .ycols = {},
+      .lower = {},
+      .upper = {},
+      .upper_row = {},
+      .lower_row = {},
+  };
+  for (const auto& band : bands) {
+    zb.lower.push_back(band.lower);
+    zb.upper.push_back(band.upper);
+  }
+  // Several bands: one band binary y_k per block, Σ_k y_k = u.  One
+  // (narrowed) band: u itself selects it.
+  if (bands.size() > 1) {
+    const std::array<BlockUid, 1> blk {buid};
+    auto sel =
+        SparseRow {
+            .class_name = cname,
+            .constraint_name = ZoneSelectName,
+            .variable_uid = cuid,
+            .context = ctx,
+        }
+            .equal(0.0);
+    for (std::size_t k = 0; k < bands.size(); ++k) {
+      const auto name = ZoneBandNames.at(k);
+      const auto ycol =
+          sc.add_integer_col(lp,
+                             IntegerVariable::key(scenario,
+                                                  stage,
+                                                  Element::class_name,
+                                                  cuid,
+                                                  name,
+                                                  IntegerScope::Block,
+                                                  buid),
+                             SparseCol {
+                                 .lowb = 0.0,
+                                 .uppb = 1.0,
+                                 .pin_scale = true,
+                                 .class_name = cname,
+                                 .variable_name = name,
+                                 .variable_uid = cuid,
+                                 .context = ctx,
+                             },
+                             IntegerDomain::Binary,
+                             IntegerScope::Block,
+                             buid,
+                             std::span<const BlockUid> {blk});
+      zb.ycols.push_back(ycol);
+      sel[ycol] = 1.0;
+    }
+    sel[ucol] = -1.0;
+    std::ignore = lp.add_row(std::move(sel));
+  }
+
+  // Band envelope: L_k·y_k ≤ p ≤ U_k·y_k summed over k (exact for
+  // integer y; with one interval per band it is also the convex hull of
+  // the disjunction for one block).
+  const auto envelope = [&](std::string_view name,
+                            const std::vector<double>& ends,
+                            bool upper_side)
+  {
+    auto row = SparseRow {
+        .class_name = cname,
+        .constraint_name = name,
+        .variable_uid = cuid,
+        .context = ctx,
+    };
+    if (upper_side) {
+      row.less_equal(0.0);
+    } else {
+      row.greater_equal(0.0);
+    }
+    row[gcol] = 1.0;
+    if (zb.ycols.empty()) {
+      row[ucol] = -ends.front();
+    } else {
+      for (std::size_t k = 0; k < ends.size(); ++k) {
+        if (std::abs(ends[k]) > zone_coef_tol) {
+          row[zb.ycols[k]] = -ends[k];
+        }
+      }
+    }
+    return lp.add_row(std::move(row));
+  };
+  zb.upper_row = envelope(ZoneUpperName, zb.upper, true);
+  zb.lower_row = envelope(ZoneLowerName, zb.lower, false);
+  zones.emplace(buid, std::move(zb));
+}
+
+void CommitmentLP::add_zone_reserve_rows(
+    const SystemContext& sc,
+    const ScenarioLP& scenario,
+    const StageLP& stage,
+    LinearProblem& lp,
+    std::optional<ColIndex> capacity_col,
+    const std::map<BlockUid, ZoneBlock>& zones)
+{
+  if (zones.empty()) {
+    return;
+  }
+  const auto st_key = std::tuple {scenario.uid(), stage.uid()};
+  auto& up_rows = zone_upper_rows_[st_key];
+  auto& lo_rows = zone_lower_rows_[st_key];
+  for (const auto& [buid, zb] : zones) {
+    up_rows[buid] = zb.upper_row;
+    lo_rows[buid] = zb.lower_row;
+  }
+  const auto band_terms =
+      [](SparseRow& row, const ZoneBlock& zb, const std::vector<double>& ends)
+  {
+    if (zb.ycols.empty()) {
+      row[zb.ucol] = -ends.front();
+      return;
+    }
+    for (std::size_t k = 0; k < ends.size(); ++k) {
+      if (std::abs(ends[k]) > zone_coef_tol) {
+        row[zb.ycols[k]] = -ends[k];
+      }
+    }
+  };
+  // Copy of a gated provision row without the status / capacity terms:
+  // p ± Σ r (the headroom side of the row).
+  const auto copy_terms = [&](SparseRow& row, RowIndex src, ColIndex ucol)
+  {
+    for (const auto& [col, coef] : lp.row_at(src).cmap) {
+      if (col != ucol && (!capacity_col || col != *capacity_col)) {
+        row[col] = coef;
+      }
+    }
+  };
+  for (const auto& rprov : sc.elements<ReserveProvisionLP>()) {
+    if (!rprov.has_generator()
+        || sc.element_index(rprov.generator_sid()) != generator_index_)
+    {
+      continue;
+    }
+    for (const auto& [buid, zb] : zones) {
+      const auto ctx = make_block_context(scenario.uid(), stage.uid(), buid);
+      if (const auto urow =
+              rprov.lookup_up_provision_row(scenario, stage, buid))
+      {
+        auto row =
+            SparseRow {
+                .class_name = ReserveProvisionLP::Element::class_name,
+                .constraint_name = ZoneUpProvisionName,
+                .variable_uid = rprov.uid(),
+                .context = ctx,
+            }
+                .less_equal(0.0);
+        copy_terms(row, *urow, zb.ucol);
+        band_terms(row, zb, zb.upper);
+        std::ignore = lp.add_row(std::move(row));
+      }
+      if (const auto drow =
+              rprov.lookup_dn_provision_row(scenario, stage, buid))
+      {
+        auto row =
+            SparseRow {
+                .class_name = ReserveProvisionLP::Element::class_name,
+                .constraint_name = ZoneDnProvisionName,
+                .variable_uid = rprov.uid(),
+                .context = ctx,
+            }
+                .greater_equal(0.0);
+        copy_terms(row, *drow, zb.ucol);
+        band_terms(row, zb, zb.lower);
+        std::ignore = lp.add_row(std::move(row));
+      }
+    }
+  }
+}
+
+std::size_t CommitmentLP::block_note_count() noexcept
+{
+  return commitment_lp_block_note_hits().load(std::memory_order_relaxed);
 }
 
 }  // namespace gtopt

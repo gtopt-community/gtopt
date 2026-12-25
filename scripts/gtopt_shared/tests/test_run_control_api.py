@@ -223,7 +223,14 @@ def test_wait_for_terminal_status_timeout(tmp_path: Path) -> None:
 
 
 def test_terminal_statuses_match_the_cpp_writers() -> None:
-    for s in ("done", "stopped", "max_iterations", "error", "converged"):
+    for s in (
+        "done",
+        "stopped",
+        "max_iterations",
+        "stalled",
+        "error",
+        "converged",
+    ):
         assert s in st.TERMINAL_STATUSES
     for s in ("running", "initializing"):
         assert s not in st.TERMINAL_STATUSES

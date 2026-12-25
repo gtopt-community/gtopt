@@ -93,6 +93,7 @@ from cen2gtopt.pcp_archive import (
 from gtopt_shared import safe_archive
 from gtopt_shared.case_csv import add_compress_csv_argument
 from gtopt_shared.case_csv import configure as configure_compress_csv
+from gtopt_shared.check_options import parse_args_checked
 
 _LOG = logging.getLogger("cen2gtopt.pcp_solution")
 
@@ -647,9 +648,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     pd_ = sub.add_parser("dump", help="Dump one table")
     _common(pd_)
-    pd_.add_argument("--table", required=True)
+    pd_.add_argument(
+        "--table", required=True, help="Table of the solution database to dump"
+    )
     pd_.add_argument("--output", type=Path, help="Write CSV instead of head-printing")
-    pd_.add_argument("--head", type=int, default=20)
+    pd_.add_argument(
+        "--head",
+        type=int,
+        default=20,
+        help="Rows printed when no --output is given (default: %(default)s)",
+    )
     pd_.set_defaults(func=_cmd_dump)
 
     pl = sub.add_parser("lmp", help="Extract per-node LMPs from solution")
@@ -675,7 +683,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    args = parse_args_checked(build_parser(), argv)
     configure_compress_csv(args)
     if args.quiet:
         log_level = logging.WARNING

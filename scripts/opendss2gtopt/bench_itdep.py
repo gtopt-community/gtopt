@@ -60,6 +60,7 @@ from typing import Any
 from gtopt_shared import output_reader
 from gtopt_shared.download import download_to, offline, user_cache_dir
 from gtopt_shared.safe_archive import check_zip
+from gtopt_shared.check_options import parse_args_checked
 
 DATA_URL = (
     "https://zenodo.org/api/records/16452440/files/"
@@ -181,20 +182,23 @@ def parse(path: Path) -> Data:
     d.gen_t = [(int(n), cap, c) for _, n, cap, c in _block(eg, 0, 4)]
     d.gen_d = [(int(n), cap, c) for _, n, cap, c in _block(eg, 5, 4)]
     cg = s["Candidate generation"]
-    d.wind_t = [(int(n), cap, ic) for _, n, cap, ic, _, _ in _block(cg, 0, 6)]
-    d.wind_d = [(int(n), cap, ic) for _, n, cap, ic, _, _ in _block(cg, 7, 6)]
     el = s["Existing lines"]
-    d.line_t = [(int(a), int(b), c, x) for _, a, b, c, x in _block(el, 0, 5)]
-    d.fixed_d = [(int(a), int(b), c, r, x) for _, a, b, c, r, x in _block(el, 6, 6)]
-    d.repl_d = [(int(a), int(b), c, r, x) for _, a, b, c, r, x in _block(el, 13, 6)]
     cl = s["Candidate lines"]
+    d.line_t = [(int(a), int(b), c, x) for _, a, b, c, x in _block(el, 0, 5)]
     d.cand_t = [(int(a), int(b), c, x, ic) for _, a, b, c, x, ic in _block(cl, 0, 6)]
-    d.alt_d = [
-        (int(a), int(b), c, r, x, ic) for _, a, b, c, r, x, ic in _block(cl, 7, 7)
-    ]
-    d.new_d = [
-        (int(a), int(b), c, r, x, ic) for _, a, b, c, r, x, ic in _block(cl, 15, 7)
-    ]
+    if _is_dataport_layout(cg):
+        _parse_dataport_lines(d, cg, el, cl)
+    else:
+        d.wind_t = [(int(n), cap, ic) for _, n, cap, ic, _, _ in _block(cg, 0, 6)]
+        d.wind_d = [(int(n), cap, ic) for _, n, cap, ic, _, _ in _block(cg, 7, 6)]
+        d.fixed_d = [(int(a), int(b), c, r, x) for _, a, b, c, r, x in _block(el, 6, 6)]
+        d.repl_d = [(int(a), int(b), c, r, x) for _, a, b, c, r, x in _block(el, 13, 6)]
+        d.alt_d = [
+            (int(a), int(b), c, r, x, ic) for _, a, b, c, r, x, ic in _block(cl, 7, 7)
+        ]
+        d.new_d = [
+            (int(a), int(b), c, r, x, ic) for _, a, b, c, r, x, ic in _block(cl, 15, 7)
+        ]
     d.growth = [g for _, g in _block(s["LTU_Demand growth factors"], 0, 2)]
     d.prob = [p for _, p in _block(s["LTU_Probabilities"], 0, 2)]
     for b, k, h in _block(s["STU_Number of hours"], 0, 3):
@@ -213,6 +217,52 @@ def parse(path: Path) -> Data:
     return d
 
 
+def _is_dataport_layout(cand_gen: list[list[Any]]) -> bool:
+    """True for the IEEE DataPort layout (doi:10.21227/fszc-vp11): the
+    candidate-generation groups have no total-cost column, so the
+    distribution group starts at column 6 (column 7 in the Zenodo
+    companion)."""
+    head = cand_gen[0] if cand_gen else []
+    return len(head) > 6 and head[6] is not None
+
+
+def _parallel(r1: float, r2: float) -> float:
+    return r1 * r2 / (r1 + r2)
+
+
+def _parse_dataport_lines(
+    d: Data,
+    cand_gen: list[list[Any]],
+    existing: list[list[Any]],
+    candidates: list[list[Any]],
+) -> None:
+    """The DataPort workbooks list every existing feeder in one group
+    and every candidate feeder in another.  A candidate on an existing
+    corridor is a second circuit in parallel: it is mapped to the
+    replacement alternative it is equivalent to (ratings added,
+    impedances in parallel; exact for the LinDistFlow drop when the
+    circuits share the r/x ratio, as all of them do), the others are new
+    feeders.  This is the form of the Zenodo companion of the 36-node
+    system."""
+    d.wind_t = [(int(n), cap, ic) for _, n, cap, ic, _ in _block(cand_gen, 0, 5)]
+    d.wind_d = [(int(n), cap, ic) for _, n, cap, ic, _ in _block(cand_gen, 6, 5)]
+    lines = {(int(a), int(b)): (c, r, x) for _, a, b, c, r, x in _block(existing, 6, 6)}
+    reinforced: set[tuple[int, int]] = set()
+    for _, a, b, c, r, x, ic in _block(candidates, 7, 7):
+        key = (int(a), int(b))
+        if key in lines:
+            c0, r0, x0 = lines[key]
+            d.alt_d.append(
+                (key[0], key[1], c0 + c, _parallel(r0, r), _parallel(x0, x), ic)
+            )
+            reinforced.add(key)
+        else:
+            d.new_d.append((key[0], key[1], c, r, x, ic))
+    for key, (c, r, x) in lines.items():
+        dest = d.repl_d if key in reinforced else d.fixed_d
+        dest.append((key[0], key[1], c, r, x))
+
+
 def conditions(
     data: Data, per_season: int | None = None
 ) -> list[tuple[int, int, float]]:
@@ -228,6 +278,17 @@ def conditions(
         kept = sum(data.hours[k] for k in conds)
         keep += [(b, k[1], data.hours[k] * total / kept) for k in conds]
     return keep
+
+
+def _unique(name: str, used: set[str]) -> str:
+    """*name*, or ``name_<k>`` for the k-th unit at the same node or
+    circuit on the same corridor (the 334-node system has several)."""
+    out, k = name, 1
+    while out in used:
+        k += 1
+        out = f"{name}_{k}"
+    used.add(out)
+    return out
 
 
 def _node_bus(n: int) -> str:
@@ -363,8 +424,9 @@ def build(  # pylint: disable=too-many-locals,too-many-statements
             el["replaces"] = replaces
         lines.append(el)
 
+    names: set[str] = set()  # the 334-node system has parallel circuits
     for a, b, cap, x in data.line_t:
-        add_line(f"t{a}_{b}", a, b, cap, x)
+        add_line(_unique(f"t{a}_{b}", names), a, b, cap, x)
     seen: dict[str, int] = {}
     for a, b, cap, x, ic in data.cand_t:
         base = f"t{a}_{b}"
@@ -379,10 +441,11 @@ def build(  # pylint: disable=too-many-locals,too-many-statements
 
     gens: list[dict[str, Any]] = []
     profiles: list[dict[str, Any]] = []
+    used: set[str] = set()
     for n, cap, c in data.gen_t + (data.gen_d if dg else []):
         el = {
             "uid": len(gens) + 1,
-            "name": f"g{n}",
+            "name": _unique(f"g{n}", used),
             "bus": _node_bus(n),
             "pmin": 0.0,
             "pmax": cap,
@@ -392,7 +455,7 @@ def build(  # pylint: disable=too-many-locals,too-many-statements
             el.update({"qmin": -cap, "qmax": cap})
         gens.append(el)
     for n, cap, ic in data.wind_t + (data.wind_d if dg else []):
-        name = f"w{n}"
+        name = _unique(f"w{n}", used)
         gens.append(
             {
                 "uid": len(gens) + 1,
@@ -576,7 +639,13 @@ def case_variant(case: dict[str, Any]) -> str:
     return "dg" if dg else "no_dg"
 
 
-def _print_summary(summ: dict[str, Any], variant: str) -> None:
+def _print_summary(summ: dict[str, Any], variant: str | None) -> None:
+    if variant is None:  # no published split (e.g. the 334-node system)
+        for k, (t, d) in summ["table"].items():
+            print(f"{k:24s} T {t:9.3f} D {d:9.3f}")
+        print(f"total {summ['total']:.3f}")
+        print("built:", ", ".join(summ["built"]))
+        return
     paper = PAPER_TABLE_II[variant]
     print(f"{'item':24s} {'T':>9s} {'D':>9s} {'paper T':>9s} {'paper D':>9s}")
     for k, (t, d) in summ["table"].items():
@@ -618,17 +687,31 @@ def main(argv: list[str] | None = None) -> int:
         help="comma list of long-term scenarios to keep (default all: 1,2,3)",
     )
     ap.add_argument("--no-budget", action="store_true")
+    ap.add_argument(
+        "--budget",
+        type=float,
+        default=BUDGET,
+        help=f"annual investment budget [$] (default {BUDGET:.0f}, the "
+        "36-node system's)",
+    )
     ap.add_argument("--no-radiality", action="store_true")
     ap.add_argument("--name", default="itdep36")
     ap.add_argument(
         "--summarize", type=Path, help="gtopt output dir of the written case"
     )
-    args = ap.parse_args(argv)
+    ap.add_argument(
+        "--no-reference",
+        action="store_true",
+        help="summary without Table II of the 36-node system (e.g. for the "
+        "334-node workbook)",
+    )
+    args = parse_args_checked(ap, argv)
     args.output.mkdir(parents=True, exist_ok=True)
     case_path = args.output / f"{args.name}.json"
     if args.summarize:
         case = json.loads(case_path.read_text(encoding="utf-8"))
-        _print_summary(summarize(case, args.summarize), case_variant(case))
+        variant = None if args.no_reference else case_variant(case)
+        _print_summary(summarize(case, args.summarize), variant)
         return 0
     data = parse(args.data_file or fetch(args.data))
     omegas = (
@@ -642,7 +725,7 @@ def main(argv: list[str] | None = None) -> int:
         dg_q=args.dg_q,
         per_season=args.conditions,
         growth_scenarios=omegas,
-        budget=None if args.no_budget else BUDGET,
+        budget=None if args.no_budget else args.budget,
         radiality=not args.no_radiality,
     )
     case_path.write_text(json.dumps(case, indent=1), encoding="utf-8")

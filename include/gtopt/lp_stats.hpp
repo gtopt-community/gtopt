@@ -24,6 +24,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <gtopt/linear_problem.hpp>
@@ -124,5 +125,24 @@ struct ScenePhaseLPStats
  */
 void log_lp_stats_summary(const std::vector<ScenePhaseLPStats>& entries,
                           double ratio_threshold = 1e7);
+
+class PlanningLP;
+
+/**
+ * @brief Log the LP coefficient analysis WITH the cut rows.
+ *
+ * The flatten-time statistics of `log_lp_stats_summary` never see cut
+ * rows (they are added after the build).  Call this right after a cut
+ * install (boundary cuts, ...): one line with the LP-raw coefficient
+ * range of the active cut rows and the global range including them, one
+ * line with the cut coefficient filter totals (terms dropped by rule and
+ * the worst rhs relaxation, in the row's physical units: USD for
+ * optimality cuts).  Silent when no LP holds cuts.
+ *
+ * @param planning_lp  The planning LP (every scene / phase cell).
+ * @param what         Label of the install ("boundary cuts").
+ */
+void log_cut_coefficient_stats(const PlanningLP& planning_lp,
+                               std::string_view what);
 
 }  // namespace gtopt

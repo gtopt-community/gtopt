@@ -61,7 +61,11 @@ from typing import Any
 
 import pyarrow.parquet as pq
 
+from gtopt_shared.case_files import merge_system_files
+from gtopt_shared.future_cost import BOUNDARY_CUT_FILTERS, BOUNDARY_CUTS_MODES
 from gtopt_shared.json_input import load_json, logical_json_path
+from gtopt_shared.solution_csv import cost_cells, planning_method
+from ._paths import options_block
 
 log = logging.getLogger(__name__)
 
@@ -92,6 +96,17 @@ MIP_SOLVER_OPTIONS = ("sddp", "case")
 SDDP_DEFAULT_ALGORITHM = "barrier"
 #: Boundary-cut sharing modes accepted by ``--mip-cut-sharing``.
 CUT_SHARING = ("per_scene", "shared", "multicut")
+#: ``--mip-boundary-mode`` / ``--mip-cut-filter`` value that copies the
+#: setting from the case's own FutureCost element (the end-of-horizon
+#: boundary, e.g. the plp2gtopt PLP planes), so one choice serves both
+#: boundary files.
+FROM_CASE = "case"
+#: ``--mip-boundary-mode`` values: ``case`` or a ``FutureCost.mode``.
+MIP_BOUNDARY_MODES = (FROM_CASE, *BOUNDARY_CUTS_MODES)
+#: ``--mip-cut-filter`` values: ``case`` or a ``FutureCost.cut_filter``.
+MIP_CUT_FILTERS = (FROM_CASE, *BOUNDARY_CUT_FILTERS)
+#: Modes whose terminal layout is not the per-scene multicut one.
+_NO_MULTICUT_MODES = ("phi_expectation", "average")
 #: CPLEX directives of an iterative-LP prm that are wrong for a MIP root.
 _LP_ONLY_PRM = (
     "CPXPARAM_LPMethod",
@@ -376,7 +391,37 @@ def _drop_horizon_end(system: dict[str, Any]) -> list[str]:
     return dropped
 
 
-def make_mip_case(  # pylint: disable=too-many-arguments
+def _case_boundary_setting(
+    value: str | None, elements: list[dict[str, Any]], key: str
+) -> str | None:
+    """*value*, or the case element's *key* when *value* is ``case``."""
+    if value != FROM_CASE:
+        return value
+    for fc in elements:
+        if fc.get(key) is not None:
+            return str(fc[key])
+    return None
+
+
+def contingency_off_notes(case: dict[str, Any]) -> list[str]:
+    """A warning when *case* has contingencies but no N-1 rows (mode off).
+
+    A SDDP / cascade case carries ``contingency_mode`` off (gtopt builds the
+    N-1 rows on ``method = monolithic`` only), and the MIP stage inherits it.
+    """
+    outages = (case.get("system") or {}).get("contingency_array") or []
+    mo = (case.get("options") or {}).get("model_options") or {}
+    if not outages or str(mo.get("contingency_mode", "off")) != "off":
+        return []
+    return [
+        f"WARNING: N-1 security is off: the case has {len(outages)} contingencies "
+        "and model_options.contingency_mode is off, so this MIP builds no N-1 "
+        "rows; pass --set model_options.contingency_mode=<mode> to gtopt to "
+        "build them"
+    ]
+
+
+def make_mip_case(  # pylint: disable=too-many-arguments,too-many-locals
     data: dict[str, Any],
     boundary_cuts: Path,
     *,
@@ -385,10 +430,22 @@ def make_mip_case(  # pylint: disable=too-many-arguments
     cut_sharing: str = "per_scene",
     param_file: Path | None = None,
     solver_options: str = "sddp",
+    boundary_mode: str | None = None,
+    cut_filter: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The ``mip`` stage sub-case (see the module docstring)."""
+    """The ``mip`` stage sub-case (see the module docstring).
+
+    *boundary_mode* / *cut_filter* set ``FutureCost.mode`` /
+    ``FutureCost.cut_filter`` of the imported boundary; ``case`` copies the
+    case's own FutureCost value (the end-of-horizon boundary), None leaves
+    the field unset (gtopt's default: ``separated``, ``none``).
+    """
     if cut_sharing not in CUT_SHARING:
         raise StageError(f"cut sharing '{cut_sharing}' not in {CUT_SHARING}")
+    if boundary_mode is not None and boundary_mode not in MIP_BOUNDARY_MODES:
+        raise StageError(f"boundary mode '{boundary_mode}' not in {MIP_BOUNDARY_MODES}")
+    if cut_filter is not None and cut_filter not in MIP_CUT_FILTERS:
+        raise StageError(f"cut filter '{cut_filter}' not in {MIP_CUT_FILTERS}")
     if solver_options not in MIP_SOLVER_OPTIONS:
         raise StageError(
             f"solver options '{solver_options}' not in {MIP_SOLVER_OPTIONS}"
@@ -410,17 +467,30 @@ def make_mip_case(  # pylint: disable=too-many-arguments
     sim, phase_uid = first_phase_simulation(out.get("simulation") or {})
     out["simulation"] = sim
     system = out.setdefault("system", {})
-    replaced = [str(fc.get("name")) for fc in system.get("future_cost_array") or []]
-    system["future_cost_array"] = [
-        {
-            "uid": 1,
-            "name": BOUNDARY_NAME,
-            "description": "phase-0 boundary cuts of the sddp stage",
-            "cuts_file": str(boundary_cuts),
-            "sharing": cut_sharing,
-            "cut_splice": "off",
-        }
+    case_fcs = [
+        fc for fc in system.get("future_cost_array") or [] if isinstance(fc, dict)
     ]
+    replaced = [str(fc.get("name")) for fc in case_fcs]
+    mode = _case_boundary_setting(boundary_mode, case_fcs, "mode")
+    filt = _case_boundary_setting(cut_filter, case_fcs, "cut_filter")
+    if mode in _NO_MULTICUT_MODES and cut_sharing == "multicut":
+        raise StageError(
+            f"boundary mode '{mode}' cannot use cut sharing 'multicut' "
+            "(its terminal layout is not one varphi per scene)"
+        )
+    element: dict[str, Any] = {
+        "uid": 1,
+        "name": BOUNDARY_NAME,
+        "description": "phase-0 boundary cuts of the sddp stage",
+        "cuts_file": str(boundary_cuts),
+        "sharing": cut_sharing,
+        "cut_splice": "off",
+    }
+    if mode is not None:
+        element["mode"] = mode
+    if filt is not None:
+        element["cut_filter"] = filt
+    system["future_cost_array"] = [element]
     dropped = [] if keep_efin else _drop_horizon_end(system)
     algo_from = "case"
     if solver_options == "sddp":
@@ -436,6 +506,8 @@ def make_mip_case(  # pylint: disable=too-many-arguments
         "future_cost_replaced": replaced,
         "horizon_end_fields_dropped": dropped,
         "cut_sharing": cut_sharing,
+        "boundary_mode": mode,
+        "cut_filter": filt,
         "solver_options_from": algo_from,
     }
     return out, info
@@ -672,6 +744,8 @@ class StageOptions:  # pylint: disable=too-many-instance-attributes
     deterministic: bool = False
     mip_keep_efin: bool = False
     mip_cut_sharing: str = "per_scene"
+    mip_boundary_mode: str | None = None
+    mip_cut_filter: str | None = None
     mip_solver_options: str = "sddp"
     solver: str | None = None
 
@@ -694,7 +768,7 @@ def prepare_stage(
         raise StageError(f"unknown stage '{so.stage}' (sddp or mip)")
     data = _load(case_json)
     case_sha = sha256_file(case_json)
-    opts = data.get("options") or {}
+    opts = options_block(data)
     staged = staged_path(case_json, so.stage)
     run = StageRun(
         stage=so.stage,
@@ -706,7 +780,7 @@ def prepare_stage(
     if so.stage == "sddp":
         out, info = make_sddp_case(data, deterministic=so.deterministic)
         run.info["sddp"] = info
-        staged_opts = out.get("options") or {}
+        staged_opts = options_block(out)
         run.info["resumed"] = resumed_sddp(staged_opts, gtopt_extra)
         persist = hot_start_cuts_persist(staged_opts, gtopt_extra)
         run.info["resumed_cuts_persist"] = persist
@@ -742,14 +816,17 @@ def prepare_stage(
         if param is not None:
             run.notes.append(f"MIP cplex prm (LP-only pins dropped): {param}")
     boundary = (mip_dir / "boundary_cuts.csv").resolve()
+    # Merged: make_mip_case also edits the elements of the fragments.
     out, info = make_mip_case(
-        data,
+        merge_system_files(data, case_json),
         boundary,
         deterministic=so.deterministic,
         keep_efin=so.mip_keep_efin,
         cut_sharing=so.mip_cut_sharing,
         param_file=param,
         solver_options=so.mip_solver_options,
+        boundary_mode=so.mip_boundary_mode,
+        cut_filter=so.mip_cut_filter,
     )
     if so.mip_solver_options == "sddp":
         run.gtopt_args = solver_set_args(out["options"])
@@ -758,6 +835,8 @@ def prepare_stage(
     if rc != 0 or not boundary.is_file():
         raise StageError(f"gtopt-cuts transform failed (rc {rc}) on {cut}")
     run.info["mip"] = info
+    if not any("contingency_mode" in arg for arg in gtopt_extra):
+        run.notes.extend(contingency_off_notes(out))
     run.info["cuts_from"] = str(cuts_from.resolve())
     run.info["cut_file"] = str(cut.resolve())
     run.info["cut_sha256"] = sha256_file(cut)
@@ -904,19 +983,20 @@ def negative_lmps(results: Path, tol: float = 1e-6) -> dict[str, Any]:
 
 
 def scene_objectives(results: Path) -> dict[str, float]:
-    """``obj_value`` per scene of ``solution.csv`` (summed over phases)."""
+    """Cost per scene of ``solution.csv`` (:func:`cost_cells`)."""
     path = results / "solution.csv"
     out: dict[str, float] = {}
     if not path.is_file():
         return out
     with open(path, encoding="utf-8", newline="") as fh:
-        for row in csv.DictReader(fh):
-            try:
-                val = float(row.get("obj_value") or "nan")
-            except ValueError:
-                continue
-            scene = str(row.get("scene", ""))
-            out[scene] = out.get(scene, 0.0) + val
+        cells = list(csv.DictReader(fh))
+    for row in cost_cells(cells, planning_method(results)):
+        try:
+            val = float(row.get("obj_value") or "nan")
+        except ValueError:
+            continue
+        scene = str(row.get("scene", ""))
+        out[scene] = out.get(scene, 0.0) + val
     return out
 
 

@@ -37,6 +37,7 @@ from gtopt_shared.aperture_merge import (
 from gtopt_shared.aperture_order import order_wettest_first, wetness_sort_key
 from gtopt_shared.csv_io import write_csv
 from gtopt_shared.dataframe import to_long_layout
+from gtopt_shared.parallel import Task, detected_cores, run_ordered
 from gtopt_shared.safe_archive import require_plain_name
 from gtopt_shared.parquet import (
     DEFAULT_COMPRESSION as _DEFAULT_COMPRESSION,
@@ -353,60 +354,55 @@ def build_aperture_array(
     return ApertureResult(aperture_array, extra_scenarios)
 
 
-def _compute_wetness_over_stages(
-    aflce_parser: Any,
-    block_parser: Any,
-    valid_plp_stages: set[int],
-) -> Dict[int, float]:
-    """Inner reducer shared by :func:`compute_phase_wetness` and
-    :func:`compute_global_wetness`.
+def stage_wetness(aflce_parser: Any, block_parser: Any) -> np.ndarray:
+    """``flow x duration`` per PLP stage and hydrology, over all centrals.
 
-    Iterates ``aflce_parser`` once, summing ``flow × duration`` for every
-    block whose 1-based PLP stage is in ``valid_plp_stages``.  Returns
-    ``hydro_1based → total_water``; hydrologies with no contribution are
-    omitted.
+    One pass over ``aflce_parser``; the result has shape
+    ``(last_stage + 1, num_hydros)`` and its row 0 is unused (PLP stages
+    are 1-based).  A window of stages is a sum of rows, so the callers
+    that need many windows compute this table once.
     """
-    if aflce_parser is None or block_parser is None or not valid_plp_stages:
-        return {}
+    if aflce_parser is None or block_parser is None or not block_parser.items:
+        return np.zeros((0, 0))
+    numbers = np.array([int(b["number"]) for b in block_parser.items])
+    stage_of = np.zeros(numbers.max() + 1, dtype=np.int64)
+    dur_of = np.zeros(numbers.max() + 1)
+    stage_of[numbers] = [int(b["stage"]) for b in block_parser.items]
+    dur_of[numbers] = [float(b["duration"]) for b in block_parser.items]
 
-    # Block-number -> duration for blocks falling inside the window.
-    block_dur: Dict[int, float] = {}
-    for blk in block_parser.items:
-        if int(blk["stage"]) in valid_plp_stages:
-            block_dur[int(blk["number"])] = float(blk["duration"])
-
-    if not block_dur:
-        return {}
-
-    wetness: Dict[int, float] = {}
-    for central in aflce_parser.items:
-        flow = central.get("flow")
-        block_nums = central.get("block")
-        if flow is None or block_nums is None or flow.size == 0:
+    flows = [
+        (np.asarray(c["block"], dtype=np.int64), c["flow"])
+        for c in aflce_parser.items
+        if c.get("flow") is not None
+        and c.get("block") is not None
+        and c["flow"].size > 0
+    ]
+    num_hydros = max((flow.shape[1] for _, flow in flows), default=0)
+    table = np.zeros((int(stage_of.max()) + 1, num_hydros))
+    for block, flow in flows:
+        known = (block >= 0) & (block < len(dur_of))
+        if not known.all():
+            block, flow = block[known], flow[known]
+        if len(block) == 0:
             continue
-
-        # Build a duration vector aligned with this central's block order.
-        # Blocks not in the window contribute 0 → row drops out of the
-        # sum.  One numpy multiply per central, no Python inner loop.
-        dur_vec = np.fromiter(
-            (block_dur.get(int(b), 0.0) for b in block_nums),
-            dtype=np.float64,
-            count=len(block_nums),
+        # NaN -> 0 so one missing value does not poison the ranking.
+        water = np.nan_to_num(flow, nan=0.0) * dur_of[block][:, None]
+        stage = stage_of[block]
+        # One reduction per run of blocks of the same stage.
+        starts = np.flatnonzero(np.r_[True, stage[1:] != stage[:-1]])
+        np.add.at(
+            table[:, : flow.shape[1]],
+            stage[starts],
+            np.add.reduceat(water, starts, axis=0),
         )
-        if not dur_vec.any():
-            continue
+    return table
 
-        # NaN -> 0 so a single missing flow value doesn't poison the
-        # whole hydro's ranking (apertures would all sort to NaN-end
-        # otherwise).
-        flow_clean = np.nan_to_num(flow, nan=0.0)
-        contrib = (flow_clean * dur_vec[:, None]).sum(axis=0)  # (num_hydros,)
-        for h0, val in enumerate(contrib):
-            if val:
-                hydro_1based = h0 + 1
-                wetness[hydro_1based] = wetness.get(hydro_1based, 0.0) + float(val)
 
-    return wetness
+def _window_wetness(table: np.ndarray, first: int, last: int) -> Dict[int, float]:
+    """``hydro_1based -> water`` of PLP stages *first*..*last* (1-based,
+    inclusive); hydrologies with no water are omitted."""
+    total = table[first : last + 1].sum(axis=0)
+    return {h0 + 1: float(val) for h0, val in enumerate(total) if val}
 
 
 def compute_phase_wetness(
@@ -414,6 +410,7 @@ def compute_phase_wetness(
     block_parser: Any,
     phase: Dict[str, Any],
     num_stages: int,
+    table: Optional[np.ndarray] = None,
 ) -> Dict[int, float]:
     """Sum ``flow × duration`` over a phase for every hydrology.
 
@@ -443,6 +440,8 @@ def compute_phase_wetness(
         Phase definition with ``first_stage`` (0-based) and ``count_stage``.
     num_stages : int
         Number of output stages (clamps the phase window upper bound).
+    table : ndarray, optional
+        :func:`stage_wetness` of the two parsers, when already computed.
 
     Returns
     -------
@@ -459,13 +458,10 @@ def compute_phase_wetness(
     last_plp_stage = min(first_stage_0 + count, num_stages)
     if last_plp_stage <= first_stage_0:
         return {}
+    if table is None:
+        table = stage_wetness(aflce_parser, block_parser)
     # PLP stages are 1-based; phase first_stage is 0-based.
-    valid_plp_stages = set(range(first_stage_0 + 1, last_plp_stage + 1))
-    return _compute_wetness_over_stages(
-        aflce_parser,
-        block_parser,
-        valid_plp_stages,
-    )
+    return _window_wetness(table, first_stage_0 + 1, last_plp_stage)
 
 
 def compute_global_wetness(
@@ -486,12 +482,7 @@ def compute_global_wetness(
     """
     if num_stages <= 0:
         return {}
-    valid_plp_stages = set(range(1, num_stages + 1))
-    return _compute_wetness_over_stages(
-        aflce_parser,
-        block_parser,
-        valid_plp_stages,
-    )
+    return _window_wetness(stage_wetness(aflce_parser, block_parser), 1, num_stages)
 
 
 def build_phase_apertures(
@@ -528,9 +519,10 @@ def build_phase_apertures(
     wettest.  ``aperture_probabilities`` is written only on a phase whose
     probabilities are not uniform (gtopt's default weight).
 
-    Compaction: the per-phase fields are omitted when every phase's list
-    equals its projection onto the global ``aperture_array`` order and
-    carries no ``aperture_probabilities`` — the C++ fallback (empty
+    Compaction: the per-phase fields are omitted when every phase lists the
+    whole ``aperture_array`` in its order (a subset must be written: the
+    C++ fallback would solve every aperture) and carries no
+    ``aperture_probabilities`` — the C++ fallback (empty
     ``Phase.apertures`` → iterate ``aperture_array``) is then identical.
 
     The function modifies ``phase_array`` **in place**.
@@ -580,6 +572,7 @@ def build_phase_apertures(
 
     # (PLP stages are 1-based; phase["first_stage"] is 0-based.)
     phase_sets: List[Tuple[List[int], Dict[int, float]]] = []
+    water = stage_wetness(aflce_parser, block_parser)
     for phase in phase_array:
         first_stage_0 = phase["first_stage"]
         count = phase["count_stage"]
@@ -607,21 +600,19 @@ def build_phase_apertures(
         uid_prob = {
             representative.get(src, src): m / entries for src, m in mass.items()
         }
-        wetness = compute_phase_wetness(aflce_parser, block_parser, phase, num_stages)
+        wetness = compute_phase_wetness(
+            aflce_parser, block_parser, phase, num_stages, water
+        )
         phase_sets.append((order_wettest_first(uid_prob, wetness), uid_prob))
 
     # Omit per-phase apertures only when the C++ fallback (empty
     # Phase.apertures → iterate aperture_array in order, default
     # weights) would produce identical behaviour.
     global_order = [a["uid"] for a in aperture_array]
-
-    def _projected(uids: List[int]) -> List[int]:
-        s = set(uids)
-        return [u for u in global_order if u in s]
-
     probe: Dict[str, Any] = {}
     all_match_global = all(
-        uids == _projected(uids) and not set_phase_apertures(probe, uids, prob, by_uid)
+        (not uids or uids == global_order)
+        and not set_phase_apertures(probe, uids, prob, by_uid)
         for uids, prob in phase_sets
     )
     if all_match_global:
@@ -634,6 +625,93 @@ def build_phase_apertures(
                 len(uids),
                 ", ".join(f"{u}:{prob[u]:.4g}" for u in uids),
             )
+
+
+def _write_central_afluents(
+    central_data: Dict[str, Any],
+    blocks: List[Dict[str, Any]],
+    extra_hydros: List[int],
+    flow_dir: Path,
+    options: Optional[Dict[str, Any]],
+    hydro_uid_map: Optional[Dict[int, int]],
+) -> None:
+    """Write ``<central>.parquet`` of :func:`write_aperture_afluents`."""
+    # The name becomes a file name under flow_dir: refuse separators.
+    central_name = require_plain_name(central_data["name"], what="central name")
+    # plpaflce.dat stores flow data as a 2-D numpy array:
+    # shape = (num_central_blocks, num_hydrologies).
+    # Key is "flow" (not "flows").
+    flow_matrix = central_data.get("flow")
+    if flow_matrix is None or len(flow_matrix) == 0:
+        return
+
+    # The aflce block list may not start at 1: row of each case block,
+    # -1 when this central has no data for it.
+    central_blocks = central_data.get("block")
+    row_of: Dict[int, int] = (
+        {}
+        if central_blocks is None
+        else {int(b): row for row, b in enumerate(central_blocks)}
+    )
+    rows = np.array([row_of.get(int(b["number"]), -1) for b in blocks], dtype=int)
+    found = rows >= 0
+    if not found.all():
+        _LOG.debug(
+            "%d block(s) not found in afluent data for central %s; using 0.0",
+            int((~found).sum()),
+            central_name,
+        )
+
+    num_hydro_cols: int = flow_matrix.shape[1] if len(flow_matrix.shape) > 1 else 0
+
+    stage_col = [b.get("stage", 1) for b in blocks]
+    block_col = [b["number"] for b in blocks]
+    # One scenario column per extra hydrology: the assigned scenario
+    # UID, or the 1-based hydrology index without a map.
+    value_cols: Dict[int, np.ndarray] = {}
+    for hydro_0based in extra_hydros:
+        scenario_uid = (hydro_uid_map or {}).get(hydro_0based, hydro_0based + 1)
+        values = np.zeros(len(blocks))
+        if hydro_0based < num_hydro_cols:
+            values[found] = flow_matrix[rows[found], hydro_0based]
+        value_cols[scenario_uid] = values
+
+    if not value_cols:
+        return
+
+    arrays: Dict[str, Any] = {
+        "stage": pa.array(stage_col, type=pa.int32()),
+        "block": pa.array(block_col, type=pa.int32()),
+    }
+    for scen_uid, values in sorted(value_cols.items()):
+        arrays[f"uid:{scen_uid}"] = pa.array(values, type=pa.float64())
+
+    table = pa.table(arrays)
+    # Emit the tidy long layout gtopt's reader expects (default),
+    # matching BaseWriter.write_dataframe.  ``layout: "wide"`` / excel
+    # keep the wide intermediate for tooling.
+    if (options or {}).get("layout", "long") == "long" and not (options or {}).get(
+        "excel_output", False
+    ):
+        long_df = to_long_layout(table.to_pandas())
+        if long_df is not None:
+            table = pa.Table.from_pandas(long_df, preserve_index=False)
+    fmt = (options or {}).get("output_format", "parquet")
+    if fmt == "csv":
+        out_path = flow_dir / f"{central_name}.csv"
+        write_csv(table, out_path)
+    else:
+        out_path = flow_dir / f"{central_name}.parquet"
+        comp = _probe_parquet_codec(
+            (options or {}).get("compression", _DEFAULT_COMPRESSION)
+        )
+        comp_level = (options or {}).get("compression_level")
+        pq_kw: dict[str, Any] = {}
+        if comp:
+            pq_kw["compression"] = comp
+        if comp_level:
+            pq_kw["compression_level"] = int(comp_level)
+        pq.write_table(table, out_path, **pq_kw)
 
 
 def write_aperture_afluents(
@@ -686,99 +764,16 @@ def write_aperture_afluents(
     # *which* hydrology indices are extra — not to drive the block iteration.
     blocks = block_parser.items
 
-    for central_data in aflce_parser.items:
-        # The name becomes a file name under flow_dir: refuse separators.
-        central_name = require_plain_name(central_data["name"], what="central name")
-        # plpaflce.dat stores flow data as a 2-D numpy array:
-        # shape = (num_central_blocks, num_hydrologies).
-        # Key is "flow" (not "flows").
-        flow_matrix = central_data.get("flow")
-        if flow_matrix is None or len(flow_matrix) == 0:
-            continue
-
-        # The afflce block list may not start at 1; build a mapping so we
-        # can look up the correct row by block number.
-        central_block_nums = central_data.get("block")  # numpy array of block numbers
-        block_num_to_row: Dict[int, int] = {}
-        if central_block_nums is not None:
-            for row_idx, blk_num in enumerate(central_block_nums):
-                block_num_to_row[int(blk_num)] = row_idx
-
-        num_hydro_cols: int = flow_matrix.shape[1] if len(flow_matrix.shape) > 1 else 0
-
-        # One scenario column per extra hydrology
-        stage_col: List[int] = []
-        block_col: List[int] = []
-        value_cols: Dict[int, List[float]] = {}
-        for hydro_0based in extra_hydros:
-            # Use the assigned scenario UID from the map, or fallback
-            # to 1-based hydrology index for backward compatibility.
-            scenario_uid = (
-                hydro_uid_map[hydro_0based]
-                if hydro_uid_map and hydro_0based in hydro_uid_map
-                else hydro_0based + 1
+    # One independent file per central; numpy and the Parquet encoder
+    # release the GIL, so threads are enough.
+    run_ordered(
+        [
+            Task(
+                str(central["name"]),
+                _write_central_afluents,
+                (central, blocks, extra_hydros, flow_dir, options, hydro_uid_map),
             )
-            value_cols[scenario_uid] = []
-
-        for block in blocks:
-            block_num = block["number"]
-            stage_num = block.get("stage", 1)
-            mat_row: Optional[int] = block_num_to_row.get(block_num)
-
-            for hydro_0based in extra_hydros:
-                scenario_uid = (
-                    hydro_uid_map[hydro_0based]
-                    if hydro_uid_map and hydro_0based in hydro_uid_map
-                    else hydro_0based + 1
-                )
-                if mat_row is not None and hydro_0based < num_hydro_cols:
-                    value = float(flow_matrix[mat_row, hydro_0based])
-                else:
-                    if mat_row is None:
-                        _LOG.debug(
-                            "Block %d not found in afluent data for central %s; using 0.0",
-                            block_num,
-                            central_name,
-                        )
-                    value = 0.0
-                value_cols[scenario_uid].append(value)
-
-            stage_col.append(stage_num)
-            block_col.append(block_num)
-
-        if not value_cols:
-            continue
-
-        arrays: Dict[str, Any] = {
-            "stage": pa.array(stage_col, type=pa.int32()),
-            "block": pa.array(block_col, type=pa.int32()),
-        }
-        for scen_uid, values in sorted(value_cols.items()):
-            arrays[f"uid:{scen_uid}"] = pa.array(values, type=pa.float64())
-
-        table = pa.table(arrays)
-        # Emit the tidy long layout gtopt's reader expects (default),
-        # matching BaseWriter.write_dataframe.  ``layout: "wide"`` / excel
-        # keep the wide intermediate for tooling.
-        if (options or {}).get("layout", "long") == "long" and not (options or {}).get(
-            "excel_output", False
-        ):
-            long_df = to_long_layout(table.to_pandas())
-            if long_df is not None:
-                table = pa.Table.from_pandas(long_df, preserve_index=False)
-        fmt = (options or {}).get("output_format", "parquet")
-        if fmt == "csv":
-            out_path = flow_dir / f"{central_name}.csv"
-            write_csv(table, out_path)
-        else:
-            out_path = flow_dir / f"{central_name}.parquet"
-            comp = _probe_parquet_codec(
-                (options or {}).get("compression", _DEFAULT_COMPRESSION)
-            )
-            comp_level = (options or {}).get("compression_level")
-            pq_kw: dict[str, Any] = {}
-            if comp:
-                pq_kw["compression"] = comp
-            if comp_level:
-                pq_kw["compression_level"] = int(comp_level)
-            pq.write_table(table, out_path, **pq_kw)
+            for central in aflce_parser.items
+        ],
+        min(detected_cores(), 8),
+    )

@@ -7,10 +7,12 @@ name: Release
 #
 # Release assets are signed: the linux-x86_64 job writes the CycloneDX SBOM
 # (gtopt.cdx.json, tools/generate_sbom.py) and the release job writes
-# SHA256SUMS plus a minisign signature per asset when the repository secret
-# GTOPT_RELEASE_MINISIGN_KEY is set (tools/sign_release.sh;
-# .github/release-signing/minisign.pub is committed).  Users verify with
-# tools/verify_release.sh; see docs/security.md "Release signing".
+# SHA256SUMS plus a minisign signature per asset from the repository secret
+# GTOPT_RELEASE_MINISIGN_KEY (tools/sign_release.sh;
+# .github/release-signing/minisign.pub is committed) -- required on a tag
+# push, optional on dry runs -- and, on a tag push, a build-provenance
+# attestation per asset.  Users verify with tools/verify_release.sh; see
+# docs/security.md "Release signing".
 #
 #   push of a tag vX.Y.Z  -> build, test, create the draft release
 #   workflow_dispatch     -> dry run: build, test and upload everything as
@@ -48,7 +50,6 @@ permissions:
   contents: read
 
 env:
-  HIGHS_VERSION: v1.16.1  # = the pin in .github/actions/install-highs and plugins/CMakeLists.txt
   CPM_SOURCE_CACHE: ${{ github.workspace }}/cpm_modules
   CCACHE_BASEDIR: ${{ github.workspace }}
 
@@ -117,7 +118,14 @@ jobs:
   # Built on ubuntu-24.04 with GCC 15 (toolchain PPA), the compiler the
   # project is pinned to; its libstdc++ / libgcc_s are newer than 24.04's,
   # so they are bundled in lib/ (package_linux.sh --bundle-gcc-runtime).
-  # The binary needs glibc >= 2.39: Ubuntu 24.04+, Debian 13+.
+  # The binary needs glibc >= 2.39: Ubuntu 24.04+, Debian 13+.  The
+  # tarball is smoke-tested again in clean ubuntu:24.04 / debian:13
+  # containers (job smoke-clean), which have only their own, older GCC
+  # runtime: that proves the bundled one is enough.
+  # HiGHS is built with HiPO (-DHIPO=ON -DBUILD_OPENBLAS=ON) and the
+  # tarball ships libhighs_extras.so (OpenBLAS linked in) next to
+  # libhighs.so.1 (package_linux.sh --require-hipo); the smoke test solves
+  # c0 with barrier_solver=hipo.
   # Ubuntu 22.04 is not built: C++26 needs GCC >= 14, whose libstdc++ is
   # newer than 22.04's, so a 22.04 binary would have to bundle libstdc++
   # (fragile next to dlopen'd vendor solver libraries) for a platform
@@ -141,9 +149,16 @@ jobs:
           # is exactly the release tag.
           fetch-depth: 0
 
+      # A tag push (the signed release) builds from scratch: no ccache
+      # objects, CPM sources or HiGHS build restored from a cache another
+      # branch's workflow run could have written (a
+      # restored cache is not re-verified byte for byte).  Dry runs keep
+      # the caches for speed.
       - name: setup ccache
         uses: hendrikmuhs/ccache-action@d62db5f07c26379fc4b4e0916f098a92573c3b03 # v1.2.23
         with:
+          restore: ${{ github.ref_type != 'tag' }}
+          save: ${{ github.ref_type != 'tag' }}
           key: gtopt-release-linux-x86_64-gcc15
           restore-keys: |
             gtopt-release-linux-x86_64-gcc15-
@@ -152,6 +167,7 @@ jobs:
           evict-old-files: job
 
       - name: cache CPM sources
+        if: github.ref_type != 'tag'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: cpm_modules
@@ -162,6 +178,9 @@ jobs:
       - name: install dependencies
         uses: ./.github/actions/install-apt-deps
         with:
+          # COIN-OR: the release ships the CBC/CLP plugin (CI test
+          # workflows leave it out and solve with HiGHS only).
+          coinor: 'true'
           extra-packages: ninja-build patchelf binutils
 
       - name: setup gcc
@@ -170,39 +189,69 @@ jobs:
           version: 15
           toolchain-ppa: 'true'
 
-      # HiGHS is not packaged for Ubuntu 24.04: build the same release
-      # install.sh uses, as a shared library, and cache it.
+      # HiGHS is not packaged for Ubuntu 24.04: build the HiGHS every gtopt
+      # release ships -- the gtopt fork gtopt-community/HiGHS-dse at the tag
+      # and commit tools/highs_pin.sh pins (the same build as install.sh
+      # and .github/actions/install-highs) -- as a shared library with HiPO
+      # (its parallel interior point: libhighs_extras.so + the OpenBLAS
+      # HiGHS builds), and cache it.  Never upstream ERGO-Code HiGHS.
       # Restore and save separately: the save right after the HiGHS build
       # keeps it cached even when a later step of the job fails (a plain
       # actions/cache saves only at the end of a successful job).
+      - name: resolve HiGHS pin
+        id: highs-pin
+        run: |
+          . tools/highs_pin.sh
+          {
+            echo "fork-tag=$HIGHS_FORK_TAG"
+            echo "fork-commit=$HIGHS_FORK_COMMIT"
+            echo "recipe=$HIGHS_RECIPE"
+          } >> "$GITHUB_OUTPUT"
+
       - name: cache HiGHS
         id: highs-cache
+        if: github.ref_type != 'tag'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/highs
-          key: highs-${{ env.HIGHS_VERSION }}-ubuntu-24.04-gcc15
+          key: highs-${{ steps.highs-pin.outputs.fork-tag }}-${{ steps.highs-pin.outputs.fork-commit }}-ubuntu-24.04-gcc15-hipo-${{ steps.highs-pin.outputs.recipe }}
 
       - name: build HiGHS
         if: steps.highs-cache.outputs.cache-hit != 'true'
         run: |
-          git clone -q --depth 1 --branch "$HIGHS_VERSION" \
-            https://github.com/ERGO-Code/HiGHS.git "$RUNNER_TEMP/HiGHS-src"
-          cmake -S "$RUNNER_TEMP/HiGHS-src" -B "$RUNNER_TEMP/HiGHS-build" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DFAST_BUILD=ON \
-            -DBUILD_TESTING=OFF -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/highs"
-          cmake --build "$RUNNER_TEMP/HiGHS-build" -j"$(nproc)"
-          cmake --install "$RUNNER_TEMP/HiGHS-build"
-          cp "$RUNNER_TEMP/HiGHS-src/LICENSE.txt" "$RUNNER_TEMP/highs/LICENSE.txt"
+          # Clones the pinned fork tag, fails when it is not the pinned
+          # commit, builds it with -DHIPO=ON -DBUILD_OPENBLAS=ON.
+          bash tools/build_highs_hipo.sh --fork pinned \
+            --prefix "$RUNNER_TEMP/highs" --work "$RUNNER_TEMP/HiGHS-work" \
+            --cc gcc-15 --cxx g++-15 -j "$(nproc)"
+          cp "$RUNNER_TEMP/HiGHS-work/HiGHS/LICENSE.txt" "$RUNNER_TEMP/highs/LICENSE.txt"
+          # OpenBLAS (BSD-3-Clause) is shipped linked into
+          # libhighs_extras.so: keep its licence for the tarball (HiGHS
+          # fetches its source into the build tree).
+          lic=$(find "$RUNNER_TEMP/HiGHS-work/build" -ipath '*openblas*' \
+                  \( -name LICENSE -o -name LICENSE.txt \) -print | sort | head -n1)
+          if [ -z "$lic" ]; then
+            echo "::error::OpenBLAS LICENSE not found in the HiGHS build tree"
+            exit 1
+          fi
+          cp "$lic" "$RUNNER_TEMP/highs/OpenBLAS.LICENSE"
+          ls -l "$RUNNER_TEMP/highs/lib"
 
       - name: save HiGHS cache
-        if: steps.highs-cache.outputs.cache-hit != 'true'
+        if: github.ref_type != 'tag' && steps.highs-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/highs
-          key: highs-${{ env.HIGHS_VERSION }}-ubuntu-24.04-gcc15
+          key: ${{ steps.highs-cache.outputs.cache-primary-key }}
+
+      # Cache hit or not: the pinned fork commit with HiPO (HConfig.h
+      # githash, #define HIPO, libhighs_extras.so linking OpenBLAS).
+      - name: check HiGHS
+        run: bash tools/build_highs_hipo.sh --check "$RUNNER_TEMP/highs" --fork pinned
 
       - name: configure
         run: |
+          set -o pipefail
           # Release at -O2 (not CMake's default -O3) with line tables only;
           # the debug info is split into a separate archive when packaging.
           # Commercial and optional solvers are disabled explicitly: only
@@ -213,6 +262,7 @@ jobs:
             -DCMAKE_C_FLAGS_RELEASE="-O2 -g1 -DNDEBUG" \
             -DCMAKE_INSTALL_PREFIX=/opt/gtopt \
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/highs" \
+            -DHIGHS_ROOT_DIR="$RUNNER_TEMP/highs" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_DISABLE_FIND_PACKAGE_CPLEX=ON \
@@ -220,10 +270,20 @@ jobs:
             -DCMAKE_DISABLE_FIND_PACKAGE_MindOpt=ON \
             -DCMAKE_DISABLE_FIND_PACKAGE_CuOpt=ON \
             -DGTOPT_DISABLE_SCIP=ON -DGTOPT_DISABLE_CUOPT=ON \
-            -DGTOPT_HIGHS_REQUIRE_HIPO=OFF
-          # 1.4.0 ships HiGHS without HiPO: the barrier default is IPX
-          # (barrier_solver auto), and barrier_solver=hipo warns and runs
-          # IPX.  The HiPO tarball (libhighs_extras + OpenBLAS) is 1.4.1.
+            -DGTOPT_HIGHS_REQUIRE_HIPO=ON 2>&1 | tee configure.log
+          # HiPO ships in every release (the barrier of the monolithic
+          # method).  GTOPT_HIGHS_REQUIRE_HIPO makes the
+          # configure fail without it; this keeps the log honest.
+          if ! grep -qF "with HiPO" configure.log; then
+            echo "::error::HiGHS plugin not configured with HiPO"
+            exit 1
+          fi
+          # The shipped HiGHS is the gtopt fork, never upstream.
+          if ! grep -qF "Solver plugin: HiGHS DSE fork" configure.log; then
+            echo "::error::HiGHS plugin not configured against the gtopt HiGHS fork"
+            grep -i highs configure.log || true
+            exit 1
+          fi
 
       - name: build
         run: cmake --build build -j"$(nproc)"
@@ -232,11 +292,15 @@ jobs:
         run: |
           tools/release/package_linux.sh --build-dir build --version "$VERSION" \
             --out-dir dist --highs-license "$RUNNER_TEMP/highs/LICENSE.txt" \
-            --bundle-gcc-runtime
+            --openblas-license "$RUNNER_TEMP/highs/OpenBLAS.LICENSE" \
+            --bundle-gcc-runtime --require-hipo
 
       - name: SBOM (CycloneDX)
         run: |
           python3 tools/generate_sbom.py --check-pins
+          # A release must build from public sources only: every CPM
+          # dependency fetchable anonymously over https.
+          python3 tools/generate_sbom.py --check-public-urls
           python3 tools/generate_sbom.py --build-dir build -o dist/gtopt.cdx.json
 
       - name: smoke test (tar.zst)
@@ -253,6 +317,54 @@ jobs:
           retention-days: 14
           if-no-files-found: error
           compression-level: 0
+
+  # -------------------------------------------------------------------------
+  # The tarball in clean containers of the oldest supported systems: only
+  # glibc, OpenSSL 3 and the tools the smoke test needs (python3, zstd);
+  # no toolchain PPA, so libstdc++ is the distribution's GCC 14 one.  The
+  # smoke on the build runner cannot prove that: the runner has the PPA's
+  # GCC 15 runtime installed.
+  # -------------------------------------------------------------------------
+  smoke-clean:
+    needs: [prepare, linux-x86_64]
+    name: smoke (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Pinned by index digest: a re-tagged image
+        # cannot change what the smoke test runs in.  Refresh with the
+        # registry's Docker-Content-Digest of the tag (multi-arch index).
+        include:
+          - name: 'ubuntu:24.04'
+            image: 'ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18'
+          - name: 'debian:13'
+            image: 'debian:13@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2'
+    container:
+      image: ${{ matrix.image }}
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      GTOPT_SMOKE_EXACT_VERSION: ${{ github.ref_type == 'tag' && '1' || '' }}
+    steps:
+      - name: install the smoke test's tools (no compiler, no GCC runtime)
+        run: |
+          apt-get update -q
+          apt-get install -y -q --no-install-recommends \
+            ca-certificates python3 zstd libssl3t64
+          # The system C++ runtime the bundled one must not depend on.
+          dpkg-query -W libstdc++6 libgcc-s1 libc6 libssl3t64
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-linux-x86_64
+          path: dist
+
+      - name: smoke test (tar.zst)
+        # bash: without git in the image, checkout downloads a tarball.
+        run: bash tools/release/smoke_test.sh "dist/gtopt-$VERSION-linux-x86_64.tar.zst" "$VERSION"
 
   # -------------------------------------------------------------------------
   # Python tools: gtopt-scripts sdist + wheel.
@@ -272,8 +384,12 @@ jobs:
 
       - name: build sdist and wheel
         run: |
-          python -m pip install --upgrade build twine
-          python -m build scripts --outdir dist
+          # Hash-pinned builder, build backend and twine;
+          # --no-isolation builds with the locked setuptools/wheel
+          # instead of an unpinned isolated download.
+          python -m pip install --require-hashes --only-binary :all: \
+            -r tools/release/requirements-build-lock.txt
+          python -m build --no-isolation scripts --outdir dist
           # No --strict: scripts/ has no README, so twine warns about the
           # missing long_description.
           python -m twine check dist/*
@@ -299,11 +415,15 @@ jobs:
   # Collect assets, checksum, and create the DRAFT release (tag pushes only).
   # -------------------------------------------------------------------------
   release:
-    needs: [prepare, linux-x86_64, python]
+    needs: [prepare, linux-x86_64, smoke-clean, python]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
+      # actions/attest-build-provenance (tag pushes on the public
+      # repository): the OIDC token and the attestation store.
+      id-token: write
+      attestations: write
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       TAG: ${{ needs.prepare.outputs.tag }}
@@ -326,10 +446,16 @@ jobs:
           GTOPT_RELEASE_MINISIGN_KEY: ${{ secrets.GTOPT_RELEASE_MINISIGN_KEY }}
           GTOPT_RELEASE_MINISIGN_PASSWORD: ${{ secrets.GTOPT_RELEASE_MINISIGN_PASSWORD }}
         run: |
-          # SHA256SUMS always; one <asset>.minisig per asset when the
-          # repository secret is set (without it the step says so and
-          # succeeds, and the release is published unsigned).
-          bash tools/sign_release.sh \
+          # SHA256SUMS always; one <asset>.minisig per asset.  A tag push
+          # (the draft that gets published) REQUIRES the signing secret:
+          # without it the job fails instead of publishing unsigned assets
+          # (fail closed).  Dry runs (release branch, dispatch) may
+          # stay unsigned.
+          require=()
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = tag ]; then
+            require=(--require-key)
+          fi
+          bash tools/sign_release.sh "${require[@]}" \
             --comment "gtopt ${TAG} commit:${GITHUB_SHA} run:${GITHUB_RUN_ID}" dist
           if [ -f .github/release-signing/minisign.pub ] \
              && ls dist/*.minisig >/dev/null 2>&1; then
@@ -343,6 +469,18 @@ jobs:
             echo "minisign: **skipped** (secret GTOPT_RELEASE_MINISIGN_KEY not set)." \
               >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      # Build provenance (SLSA, Sigstore) of every asset, verifiable with
+      # `gh attestation verify` / `tools/verify_release.sh --attestation`.
+      # Tag pushes on the public repository only (attestations of a non-
+      # public repository need GitHub Enterprise).
+      - name: attest build provenance
+        if: >-
+          github.event_name == 'push' && github.ref_type == 'tag'
+          && !github.event.repository.private
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
 
       - name: release notes from CHANGELOG.md
         run: |
@@ -379,8 +517,9 @@ jobs:
             echo "## Downloads"
             echo
             echo "- \`gtopt-$VERSION-linux-x86_64.tar.zst\` / \`.tar.gz\`: gtopt binary"
-            echo "  with the HiGHS and COIN-OR CBC/CLP solver plugins (x86_64, glibc >= 2.39:"
-            echo "  Ubuntu 24.04+, Debian 13+).  See \`README-binary.txt\` inside."
+            echo "  with the HiGHS (with HiPO) and COIN-OR CBC/CLP solver plugins (x86_64,"
+            echo "  glibc >= 2.39: Ubuntu 24.04+, Debian 13+; the GCC C++ runtime is"
+            echo "  bundled).  See \`README-binary.txt\` inside."
             echo "- \`gtopt-$VERSION-linux-x86_64-debug.tar.zst\`: separate debug info."
             echo "- \`gtopt_scripts-$VERSION-py3-none-any.whl\` / \`.tar.gz\`: Python tools"
             echo "  (plp2gtopt, plexos2gtopt, pp2gtopt, gtopt_diagram, run_gtopt, ...)."

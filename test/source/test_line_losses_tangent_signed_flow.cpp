@@ -235,13 +235,11 @@ using tangent_signed_flow_test::TwoBusFixture;
 
 // ── (1) Structural: 3 cols + (K + 3) rows, no fp/fn cols ─────────────
 //
-// Updated 2026-05-31 to pin the |f|-aux upper bound: the loss column UB
-// became a row (``ℓ ≤ R·fmax/V²·v``), so each block now adds:
-//   * 1 extra column ``v`` (``line_flow_abs_``)
-//   * 2 extra rows ``v ≥ ±f`` (``line_flow_abs``) under
-//     ``flow_abs_constraint_name``
-//   * 1 extra row ``ℓ ≤ R·fmax/V² · v`` (``loss_link``)
-// so the loss_link count grows by +1 vs the pre-aux structure.
+// History: 2026-05-31 added an |f| aux ``v`` (``line_flow_abs_``, two
+// ``flow_abs`` rows and a ``loss_link`` chord on ``v``).  It is gone by
+// default since 2026-12 (opt-in via ``loss_flow_abs_cost``, pinned in
+// test_line_losses_flow_abs_cost.cpp): ``ℓ``'s column bound is its upper
+// limit again.
 
 TEST_CASE(
     "tangent_signed_flow: structural — 3 cols and K+1 loss rows per block")
@@ -269,26 +267,27 @@ TEST_CASE(
     CHECK(count_cols_containing(li, "line_lossn_") == 0);
   }
 
-  SUBCASE("single |f|-envelope auxiliary column (flow_abs)")
+  SUBCASE("no |f|-envelope auxiliary column on a single piece")
   {
-    CHECK(count_cols_containing(li, "line_flow_abs_") == 1);
+    // Two-sided, L = 1, finite cap: v is not emitted (drop_abs_proxy);
+    // the fictitious-loss guard is loss_thermal_cost on ℓ.
+    CHECK(count_cols_containing(li, "line_flow_abs_") == 0);
   }
 
-  SUBCASE("two flow_abs rows: v − f ≥ 0 and v + f ≥ 0")
+  SUBCASE("no flow_abs rows")
   {
-    CHECK(count_rows_containing(li, "line_flow_abs") == 2);
+    CHECK(count_rows_containing(li, "line_flow_abs") == 0);
   }
 
-  SUBCASE("K tangent rows + 1 chord UB row under loss_link (minus dropout)")
+  SUBCASE("K tangent rows, no chord row under loss_link (minus dropout)")
   {
     // K tangent LOWER bounds at f_k = fmax·(2k − K − 1)/K (k=1..K).
     // For K=5 / fmax=200 → f_k ∈ {−160,−80,0,+80,+160}; row k=3
     // (f_k=0) drops out under the post-scale tolerance.
-    // PLUS the new chord UB row ``ℓ ≤ (R·fmax/V²) · v`` (always
-    // present; no dropout — chord slope is strictly positive whenever
-    // R/V² and fmax are positive).
+    // The chord ``ℓ ≤ (R·fmax/V²) · v`` is gone with v: on a single
+    // piece it only restated ℓ's column bound.
     const int surviving_tangents = (K % 2 == 1) ? (K - 1) : K;
-    const int chord_ub_rows = 1;
+    const int chord_ub_rows = 0;
     CHECK(count_rows_containing(li, "line_loss_link")
           == surviving_tangents + chord_ub_rows);
     CHECK(count_rows_containing(li, "line_flow_link") == 0);
@@ -391,8 +390,14 @@ TEST_CASE("tangent_signed_flow: tangent row coefs at f_k = fmax·(2k−K−1)/K"
 // unboxed column that made first-order / dual-simplex solvers diverge.
 // This test pins both: the finite physical column UB AND the chord row.
 
-TEST_CASE("tangent_signed_flow: loss column UB replaced by linear chord row")
+TEST_CASE(
+    "tangent_signed_flow: single piece — loss column UB, no v and no chord")
 {
+  // Former "loss column UB replaced by linear chord row": on a two-sided
+  // single piece the chord ``ℓ ≤ (R·fmax/V²)·v`` with ``v ≤ fmax`` only
+  // restated ℓ's column bound (v can always sit at fmax), so v, its abs
+  // rows and the chord are no longer emitted (drop_abs_proxy).  The
+  // fictitious-loss guard is loss_thermal_cost on ℓ.
   constexpr int K = 5;
   constexpr double R = 0.01;
   constexpr double V = 100.0;
@@ -402,52 +407,24 @@ TEST_CASE("tangent_signed_flow: loss column UB replaced by linear chord row")
   auto& li = fix.lp();
 
   const auto loss_col = find_col(li, "line_lossp_");
-  const auto v_col = find_col(li, "line_flow_abs_");
 
-  SUBCASE("loss column carries a finite physical UB; chord row tightens it")
+  SUBCASE("loss column carries the finite physical UB")
   {
     CHECK(li.get_col_low()[value_of(loss_col)] == doctest::Approx(0.0));
-    // P0-A: column UB capped at the physical max ``(R/V²)·fmax²`` (a
-    // NON-binding cap — the chord row still enforces the tighter
-    // linear-in-|f| bound).  Leaving it at ``DblMax`` made cuOpt's
-    // first-order / dual-simplex root diverge on unboxed columns.
+    // Capped at the physical max ``(R/V²)·fmax²``; leaving it at
+    // ``DblMax`` made cuOpt's first-order / dual-simplex root diverge.
     CHECK(li.get_col_upp()[value_of(loss_col)]
           == doctest::Approx((R / V2) * tmax * tmax));
   }
 
-  SUBCASE("v column is bounded [0, fmax]")
+  SUBCASE("no v column and no upper (chord) row on ℓ")
   {
-    CHECK(li.get_col_low()[value_of(v_col)] == doctest::Approx(0.0));
-    CHECK(li.get_col_upp()[value_of(v_col)] == doctest::Approx(tmax));
-  }
-
-  SUBCASE("chord row: −ℓ + (R·fmax/V²)·v ≥ 0")
-  {
-    // Find the loss_link row whose coef on loss_col is negative — that
-    // is the chord upper bound row (tangent lower bounds carry +1).
-    const double expected_chord_slope = (R / V2) * tmax;
-    bool found = false;
+    CHECK(count_cols_containing(li, "line_flow_abs_") == 0);
     for (const auto& [name, row_idx] : li.row_name_map()) {
-      if (!name.contains("line_loss_link")) {
-        continue;
+      if (name.contains("line_loss_link")) {
+        CHECK(li.get_coeff(row_idx, loss_col) > 0.0);
       }
-      const double coef_on_loss = li.get_coeff(row_idx, loss_col);
-      if (coef_on_loss >= 0.0) {
-        continue;  // tangent row, not chord UB
-      }
-      // Chord row: should reference v_col with +chord_slope and
-      // loss_col with −1 (both pre-scaled by loss_row_scale = 1.0 in
-      // the test fixture).
-      CHECK(coef_on_loss == doctest::Approx(-1.0));
-      CHECK(li.get_coeff(row_idx, v_col)
-            == doctest::Approx(expected_chord_slope).epsilon(1e-9));
-      // ``flows`` should NOT appear in the chord row.
-      const auto fcol = find_col(li, "line_flows_");
-      CHECK(li.get_coeff(row_idx, fcol) == doctest::Approx(0.0));
-      CHECK(li.get_row_low()[value_of(row_idx)] == doctest::Approx(0.0));
-      found = true;
     }
-    CHECK(found);
   }
 }
 
@@ -718,20 +695,20 @@ TEST_CASE("tangent_signed_flow: objective within 1e-3 of bidirectional")
 
 TEST_CASE("tangent_signed_flow: |f|-aux structural counts pin the new LP shape")
 {
-  // K = 5 → after the |f|-aux change each block now contributes:
-  //   * 3 cols   (f signed, ℓ loss, v |f|-envelope)
-  //   * 5 rows   (K=5 tangents → 4 surviving + 1 chord UB) under
-  //              loss_link
-  //   * 2 rows   (v − f ≥ 0, v + f ≥ 0) under flow_abs
-  // Total = 3 cols + 7 rows from the loss model (caps/balance separate).
+  // K = 5 on a two-sided single piece (L = 1, no overflow, finite cap):
+  //   * 2 cols   (f signed, ℓ loss) — the |f| proxy v is not emitted
+  //   * 4 rows   (K=5 tangents → 4 surviving) under loss_link; no chord
+  //   * 0 rows   under flow_abs
+  // The former v + 2 abs rows + chord (1 col + 3 rows) only restated
+  // ℓ's column bound; the fictitious-loss guard is loss_thermal_cost on ℓ.
   constexpr int K = 5;
   TwoBusFixture fix("tangent_signed_flow", /*loss_segments=*/K);
   auto& li = fix.lp();
 
-  CHECK(count_cols_containing(li, "line_flow_abs_") == 1);
-  CHECK(count_rows_containing(li, "line_flow_abs") == 2);
+  CHECK(count_cols_containing(li, "line_flow_abs_") == 0);
+  CHECK(count_rows_containing(li, "line_flow_abs") == 0);
   const int surviving_tangents = (K % 2 == 1) ? (K - 1) : K;
-  CHECK(count_rows_containing(li, "line_loss_link") == surviving_tangents + 1);
+  CHECK(count_rows_containing(li, "line_loss_link") == surviving_tangents);
 }
 
 // ── (11) Tight at endpoints: f = 0 ⇒ ℓ = 0 ───────────────────────────
@@ -833,17 +810,11 @@ TEST_CASE("tangent_signed_flow: ℓ pinned to 0 when |f| = 0")
   const auto sol = li.get_col_sol_raw();
   const auto fcol = find_col(li, "line_flows_");
   const auto loss_col = find_col(li, "line_lossp_");
-  const auto v_col = find_col(li, "line_flow_abs_");
 
   CHECK(std::abs(sol[value_of(fcol)]) < 1e-6);
   CHECK(sol[value_of(loss_col)] < 1e-9);
-  // ``v`` is bounded below by ``|f|`` (the absv rows) and above by
-  // ``fmax`` (col uppb).  With ``f = 0`` and no cost pressure either
-  // way, the simplex may land anywhere in ``[0, fmax]``; the contract
-  // we pin is only ``v ≥ |f|``.  The tiny ε cost we stamp on v does
-  // pull it down toward 0 at the optimum but not below LP tolerance.
-  CHECK(sol[value_of(v_col)] >= -1e-9);
-  CHECK(sol[value_of(v_col)] <= 200.0 + 1e-9);
+  // Two-sided single piece: no |f| proxy v (drop_abs_proxy).
+  CHECK(count_cols_containing(li, "line_flow_abs_") == 0);
 }
 
 // ── (12) Midpoint bracket — chord UB ≈ 2× true quadratic loss at f=fmax/2
@@ -1135,23 +1106,16 @@ TEST_CASE("tangent_signed_flow: chord UB never exceeds loose constant bound")
   const auto sol = li.get_col_sol_raw();
   const auto fcol = find_col(li, "line_flows_");
   const auto loss_col = find_col(li, "line_lossp_");
-  const auto v_col = find_col(li, "line_flow_abs_");
   const double f = sol[value_of(fcol)];
   const double loss = sol[value_of(loss_col)];
-  const double v = sol[value_of(v_col)];
 
   CAPTURE(f);
   CAPTURE(loss);
-  CAPTURE(v);
 
-  // The absv rows ALWAYS hold: v ≥ |f|.
-  CHECK(v >= std::abs(f) - 1e-9);
-
-  // The chord row ALWAYS holds: ℓ ≤ chord_slope · v.  This is the new
-  // contract — whether v lands at |f| or at fmax depends on whether
-  // arbitrage pressure on ℓ exceeds the ε cost on v.  Either way the
-  // chord cannot violate this row.
-  CHECK(loss <= (k_loss * tmax * v) + 1e-6);
+  // Two-sided single piece: no |f| proxy v and no chord row
+  // (drop_abs_proxy) — with v ≤ fmax the chord ``ℓ ≤ c·fmax·v`` only
+  // restated the constant bound below, which is what is pinned now.
+  CHECK(count_cols_containing(li, "line_flow_abs_") == 0);
 
   // ℓ is bounded above by the loose constant UB ``R·fmax²/V²`` (the
   // chord row degenerates to this when ``v = fmax``).  The new

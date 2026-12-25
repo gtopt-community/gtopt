@@ -65,8 +65,12 @@ struct Stage
   std::optional<MonthType> month {};
 
   /// Whether blocks in this stage are chronologically ordered.
-  /// When true, unit commitment constraints (startup/shutdown transitions)
-  /// are enforced.  When false or absent, commitment is silently skipped.
+  /// When true, the full unit-commitment model is built (startup /
+  /// shutdown transitions, ramps, min up / down times).  When false or
+  /// absent, a Commitment uses the per-block formulation (status u per
+  /// block, `pmin·u ≤ g ≤ Pmax·u`) and its inter-block data is ignored;
+  /// `validate_planning` reports it (`model_options.
+  /// uc_nonchronological_data`: warn / error / ignore).
   OptBool chronological {};
 
   /// Dependent-hydrology stage (PLP `FDesh = T`, a snowmelt stage).

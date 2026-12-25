@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -49,7 +50,7 @@ struct SolverStatusSnapshot
   std::string solver {};  ///< Solver identity ("name/version")
   std::string method {};  ///< Planning method ("sddp", "monolithic", …)
   /// Terminal status label written once the solve has ended
-  /// ("converged", "max_iterations", "stopped", "error",
+  /// ("converged", "max_iterations", "stalled", "stopped", "error",
   /// "simulation_ub_mismatch").  Empty
   /// while the solve is live: the label is then derived from `converged`
   /// / `iteration_index` ("initializing" / "running" / "converged").  A
@@ -104,6 +105,8 @@ struct SolverStatusSnapshot
   /// Distinct (scene, phase, aperture) triples dropped in the last
   /// recorded iteration.
   int aperture_dropped_last_iteration {};
+  /// Aperture feasibility cuts of the last recorded iteration.
+  int aperture_fcuts_last_iteration {};
   /// Infeasible apertures replaced by a feasibility cut.
   int aperture_fcuts {};
   /// Infeasible apertures whose feasibility cut could not be built and
@@ -124,7 +127,17 @@ struct SolverStatusSnapshot
   /// true = the simulation upper bound departed from the last training
   /// one by more than `convergence_tol`; nullopt = the check did not run.
   std::optional<bool> simulation_ub_mismatch {};
+
+  /// Risk-averse SDDP run (`risk_measure = cvar`): the document's
+  /// `"risk_measure"` block, and `gap` written as null.  Empty otherwise.
+  std::optional<StatusRiskMeasure> risk_measure {};
 };
+
+/// The `"risk_measure"` status block of an SDDP run with options
+/// @p opts: set for the nested mean-CVaR (`SDDPOptions::risk_averse()`),
+/// empty otherwise.
+[[nodiscard]] std::optional<StatusRiskMeasure> sddp_status_risk_measure(
+    const SDDPOptions& opts);
 
 /// Build the ITERATION portion of the solver-status document.
 ///

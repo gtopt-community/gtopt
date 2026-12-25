@@ -11,9 +11,11 @@
 #include <format>
 #include <limits>
 
+#include <gtopt/cut_coeff_filter.hpp>
 #include <gtopt/fmap.hpp>
 #include <gtopt/logging.hpp>
 #include <gtopt/lp_stats.hpp>
+#include <gtopt/planning_lp.hpp>
 
 namespace gtopt
 {
@@ -236,6 +238,81 @@ void log_lp_stats_summary(const std::vector<ScenePhaseLPStats>& entries,
           rts.max_abs,
           rts.coeff_ratio());
     }
+  }
+}
+
+void log_cut_coefficient_stats(const PlanningLP& planning_lp,
+                               std::string_view what)
+{
+  CutRawCoeffStats cuts;
+  CutCoeffFilterTotals filter;
+  double base_min = std::numeric_limits<double>::max();
+  double base_max = 0.0;
+  std::size_t num_lps = 0;
+  for (const auto& phase_systems : planning_lp.systems()) {
+    for (const auto& system_lp : phase_systems) {
+      const auto& li = system_lp.linear_interface();
+      if (li.lp_stats_nnz() > 0) {
+        base_min = std::min(base_min, li.lp_stats_min_abs());
+        base_max = std::max(base_max, li.lp_stats_max_abs());
+      }
+      if (li.active_cuts_size() == 0) {
+        continue;
+      }
+      ++num_lps;
+      cuts.merge(li.cut_rows_raw_stats());
+      filter.merge(li.cut_filter_totals());
+    }
+  }
+  if (num_lps == 0 || cuts.nnz == 0) {
+    return;
+  }
+  const auto quality = [](double ratio)
+  {
+    if (ratio <= 1e3) {
+      return "excellent";
+    }
+    if (ratio <= 1e5) {
+      return "good";
+    }
+    if (ratio <= 1e7) {
+      return "fair";
+    }
+    return "poor";
+  };
+  const double gmin = std::min(base_min, cuts.min_abs);
+  const double gmax = std::max(base_max, cuts.max_abs);
+  const double gratio = gmin > 0.0 ? gmax / gmin : 1.0;
+  SPDLOG_INFO(
+      "  LP coefficient analysis with {}: {} cut row(s) in {} LP(s), cut "
+      "|coeff| [{:.3e}, {:.3e}] (worst row ratio {:.2e}); global |coeff| "
+      "[{:.3e}, {:.3e}], ratio={:.2e} ({})",
+      what,
+      cuts.rows,
+      num_lps,
+      cuts.min_abs,
+      cuts.max_abs,
+      cuts.max_row_ratio,
+      gmin,
+      gmax,
+      gratio,
+      quality(gratio));
+  if (filter.rows > 0) {
+    SPDLOG_INFO(
+        "  cut coefficient filter ({}): {} of {} row(s) changed, {} term(s) "
+        "dropped (abs {}, rel {}, LP-raw {}, plain {}), {} tiny kept "
+        "(unbounded/fixed column); worst rhs relaxation {:.3e} (row units, "
+        "USD for optimality cuts)",
+        what,
+        filter.rows_changed,
+        filter.rows,
+        filter.dropped(),
+        filter.dropped_abs,
+        filter.dropped_rel,
+        filter.dropped_raw,
+        filter.dropped_unsafe,
+        filter.kept_unbounded,
+        filter.max_loosening);
   }
 }
 

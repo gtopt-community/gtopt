@@ -113,15 +113,19 @@ constexpr auto kNotInFixtures = std::to_array<std::string_view>({
     // squared bus voltage and generator reactive output.
     "bus.vsq",
     "generator.qgen",
+    // Reliability indices: `reliability_mode = "radial_flow"` on a
+    // LinDistFlow radial network (test_reliability_radial.cpp).
+    "reliability_zone.eens",
+    "reliability_zone.saidi",
+    "reliability_zone.saifi",
     // Commitment start-up / shut-down need min up / down times or start
     // costs; line switching (line_commitment) needs a switchable line;
-    // reservoir / LNG drains need a spillway cost (StorageLP builds the
-    // drain only with `spillway_cost`); turbine.flow needs a
+    // reservoir drains need a spillway cost (StorageLP builds the drain
+    // only with `spillway_cost`); turbine.flow needs a
     // flow-connected turbine (the fixture's is waterway-connected).
     "commitment.startup",
     "commitment.shutdown",
     "line_commitment.status",
-    "lng_terminal.drain",
     "reservoir.drain",
     "turbine.flow",
     // Commitment power above pmin (piecewise / segment formulation),
@@ -134,8 +138,13 @@ constexpr auto kNotInFixtures = std::to_array<std::string_view>({
     "gas_pipe.flow_in",
     "gas_pipe.flow_out",
     "gas_pipe.linepack",
-    // LNG send-out into a gas network: needs `LngTerminal.gas_node`.
+    // LNG send-out into a gas network and the gas-side flare: need
+    // `LngTerminal.gas_node` (and `surplus_mode = "flare"`).
     "lng_terminal.regas",
+    "lng_terminal.flare",
+    // Rerouted cargo share: needs `surplus_mode = "reroute"` (with its
+    // `diversion_value`) and a delivery landing in the stage.
+    "lng_terminal.diversion",
     "volume_right.forfeit",
     "volume_right.saving",
     "line.loss",
@@ -499,8 +508,9 @@ TEST_CASE(  // NOLINT
     "UC catalogue — drain on a storage without a drain column is an error, "
     "never a silent 0")
 {
-  // StorageLP builds a drain column only for a spillway (reservoir,
-  // lng_terminal) and the junction drain; on the other storages the
+  // StorageLP builds a drain column only for a spillway (reservoir) and
+  // the junction drain; on the other storages (the LNG terminal too: it
+  // never drains liquid) the
   // attribute used to resolve to an implicit 0.
   struct DrainRef
   {
@@ -516,6 +526,7 @@ TEST_CASE(  // NOLINT
       {.fixture = kMultiCarrier, .cls = "commodity_storage", .name = "cs"},
       {.fixture = kMultiCarrier, .cls = "allowance_pool", .name = "pool"},
       {.fixture = kElectricHydro, .cls = "volume_right", .name = "vr1"},
+      {.fixture = kGas, .cls = "lng_terminal", .name = "lng1"},
   });
   for (const auto& ref : refs) {
     for (const auto attr : std::to_array<std::string_view>({"drain", "spill"}))
@@ -530,6 +541,9 @@ TEST_CASE(  // NOLINT
       CHECK(build_and_solve(std::move(planning), &err) == nullptr);
       CHECK(err.contains(std::format("unknown attribute '{}'", attr)));
       CHECK(err.contains("has no drain column"));
+      // The LNG terminal's surplus outlet is named in the hint; the
+      // others are not told about it.
+      CHECK(err.contains("gas-side 'flare'") == (ref.cls == "lng_terminal"));
     }
   }
 

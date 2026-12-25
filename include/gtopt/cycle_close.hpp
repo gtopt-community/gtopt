@@ -15,7 +15,9 @@
  *             discharged over the stage.  The relaxation a battery that
  *             cannot charge in a stage needs when it starts with energy
  *             and has a standing loss (`equal` is infeasible there).
- * - `none`  — no close row.
+ * - `none`  — no close row: the level carries on, and the next close of
+ *             the same phase returns to the start of the run of `none`
+ *             stages (`none … none equal` = one cycle over the run).
  *
  * The JSON field is a single name (every stage) or an array of names,
  * one per active stage in simulation order (an empty string, or a

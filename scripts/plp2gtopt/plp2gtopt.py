@@ -955,8 +955,12 @@ def convert_plp_case(options: dict[str, Any]) -> int:
                 if tmp_str in plan_json:
                     plan_json = plan_json.replace(tmp_str, final_str)
                     writer.planning = json.loads(plan_json)
+                # The main document (agreements in their own files).
+                main_json = json.dumps(writer.main_planning())
+                if tmp_str in main_json:
+                    main_json = main_json.replace(tmp_str, final_str)
                 with open(output_file, "w", encoding="utf-8") as f:
-                    json.dump(strip_internal_keys(writer.planning), f, indent=4)
+                    json.dump(strip_internal_keys(json.loads(main_json)), f, indent=4)
 
             # Mark last build step done before printing tables
             progress.step("validate")

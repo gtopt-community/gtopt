@@ -182,7 +182,14 @@ class TestCosts:
     def test_electric_usage_cost_monthly(self, cfg):
         """CQVar(IQDE) = 1150 x FactMen: a COST (negative uvalue) under
         rules_mode legacy."""
-        laja = LajaAgreement({**cfg, "rules_mode": "legacy"}, stage_parser=_Stages())
+        laja = LajaAgreement(
+            {
+                **cfg,
+                "rules_mode": "legacy",
+                "irrigation_options": {"laja_electric_cost": "plp"},
+            },
+            stage_parser=_Stages(),
+        )
         factors = [1.1, 0, 0, 0, 0, 0, 0, 0, 1.5, 1.5, 1.2, 1.1]
         expected = [-1150.0 * f for f in factors]
         got = _sched(_flow(laja, "laja_der_electrico")["uvalue"])

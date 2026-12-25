@@ -156,6 +156,12 @@ struct Reservoir
   /// no cost added).  Unset: `model_options.reservoir_spill_mode`
   /// (default `"free"`).  See `SpillMode`.
   OptName spill_mode {};
+  /// Spill over the blocks of a stage: `"auto"` (uniform on a
+  /// non-chronological stage, free on a chronological one and for a
+  /// `daily_cycle` reservoir), `"uniform"` or
+  /// `"free"`.  Unset: `model_options.reservoir_spill_profile`.  Always
+  /// free without a state variable.  See `SpillProfile`.
+  OptName spill_profile {};
   /// Storage level [hm³] at which the overflow spillway starts to
   /// discharge (`spill_mode = "overflow"` only).  Unset: the block's
   /// `emax`.  A crest below `emax` also caps the storage at the crest
@@ -208,6 +214,8 @@ struct Reservoir
                          ///< slack is capped at ``max(0, efin − vmin)``:
                          ///< the target may be missed, the physical
                          ///< floor ``emin`` never.
+  OptName efin_mode {};  ///< "hard" | "soft" (#1104); unset: soft
+                         ///< when efin_cost > 0, else hard
 
   /// Energy-equivalent factor [MWh/hm³]: the electricity the released
   /// water still produces on its way to the sink.  Prices the SDDP
@@ -340,6 +348,15 @@ struct Reservoir
   /// e.g. 24 = one cycle per day inside a chronological week
   /// (StorageOptions::cycle_window_hours).  Unset / 0 = stage close only.
   OptReal cycle_window {};
+
+  /// Documents that the reservoir has NO spill route on purpose (no
+  /// spillway / storage drain, no spill waterway): the text is the
+  /// reason, e.g. a natural lake that cannot fill.  Pure metadata, never
+  /// read by the LP (byte-identical LP with or without it); hydro checks
+  /// (`gtopt-net hydro-check`, `reservoir_spill`) report such a reservoir
+  /// as an intentional design (info) instead of a modelling gap.  Unset
+  /// or empty = no statement (a missing spill route is flagged).
+  OptName no_spill_reason {};
 
   /// Travel-time fields of the spill link.
   [[nodiscard]] constexpr WaterTravelFields spill_water_travel() const noexcept

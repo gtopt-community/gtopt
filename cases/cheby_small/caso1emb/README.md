@@ -12,7 +12,7 @@ stage k to scene k).  Converted with `scripts/tcheby2gtopt`
 
 - Buses Antuco220 (1), Valdivia220 (2); line 600 MW both ways,
   X = 40 Ω at 220 kV (`r = 10 Ω` not written: losses off).
-- CT 60 MW, 10 $/MWh at bus 1; CF 100 MW, 100 $/MWh at bus 2; hydro CH
+- CT 60 MW, 10 \$/MWh at bus 1; CF 100 MW, 100 \$/MWh at bus 2; hydro CH
   450 MW with `pmin 20 MW` at bus 1, gcost 0.
 - Hydro network: inflow `CH_Inf` into J1 (reservoir `CH_Emb`: vini
   3.6 hm³, vmax 100 hm³), waterway `CH_WW` J1→J2 with the turbine
@@ -41,7 +41,7 @@ since generation may not exceed the load, CT runs at
 The 100 MW hours still need 20 MW more: 76·20 = 1520 MWh, of which the
 spare 500 MWh of water cover 500 and CF the other 1020 MWh (102000 $).
 Total 252000.  The water value is that of CF: 100 / 0.0036 = 27777.8
-$/hm³ (gtopt dual, all stages); bus prices are 100 $/MWh in the
+\$/hm³ (gtopt dual, all stages); bus prices are 100 \$/MWh in the
 100 MW hours of stage 1 and 10 $/MWh elsewhere.
 
 Point: **247143.292205529** (regression, HiGHS).  The cell-mean demand

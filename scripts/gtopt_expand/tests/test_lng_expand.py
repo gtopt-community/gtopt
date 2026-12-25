@@ -103,19 +103,34 @@ class TestExpandTerminal:
         assert result["use_state_variable"] is True
 
     def test_no_venting_by_default(self):
-        # LNG is never vented: no priced vent column, the vent is closed
-        # (spillway_capacity = 0 disables the StorageBase drain column).
+        # LNG is never vented: no outlet (surplus_mode unset = hard), no
+        # flare, no gas node.
         result = expand_terminal(_minimal_terminal(), uid=1, num_stages=4)
-        assert "spillway_cost" not in result
-        assert result["spillway_capacity"] == 0.0
+        assert "surplus_mode" not in result
+        assert "flare_cost" not in result
+        assert "flare_capacity" not in result
+        assert "gas_node" not in result
 
     def test_allow_venting_keeps_plp_cver(self):
-        # PLP parity: CVer [$/m³] (genpdgnl.f:133, 1e3/FPhi on 10³ m³).
+        # PLP parity: CVer [$/m³ LNG] (genpdgnl.f:133) becomes the gas-side
+        # flare at a terminal-local gas node, per km³ of gas (÷ 0.6), with
+        # PLP's uncapped vent as one tank volume per hour.
         result = expand_terminal(
             _minimal_terminal(), uid=1, num_stages=4, allow_venting=True
         )
-        assert result["spillway_cost"] == 100.0
-        assert "spillway_capacity" not in result
+        assert result["surplus_mode"] == "flare"
+        assert result["gas_node"] == "GNL_Quintero_gas"
+        assert result["flare_cost"] == pytest.approx(100.0 / 0.6)
+        assert result["flare_capacity"] == pytest.approx(0.6 * 150000.0)
+
+    def test_allow_venting_adds_local_gas_node(self):
+        frag = expand_lng(_minimal_config(), num_stages=4, allow_venting=True)
+        assert frag["gas_node_array"] == [{"uid": 1, "name": "GNL_Quintero_gas"}]
+        assert frag["lng_terminal_array"][0]["gas_node"] == "GNL_Quintero_gas"
+
+    def test_no_gas_node_without_venting(self):
+        frag = expand_lng(_minimal_config(), num_stages=4)
+        assert "gas_node_array" not in frag
 
     def test_ecost_per_day_to_per_block(self):
         # PLP CAlm is $/m³/day on the end-of-stage volume (genpdgnl.f:132,
@@ -341,7 +356,10 @@ class TestLngCli:
         assert rc == 0
         with open(out_dir / "lng_entities.json", encoding="utf-8") as fh:
             entities = json.load(fh)
-        assert entities["lng_terminal_array"][0]["spillway_cost"] == 100.0
+        assert entities["lng_terminal_array"][0]["flare_cost"] == pytest.approx(
+            100.0 / 0.6
+        )
+        assert entities["gas_node_array"][0]["name"] == "GNL_Quintero_gas"
 
     def test_cli_lng_missing_input(self, tmp_path):
         rc = cli_main(

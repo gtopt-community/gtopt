@@ -25,6 +25,7 @@ from ..junction_writer import (
     _spillway_capacity_table,
     _spillway_key,
 )
+from .._parsers import PLP_LEGACY_PROFILES
 from ..main import make_parser
 from .test_junction_writer import MockCentralParser
 from .test_vrebemb_as_sink import _embalse_in_network
@@ -170,8 +171,8 @@ def test_spillway_capacity_missing_table(tmp_path: Path) -> None:
     ("mode", "vert_max", "expected"),
     [
         ("source", 250.0, 250.0),  # PLP VertMax first
-        ("legal", 250.0, SPILLWAY_CAPACITY_FALLBACK),  # 6000 everywhere
-        ("legal", 0.0, SPILLWAY_CAPACITY_FALLBACK),
+        ("default", 250.0, SPILLWAY_CAPACITY_FALLBACK),  # 6000 everywhere
+        ("default", 0.0, SPILLWAY_CAPACITY_FALLBACK),
         ("none", 250.0, 250.0),  # legacy: VertMax only
         ("none", 0.0, None),  # legacy: C++ default (field omitted)
     ],
@@ -179,7 +180,7 @@ def test_spillway_capacity_missing_table(tmp_path: Path) -> None:
 def test_spillway_capacity_modes(
     mode: str, vert_max: float, expected: float | None
 ) -> None:
-    """--spillway-capacity source|legal|none picks the drain capacity."""
+    """--spillway-capacity source|default|none picks the drain capacity."""
     ralco = _embalse_in_network("RALCO", 1, ser_hid=0, ser_ver=0, vert_max=vert_max)
     res = _rsv(_run([ralco], {"spillway_capacity": mode}), "RALCO")
     assert res.get("spillway_capacity") == expected
@@ -254,27 +255,28 @@ def _ddls(system: Dict[str, Any]) -> List[Dict[str, Any]]:
     return out
 
 
-def test_ralco_net_drawdown_flag() -> None:
-    """``ralco_net_drawdown``: applies_to = net_drawdown, no flow ref."""
-    ddls = _ddls(_ralco_system({"ralco_net_drawdown": True}))
+@pytest.mark.parametrize("options", [{}, {"ralco_net_drawdown": True}])
+def test_ralco_net_drawdown_default(options: Dict[str, Any]) -> None:
+    """Default: applies_to = net_drawdown, no flow ref, so spill counts."""
+    ddls = _ddls(_ralco_system(options))
     assert len(ddls) == 1
     assert ddls[0]["applies_to"] == "net_drawdown"
     assert "waterway" not in ddls[0] and "turbine" not in ddls[0]
     assert ddls[0]["segments"][0]["intercept"] == 15.8
 
 
-def test_ralco_default_needs_a_turbine_flow_source() -> None:
-    """Default (turbine scope): without a turbine flow source the limit is
-    skipped — only net_drawdown can cap a reservoir with no turbine ref."""
-    assert not _ddls(_ralco_system({}))
+def test_ralco_turbine_scope_needs_a_turbine_flow_source() -> None:
+    """``--no-ralco-net-drawdown``: without a turbine flow source the limit
+    is skipped — only net_drawdown can cap a reservoir with no turbine ref."""
+    assert not _ddls(_ralco_system({"ralco_net_drawdown": False}))
 
 
 def test_cli_defaults_and_flags() -> None:
-    """CLI: sink / free / turbine defaults; the flags parse."""
+    """CLI: sink / free / net-drawdown defaults; the flags parse."""
     parser = make_parser()
     args = parser.parse_args(["-i", "x"])
     assert args.spill_destination == "sink"
-    assert args.spill_downstream == "PEHUENCHE,PANGUE,PILMAIQUEN,CIPRESES"
+    assert args.spill_downstream == ""
     assert (
         parser.parse_args(["-i", "x", "--spill-downstream", ""]).spill_downstream == []
     )
@@ -283,8 +285,9 @@ def test_cli_defaults_and_flags() -> None:
         ["-i", "x", "--spill-downstream", "A,B", "--spill-downstream", "C"]
     ).spill_downstream == ["A", "B", "C"]
     assert args.spill_mode == "free"
+    assert args.spill_profile is None
     assert args.spillway_capacity == "source"
-    assert args.ralco_net_drawdown is False
+    assert args.ralco_net_drawdown is True
     assert args.plp_spill_costs is False
     args = parser.parse_args(
         [
@@ -296,13 +299,58 @@ def test_cli_defaults_and_flags() -> None:
             "RALCO,PEHUENCHE",
             "--spill-mode",
             "overflow",
-            "--ralco-net-drawdown",
+            "--no-ralco-net-drawdown",
         ]
     )
     assert args.spill_destination == "downstream"
     assert args.spill_downstream == ["RALCO", "PEHUENCHE"]
     assert args.spill_mode == "overflow"
-    assert args.ralco_net_drawdown is True
+    assert args.ralco_net_drawdown is False
+
+
+def test_default_head_pond_spill_is_not_turbinable_downstream() -> None:
+    """Owner rule 2026-12-23: no reservoir spill reaches a downstream plant.
+
+    A head pond (``PEHUENCHE``) spilling (``ser_ver``) into a turbined
+    reservoir (``COLBUN``) keeps its drain, but on the sink: no
+    ``spill_junction``, no ``_ver`` arc into COLBUN.
+    """
+    up = _embalse_in_network("PEHUENCHE", 1, ser_hid=2, ser_ver=2)
+    down = _embalse_in_network("COLBUN", 2, ser_hid=0, ser_ver=0)
+    system = _run([up, down], {"spill_downstream": ""})
+    res = _rsv(system, "PEHUENCHE")
+    assert res["spillway_cost"] == 0.0
+    assert "spill_junction" not in res
+    assert not [w for w in system["waterway_array"] if "_ver" in w["name"]]
+
+
+def test_legacy_profile_cen_keeps_the_head_pond_routing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``--legacy-profile cen`` restores the pre-2026-12-23 head-pond list;
+    an explicit ``--spill-downstream`` wins over the profile."""
+    from ..main import build_options  # noqa: PLC0415
+    from .._parsers import CEN_SPILL_DOWNSTREAM  # noqa: PLC0415
+
+    def opts(*flags: str) -> Dict[str, Any]:
+        argv = ["-i", "x", *flags]
+        monkeypatch.setattr("sys.argv", ["plp2gtopt", *argv])
+        return build_options(make_parser().parse_args(argv))
+
+    assert opts()["spill_downstream"] == ""
+    legacy = opts("--legacy-profile", "cen")
+    assert legacy["spill_downstream"] == CEN_SPILL_DOWNSTREAM
+    assert f"spill_downstream={CEN_SPILL_DOWNSTREAM}" in legacy["legacy_toggles"]
+    explicit = opts("--legacy-profile", "cen", "--spill-downstream", "RALCO")
+    assert explicit["spill_downstream"] == "RALCO"
+    # Legacy routing: PEHUENCHE's spill reaches the downstream junction.
+    up = _embalse_in_network("PEHUENCHE", 1, ser_hid=2, ser_ver=2)
+    down = _embalse_in_network("COLBUN", 2, ser_hid=0, ser_ver=0)
+    system = _run(
+        [up, down],
+        {"spill_downstream": CEN_SPILL_DOWNSTREAM, "pehuenche_spill_route": "plp"},
+    )
+    assert _rsv(system, "PEHUENCHE")["spill_junction"] == "COLBUN"
 
 
 def test_build_options_plumbs_the_flags() -> None:
@@ -319,15 +367,15 @@ def test_build_options_plumbs_the_flags() -> None:
             "--spill-downstream",
             "A",
             "--spillway-capacity",
-            "legal",
+            "default",
         ]
     )
     opts = build_options(args)
     assert opts["spill_destination"] == "sink"
     assert opts["spill_downstream"] == "A"
     assert opts["spill_mode"] == "overflow"
-    assert opts["ralco_net_drawdown"] is False
-    assert opts["spillway_capacity"] == "legal"
+    assert opts["ralco_net_drawdown"] is True
+    assert opts["spillway_capacity"] == "default"
 
 
 def test_overflow_mode_is_cost_free_even_with_plp_spill_costs() -> None:
@@ -379,6 +427,57 @@ def test_pehuenche_direct_without_colbun_keeps_plp_target() -> None:
     assert _rsv(system, "PEHUENCHE")["spill_junction"] == "CMNTronco"
 
 
+def test_daily_cycle_pangue_by_default() -> None:
+    """PANGUE closes its level every stage; the others keep the state."""
+    pangue = _embalse_in_network("PANGUE", 6, ser_hid=9, ser_ver=9)
+    ralco = _embalse_in_network("RALCO", 9, ser_hid=0, ser_ver=0)
+    system = _run([pangue, ralco])
+    rsv = _rsv(system, "PANGUE")
+    assert rsv["daily_cycle"] is True
+    assert rsv["use_state_variable"] is False
+    assert not {"eini", "efin", "efin_cost"} & set(rsv)
+    assert rsv["spillway_cost"] == 0.0
+    other = _rsv(system, "RALCO")
+    assert "daily_cycle" not in other
+    assert {"eini", "efin"} <= set(other)
+
+
+@pytest.mark.parametrize(
+    ("names", "daily"),
+    [("none", set()), ("pangue, Ralco", {"PANGUE", "RALCO"})],
+)
+def test_daily_cycle_reservoirs_option(names: str, daily: set[str]) -> None:
+    """'none' keeps every state (PLP); a list replaces the default."""
+    pangue = _embalse_in_network("PANGUE", 6, ser_hid=9, ser_ver=9)
+    ralco = _embalse_in_network("RALCO", 9, ser_hid=0, ser_ver=0)
+    system = _run([pangue, ralco], {"daily_cycle_reservoirs": names})
+    got = {r["name"] for r in system["reservoir_array"] if r.get("daily_cycle")}
+    assert got == daily
+
+
+def test_cyclic_reservoir_spills_into_its_river() -> None:
+    """A daily-cycle pond spills to ser_ver; a state reservoir to the sink."""
+    pangue = _embalse_in_network("PANGUE", 6, ser_hid=9, ser_ver=9)
+    ralco = _embalse_in_network("RALCO", 7, ser_hid=9, ser_ver=9)
+    river = _embalse_in_network("ANGOSTURA", 9, ser_hid=0, ser_ver=0)
+    centrals = [pangue, ralco, river]
+    system = _run(centrals)
+    assert _rsv(system, "PANGUE")["spill_junction"] == "ANGOSTURA"
+    assert _rsv(system, "PANGUE")["spill_mode"] == "overflow"
+    assert "spill_junction" not in _rsv(system, "RALCO")
+    assert _rsv(system, "RALCO").get("spill_mode", "free") == "free"
+    system = _run(centrals, {"daily_cycle_reservoirs": "none"})
+    assert "spill_junction" not in _rsv(system, "PANGUE")
+    assert _rsv(system, "PANGUE").get("spill_mode", "free") == "free"
+
+
+def test_daily_cycle_reservoirs_cli() -> None:
+    """Default PANGUE; the cen profile keeps the PLP state."""
+    assert make_parser().parse_args(["x"]).daily_cycle_reservoirs == "PANGUE"
+    cen = {t.dest: t.value for t in PLP_LEGACY_PROFILES["cen"]}
+    assert cen["daily_cycle_reservoirs"] == "none"
+
+
 def _cipreses() -> List[Dict[str, Any]]:
     """CIPRESES spills (SerVer) to B_C_Isla."""
     cip = _embalse_in_network("CIPRESES", 6, ser_hid=9, ser_ver=9)
@@ -386,11 +485,45 @@ def _cipreses() -> List[Dict[str, Any]]:
     return [cip, isla]
 
 
-def test_cipreses_outlet_plp_default_has_no_outlet() -> None:
-    """Default 'plp': no outlet waterway; the drain carries the release."""
-    system = _run(_cipreses())
+def test_cipreses_outlet_plp_has_no_outlet() -> None:
+    """'plp': no outlet waterway; the drain carries the release."""
+    system = _run(_cipreses(), {"cipreses_outlet": "plp"})
     assert not any(w["name"] == "CIPRESES_outlet" for w in system["waterway_array"])
     assert _rsv(system, "CIPRESES")["spillway_capacity"] == pytest.approx(400.0)
+
+
+def test_cipreses_outlet_river_default() -> None:
+    """Default 'river': cost-free outlet to B_C_Isla + overflow drain; no
+    turbine (bus 0) -> no tunnel to share, the outlet is uncapped (the
+    400 m3/s spillway is the overflow drain, never the outlet)."""
+    system = _run(_cipreses())
+    outlet = next(w for w in system["waterway_array"] if w["name"] == "CIPRESES_outlet")
+    assert outlet["junction_a"] == "CIPRESES"
+    assert outlet["junction_b"] == "B_C_Isla"
+    assert "fmax" not in outlet
+    assert not system.get("user_constraint_array")
+    assert "fcost" not in outlet
+    cip = _rsv(system, "CIPRESES")
+    assert cip["spill_mode"] == "overflow"
+    assert cip["spillway_cost"] == 0.0
+
+
+def test_cipreses_outlet_only_for_cipreses() -> None:
+    """Other reservoirs get no outlet under the 'river' default."""
+    system = _run(_maule())
+    assert not any(w["name"].endswith("_outlet") for w in system["waterway_array"])
+
+
+def test_cipreses_outlet_river_without_target_keeps_drain(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Default 'river' with no SerVer junction: no outlet, drain kept, logged."""
+    cip = _embalse_in_network("CIPRESES", 6, ser_hid=0, ser_ver=0)
+    with caplog.at_level("INFO"):
+        system = _run([cip])
+    assert not any(w["name"] == "CIPRESES_outlet" for w in system["waterway_array"])
+    assert _rsv(system, "CIPRESES").get("spill_mode") != "overflow"
+    assert "river skipped (no SerVer junction)" in caplog.text
 
 
 def test_cipreses_outlet_capped_needs_a_cited_capacity() -> None:
@@ -429,12 +562,12 @@ def test_cipreses_outlet_capped_needs_a_target(
 
 
 def test_new_route_flags_parse() -> None:
-    """CLI defaults: direct Pehuenche route, PLP Cipreses outlet."""
+    """CLI defaults: direct Pehuenche route, river Cipreses outlet."""
     from ..main import build_options  # noqa: PLC0415
 
     args = make_parser().parse_args(["-i", "x"])
     assert args.pehuenche_spill_route == "direct"
-    assert args.cipreses_outlet == "plp"
+    assert args.cipreses_outlet == "river"
     opts = build_options(
         make_parser().parse_args(
             ["-i", "x", "--pehuenche-spill-route", "plp", "--cipreses-outlet", "capped"]
@@ -442,3 +575,77 @@ def test_new_route_flags_parse() -> None:
     )
     assert opts["pehuenche_spill_route"] == "plp"
     assert opts["cipreses_outlet"] == "capped"
+
+
+def test_flow_ramp_flag_plumbing() -> None:
+    """``--flow-ramp`` is repeatable and reaches the writer options."""
+    from ..main import build_options  # noqa: PLC0415
+
+    parser = make_parser()
+    args = parser.parse_args(["-i", "x"])
+    assert args.flow_ramp is None
+    assert build_options(args)["flow_ramp"] == []
+    args = parser.parse_args(
+        [
+            "-i",
+            "x",
+            "--flow-ramp",
+            "RALCO:ramp_up=40",
+            "--flow-ramp",
+            "PANGUE:daily_band=100",
+        ]
+    )
+    assert args.flow_ramp == ["RALCO:ramp_up=40", "PANGUE:daily_band=100"]
+    assert build_options(args)["flow_ramp"] == [
+        "RALCO:ramp_up=40",
+        "PANGUE:daily_band=100",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("name", "capacity"),
+    [
+        ("ANGOSTURA", 10200.0),
+        ("PEHUENCHE", 3620.0),
+        ("CANUTILLAR", 450.0),
+        ("MACHICURA", 280.0),
+    ],
+)
+def test_spillway_capacity_from_infotecnica(name: str, capacity: float) -> None:
+    """The design capacities of the CEN Infotécnica plant reports are used."""
+    dam = _embalse_in_network(name, 1, ser_hid=0, ser_ver=0, vert_max=0.0)
+    assert _spillway_capacity_table()[name] == pytest.approx(capacity)
+    res = _rsv(_run([dam], {"spill_destination": "sink"}), name)
+    assert res["spillway_capacity"] == pytest.approx(capacity)
+
+
+def test_cipreses_outlet_shares_the_tunnel_with_the_turbine() -> None:
+    """With a turbine, the drain valve and the turbine share the tunnel:
+    outlet fmax = PotMax / Rendi and one joint row turbine + outlet <= it."""
+    cip, isla = _cipreses()
+    cip["bus"] = 1
+    system = _run([cip, isla])
+    cap = 100.0 / 0.85
+    outlet = next(w for w in system["waterway_array"] if w["name"] == "CIPRESES_outlet")
+    assert outlet["fmax"] == pytest.approx(cap)
+    ucs = [
+        u
+        for u in system.get("user_constraint_array", [])
+        if u["name"] == "CIPRESES_tunnel"
+    ]
+    assert len(ucs) == 1
+    expr = ucs[0]["expression"]
+    assert "turbine('CIPRESES').flow" in expr
+    assert "waterway('CIPRESES_outlet').flow" in expr
+    assert float(expr.split("<=")[1]) == pytest.approx(cap)
+    assert _rsv(system, "CIPRESES")["spillway_capacity"] == pytest.approx(400.0)
+
+
+def test_cen_profile_returns_to_the_plp_release_and_seepage() -> None:
+    """--legacy-profile cen returns to PLP operation: no bottom outlet, the
+    drain carries the La Invernada release, and the CIPRESES seepage uses
+    the segment of the stage-start volume.  An explicit
+    --seepage-hull-reservoirs CIPRESES still selects convex_hull."""
+    toggles = {t.dest: t.value for t in PLP_LEGACY_PROFILES["cen"]}
+    assert toggles["cipreses_outlet"] == "plp"
+    assert toggles["seepage_hull_reservoirs"] == "none"

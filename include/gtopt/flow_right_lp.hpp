@@ -104,8 +104,11 @@ public:
 
   /// Resolved travel-time model of the water credited to `junction_b`
   /// (``none`` without ``junction_b``, ``travel_time`` unset / 0, or
-  /// ``use_water_travel_time`` off).
-  [[nodiscard]] WaterTravelMode travel_mode(const SystemContext& sc) const;
+  /// ``use_water_travel_time`` off)
+  /// on @p stage (``none`` on the non-periodic stages of SDDP /
+  /// cascade; see resolve_water_travel_mode).
+  [[nodiscard]] WaterTravelMode travel_mode(const SystemContext& sc,
+                                            const StageLP& stage) const;
 
   /// Routing of the `junction_a → junction_b` water (empty unless a
   /// travel time is active).
@@ -121,31 +124,45 @@ public:
 
   [[nodiscard]] bool add_to_output(OutputContext& out) const;
 
-  /// Update volume-dependent column bounds when `bound_rule` is set.
+  /// Update the volume-dependent cap when `bound_rule` is set.
   /// Reads the referenced reservoir's current volume (or the stage
   /// month for stage-month axes), evaluates the piecewise-linear bound
-  /// function, and clamps `flow_b`'s `[fmin_b, fmax_b]` bounds (and the
-  /// stage `qeh` bounds, when `use_average = true`).
+  /// function, and recomputes from it `[fmin_b, fmax_b]`, the effective
+  /// target `min(target_b, cap)` and the slack caps (at stage scope for
+  /// the `qeh` modes).
   /// @return Number of LP column bounds modified (0 if unchanged)
   [[nodiscard]] int update_lp(SystemLP& sys,
                               const ScenarioLP& scenario,
                               const StageLP& stage);
 
-  /// True when the right carries an inflow-driven `fmin_rule`.
+  /// True when the right carries an inflow-driven `fmin_rule` or
+  /// `fmax_rule`.
   [[nodiscard]] bool has_inflow_rule() const noexcept
   {
-    return flow_right().fmin_rule.has_value();
+    return flow_right().fmin_rule.has_value()
+        || flow_right().fmax_rule.has_value();
   }
 
-  /// Re-evaluate `fmin_rule` from the inflow currently pinned in @p li
-  /// (after `FlowLP::update_aperture`) and re-apply the column bounds of
-  /// (scenario, stage), keeping any `bound_rule` cap of the cell.  Pure
-  /// column-bound writes.  No-op without a rule.
+  /// Re-evaluate `fmin_rule` / `fmax_rule` from the inflow currently
+  /// pinned in @p li
+  /// (after `FlowLP::update_aperture`) and re-apply the bounds of
+  /// (scenario, stage), keeping any `bound_rule` cap of the cell.  Column
+  /// bounds only, except a positive target with a cost under `fmax_rule`:
+  /// its kink right-hand side follows the cap (`row_writes`).  No-op
+  /// without a rule.
   [[nodiscard]] InflowRuleUpdate update_inflow_rule(
       LinearInterface& li,
       std::span<const FlowLP> flows,
       const ScenarioLP& scenario,
       const StageLP& stage) const;
+
+  /// Per-block flow columns; nullptr when the cell has none.
+  [[nodiscard]] const BIndexHolder<ColIndex>* find_flow_cols(
+      const ScenarioLP& scenario, const StageLP& stage) const
+  {
+    const auto it = flow_cols.find({scenario.uid(), stage.uid()});
+    return it != flow_cols.end() ? &it->second : nullptr;
+  }
 
   [[nodiscard]] auto&& flow_cols_at(const ScenarioLP& scenario,
                                     const StageLP& stage) const
@@ -317,7 +334,10 @@ private:
   OptTBRealSched fmin_sched;
   /// Resolved fmax schedule (hard upper bound).  Per-stage-block.
   OptTBRealSched fmax_sched;
-  /// Resolved target schedule (soft kink, aliases legacy `discharge`).
+  /// RAW target schedule (soft kink, aliases legacy `discharge`), before
+  /// any rule cap.  The only place the requirement is kept: every LP
+  /// value derived from it (kink right-hand side, bounds, slack caps) is
+  /// recomputed by `resolve_block`, at build and at each refresh.
   /// Per-stage-block so hourly forced-flow profiles round-trip through
   /// parquet without "duplicate uid" warnings on the C++ reader.
   OptTBRealSched target_sched;
@@ -364,7 +384,7 @@ private:
   /// Stage-level kink rows `qeh − qeh_sp + qeh_sn = target_e`.
   STIndexHolder<RowIndex> qkink_rows;
 
-  /// Cached resolved `target_b` per (scenario, stage, block) for the
+  /// Resolved `target_b` per (scenario, stage, block) of the
   /// **one-sided-kink-substituted** blocks (fcost-only or uvalue-only)
   /// where the explicit fail / excess slack column and the kink row
   /// were folded into the primary flow column.  Used by
@@ -372,7 +392,9 @@ private:
   /// reconstruct the deficit / surplus quantity from the flow primal
   /// without re-walking the schedule.  Empty for full-kink blocks
   /// (both costs active — explicit fail_cols/excess_cols are
-  /// populated) and for blocks with no target.
+  /// populated), for blocks with no target and for a target that a rule
+  /// cap moves after the build (`target_follows_rule`: explicit kink),
+  /// so a value kept here never goes stale.
   STBIndexHolder<double> block_target_values_;
 
   /// Per-block sign bit recording which side of the elided kink was
@@ -383,7 +405,7 @@ private:
   STBIndexHolder<std::uint8_t> block_fcost_only_;
 
   /// Stage-scope (qeh) one-sided-substitution cache — mirrors the
-  /// per-block pair above.  Needed by ``update_lp``: a bound-rule
+  /// per-block pair above.  Needed by ``reapply_bounds``: a
   /// re-clamp must preserve the substitution's target-side clamp on
   /// the qeh column (uppb = min(fmax_e, target) under fcost-only /
   /// lowb = max(fmin_e, target) under uvalue-only), otherwise the
@@ -416,20 +438,50 @@ private:
   /// first) and the global cost fallbacks the bound resolution reads.
   std::optional<InflowRuleSource> m_fmin_rule_src_;
   STBIndexHolder<InflowTerm> m_inflow_terms_;
+  /// `fmax_rule` (inflow axis): same layout as the `fmin_rule` pair.
+  std::optional<InflowRuleSource> m_fmax_rule_src_;
+  STBIndexHolder<InflowTerm> m_fmax_inflow_terms_;
   std::optional<double> m_global_fc_ {};
   std::optional<double> m_global_uv_ {};
 
-  /// Re-apply `[fmin, fmax]` (and the qeh aggregate) of a built cell
-  /// with the given rule cap and optional per-block fmin override.
-  /// @return number of column bounds written.
-  [[nodiscard]] int reapply_bounds(
-      LinearInterface& li,
-      std::optional<double> global_fc,
-      std::optional<double> global_uv,
-      const ScenarioLP& scenario,
+  /// One block of the right, resolved from the schedules and the
+  /// CURRENT rule values.  Never cached.
+  struct BlockPoint
+  {
+    std::optional<Real> raw_target {};  ///< schedule value, no cap applied
+    Real fcost {0.0};  ///< shortfall cost [$/(m³/s·h)], global included
+    Real uvalue {0.0};  ///< excess value [$/(m³/s·h)], global included
+    Real fmin {0.0};
+    std::optional<Real> target {};  ///< min(raw target, fmax)
+    Real fmax {0.0};
+  };
+
+  /// Single resolution of a block, shared by the LP build and by every
+  /// refresh (`reapply_bounds`).  @p rule_cap is the volume / month cap,
+  /// @p rule_fmin / @p rule_fmax the inflow rule values (nullptr = none).
+  [[nodiscard]] BlockPoint resolve_block(
       const StageLP& stage,
+      BlockUid buid,
       Real rule_cap,
-      const BIndexHolder<double>* fmin_override) const;
+      const BIndexHolder<double>* rule_fmin,
+      const BIndexHolder<double>* rule_fmax) const;
+
+  /// True when a rule cap re-evaluated after the build (volume
+  /// `bound_rule`, `fmax_rule`) can move the effective target.
+  [[nodiscard]] bool target_follows_rule() const noexcept;
+
+  /// Re-resolve a built cell with the given rule values and rewrite its
+  /// flow bounds (per block and qeh), kink right-hand sides and slack
+  /// caps in @p li.  @p kink_rows_written, when given, is incremented by
+  /// the number of kink rows written.
+  /// @return number of flow columns written.
+  [[nodiscard]] int reapply_bounds(LinearInterface& li,
+                                   const ScenarioLP& scenario,
+                                   const StageLP& stage,
+                                   Real rule_cap,
+                                   const BIndexHolder<double>* rule_fmin,
+                                   const BIndexHolder<double>* rule_fmax,
+                                   int* kink_rows_written = nullptr) const;
 };
 
 // Pin the data-struct constant value so an accidental rename of the

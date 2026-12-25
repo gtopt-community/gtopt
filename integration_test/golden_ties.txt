@@ -14,3 +14,19 @@
 # demand minus the 40 $/MWh units is optimal (CPLEX 22.1.1 has returned
 # g5=534.92/g7=0 and g5=124.92/g7=410 depending on column order).
 ieee_57b Generator/generation_sol.csv 1,3,5,7   # equal-cost units
+
+# ccuc_losses_rts: units of the same bus with identical energy cost,
+# limits, commitment and ramp data (RTS-24 unit types); only their
+# reserve offers differ, and the reserve and commitment goldens stay per
+# unit.  Within the reserve headroom any energy split among them is
+# optimal: batch/150-7 on CPLEX got 76.0 vs 63.55 MW on u3/u4 (blocks
+# 4-5) and 115.49 vs 121.0 MW on u12-u14 (blocks 9-13), same objective.
+ccuc_losses_rts Generator/generation_sol.csv 1,2               # b1, 48.4 $/MWh
+ccuc_losses_rts Generator/generation_sol.csv 3,4               # b1, 11 $/MWh
+ccuc_losses_rts Generator/generation_sol.csv 5,6               # b2, 48.4 $/MWh
+ccuc_losses_rts Generator/generation_sol.csv 7,8               # b2, 11 $/MWh
+ccuc_losses_rts Generator/generation_sol.csv 9,10,11           # b7, 25.4 $/MWh
+ccuc_losses_rts Generator/generation_sol.csv 12,13,14          # b13, 28.5 $/MWh
+ccuc_losses_rts Generator/generation_sol.csv 15,16,17,18,19    # b15, 38.9 $/MWh
+ccuc_losses_rts Generator/generation_sol.csv 24,25             # b23, 9.3 $/MWh
+ccuc_losses_rts Generator/generation_sol.csv 27,28,29,30,31,32 # b22, hydro

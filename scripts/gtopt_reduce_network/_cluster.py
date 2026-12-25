@@ -20,6 +20,7 @@ uid (deterministic tie-break).
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from typing import Any, Iterable
 
@@ -29,6 +30,7 @@ from scipy.spatial.distance import squareform
 
 from gtopt_reduce_network._busmap import BusmapRow
 from gtopt_reduce_network._io import Case, resolve_bus_ref
+from gtopt_reduce_network._topology import _bus_kv
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +43,64 @@ class AnchorSelection:
     by_rule: dict[int, list[str]]
 
 
+#: CEN computes the system marginal cost (CMg) at Quillota 220 kV and
+#: carries it to every pricing node with real penalty factors: the
+#: reference pricing node is retained by every reduction.
+REFERENCE_PRICING_NODE_KEYS: tuple[str, ...] = ("QUILLOTA______220",)
+_REFERENCE_NAME_RE = re.compile(r"^quillota\D*220(?!\d)", re.IGNORECASE)
+
+
+def is_pricing_node(bus: dict[str, Any]) -> bool:
+    """``Bus.pricing_node`` with its default: unset means true (in a PLP /
+    PLEXOS case every bus is a pricing node); only an explicit ``false``
+    marks a bus that is not one."""
+    return bus.get("pricing_node", True) is not False
+
+
+def has_pricing_metadata(case: Case) -> bool:
+    """True when some bus carries ``pricing_node`` or ``pricing_node_key``
+    (a converted CEN case): the reductions then rank pricing nodes first."""
+    return any(
+        "pricing_node" in bus or "pricing_node_key" in bus
+        for bus in case.array("bus_array")
+    )
+
+
+def pricing_node_uids(case: Case) -> set[int]:
+    """Uids of the buses that are pricing nodes (unset counts as one)."""
+    return {int(b["uid"]) for b in case.array("bus_array") if is_pricing_node(b)}
+
+
+def reference_pricing_node_uids(
+    case: Case, keys: Iterable[str] = REFERENCE_PRICING_NODE_KEYS
+) -> list[int]:
+    """The CMg reference bus(es): ``pricing_node_key`` in ``keys``; when no
+    bus carries such a key, a bus named like ``Quillota220``."""
+    wanted = set(keys)
+    buses = case.array("bus_array")
+    by_key = [int(b["uid"]) for b in buses if b.get("pricing_node_key") in wanted]
+    if by_key:
+        return sorted(by_key)
+    return sorted(
+        int(b["uid"])
+        for b in buses
+        if _REFERENCE_NAME_RE.match(str(b.get("name", "")))
+        and b.get("pricing_node_key") is None
+    )
+
+
+def bus_kv_level(bus: dict[str, Any] | None) -> float:
+    """Nominal kV of a bus for the voltage ranking: scalar ``voltage``
+    (> 1 kV; 1.0 is the per-unit placeholder), else the level in its name,
+    else 0."""
+    if bus is None:
+        return 0.0
+    v = bus.get("voltage")
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 1.0:
+        return float(v)
+    return _bus_kv(str(bus.get("name", ""))) or 0.0
+
+
 def select_anchors(
     case: Case,
     *,
@@ -51,11 +111,21 @@ def select_anchors(
     min_gen_capacity_mw: float | None = None,
     include_reservoir_hosts: bool = True,
     top_n_by_injection: int | None = None,
+    pricing_priority: bool = False,
+    reference_uids: Iterable[int] = (),
 ) -> AnchorSelection:
     """Pick anchor bus uids by union of rules.
 
     The default ``top_n_by_injection`` is ``max(target_buses // 4, 8)``
     capped at ``len(surviving_bus_uids)``. Caller can override.
+
+    With ``pricing_priority`` the pricing nodes (``Bus.pricing_node``,
+    unset = true) are the retained buses first: after the user list and
+    the ``reference_uids`` (the CMg reference, always kept), the K slots
+    go to pricing nodes ranked by voltage level, then injection, then uid;
+    the other rule anchors (top injection, load / generation thresholds,
+    reservoir hosts) that are not pricing nodes fill the slots left only
+    once the pricing nodes are exhausted.
     """
     surviving = sorted(int(u) for u in surviving_bus_uids)
     surviving_set = set(surviving)
@@ -110,6 +180,15 @@ def select_anchors(
             if bus_uid is not None:
                 _add(bus_uid, "reservoir-host")
 
+    if pricing_priority:
+        return _pricing_first(
+            case,
+            target_buses=target_buses,
+            surviving=surviving,
+            rule_anchors=by_rule,
+            reference_uids=reference_uids,
+        )
+
     # Never exceed K anchors (build_busmap requires anchors ≤ K).  Keep the
     # user list untouched; trim the rule-derived rest by injection size.
     anchors = sorted(by_rule)
@@ -132,6 +211,95 @@ def select_anchors(
         by_rule = {u: rules for u, rules in by_rule.items() if u in keep}
 
     return AnchorSelection(bus_uids=sorted(by_rule), by_rule=by_rule)
+
+
+def _pricing_first(
+    case: Case,
+    *,
+    target_buses: int,
+    surviving: list[int],
+    rule_anchors: dict[int, list[str]],
+    reference_uids: Iterable[int],
+) -> AnchorSelection:
+    """Anchor selection of ``select_anchors(pricing_priority=True)``."""
+    surviving_set = set(surviving)
+    by_rule: dict[int, list[str]] = {}
+    for uid, rules in rule_anchors.items():
+        if "user-list" in rules:
+            by_rule.setdefault(uid, []).append("user-list")
+    for uid in reference_uids:
+        if int(uid) in surviving_set:
+            by_rule.setdefault(int(uid), []).append("reference-node")
+    if len(by_rule) > target_buses:
+        raise ValueError(
+            f"{len(by_rule)} user / reference anchors exceed "
+            f"target_buses={target_buses}"
+        )
+    bus_by_uid = {int(b["uid"]): b for b in case.array("bus_array")}
+    inj = _injection_magnitudes(case, surviving)
+    pricing = [
+        u
+        for u in surviving
+        if u not in by_rule and is_pricing_node(bus_by_uid.get(u, {}))
+    ]
+    pricing.sort(key=lambda u: (-bus_kv_level(bus_by_uid.get(u)), -inj[u], u))
+    others = [u for u in sorted(rule_anchors) if u not in by_rule and u not in pricing]
+    others.sort(key=lambda u: (-inj.get(u, 0.0), u))
+    chosen = pricing[: target_buses - len(by_rule)]
+    for u in chosen:
+        by_rule.setdefault(u, []).append("pricing-node")
+    for u in others[: target_buses - len(by_rule)]:
+        by_rule.setdefault(u, []).extend(rule_anchors[u])
+    if len(chosen) < len(pricing):
+        logger.info(
+            "pricing-node priority: %d pricing nodes for K=%d; kept the "
+            "highest voltage levels, then the largest injections",
+            len(pricing),
+            target_buses,
+        )
+    return AnchorSelection(bus_uids=sorted(by_rule), by_rule=by_rule)
+
+
+def nearest_anchor_busmap(
+    bus_uids: list[int],
+    distance: np.ndarray,
+    anchors: Iterable[int],
+) -> list[BusmapRow]:
+    """Fold every non-anchor bus onto its electrically nearest anchor.
+
+    The retained-bus partition of ``--retain``: each anchor is its own
+    cluster, every other bus joins the anchor at the smallest
+    ``distance`` (e.g. the reactance shortest path).  A bus whose
+    component holds no anchor stays a bus of its own (logged).
+    """
+    anchor_list = sorted(set(int(a) for a in anchors) & set(bus_uids))
+    index = {u: i for i, u in enumerate(bus_uids)}
+    cols = np.asarray([index[a] for a in anchor_list], dtype=np.int64)
+    anchor_set = set(anchor_list)
+    rows: list[BusmapRow] = []
+    orphans: list[int] = []
+    for u in bus_uids:
+        if u in anchor_set or cols.size == 0:
+            target = u
+            if u not in anchor_set:
+                orphans.append(u)
+        else:
+            d = distance[index[u], cols]
+            k = int(np.argmin(d))
+            if np.isfinite(d[k]):
+                target = anchor_list[k]
+            else:
+                target = u
+                orphans.append(u)
+        rows.append(BusmapRow(original_bus_uid=u, cluster_bus_uid=target))
+    if orphans:
+        logger.warning(
+            "retain: %d bus(es) reach no retained bus (island without a "
+            "pricing node); kept as they are: %s",
+            len(orphans),
+            orphans[:20],
+        )
+    return rows
 
 
 def _generator_bus_maps(case: Case) -> tuple[dict[int, int], dict[str, int]]:

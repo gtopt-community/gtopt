@@ -58,7 +58,8 @@ rights, seepage, ...)
 
 Schedules of PCP elements: phase-0 blocks take the PCP hourly value.  A
 later block takes, in order: the mapped PLP element's resampled value
-(generator ``pmax`` / ``gcost`` / ``pmin``, battery ``pmax_*``), else the
+(generator ``pmax`` / ``gcost`` / ``pmin``, battery ``pmax_*`` from the
+PLP's own service date on, see :func:`later_battery_power`), else the
 PCP hour-of-day mean profile averaged over the block's hours.  PCP scalars
 stay scalars unless a PLP schedule exists.
 """
@@ -83,14 +84,20 @@ from gtopt_shared.committed_csv import open_csv_text, resolve_csv_path
 from gtopt_shared.dataframe import int32_table
 
 from gtopt_daily.calendar import Layout
+from gtopt_daily.fuels import (
+    add_gas_tanks,
+    find_gas_tanks,
+    later_fuel_costs,
+    stage_offtake,
+    tank_elements,
+)
 from gtopt_daily.names import NameMap, match_names, norm_key
-from gtopt_daily.pcp_overlay import map_reservoir_eini
+from gtopt_daily.pcp_overlay import COMMITMENT_LATER_VALUE, map_reservoir_eini
+from gtopt_daily.pcp_week import PAMPL_STMT_RX, RHS_CLAUSE_RX
 
 BASE_MODES = ("plp", "pcp")
 #: integer (status) schedule fields
 INT_FIELDS = {"in_service", "active"}
-#: PCP schedules written for the PCP week only (later blocks: no row)
-PHASE0_ROWS_ONLY = {("Commitment", "fixed_status"), ("Commitment", "pmin")}
 #: ``--hydro-units``: keep the PCP hydro units (split the PLP turbines) or
 #: absorb them into the PLP turbine generator.
 HYDRO_UNIT_MODES = ("units", "absorb")
@@ -162,9 +169,10 @@ PCP_MODEL_KEYS = (
     "use_kirchhoff",
     "demand_fail_cost",
     "reserve_fail_cost",
-    "loss_cost_eps",
+    "loss_thermal_cost",
     "line_losses_mode",
     "line_losses_pwl",
+    "line_losses_secant_nodes",
     "kirchhoff_mode",
     "contingency_mode",
     "contingency_rating",
@@ -287,6 +295,13 @@ class Grid:
     hours: list[np.ndarray]
     n0: int
     n_stages: int
+    #: stages of phase 0 (``n0 // 24`` with one stage per day, 1 with
+    #: ``--phase0-stages week``)
+    n0_stages: int = -1
+
+    def __post_init__(self) -> None:
+        if self.n0_stages < 0:
+            self.n0_stages = self.n0 // 24
 
     @property
     def n_blocks(self) -> int:
@@ -296,7 +311,7 @@ class Grid:
     @property
     def phase0(self) -> np.ndarray:
         """Mask of the phase-0 blocks."""
-        return self.stage <= self.n0 // 24
+        return self.stage <= self.n0_stages
 
 
 def make_grid(layout: Layout, n0: int) -> Grid:
@@ -316,6 +331,7 @@ def make_grid(layout: Layout, n0: int) -> Grid:
         hours=hrs,
         n0=n0,
         n_stages=len(layout.stages),
+        n0_stages=layout.phases[0][1] if layout.stages else 0,
     )
 
 
@@ -426,10 +442,10 @@ _HYDRO_REF_RX = re.compile(
 
 def load_hydro_elements(path: Path | None) -> dict[tuple[str, str], dict[str, str]]:
     """``{(class, PCP object): row}`` of the non-generator rows of the map."""
-    if path is None or not Path(path).exists():
+    if path is None or not resolve_csv_path(path).exists():
         return {}
     out: dict[tuple[str, str], dict[str, str]] = {}
-    with Path(path).open(encoding="utf-8", newline="") as fh:
+    with open_csv_text(path) as fh:
         for row in csv.DictReader(fh):
             cls = row.get("plexos_class") or ""
             if cls and cls != "generator" and row.get("plexos_object"):
@@ -538,14 +554,48 @@ def rewrite_hydro_units(
 
 # ── PAMPL files ──────────────────────────────────────────────────────────
 
-_PAMPL_STMT_RX = re.compile(
-    r"(?P<head>^(?:inactive\s+)?constraint\s+(?P<name>[A-Za-z0-9_.\-+]+)"
-    r"[^:\n]*:)(?P<body>.*?);",
-    re.S | re.M,
+_STATUS_TERM = (
+    r"\+?\s*(?:(?P<c>\d[0-9.eE+-]*)\s*\*\s*)?"
+    r"commitment\(([\"'])(?P<uc>[^\"']+)\2\)\.status"
+)
+_STATUS_TERM_RX = re.compile(_STATUS_TERM)
+_STATUS_ROW_RX = re.compile(
+    r"\s*(?P<lhs>(?:\+?\s*(?:\d[0-9.eE+-]*\s*\*\s*)?"
+    r"commitment\([\"'][^\"']+[\"']\)\.status\s*)+)"
+    r"(?P<tail><=\s*\d[0-9.eE+-]*\s*(?:,\s*for\s*\(.*\)\s*)?)",
+    re.S,
 )
 
 
-_RHS_CLAUSE_RX = re.compile(r"\brhs\s*\[([^\]]*)\]")
+def project_status_row(
+    body: str, peak_of: Mapping[str, tuple[str, float]]
+) -> str | None:
+    """LP image of a pure status row ``sum c_i * u_i <= n`` (no commitment).
+
+    ``P_i <= Pmax_i * u_i`` gives ``sum c_i * P_i / Pmax_i <= n``: the
+    tightest row on the dispatch alone, so the alternative configurations of
+    one combined cycle still share the plant in a case without commitments.
+    ``peak_of`` maps a commitment to its generator and week peak ``Pmax``;
+    units with no capacity in the week drop out.  ``None`` when *body* is
+    another kind of row.
+    """
+    m = _STATUS_ROW_RX.fullmatch(body)
+    if m is None:
+        return None
+    terms: list[str] = []
+    for t in _STATUS_TERM_RX.finditer(m.group("lhs")):
+        if t.group("uc") not in peak_of:
+            return None
+        gen, peak = peak_of[t.group("uc")]
+        if peak <= 0.0:
+            continue
+        coef = float(t.group("c") or 1.0) / peak
+        terms.append(f'{coef:.12g} * generator("{gen}").generation')
+    if not terms:
+        return None
+    return "\n  " + " + ".join(terms) + " " + m.group("tail").strip()
+
+
 _PENALTY_CLAUSE_RX = re.compile(r"\bpenalty\s+([0-9.eE+\-]+)")
 
 _NUM = r"\d+(?:\.\d*)?(?:[eE][-+]?\d+)?"
@@ -591,7 +641,7 @@ def _shift_rhs(head: str, body: str, shift: float) -> tuple[str, str]:
     """Subtract *shift* from the rhs (hourly clause or scalar after the op)."""
     if shift == 0.0:
         return head, body
-    rhs_m = _RHS_CLAUSE_RX.search(head)
+    rhs_m = RHS_CLAUSE_RX.search(head)
     if rhs_m is not None:
         vals = [float(x) for x in re.split(r"[,\s]+", rhs_m.group(1).strip()) if x]
         new = ", ".join(f"{v - shift:.12g}" for v in vals)
@@ -655,6 +705,7 @@ def rewrite_pampl(
     unresolved: list[str] | None = None,
     moved: list[dict[str, Any]] | None = None,
     vmap: VolumeMap | None = None,
+    n_hours: int | None = None,
 ) -> tuple[str, list[str]]:
     """Scope every constraint to phase 0 and rewire hydro units.
 
@@ -665,9 +716,12 @@ def rewrite_pampl(
     file and appended to *moved* as a JSON user constraint (the PAMPL
     ``rhs`` clause is a single-stage schedule, the daily case has one
     stage per day; the JSON ``rhs`` becomes a per-block schedule file).
+    *n_hours* = hours of phase 0 (default ``24 * n_phase0_stages``, one
+    stage per day).
     """
     disabled: list[str] = []
-    n_hours = 24 * n_phase0_stages
+    if n_hours is None:
+        n_hours = 24 * n_phase0_stages
 
     def _one(m: re.Match[str]) -> str:
         head, body = m.group("head"), m.group("body")
@@ -679,7 +733,7 @@ def rewrite_pampl(
                 disabled.append(m.group("name"))
                 head = "inactive " + head
             new = body
-        rhs_m = _RHS_CLAUSE_RX.search(head)
+        rhs_m = RHS_CLAUSE_RX.search(head)
         if (
             moved is not None
             and rhs_m is not None
@@ -694,7 +748,7 @@ def rewrite_pampl(
                     "expression": " ".join(new.split()),
                     "rhs": [vals],
                     "description": "PCP PAMPL constraint with an hourly rhs "
-                    "(moved to JSON: per-day stages)",
+                    "(moved to JSON: per-block rhs schedule)",
                 }
                 if pen is not None:
                     uc["penalty"] = float(pen.group(1))
@@ -704,7 +758,7 @@ def rewrite_pampl(
             new = f"{new.rstrip()}, for(stage in 1..{n_phase0_stages})"
         return f"{head}{new};"
 
-    return _PAMPL_STMT_RX.sub(_one, text), disabled
+    return PAMPL_STMT_RX.sub(_one, text), disabled
 
 
 # ── the swap ─────────────────────────────────────────────────────────────
@@ -760,6 +814,92 @@ class PcpBaseInputs:
     #: ``units`` (keep the PCP hydro units, split the PLP turbines) or
     #: ``absorb`` (merge the units into the PLP turbine generator)
     hydro_units: str = "units"
+    #: scenarios of the daily case (gas tank inflows are written per scenario)
+    n_scenarios: int = 1
+    #: False (``--no-commitments``): pure LP, no unit commitment at all
+    commitments: bool = True
+    #: ``(class, field)`` whose phase-0 blocks take the PLP value where the
+    #: PLP has one (``--phase0-demand plp``, ``--phase0-pmax plp``)
+    phase0_plp: frozenset[tuple[str, str]] = frozenset()
+
+
+def later_battery_power(
+    sysp: Mapping[str, Any],
+    base: Mapping[str, Any],
+    bat_map: NameMap,
+    plp: Mapping[str, Mapping[int, np.ndarray]],
+    report: PcpBaseReport,
+) -> dict[tuple[str, str, str], np.ndarray]:
+    """Power of the PCP batteries after the week, from the PLP.
+
+    The PCP week says nothing about later months: a battery under tests is
+    at 0 MW or at part of its power there.  Once the PLP has the battery in
+    service its power is used, charge and discharge.  Before that date the
+    week's own power stays (NaN here, see :func:`extend`): the PLP dates of
+    batteries that already run in the week are late, and its 0 would switch
+    them off.  A PLP row with MW and MWh swapped (its MW are the PCP MWh and
+    its MWh are the PCP MW) is not used.
+    """
+    plp_by_name = {b["name"]: b for b in base.get("battery_array", [])}
+    out: dict[tuple[str, str, str], np.ndarray] = {}
+    raised: dict[str, dict[str, float]] = {}
+    swapped: list[str] = []
+    no_later: list[str] = []
+    for b in sysp.get("battery_array", []):
+        name = str(b["name"])
+        week = _peak(b.get("pmax_discharge"))
+        tgt = bat_map.get(name)
+        src = plp_by_name[tgt] if tgt is not None else {}
+        uid = int(src.get("uid", -1))
+        dis = plp["dis"].get(uid)
+        if dis is None:
+            dis = np.array([_peak(src.get("pmax_discharge"))])
+        power = float(np.nanmax(dis)) if np.isfinite(dis).any() else 0.0
+        if power <= 0:
+            if week <= 0:
+                no_later.append(name)
+            continue
+        mw_is_mwh = _same(power, _peak(b.get("emax")))
+        if mw_is_mwh and _same(_peak(src.get("emax")), week) and not _same(power, week):
+            swapped.append(name)
+            continue
+        on = dis > 0
+        chg = plp["chg"].get(uid)
+        if chg is None:
+            chg = np.array([_peak(src.get("pmax_charge"))])
+        n = max(dis.size, chg.size, *(v.size for v in plp["dis"].values()), 1)
+        out["Battery", name, "pmax_discharge"] = np.broadcast_to(
+            np.where(on, dis, np.nan), (n,)
+        )
+        out["Battery", name, "pmax_charge"] = np.broadcast_to(
+            np.where(on & (chg > 0), chg, np.nan), (n,)
+        )
+        if power > week * 1.01:
+            raised[name] = {"week_mw": week, "later_mw": power}
+    report.lists["battery_power_raised_after_week"] = dict(sorted(raised.items()))
+    report.lists["plp_battery_mw_mwh_swapped"] = sorted(swapped)
+    report.lists["batteries_without_power_in_any_stage"] = sorted(no_later)
+    if no_later:
+        report.notes.append(
+            f"WARNING: {len(no_later)} batteries have no power in any stage "
+            f"(0 MW in the PCP week, no PLP date): {', '.join(sorted(no_later))}"
+        )
+    return out
+
+
+def _peak(value: Any) -> float:
+    """Largest number of a scalar or nested schedule (0 when there is none)."""
+    if isinstance(value, (list, tuple)):
+        return max((_peak(v) for v in value), default=0.0)
+    return float(value) if _is_number(value) else 0.0
+
+
+def _same(a: float, b: float) -> bool:
+    return a > 0 and b > 0 and abs(a - b) <= 0.01 * max(a, b)
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _scale(value: Any, factor: float) -> tuple[Any, bool]:
@@ -1002,8 +1142,10 @@ def _pcp_schedules(
     later: Mapping[tuple[str, str, str], np.ndarray],
     phase0_only: set[str],
     report: PcpBaseReport,
+    phase0_plp: frozenset[tuple[str, str]] = frozenset(),
 ) -> None:
     """Write every PCP inline hourly schedule as a long file on the grid."""
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
     n0 = grid.n0
     for arr_name, cls in CLASS_OF.items():
         frames: dict[str, list[pd.DataFrame]] = {}
@@ -1032,22 +1174,65 @@ def _pcp_schedules(
                     full[~grid.phase0] = 0.0
                 else:
                     full = extend(vals, grid, src)
+                    if src is not None and (cls, k) in phase0_plp:
+                        week = grid.phase0 & np.isfinite(src)
+                        full[week] = src[week]
                 if k in INT_FIELDS:
                     # status schedules stay 0/1: later blocks take the PLP
                     # value, else in service (a PCP-week outage is weekly)
                     if src is None:
                         full[~grid.phase0] = 1.0
                     full = np.rint(full)
-                rows = _rows(int(e["uid"]), grid, full)
-                if (cls, k) in PHASE0_ROWS_ONLY:
+                if cls == "Commitment" and k in COMMITMENT_LATER_VALUE:
                     # a pinned status / conditional minimum of the PCP week
-                    # says nothing about later weeks: no row = free there
-                    rows = rows[grid.phase0]
+                    # says nothing about later weeks: write them free (an
+                    # absent long row would read as 0 = pinned OFF)
+                    full[~grid.phase0] = COMMITMENT_LATER_VALUE[k]
+                rows = _rows(int(e["uid"]), grid, full)
                 frames.setdefault(k, []).append(rows)
                 e[k] = k
         for k, fr in frames.items():
             _write_long(out_dir / cls / f"{k}.parquet", fr)
             report.counts[f"schedule_{cls}_{k}"] = len(fr)
+        for e in sysp.get(arr_name, []):
+            _member_schedules(cls, e, grid, report)
+
+
+def _member_schedules(
+    cls: str, e: dict[str, Any], grid: Grid, report: PcpBaseReport
+) -> None:
+    """Put the inline hourly schedules of ``e['members']`` on the new grid.
+
+    A configuration commitment's members (``Commitment.members``) carry
+    their own inline ``[stage][block]`` schedules (``pmin``) of the PCP week.
+    They are not elements with a uid, so they cannot go to a long file: they
+    stay inline, resampled to one row per new stage.  Fields of
+    ``COMMITMENT_LATER_VALUE`` (a conditional minimum of the PCP week) take
+    that value after phase 0 (``pmin`` 0: no minimum), as at element level.
+    """
+    n0 = grid.n0
+    for m in e.get("members") or []:
+        if not isinstance(m, dict):
+            continue
+        for k, v in list(m.items()):
+            where = f"{cls}:{e['name']}.members[{m.get('name', '?')}].{k}"
+            if _is_short_schedule(v, n0):
+                del m[k]
+                report.lists.setdefault("short_schedules_dropped", []).append(where)
+                continue
+            vals = hourly(v, n0) if is_schedule(v, n0) else None
+            if vals is None:
+                continue
+            full = extend(vals, grid)
+            if cls == "Commitment" and k in COMMITMENT_LATER_VALUE:
+                full[~grid.phase0] = COMMITMENT_LATER_VALUE[k]
+            if k in INT_FIELDS:
+                full = np.rint(full)
+            m[k] = [
+                [float(x) for x in full[grid.stage == s]]
+                for s in range(1, grid.n_stages + 1)
+            ]
+            report.lists.setdefault("member_schedules_resampled", []).append(where)
 
 
 def apply_pcp_base(  # noqa: PLR0912, PLR0915
@@ -1060,7 +1245,7 @@ def apply_pcp_base(  # noqa: PLR0912, PLR0915
     sysp = copy.deepcopy(inp.pcp["system"])
     grid = inp.grid
     out_dir = inp.out_dir
-    n_p0 = grid.n0 // 24
+    n_p0 = grid.n0_stages
 
     # -- PLP indexes ----------------------------------------------------
     bgen = base.get("generator_array", [])
@@ -1077,6 +1262,7 @@ def apply_pcp_base(  # noqa: PLR0912, PLR0915
     lact_b = read_block_values(out_dir / "Line" / "active.plp.parquet", grid)
     ltab_b = read_block_values(out_dir / "Line" / "tmax_ab.plp.parquet", grid)
     bdis_b = read_block_values(out_dir / "Battery" / "pmax_discharge.plp.parquet", grid)
+    bchg_b = read_block_values(out_dir / "Battery" / "pmax_charge.plp.parquet", grid)
 
     # -- bus map PLP -> PCP --------------------------------------------
     bus_map = match_names(
@@ -1090,7 +1276,12 @@ def apply_pcp_base(  # noqa: PLR0912, PLR0915
     # -- hydro units absorbed into PLP turbine generators ---------------
     absorbed: dict[str, str] = {}
     unit_bus: dict[str, str] = {}
-    pcp_hydro_turb_gens = {t.get("generator") for t in sysp.get("turbine_array", [])}
+    tanks = find_gas_tanks(sysp)
+    tank_parts = tank_elements(sysp, tanks)
+    tank_units = {t.get("generator") for t in tank_parts["turbine_array"]}
+    pcp_hydro_turb_gens = {
+        t.get("generator") for t in sysp.get("turbine_array", [])
+    } - tank_units
     turb_by_norm = {norm_key(str(n)): str(n) for n in turb_gens}
     for g in sysp.get("generator_array", []):
         plant = plant_of(str(g["name"]), inp.hydro_map)
@@ -1154,10 +1345,15 @@ def apply_pcp_base(  # noqa: PLR0912, PLR0915
         tgt = gen_map.get(g["name"])
         if tgt is None:
             continue
-        uid = int(plp_gen_by_name[tgt]["uid"])
+        plp_gen = plp_gen_by_name[tgt]
+        uid = int(plp_gen["uid"])
         for f, src in (("pmax", pmax_b), ("gcost", gcost_b), ("pmin", pmin_b)):
             if uid in src:
                 later[("Generator", g["name"], f)] = src[uid]
+            elif f != "pmin" and _is_number(plp_gen.get(f)):
+                later[("Generator", g["name"], f)] = np.full(
+                    grid.n_blocks, float(plp_gen[f])
+                )
 
     # later-phase sources of the kept PCP hydro units: the PLP plant's
     # availability / cost split by the unit's share of the plant
@@ -1210,16 +1406,30 @@ def apply_pcp_base(  # noqa: PLR0912, PLR0915
     rep.lists["plp_only_lines_added_future"] = sorted(x["name"] for x in future_lines)
     rep.lists["plp_only_lines_dropped"] = sorted(dropped_plp_lines)
 
+    bat_map = match_names(
+        "battery",
+        [b["name"] for b in sysp.get("battery_array", [])],
+        [b["name"] for b in base.get("battery_array", [])],
+        inp.aliases.get("battery"),
+    )
+    rep.maps["battery"] = bat_map
+    later.update(
+        later_battery_power(sysp, base, bat_map, {"dis": bdis_b, "chg": bchg_b}, rep)
+    )
     future_bats: list[dict[str, Any]] = []
-    pcp_bats = {b["name"] for b in sysp.get("battery_array", [])}
+    dropped_plp_bats: list[str] = []
+    matched_bats = set(bat_map.mapping.values())
     for b in base.get("battery_array", []):
-        if b["name"] in pcp_bats:
+        if b["name"] in matched_bats:
             continue
         if _commissioned_later(int(b["uid"]), b, [("pmax_discharge", bdis_b)], grid):
             future_bats.append(copy.deepcopy(b))
+        else:
+            dropped_plp_bats.append(b["name"])
     rep.lists["plp_only_batteries_added_future"] = sorted(
         b["name"] for b in future_bats
     )
+    rep.lists["plp_only_batteries_dropped"] = sorted(dropped_plp_bats)
 
     # -- bus of the kept PLP elements -------------------------------------
     pcp_bus_names = {b["name"] for b in sysp.get("bus_array", [])}
@@ -1293,6 +1503,27 @@ def apply_pcp_base(  # noqa: PLR0912, PLR0915
             base, units_of, unit_share, bgen_uid
         )
         rep.counts["plp_hydro_generators_replaced_by_units"] = len(replaced_by_units)
+    # Gas / LNG tanks: reservoirs of the PCP that are not hydro.  Added after
+    # the PLP turbines were split and before the constraints are rewired, so
+    # that ``reservoir("gastank_X").efin`` resolves to itself.
+    blocks_per_stage = np.bincount(grid.stage, minlength=grid.n_stages + 1)[1:]
+    stage_hours = np.zeros(grid.n_stages)
+    for st_uid, hrs in zip(grid.stage, grid.hours, strict=True):
+        stage_hours[int(st_uid) - 1] += len(hrs)
+    if tanks:
+        n_added = add_gas_tanks(
+            base,
+            tank_parts,
+            [int(n) for n in blocks_per_stage],
+            n_p0,
+            inp.n_scenarios,
+        )
+        rep.lists["gas_tanks"] = tanks
+        rep.counts["gas_tank_turbines"] = n_added["turbine_array"]
+        rep.notes.append(
+            f"{len(tanks)} gas / LNG tanks of the PCP week kept "
+            f"({n_added['turbine_array']} units); later stages use the PLP cost"
+        )
     # in units mode nothing below touches the units: no absorption
     absorb_map: dict[str, str] = {} if units_mode else absorbed
     # PCP hydro references (waterways, storages, junctions of the PLEXOS
@@ -1304,16 +1535,81 @@ def apply_pcp_base(  # noqa: PLR0912, PLR0915
     unresolved_hydro: list[str] = []
     moved_ucs: list[dict[str, Any]] = []
 
+    # -- decision variable costs -------------------------------------------
+    # The PCP is one certain scenario, where a ``raw`` cost (face value) is
+    # right.  Here every hydrology has its own copy and the dispatch costs
+    # carry the probability, so a raw cost would count once per hydrology.
+    for dv in sysp.get("decision_variable_array", []):
+        if dv.get("cost") and not dv.get("cost_type"):
+            dv["cost_type"] = "energy"
+            rep.lists.setdefault("decision_variable_costs_weighted", []).append(
+                str(dv["name"])
+            )
+
     # -- PCP commitments / provisions / constraints of hydro units --------
+    all_commitments = list(sysp.get("commitment_array", []))
+    peak_of: dict[str, tuple[str, float]] = {}
+    projected: list[str] = []
     dropped_ucs = {
         c["name"]
         for c in sysp.get("commitment_array", [])
-        if str(c.get("generator")) in absorb_map
+        if not inp.commitments or str(c.get("generator")) in absorb_map
     }
+    # A configuration commitment's members (``Commitment.members``) have a
+    # status of their own that a constraint can name.
+    members = [
+        (str(c["name"]), m)
+        for c in all_commitments
+        for m in c.get("members") or []
+        if isinstance(m, dict) and m.get("name")
+    ]
+    dropped_ucs |= {str(m["name"]) for cfg, m in members if cfg in dropped_ucs}
     sysp["commitment_array"] = [
         c for c in sysp.get("commitment_array", []) if c["name"] not in dropped_ucs
     ]
-    rep.lists["hydro_unit_commitments_dropped"] = sorted(dropped_ucs)
+    if inp.commitments:
+        rep.lists["hydro_unit_commitments_dropped"] = sorted(dropped_ucs)
+    else:
+        gen_peak: dict[str, float] = {}
+        for g in sysp["generator_array"]:
+            v = hourly(g.get("pmax"), grid.n0)
+            gen_peak[str(g["name"])] = (
+                float(np.nanmax(v)) if v is not None and v.size else 0.0
+            )
+        peak_of = {
+            str(c["name"]): (str(c["generator"]), gen_peak[str(c["generator"])])
+            for c in [*all_commitments, *(m for _, m in members)]
+            if c.get("name") and str(c.get("generator")) in gen_peak
+        }
+        # An offline (cold) provision needs the unit's status; on the dispatch
+        # alone its LP image is the headroom row P + r <= Pmax.
+        cold = [p for p in sysp.get("reserve_provision_array", []) if p.get("offline")]
+        for p in cold:
+            p.pop("offline")
+        rep.counts["offline_provisions_as_headroom"] = len(cold)
+        # Synchronous inertia is the status of the units: no image on the
+        # dispatch alone.  The CPF planes take it as data instead.
+        by_status = [
+            str(z["name"])
+            for z in sysp.get("reserve_zone_array", [])
+            if z.get("inertia_zone") and z.get("inertia_term") != "exogenous"
+        ]
+        if by_status:
+            raise ValueError(
+                f"reserve zones {by_status} take the inertia from the commitment "
+                "status: with --no-commitments convert the PCP with "
+                "plexos2gtopt --reserve-inertia-term exogenous"
+            )
+        rep.lists["inertia_zones_dropped"] = [
+            str(z["name"]) for z in sysp.pop("inertia_zone_array", [])
+        ]
+        sysp.pop("inertia_provision_array", None)
+        rep.counts["commitments_dropped"] = len(dropped_ucs)
+        rep.notes.append(
+            f"--no-commitments: {len(dropped_ucs)} PCP commitments dropped; the "
+            "constraints that name one are inactive (see "
+            "constraints_disabled_hydro_unit_uc)"
+        )
     for arr_name in ("reserve_provision_array", "inertia_provision_array"):
         prov_merged: dict[tuple[str, str], dict[str, Any]] = {}
         out: list[dict[str, Any]] = []
@@ -1351,6 +1647,10 @@ def apply_pcp_base(  # noqa: PLR0912, PLR0915
                 u["rhs"] = float(rhs) - shift
             else:
                 expr = _shift_rhs("", expr, shift)[1]
+        image = project_status_row(expr, peak_of) if peak_of else None
+        if image is not None:
+            projected.append(str(u["name"]))
+            expr = " ".join(image.split())
         new = rewrite_hydro_units(
             expr,
             absorb_map,
@@ -1372,8 +1672,19 @@ def apply_pcp_base(  # noqa: PLR0912, PLR0915
         if not src.exists():
             rep.notes.append(f"PCP constraint file {f} not found, skipped")
             continue
+        source = src.read_text(encoding="utf-8")
+        if peak_of:
+
+            def _project(m: re.Match[str]) -> str:
+                image = project_status_row(m.group("body"), peak_of)
+                if image is None or m.group("head").startswith("inactive"):
+                    return m.group(0)
+                projected.append(m.group("name"))
+                return f"{m.group('head')}{image};"
+
+            source = PAMPL_STMT_RX.sub(_project, source)
         text, dis = rewrite_pampl(
-            src.read_text(encoding="utf-8"),
+            source,
             absorb_map,
             dropped_ucs,
             n_p0,
@@ -1381,11 +1692,14 @@ def apply_pcp_base(  # noqa: PLR0912, PLR0915
             unresolved_hydro,
             moved_ucs,
             vmap,
+            grid.n0,
         )
         disabled += dis
         (out_dir / f).write_text(text, encoding="utf-8")
         files.append(f)
     rep.lists["constraints_disabled_hydro_unit_uc"] = sorted(disabled)
+    if projected:
+        rep.lists["status_rows_projected_on_dispatch"] = sorted(projected)
     sysp.setdefault("user_constraint_array", []).extend(moved_ucs)
     rep.lists["pampl_hourly_rhs_moved_to_json"] = [u["name"] for u in moved_ucs]
     rep.lists["pcp_hydro_refs_unresolved"] = sorted(set(unresolved_hydro))
@@ -1519,7 +1833,24 @@ def apply_pcp_base(  # noqa: PLR0912, PLR0915
         start = max((int(e["uid"]) for e in kept), default=0) + 1
         _renumber(arr, start)
         rep.counts[f"pcp_{cls}"] = len(arr)
-    _pcp_schedules(sysp, grid, out_dir, later, phase0_only, rep)
+    rep.lists["later_fuel_cost_from_pcp"] = later_fuel_costs(
+        sysp, later, grid.n_blocks, grid.n0, hourly
+    )
+    no_cost = sorted(
+        str(g)
+        for g in tank_units
+        if g not in absorbed and ("Generator", str(g), "gcost") not in later
+    )
+    if no_cost:
+        # their week price is 0 (paid at the tank): no tank later = free gas
+        raise ValueError(
+            "gas tank units without a PLP cost for the later stages: "
+            + ", ".join(no_cost[:20])
+        )
+    rep.lists["fuel_offtake_per_stage"] = stage_offtake(
+        sysp, later, stage_hours.tolist(), n_p0, hourly
+    )
+    _pcp_schedules(sysp, grid, out_dir, later, phase0_only, rep, inp.phase0_plp)
 
     # PCP user constraints: phase 0 only
     for u in sysp.get("user_constraint_array", []):
@@ -1527,7 +1858,8 @@ def apply_pcp_base(  # noqa: PLR0912, PLR0915
 
     # phase-0 pmax of the kept PLP hydro generators from their PCP units
     pending: list[pd.DataFrame] = []
-    for g in [] if units_mode else keep_gens:
+    keep_plp_pmax = units_mode or ("Generator", "pmax") in inp.phase0_plp
+    for g in [] if keep_plp_pmax else keep_gens:
         v = unit_pmax.get(g["name"])
         if v is None:
             continue
@@ -1565,7 +1897,11 @@ def apply_pcp_base(  # noqa: PLR0912, PLR0915
             continue
         if arr_name == "user_constraint_array":
             plp_ucs, plp_drop = _surviving_plp_ucs(base, sysp)
+            plp_ucs, native_dups = _drop_native_charge_source_dups(
+                plp_ucs, merged["battery_array"]
+            )
             rep.lists["plp_user_constraints_dropped"] = plp_drop
+            rep.lists["plp_charge_source_native_duplicates"] = native_dups
             # the PCP week runs on the operator's rules: a PLP co-located
             # charge-source constraint would forbid the grid charging the
             # PCP schedules (2026-05-25: LOAD_BAT_ELENA_FV 170 MW at 11:00
@@ -1592,6 +1928,33 @@ def apply_pcp_base(  # noqa: PLR0912, PLR0915
             dict.fromkeys(list(base.get("user_constraint_files", [])) + files)
         )
     return rep
+
+
+def _drop_native_charge_source_dups(
+    ucs: list[dict[str, Any]], batteries: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """PLP ``<bat>_charge_source`` rows a native ``charge_source`` already holds.
+
+    A PCP battery carrying ``Battery.charge_source = G`` (the PLEXOS CRCA row)
+    bounds its charge by ``G`` in every phase; the PLP row on the same plant
+    (later phases only) is a duplicate.  Rows on another plant stay.
+    """
+    native = {
+        str(b["name"]): b["charge_source"]
+        for b in batteries
+        if isinstance(b.get("charge_source"), str)
+    }
+    keep: list[dict[str, Any]] = []
+    dropped: list[str] = []
+    for u in ucs:
+        name = str(u.get("name", ""))
+        bat = name.removesuffix("_charge_source")
+        m = re.search(r"generator\('([^']+)'\)", str(u.get("expression", "")))
+        if bat != name and m is not None and native.get(bat) == m.group(1):
+            dropped.append(name)
+        else:
+            keep.append(u)
+    return keep, dropped
 
 
 def _surviving_plp_ucs(

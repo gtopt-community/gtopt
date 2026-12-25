@@ -120,7 +120,12 @@ The static site variant needs static PIC archives. The distribution's
 which a planning solver does not need. Instead,
 **`tools/build_sealed_deps.sh`** builds a minimal Arrow/Parquet (version
 from `tools/dep_audit.lock`, tarball SHA-512 pinned; no S3/GCS/OTel/curl)
-and HiGHS (pinned commit) into a prefix:
+and HiGHS into a prefix.  The HiGHS is the gtopt fork every release
+ships, [gtopt-community/HiGHS-dse](https://github.com/gtopt-community/HiGHS-dse)
+tag `gtopt-1.16.1-dse.8` (MIT; upstream ERGO-Code HiGHS 1.16.1 plus DSE
+weight carry-over and the MIP user interrupt forwarded to the inner LP
+solves), cloned at the tag and checked against the commit pinned in
+`tools/highs_pin.sh`, built with HiPO:
 
 ```bash
 tools/build_sealed_deps.sh --prefix "$HOME/opt/gtopt-sealed-deps" -j 8
@@ -151,9 +156,18 @@ lies inside the install described by the manifest. Every solver, NLP
    the sticky bit lets only an entry's owner or root rename it.
 2. **Listed.** The absolute path must be a subject of the install
    manifest (`share/gtopt/install-manifest.json`). An unlisted file is
-   refused. A broken signature refuses everything; with
-   `GTOPT_SEALED_REQUIRE_SIGNATURE=1` an unsigned or untrusted manifest
-   does too (the systemd unit sets it).
+   refused. A broken signature refuses everything, and since 1.5.0 so
+   does an unsigned or untrusted manifest (#1214 H11): a sealed install
+   requires a signature verified by a release key; the refusal names
+   what is missing (the `.minisig`, or the signer's key in the trust
+   directory). `GTOPT_SEALED_REQUIRE_SIGNATURE=0` is the explicit
+   opt-out (an unsigned or untrusted manifest is then accepted with a
+   warning, e.g. a local test install); `=1` keeps the requirement.
+   The keys come from
+   `/etc/gtopt/release_keys.d`; `$GTOPT_RELEASE_TRUST_DIR` is honoured
+   by a sealed gtopt only when it names a root-owned directory that
+   neither group nor others may write (the sealed Python runtime's rule),
+   otherwise it is ignored with a warning (1.5.0, #1214).
 3. **Hashed from the descriptor.** The file is opened
    `O_RDONLY | O_NOFOLLOW | O_CLOEXEC`, `fstat`ed (same inode as step 1,
    same ownership rules) and its SHA-256 is computed **from that
@@ -161,7 +175,11 @@ lies inside the install described by the manifest. Every solver, NLP
 4. **Dependencies.** The plugin's `DT_NEEDED` libraries that the
    manifest lists (a bundled `libhighs.so.1`, a site's vendor library)
    are verified and loaded first, in the same way. A needed library
-   inside the install that the manifest does not list is refused.
+   inside the install that the manifest does not list is refused, and so
+   is a run-time companion (HiPO's `libhighs_extras.so`) installed next
+   to its library but not listed (1.5.0, #1214).  An installed
+   sealed gtopt treats `LD_PRELOAD` / `LD_AUDIT` / `LD_LIBRARY_PATH` as
+   `--strict-loader` does: it refuses to run (exit 2) instead of warning.
 5. **Loaded from the same descriptor.** `dlopen("/proc/self/fd/<n>")`.
    Replacing the file after step 3 (rename, unlink and re-create) cannot
    change what is loaded: there is no time-of-check / time-of-use gap.
@@ -268,14 +286,15 @@ no other solver, so the public asset carries HiGHS today.
 least **one LP solver** and the **built-in sparse LU**.
 
 - LP solver: HiGHS is the guaranteed one. Only when the build produced
-  no solver plugin at all, the script builds the pinned HiGHS (1.16.1,
-  commit-verified, `tools/build_sealed_deps.sh --highs-only`, shared) and
+  no solver plugin at all, the script builds the pinned HiGHS (the
+  fork `gtopt-1.16.1-dse.8` of `tools/highs_pin.sh`, commit-verified, `tools/build_sealed_deps.sh --highs-only`, shared) and
   its plugin: the only extra build it ever does (`--no-fetch-highs`
   turns it off; then no solver = failure; `--highs-src` for an offline
   checkout). The installed `gtopt --solvers` must list at least one
   usable solver. The public runner already builds HiGHS.
-- Sparse LU: `builtin` is compiled in and is the `auto` default; `eigen`
-  is compiled in when the build opts in (`-DGTOPT_SPARSE_LU_EIGEN=ON`). The installed
+- Sparse LU: `builtin` (the gtopt-lu library, linked statically) is
+  compiled in and is the `auto` default; `eigen` is compiled in when the
+  build opts in (`-DGTOPT_SPARSE_LU_EIGEN=ON`). The installed
   `gtopt --list-linear-solvers` must report `builtin` (and `eigen` when
   built) available. The KLU / SuperLU plugins are opt-in
   (`-DGTOPT_SPARSE_LU_KLU=ON` / `_SUPERLU=ON`), packaged (and then
@@ -298,7 +317,13 @@ least **one LP solver** and the **built-in sparse LU**.
 5. **publication gate**: a proprietary plugin (CPLEX, Gurobi, MindOpt,
    cuOpt), a proprietary vendor library, or SCIP fails the job; and
    **nothing unlisted**: every file under `bin/` and `lib/` must be a
-   subject of the install manifest (`tools/sealed_package.py`);
+   subject of the install manifest (`tools/sealed_package.py`); and
+   **the pinned HiGHS fork**: a packaged HiGHS must report the githash
+   of the fork commit in `tools/highs_pin.sh` (`Highs_githash()`, the
+   check `release.yml` runs on its HiGHS prefix; upstream or another
+   fork fails) and ship HiPO (`libhighs_extras.so`; a missing one fails
+   unless `--allow-no-hipo`, which only warns) (`sealed_package.py
+   highs-check`);
 6. sign `install-manifest.json` with the release minisign key
    (`tools/sign_release.sh`, secret `GTOPT_RELEASE_MINISIGN_KEY`; without
    it the manifest stays unsigned and the asset is still attested);
@@ -547,8 +572,9 @@ is a template unit:
   closing the usual ways around it;
 - it has no capabilities, `NoNewPrivileges` and no network;
 - `UnsetEnvironment=` drops the `LD_*`, `GTOPT_PLUGIN_DIR` and
-  `PYTHON*` variables; `GTOPT_SEALED_REQUIRE_SIGNATURE=1` refuses every
-  plugin unless a trusted key verifies the install manifest.
+  `PYTHON*` variables; `GTOPT_SEALED_REQUIRE_SIGNATURE=1` (the default
+  since 1.5.0, set explicitly) refuses every plugin unless a trusted key
+  verifies the install manifest.
 
 Check the unit with `systemd-analyze security` [12].
 

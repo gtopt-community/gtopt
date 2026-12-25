@@ -355,6 +355,12 @@ void System::expand_regulation_ponds(const PlanningOptionsLP& options)
       pond.cycle_window = 24.0;
     } else if (cycle == "weekly") {
       pond.cycle_window = 168.0;
+    } else if (options.model_options().reservoir_spill_profile.value_or("auto")
+               == "auto")
+    {
+      // `stage`: no window, but the pond still orders the blocks in time,
+      // so its junction spills by block like the daily and weekly ponds.
+      pond.spill_profile = "free";
     }
     reservoir_array.push_back(std::move(pond));
     ++n_ponds;

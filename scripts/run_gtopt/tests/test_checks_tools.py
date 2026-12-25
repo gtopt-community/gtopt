@@ -330,14 +330,17 @@ def test_post_check_output_negative_dual_status(
         ],
         indicators={
             "negative_duals": warn,
-            "loss_eps_exposure": {"status": "WARN", "message": "loss eps exposure: W"},
+            "loss_thermal_cost_exposure": {
+                "status": "WARN",
+                "message": "loss thermal cost exposure: W",
+            },
         },
         ok=True,
     )
     res = post_check_output(tmp_path, _plan(tmp_path, {}))
     assert fake_check_output["printed"] == [("WARNING", False)]
     assert res.summary["negative_duals"]["status"] == "WARN"
-    assert res.warnings == [warn["message"], "loss eps exposure: W"]
+    assert res.warnings == [warn["message"], "loss thermal cost exposure: W"]
 
 
 def test_post_check_output_negative_dual_ok_status_printed(

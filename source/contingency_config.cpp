@@ -62,11 +62,10 @@ std::expected<ContingencyConfig, std::string> ContingencyConfig::from(
   } else if (mode == "preventive") {
     c.mode = ContingencyMode::preventive;
   } else if (mode == "corrective") {
-    return std::unexpected(std::string {
-        "contingency_mode = 'corrective' is not implemented yet; use "
-        "'preventive' or 'report'"});
+    c.mode = ContingencyMode::corrective;
   } else {
-    return bad("contingency_mode", mode, "off, report or preventive");
+    return bad(
+        "contingency_mode", mode, "off, report, preventive or corrective");
   }
 
   const auto aut = mo.contingency_auto.value_or("none");
@@ -74,8 +73,12 @@ std::expected<ContingencyConfig, std::string> ContingencyConfig::from(
     c.auto_list = ContingencyAuto::none;
   } else if (aut == "lines") {
     c.auto_list = ContingencyAuto::lines;
+  } else if (aut == "generators") {
+    c.auto_list = ContingencyAuto::generators;
+  } else if (aut == "all") {
+    c.auto_list = ContingencyAuto::all;
   } else {
-    return bad("contingency_auto", aut, "none or lines");
+    return bad("contingency_auto", aut, "none, lines, generators or all");
   }
   c.min_kv = mo.contingency_min_kv.value_or(0.0);
   if (!std::isfinite(c.min_kv) || c.min_kv < 0.0) {
@@ -102,6 +105,26 @@ std::expected<ContingencyConfig, std::string> ContingencyConfig::from(
       !parse_rating(r, c.rating))
   {
     return bad("contingency_rating", r, "normal, lte or ste");
+  }
+  c.post_rating = c.rating;
+
+  c.corrective_minutes = mo.contingency_corrective_minutes.value_or(0.0);
+  if (!std::isfinite(c.corrective_minutes) || c.corrective_minutes < 0.0) {
+    return std::unexpected(
+        std::string {"contingency_corrective_minutes must be finite and >= 0"});
+  }
+  if (mo.contingency_post_rating.has_value()) {
+    const auto pr = mo.contingency_post_rating.value_or("");
+    if (!parse_rating(pr, c.post_rating)) {
+      return bad("contingency_post_rating", pr, "normal, lte or ste");
+    }
+  } else if (c.corrective_minutes > 0.0) {
+    c.post_rating = ContingencyRating::lte;
+  }
+
+  const auto copy = mo.contingency_copy.value_or("angles");
+  if (copy != "angles") {
+    return bad("contingency_copy", copy, "angles");
   }
 
   c.penalty = mo.contingency_penalty.value_or(0.0);
@@ -136,9 +159,13 @@ std::expected<ContingencyConfig, std::string> ContingencyConfig::from(
   } else if (isl == "error") {
     c.islanding = ContingencyIslanding::error;
   } else if (isl == "shed") {
-    return std::unexpected(std::string {
-        "contingency_islanding = 'shed' (loss of the island's injection) "
-        "is not implemented yet; use 'skip' (default) or 'error'"});
+    if (c.mode != ContingencyMode::corrective) {
+      return std::unexpected(std::string {
+          "contingency_islanding = 'shed' is supported in 'corrective' "
+          "mode only (LODF screening is singular on islanding outages); "
+          "use 'skip' (default) or 'error'"});
+    }
+    c.islanding = ContingencyIslanding::shed;
   } else {
     return bad("contingency_islanding", isl, "skip, error or shed");
   }

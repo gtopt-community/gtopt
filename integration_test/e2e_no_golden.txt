@@ -1,0 +1,15 @@
+# Registered e2e cases under cases/ that have NO expected output/ dir.
+#
+# add_e2e_case FAILS the configure for a case of this repository whose
+# output/ directory is missing (it used to warn and drop the case, which
+# is how cases/fuel_oil_chain shipped without ever running).  Each line
+# below allows ONE such case to be skipped:
+#
+#   <case name as passed to add_e2e_case>   # reason
+#
+# Delete a line as soon as the goldens exist; never add one without a
+# reason.  Cases read from the external case repository (CASE_DIR) are
+# not subject to this rule.
+iberian_217b   # goldens pending: case from feat/dataport-iberian-ercsv (batch 11); generate from the batch-11 binary, then delete this line
+iberian_217b_pf   # goldens pending: case from feat/dataport-iberian-ercsv (batch 11); generate from the batch-11 binary, then delete this line
+plant_ramp   # goldens pending: case from feat/plant-ramp-bess-source; generate from the batch binary (hand optimum 6700 $, README), then delete this line

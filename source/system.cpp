@@ -420,6 +420,7 @@ void System::expand_batteries(bool uniform_commitment,
         .name = gen_name,
         .active = active,
         .bus = *battery.bus,
+        .pricing_node = battery.pricing_node,
         .pmin = dis_committed ? OptTBRealFieldSched {}
                               : inherit(battery.pmin_discharge),
         .pmax = std::move(dis_pmax),
@@ -454,6 +455,7 @@ void System::expand_batteries(bool uniform_commitment,
         .name = dem_name,
         .active = active,
         .bus = charge_bus,
+        .pricing_node = battery.pricing_node,
         .lmax = inherit(battery.pmax_charge),
         // A charge-mode Commitment carries the floor (gated by its u).
         .lmin = chg_committed ? OptTBRealFieldSched {}
@@ -499,6 +501,7 @@ void System::expand_batteries(bool uniform_commitment,
         // binary is the `uc_<bat>_dem` Commitment status.
         .commitment = uniform_commitment ? OptBool {} : battery.commitment,
         .exclusive_charge_discharge = battery.exclusive_charge_discharge,
+        .mode_binary = battery.mode_binary,
         .energy_power_ratio = battery.energy_power_ratio,
     });
 
@@ -521,6 +524,13 @@ void System::expand_batteries(bool uniform_commitment,
         .generator = Name {gen_name},
         // Honour an explicit MIP request; otherwise stay LP-relaxed.
         .relax = OptBool {!battery_commitment},
+        // An inverter-based battery changes its output instantly: the
+        // power trajectory of ``uc_formulation = "power_based"`` (energy
+        // = trapezoid of the boundary powers) would forbid a 0 -> full
+        // discharge step in one block.  The discharge side therefore
+        // always uses the energy-block rows, like the charge side
+        // (docs/unit-commitment.md §4.6).
+        .uc_formulation = Name {"energy_block"},
     };
     // With ``Battery.commitment`` set, carry the discharge-side floor
     // as the commitment pmin (the per-unit min level WHEN
@@ -542,6 +552,11 @@ void System::expand_batteries(bool uniform_commitment,
       c.generator = Name {gen_name};
       c.battery.reset();
       c.mode.reset();
+      // Battery modes are always energy-block (see uc_<bat>_gen above);
+      // an explicit power_based is rejected by validate_planning.
+      if (!c.uc_formulation) {
+        c.uc_formulation = Name {"energy_block"};
+      }
       if (!c.pmin && battery.pmin_discharge) {
         c.pmin = inherit(battery.pmin_discharge);
       }
@@ -652,6 +667,7 @@ void System::expand_datacenters()
           .active = cohort.active ? cohort.active : dc.active,
           .type = Name {"datacenter"},
           .bus = dc.bus,
+          .pricing_node = dc.pricing_node,
           .capacity = cohort.capacity,
           .expcap = cohort.expcap,
           .expmod = cohort.expmod,
@@ -866,6 +882,125 @@ template<typename T, typename Vector>
   return std::get<Name>(ref);
 }
 
+/// True when @p es was synthesized for a carrier generator link (its
+/// basis is the link's draw, not the generator's output).
+[[nodiscard]] bool is_link_source(const EmissionSource& es) noexcept
+{
+  return es.diesel_generator_link.has_value()
+      || es.fuel_oil_generator_link.has_value()
+      || es.coal_generator_link.has_value()
+      || es.firewood_generator_link.has_value();
+}
+
+/// Pollutants with a non-zero factor in @p factors, appended to @p out
+/// once (name-or-uid match through @p emissions).
+void collect_pollutants(const gtopt::Array<FuelEmissionFactor>& factors,
+                        const gtopt::Array<Emission>& emissions,
+                        std::vector<SingleId>& out)
+{
+  for (const auto& fef : factors) {
+    const bool any = scalar_or(fef.combustion).value_or(1.0) != 0.0
+        || scalar_or(fef.upstream).value_or(0.0) != 0.0;
+    if (!any) {
+      continue;
+    }
+    const bool seen = std::ranges::any_of(
+        out,
+        [&](const SingleId& e)
+        { return same_emission(e, fef.emission, emissions); });
+    if (!seen) {
+      out.push_back(fef.emission);
+    }
+  }
+}
+
+/// Pollutants emitted by the draw of one carrier link: its `fuel`'s
+/// factors and, for coal, the factors of the grades of its nodes.
+template<typename Link>
+[[nodiscard]] std::vector<SingleId> link_pollutants(const System& sys,
+                                                    const Link& link)
+{
+  std::vector<SingleId> out;
+  if (link.fuel) {
+    if (const Fuel* f = find_fuel(sys.fuel_array, *link.fuel)) {
+      collect_pollutants(f->emission_factors, sys.emission_array, out);
+    }
+  }
+  if constexpr (std::is_same_v<Link, CoalGeneratorLink>) {
+    std::vector<SingleId> node_refs;
+    if (link.coal_node) {
+      node_refs.push_back(*link.coal_node);
+    }
+    for (const auto& b : link.blend) {
+      node_refs.push_back(b.coal_node);
+    }
+    for (const auto& nref : node_refs) {
+      const auto nit = std::ranges::find_if(
+          sys.coal_node_array,
+          [&](const CoalNode& n) { return refers_to(nref, n.uid, n.name); });
+      if (nit == sys.coal_node_array.end() || !nit->grade) {
+        continue;
+      }
+      const auto git = std::ranges::find_if(
+          sys.coal_grade_array,
+          [&](const CoalGrade& g)
+          { return refers_to(*nit->grade, g.uid, g.name); });
+      if (git != sys.coal_grade_array.end()) {
+        collect_pollutants(git->emission_factors, sys.emission_array, out);
+      }
+    }
+  }
+  return out;
+}
+
+/// Calls @p fn(link) for every carrier generator link of @p gen.
+template<typename Fn>
+void for_each_carrier_link(const System& sys, const Generator& gen, Fn fn)
+{
+  const auto visit = [&](const auto& arr)
+  {
+    for (const auto& l : arr) {
+      if (refers_to(l.generator, gen.uid, gen.name)) {
+        fn(l);
+      }
+    }
+  };
+  visit(sys.diesel_generator_link_array);
+  visit(sys.fuel_oil_generator_link_array);
+  visit(sys.coal_generator_link_array);
+  visit(sys.firewood_generator_link_array);
+}
+
+/// Pollutants the carrier links of @p gen emit, and whether it has any.
+struct GeneratorLinkEmissions
+{
+  bool linked {false};
+  std::vector<SingleId> pollutants;
+};
+
+[[nodiscard]] GeneratorLinkEmissions generator_link_emissions(
+    const System& sys, const Generator& gen)
+{
+  GeneratorLinkEmissions out;
+  for_each_carrier_link(
+      sys,
+      gen,
+      [&](const auto& link)
+      {
+        out.linked = true;
+        for (auto&& p : link_pollutants(sys, link)) {
+          const bool seen = std::ranges::any_of(
+              out.pollutants,
+              [&](const SingleId& e)
+              { return same_emission(e, p, sys.emission_array); });
+          if (!seen) {
+            out.pollutants.push_back(std::move(p));
+          }
+        }
+      });
+  return out;
+}
+
 }  // namespace
 
 void System::fold_legacy_fuel_emission_factors()
@@ -969,6 +1104,25 @@ void System::expand_fuel_emission_sources()
       continue;
     }
 
+    // Carrier generator links: the link draw is the burn (one burn = one
+    // emission).  A multi-fuel unit (fuel_schedule) burns the declared
+    // carrier, so its own Fuel — applied to the output in every block —
+    // would emit in blocks burning another carrier: it emits nothing
+    // here, the links' `fuel` factors carry the emissions.  A single
+    // link with factors for a pollutant wins over the Fuel for that
+    // pollutant (expand_link_emission_sources adds it).
+    const auto link_em = generator_link_emissions(*this, gen);
+    if (link_em.linked && !gen.fuel_schedule.empty()) {
+      SPDLOG_WARN(
+          "Generator '{}' uid={}: multi-fuel unit (fuel_schedule) with "
+          "Fuel '{}' emission factors — ignored: the emissions follow the "
+          "declared link's `fuel` factors (set them on every link)",
+          gen.name,
+          gen.uid,
+          fuel->name);
+      continue;
+    }
+
     // Rate basis.  A scalar `heat_rate` folds losslessly into a t/MWh
     // `EmissionSource.rate` (hr · hc · factor on the dispatch column).
     // Any other heat-rate shape — per-(stage, block) `heat_rate`
@@ -1027,6 +1181,23 @@ void System::expand_fuel_emission_sources()
       if (combustion == 0.0 && upstream == 0.0) {
         continue;
       }
+      if (std::ranges::any_of(
+              link_em.pollutants,
+              [&](const SingleId& p)
+              { return same_emission(p, fef.emission, emission_array); }))
+      {
+        SPDLOG_WARN(
+            "Generator '{}' uid={}: pollutant {} has factors in both its "
+            "Fuel '{}' (per fuel unit x heat_content, on the output) and "
+            "its carrier link's `fuel` (t per carrier unit, on the draw): "
+            "the link's factor is used, the Fuel's is ignored — check "
+            "that the two are not meant in different units",
+            gen.name,
+            gen.uid,
+            emission_label(fef.emission),
+            fuel->name);
+        continue;
+      }
 
       // One synthesized EmissionSource per (generator, covering zone).
       // Stacked-cap users (e.g. one global CO₂ zone plus a regional
@@ -1077,6 +1248,153 @@ void System::expand_fuel_emission_sources()
         src_names.insert(sname);
       }
     }
+  }
+}
+
+void System::expand_link_emission_sources()
+{
+  if (emission_zone_array.empty()
+      || (diesel_generator_link_array.empty()
+          && coal_generator_link_array.empty()
+          && firewood_generator_link_array.empty()
+          && fuel_oil_generator_link_array.empty()))
+  {
+    return;
+  }
+
+  auto src_uid = next_uid(emission_source_array);
+  auto src_uids = build_uid_set(emission_source_array);
+  auto src_names = build_name_set(emission_source_array);
+
+  const auto find_ref = [](const auto& arr, const SingleId& ref)
+  {
+    const auto it = std::ranges::find_if(
+        arr, [&](const auto& e) { return refers_to(ref, e.uid, e.name); });
+    return it == arr.end() ? nullptr : &*it;
+  };
+
+  // A pollutant the generator already accounts for on its own IN THAT
+  // ZONE (an explicit / inline EmissionSource of the same pollutant and
+  // zone, the legacy `emission_rate` CO₂ — folded later into the first
+  // CO₂-covering zone —, or its Fuel when not superseded): the link
+  // would emit it a second time for the same burn there.  The
+  // generator's own source wins (warning).  A source of another
+  // pollutant, or of the same pollutant in another zone, does not
+  // account for this one.
+  const auto legacy_co2_zone = [&] -> std::optional<Uid>
+  {
+    for (const auto& z : emission_zone_array) {
+      if (std::ranges::any_of(z.emissions,
+                              [&](const EmissionZoneFactor& f)
+                              {
+                                return same_emission(f.emission,
+                                                     SingleId {Name {"co2"}},
+                                                     emission_array);
+                              }))
+      {
+        return z.uid;
+      }
+    }
+    return std::nullopt;
+  }();
+  const auto own_source =
+      [&](const Generator& gen, const SingleId& pol, const EmissionZone& zone)
+  {
+    const auto same = [&](const SingleId& e)
+    { return same_emission(e, pol, emission_array); };
+    const auto in_zone = [&](const EmissionSource& es)
+    { return refers_to(es.zone, zone.uid, zone.name); };
+    if (std::ranges::any_of(emission_source_array,
+                            [&](const EmissionSource& es)
+                            {
+                              return !is_link_source(es) && es.generator
+                                  && refers_to(*es.generator, gen.uid, gen.name)
+                                  && same(es.emission) && in_zone(es);
+                            }))
+    {
+      return true;
+    }
+    if (std::ranges::any_of(gen.emissions,
+                            [&](const EmissionSource& es)
+                            { return same(es.emission) && in_zone(es); }))
+    {
+      return true;
+    }
+    return gen.emission_rate.has_value() && same(SingleId {Name {"co2"}})
+        && legacy_co2_zone == zone.uid;
+  };
+
+  const auto add_sources = [&](const auto& link,
+                               const std::vector<SingleId>& pollutants,
+                               Carrier carrier)
+  {
+    const Generator* gen = find_ref(generator_array, link.generator);
+    if (gen == nullptr) {
+      return;  // reported by validate_planning
+    }
+    for (const auto& pol : pollutants) {
+      for (const auto& zone : emission_zone_array) {
+        const bool covers = std::ranges::any_of(
+            zone.emissions,
+            [&](const EmissionZoneFactor& zef)
+            { return same_emission(zef.emission, pol, emission_array); });
+        if (!covers || !zone_covers_bus(zone, gen->bus, bus_array)) {
+          continue;
+        }
+        if (own_source(*gen, pol, zone)) {
+          SPDLOG_WARN(
+              "{} '{}': generator '{}' already has its own {} emission "
+              "source in zone '{}'; the link's `fuel` factor is not added "
+              "there (it would count the same burn twice)",
+              std::remove_cvref_t<decltype(link)>::class_name.full_name(),
+              link.name,
+              gen->name,
+              emission_label(pol),
+              zone.name);
+          continue;
+        }
+        const auto sname = as_label(
+            gen->name, emission_label(pol), "via", link.name, zone.name);
+        if (src_names.contains(sname)) {
+          continue;
+        }
+        while (src_uids.contains(src_uid)) {
+          ++src_uid;
+        }
+        EmissionSource es {
+            .uid = src_uid++,
+            .name = sname,
+            .generator = OptSingleId {SingleId {gen->uid}},
+            .zone = SingleId {zone.uid},
+            .emission = pol,
+        };
+        if (carrier == Carrier::Coal) {
+          es.coal_generator_link = SingleId {link.uid};
+        } else if (carrier == Carrier::Firewood) {
+          es.firewood_generator_link = SingleId {link.uid};
+        } else if (carrier == Carrier::FuelOil) {
+          es.fuel_oil_generator_link = SingleId {link.uid};
+        } else {
+          es.diesel_generator_link = SingleId {link.uid};
+        }
+        emission_source_array.push_back(std::move(es));
+        src_uids.insert(emission_source_array.back().uid);
+        src_names.insert(sname);
+      }
+    }
+  };
+
+  for (const auto& link : diesel_generator_link_array) {
+    add_sources(link, link_pollutants(*this, link), Carrier::Diesel);
+  }
+  for (const auto& link : fuel_oil_generator_link_array) {
+    add_sources(link, link_pollutants(*this, link), Carrier::FuelOil);
+  }
+  for (const auto& link : firewood_generator_link_array) {
+    add_sources(link, link_pollutants(*this, link), Carrier::Firewood);
+  }
+  for (const auto& link : coal_generator_link_array) {
+    add_sources(link, link_pollutants(*this, link), Carrier::Coal);
   }
 }
 
@@ -1231,15 +1549,25 @@ void System::expand_lng_plant_emission_sources()
   // Without emission data of its own it would silently emit nothing, so
   // its combustion CO₂ comes from the gas: link heat_rate [m³_LNG/MWh] ×
   // LngTerminal.combustion_co2_factor [tCO₂/m³_LNG].
-  const auto has_source = [this](const Generator& gen)
+  // Sources of a carrier link (diesel, fuel oil, coal, firewood) emit
+  // only on that link's draw, never on the LNG burn: a dual LNG / diesel
+  // unit keeps its LNG CO₂ (they do not count as the plant's own data).
+  // The plant's own CO₂ data in a zone: a non-link CO₂ source of the
+  // generator in that zone (explicit, Fuel-derived, legacy, or a previous
+  // LNG link).  A source of another pollutant (NOx) or of another zone
+  // does not account for the LNG burn's CO₂ there.
+  const auto has_co2_source =
+      [this](const Generator& gen, Uid co2_uid, const EmissionZone& zone)
   {
-    return std::ranges::any_of(emission_source_array,
-                               [&gen](const EmissionSource& es)
-                               {
-                                 return es.generator.has_value()
-                                     && refers_to(
-                                            *es.generator, gen.uid, gen.name);
-                               });
+    return std::ranges::any_of(
+        emission_source_array,
+        [&](const EmissionSource& es)
+        {
+          return es.generator.has_value() && !is_link_source(es)
+              && refers_to(*es.generator, gen.uid, gen.name)
+              && same_emission(es.emission, SingleId {co2_uid}, emission_array)
+              && refers_to(es.zone, zone.uid, zone.name);
+        });
   };
 
   auto src_uid = next_uid(emission_source_array);
@@ -1261,7 +1589,7 @@ void System::expand_lng_plant_emission_sources()
           generator_array,
           [&link](const Generator& g)
           { return refers_to(link.generator, g.uid, g.name); });
-      if (gen_it == generator_array.end() || has_source(*gen_it)) {
+      if (gen_it == generator_array.end()) {
         continue;
       }
       const auto& gen = *gen_it;
@@ -1273,6 +1601,10 @@ void System::expand_lng_plant_emission_sources()
           && (!gen.heat_rate_segments.empty() || gen.heat_rate.has_value()
               || has_noload_fuel(commitment_array, gen));
       const double rate = link.heat_rate * factor;
+      // A unit that also burns a carrier fuel (stage-disjoint links,
+      // validate_planning) emits LNG CO₂ only while the terminal feeds
+      // it: the source follows the terminal's `active`.
+      const bool dual = generator_link_emissions(*this, gen).linked;
 
       const auto [co2_uid, default_zone_uid] =
           ensure_co2_zone(emission_array, emission_zone_array);
@@ -1284,7 +1616,9 @@ void System::expand_lng_plant_emission_sources()
               return same_emission(
                   zef.emission, SingleId {co2_uid}, emission_array);
             });
-        if (!covers || !zone_covers_bus(zone, gen.bus, bus_array)) {
+        if (!covers || !zone_covers_bus(zone, gen.bus, bus_array)
+            || has_co2_source(gen, co2_uid, zone))
+        {
           continue;
         }
         auto sname = as_label(gen.name, "co2", "via_lng", zone.name);
@@ -1307,6 +1641,9 @@ void System::expand_lng_plant_emission_sources()
             .fuel_rate =
                 fuel_basis ? OptTRealFieldSched {rate} : OptTRealFieldSched {},
         });
+        if (dual) {
+          emission_source_array.back().active = term.active;
+        }
       }
     }
   }
@@ -1325,21 +1662,39 @@ void System::expand_gas_turbine_emission_sources()
   // silently emit nothing.  A generator with any EmissionSource (its
   // own, `emission_rate`, LNG link) or a Fuel with emission factors is
   // left as it is.
-  const auto has_own = [this](const Generator& gen)
+  // The turbine's CO₂ is left out of a zone only where the generator
+  // already accounts for CO₂ there: a non-link CO₂ source in that zone
+  // (its own, Fuel-derived, `emission_rate`, LNG link), or a Fuel with a
+  // CO₂ factor (the plant's own fuel data wins).  A NOx-only source or
+  // Fuel, or a CO₂ source of another zone, no longer suppresses it.
+  const auto has_co2_source =
+      [this](const Generator& gen, Uid co2_uid, const EmissionZone& zone)
   {
     if (gen.fuel.has_value()) {
       const Fuel* fuel = find_fuel(fuel_array, *gen.fuel);
-      if (fuel != nullptr && !fuel->emission_factors.empty()) {
+      if (fuel != nullptr
+          && std::ranges::any_of(
+              fuel->emission_factors,
+              [&](const FuelEmissionFactor& fef)
+              {
+                return same_emission(
+                           fef.emission, SingleId {co2_uid}, emission_array)
+                    && (scalar_or(fef.combustion).value_or(1.0) != 0.0
+                        || scalar_or(fef.upstream).value_or(0.0) != 0.0);
+              }))
+      {
         return true;
       }
     }
-    return std::ranges::any_of(emission_source_array,
-                               [&gen](const EmissionSource& es)
-                               {
-                                 return es.generator.has_value()
-                                     && refers_to(
-                                            *es.generator, gen.uid, gen.name);
-                               });
+    return std::ranges::any_of(
+        emission_source_array,
+        [&](const EmissionSource& es)
+        {
+          return es.generator.has_value() && !is_link_source(es)
+              && refers_to(*es.generator, gen.uid, gen.name)
+              && same_emission(es.emission, SingleId {co2_uid}, emission_array)
+              && refers_to(es.zone, zone.uid, zone.name);
+        });
   };
 
   auto src_uid = next_uid(emission_source_array);
@@ -1363,7 +1718,7 @@ void System::expand_gas_turbine_emission_sources()
         generator_array,
         [&gt](const Generator& g)
         { return refers_to(gt.generator, g.uid, g.name); });
-    if (gen_it == generator_array.end() || has_own(*gen_it)) {
+    if (gen_it == generator_array.end()) {
       continue;
     }
     const auto& gen = *gen_it;
@@ -1393,7 +1748,9 @@ void System::expand_gas_turbine_emission_sources()
             return same_emission(
                 zef.emission, SingleId {co2_uid}, emission_array);
           });
-      if (!covers || !zone_covers_bus(zone, gen.bus, bus_array)) {
+      if (!covers || !zone_covers_bus(zone, gen.bus, bus_array)
+          || has_co2_source(gen, co2_uid, zone))
+      {
         continue;
       }
       auto sname = as_label(gen.name, "co2", "via_gas", zone.name);
@@ -1413,6 +1770,9 @@ void System::expand_gas_turbine_emission_sources()
           .emission = SingleId {co2_uid},
           .rate = OptTRealFieldSched {rate},
       });
+      if (generator_link_emissions(*this, gen).linked) {
+        emission_source_array.back().active = gt.active;
+      }
     }
   }
 }
@@ -1551,11 +1911,46 @@ void System::merge(System&& sys)
   gtopt::merge(reserve_market_array, std::move(sys.reserve_market_array));
   gtopt::merge(ammonia_node_array, std::move(sys.ammonia_node_array));
   gtopt::merge(ammonia_storage_array, std::move(sys.ammonia_storage_array));
+  gtopt::merge(diesel_node_array, std::move(sys.diesel_node_array));
+  gtopt::merge(diesel_tank_array, std::move(sys.diesel_tank_array));
+  gtopt::merge(diesel_route_array, std::move(sys.diesel_route_array));
+  gtopt::merge(diesel_supply_array, std::move(sys.diesel_supply_array));
+  gtopt::merge(diesel_demand_array, std::move(sys.diesel_demand_array));
+  gtopt::merge(diesel_generator_link_array,
+               std::move(sys.diesel_generator_link_array));
+  gtopt::merge(coal_grade_array, std::move(sys.coal_grade_array));
+  gtopt::merge(coal_node_array, std::move(sys.coal_node_array));
+  gtopt::merge(coal_stockpile_array, std::move(sys.coal_stockpile_array));
+  gtopt::merge(coal_route_array, std::move(sys.coal_route_array));
+  gtopt::merge(coal_supply_array, std::move(sys.coal_supply_array));
+  gtopt::merge(coal_demand_array, std::move(sys.coal_demand_array));
+  gtopt::merge(coal_generator_link_array,
+               std::move(sys.coal_generator_link_array));
+  gtopt::merge(firewood_node_array, std::move(sys.firewood_node_array));
+  gtopt::merge(firewood_supply_array, std::move(sys.firewood_supply_array));
+  gtopt::merge(firewood_demand_array, std::move(sys.firewood_demand_array));
+  gtopt::merge(firewood_generator_link_array,
+               std::move(sys.firewood_generator_link_array));
+  gtopt::merge(lpg_node_array, std::move(sys.lpg_node_array));
+  gtopt::merge(lpg_supply_array, std::move(sys.lpg_supply_array));
+  gtopt::merge(lpg_demand_array, std::move(sys.lpg_demand_array));
+  gtopt::merge(kerosene_node_array, std::move(sys.kerosene_node_array));
+  gtopt::merge(kerosene_supply_array, std::move(sys.kerosene_supply_array));
+  gtopt::merge(kerosene_demand_array, std::move(sys.kerosene_demand_array));
+  gtopt::merge(fuel_oil_node_array, std::move(sys.fuel_oil_node_array));
+  gtopt::merge(fuel_oil_tank_array, std::move(sys.fuel_oil_tank_array));
+  gtopt::merge(fuel_oil_route_array, std::move(sys.fuel_oil_route_array));
+  gtopt::merge(fuel_oil_supply_array, std::move(sys.fuel_oil_supply_array));
+  gtopt::merge(fuel_oil_demand_array, std::move(sys.fuel_oil_demand_array));
+  gtopt::merge(fuel_oil_generator_link_array,
+               std::move(sys.fuel_oil_generator_link_array));
+  gtopt::merge(thermal_demand_array, std::move(sys.thermal_demand_array));
   gtopt::merge(carrier_converter_array, std::move(sys.carrier_converter_array));
   gtopt::merge(commodity_node_array, std::move(sys.commodity_node_array));
   gtopt::merge(commodity_storage_array, std::move(sys.commodity_storage_array));
   gtopt::merge(commodity_demand_array, std::move(sys.commodity_demand_array));
   gtopt::merge(carrier_process_array, std::move(sys.carrier_process_array));
+  gtopt::merge(operating_map_array, std::move(sys.operating_map_array));
   gtopt::merge(allowance_pool_array, std::move(sys.allowance_pool_array));
   gtopt::merge(commitment_array, std::move(sys.commitment_array));
   gtopt::merge(simple_commitment_array, std::move(sys.simple_commitment_array));
@@ -1563,6 +1958,7 @@ void System::merge(System&& sys)
   gtopt::merge(contingency_array, std::move(sys.contingency_array));
 
   gtopt::merge(inertia_zone_array, std::move(sys.inertia_zone_array));
+  gtopt::merge(reliability_zone_array, std::move(sys.reliability_zone_array));
   gtopt::merge(inertia_provision_array, std::move(sys.inertia_provision_array));
 
   gtopt::merge(junction_array, std::move(sys.junction_array));
@@ -1579,8 +1975,11 @@ void System::merge(System&& sys)
 
   gtopt::merge(flow_right_array, std::move(sys.flow_right_array));
   gtopt::merge(volume_right_array, std::move(sys.volume_right_array));
+  gtopt::merge(operation_table_array, std::move(sys.operation_table_array));
 
   gtopt::merge(user_param_array, std::move(sys.user_param_array));
+  gtopt::merge(user_set_array, std::move(sys.user_set_array));
+  gtopt::merge(user_table_array, std::move(sys.user_table_array));
   gtopt::merge(decision_variable_array, std::move(sys.decision_variable_array));
   gtopt::merge(plant_array, std::move(sys.plant_array));
   gtopt::merge(future_cost_array, std::move(sys.future_cost_array));
@@ -1596,6 +1995,11 @@ void System::merge(System&& sys)
       user_constraint_files.push_back(std::move(f));
     }
   }
+
+  for (auto& f : sys.system_files) {
+    system_files.push_back(std::move(f));
+  }
+  element_origins.merge(std::move(sys.element_origins));
 }
 
 void System::fold_legacy_simple_commitments()

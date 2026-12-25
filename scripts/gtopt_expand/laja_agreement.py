@@ -53,9 +53,11 @@ from typing import Any
 from gtopt_expand._base import (
     HYDRO_TO_CALENDAR,
     MONTH_NAMES,
+    PLP_UNBOUNDED_FLOW,
     _RightsAgreementBase,
     hydro_month_name,
 )
+from gtopt_expand.operation_table_lp import apply_laja_tables, laja_tables_ready
 
 _logger = logging.getLogger(__name__)
 
@@ -111,7 +113,7 @@ def _zones_to_bound_rule_segments(
             transfers the complement to irrigation)
 
     Returns:
-        List of bound_rule segments sorted by volume breakpoint
+        List of bound_rule segments sorted by volume q_knee
     """
     segments: list[dict[str, float]] = []
     cumulative_vol = vol_muerto
@@ -345,8 +347,13 @@ class LajaAgreement(_RightsAgreementBase):
             ``blocks_per_stage``).
     """
 
+    #: Fixed stage-average El Toro flow (PLP CaudalToro), when applied.
+    _toro_forced: Any = None
+
     _ARTIFACT = "laja"
     _UID_START = 2000  # avoid collisions with Maule (1000..)
+    #: Per-stage demands of the operation table (None: rules are used).
+    _table_demand: dict[str, list[float]] | None = None
     #: Per-stage deliverable share of each district category (hard_first
     #: screen); ``None`` under legacy.
     _district_factors: dict[str, list[float]] | None = None
@@ -486,17 +493,20 @@ class LajaAgreement(_RightsAgreementBase):
             )
 
     def _forced_flows_context(self) -> tuple[Any, list[int] | None]:
-        """El Toro ``fmax`` and the riego-cap stages under forced flows.
+        """El Toro block ``fmax`` and the riego-cap stages under forced flows.
 
         ``laja_forced_flows = apply`` reproduces PLP NumCaudalToro: for
         the first N stages of the run (PLP indexes CaudalToro by the
         stage position, genpdlajam.f:761-766) the El Toro generation is
-        capped at CaudalToro and the retiro-max row is not emitted
-        (genpdlajam.f:290).  PLP caps the stage-average IQGTH; gtopt
-        caps every block (a block cap implies the average).  Returns
+        fixed at CaudalToro and the retiro-max row is not emitted
+        (genpdlajam.f:290).  PLP fixes the stage-average IQGTH (upper and
+        lower bound, genpdlajam.f:761-780) and leaves the blocks free: the
+        ``laja_toro_forzado_prom`` row does the same.  Returns
         ``(vol_max, None)`` when not applied.
         """
         cfg = self._cfg
+        self._toro_forced = None
+        cfg.pop("laja_forced_stages", None)
         vol_max = cfg["vol_max"]
         if self._variant["laja_forced_flows"] != "apply":
             self._warn_forced_flows()
@@ -512,9 +522,16 @@ class LajaAgreement(_RightsAgreementBase):
             )
             return vol_max, None
         stages = self._get_stages()
-        caps = [
-            float(forced[i]["flow"]) if i < len(forced) else float(vol_max)
-            for i in range(len(stages))
+        self._toro_forced = self._to_tb_sched(
+            [
+                float(forced[i]["flow"]) if i < len(forced) else 0.0
+                for i in range(len(stages))
+            ]
+        )
+        cfg["laja_forced_stages"] = [
+            int(st.get("number", i + 1))
+            for i, st in enumerate(stages)
+            if i < len(forced)
         ]
         cap_stages = [
             int(st.get("number", i + 1))
@@ -525,7 +542,7 @@ class LajaAgreement(_RightsAgreementBase):
             "laja: applying %d forced El Toro flow stage(s) (PLP NumCaudalToro)",
             min(len(forced), len(stages)),
         )
-        return self._to_tb_sched(caps), cap_stages
+        return vol_max, cap_stages
 
     def _convenio_1958(self) -> bool:
         """True when the 1958 convenio (economy accumulators) is modelled.
@@ -604,6 +621,7 @@ class LajaAgreement(_RightsAgreementBase):
         via @param@ substitution.
         """
         cfg = self._cfg
+        self._select_districts()
 
         central = cfg["central_laja"]
         vol_muerto = cfg["vol_muerto"]
@@ -626,19 +644,42 @@ class LajaAgreement(_RightsAgreementBase):
         # keys (`cost_mixed`) as fallback for old canonical JSONs.
         cost_irr_uso = float(cfg.get("cost_irr_uso", 0.0))
         cost_elec_uso = float(cfg.get("cost_elec_uso", 0.0))
-        if self._rules.hard_first and cost_elec_uso != 0.0:
-            # CQVar(IQDE) (1150 in the CEN data) is PLP steering: the
-            # 1958 Convenio and the 2017 Acuerdo fix volumes and zones
-            # for the electric rights, never a cost of using them.
-            self.rules_report.append(
-                {
-                    "kind": "laja_electric_use_cost",
-                    "element": "laja_der_electrico",
-                    "action": "dropped",
-                    "legacy_value": cost_elec_uso,
-                    "note": "PLP CQVar(IQDE); no cost in the agreement text",
-                }
-            )
+        monthly_cost_elec = list(cfg["monthly_cost_elec"])
+        explicit_elec = self._variant.get("laja_electric_cost_usd_hm3")
+        if explicit_elec is not None:
+            # Explicit uniform cost [USD/hm3] -> USD/(m3/s*h), every month
+            # (a physical / opportunity value the modeller states; wins
+            # over laja_electric_cost and the rules mode).
+            cost_elec_uso = float(explicit_elec) * _HM3_PER_M3S_H
+            monthly_cost_elec = [1.0] * 12
+        elif cost_elec_uso != 0.0 and (
+            self._rules.hard_first or self._variant["laja_electric_cost"] == "none"
+        ):
+            # CQVar(IQDE) x monthly factors (1150 x 1.5 USD/(m3/s*h) =
+            # 479,167 USD/hm3 in Dec-Jan in the CEN data) is PLP
+            # steering: the 1958 Convenio and the 2017 Acuerdo fix volumes
+            # and zones for the electric rights (Art. 3 c: no restriction
+            # on rates or months), never a cost of using them.
+            # laja_electric_cost = none (agreement default) drops it in
+            # every rules mode; hard_first drops it even under plp.
+            if self._rules.hard_first:
+                self.rules_report.append(
+                    {
+                        "kind": "laja_electric_use_cost",
+                        "element": "laja_der_electrico",
+                        "action": "dropped",
+                        "legacy_value": cost_elec_uso,
+                        "note": "PLP CQVar(IQDE); no cost in the agreement text",
+                    }
+                )
+            else:
+                _logger.info(
+                    "laja: laja_electric_cost = none drops the PLP electric"
+                    " usage cost CQVar(IQDE) %g USD/(m3/s*h) (2017 Acuerdo"
+                    " Art. 3 c); --irrigation-option laja_electric_cost=plp"
+                    " keeps it",
+                    cost_elec_uso,
+                )
             cost_elec_uso = 0.0
         cost_mixed_uso = float(cfg.get("cost_mixed_uso", cfg.get("cost_mixed", 0.0)))
         cost_antic_uso = float(cfg.get("cost_antic_uso", 0.0))
@@ -691,7 +732,7 @@ class LajaAgreement(_RightsAgreementBase):
             else None
         )
         use_value_elec = (
-            self._monthly_cost_schedule(-cost_elec_uso, cfg["monthly_cost_elec"])
+            self._monthly_cost_schedule(-cost_elec_uso, monthly_cost_elec)
             if cost_elec_uso != 0
             else None
         )
@@ -722,6 +763,7 @@ class LajaAgreement(_RightsAgreementBase):
             self._cfg.pop("laja_cap_stages", None)
         else:
             self._cfg["laja_cap_stages"] = cap_stages
+        self._mixed_generation_context()
 
         # --- 1958 reserve economies (cl. 6, PLP FijaLaja IVERF) ---
         # cancel: the reserve economies vanish when the lake rises above
@@ -751,7 +793,11 @@ class LajaAgreement(_RightsAgreementBase):
         # plp2gtopt injected `q_hoya_inter` (aflce data) and stages are
         # materialized; otherwise the cap falls back to the gross
         # district deliveries.
+        self._table_demand = None
+        self._cfg["use_operation_tables"] = False
+        self._cfg["grant_volume_slope"] = self._variant["grant_volume_slope"] == "cut"
         qdefm_sched: Any = None
+        qdefm_layers: list[dict[str, Any]] = []
         filtration_segments = cfg.get("filtration_segments") or []
         q_hoya = self._hoya_series()
         if (
@@ -798,7 +844,29 @@ class LajaAgreement(_RightsAgreementBase):
                         vals.append(_qdefm_value(qp, qn, qe, qs, qh, qfilt))
                 return vals
 
+            use_tables = self._variant[
+                "operation_tables"
+            ] == "tables" and laja_tables_ready(cfg)
+            if use_tables:
+                self._cfg["use_operation_tables"] = True
+                self._table_demand = {
+                    "q_prim": list(gross_p),
+                    "q_resto": [
+                        sum(q) for q in zip(gross_n, gross_e, gross_s, strict=True)
+                    ],
+                }
+                filtration_segments = []
             qdefm_sched = self._to_tb_sched(qdefm_series(q_hoya))
+            # The table sets the requirement net of the seepage: one carrier.
+            qdefm_layers = (
+                []
+                if use_tables
+                else self._qdefm_layers(
+                    [gross_p, gross_n, gross_e, gross_s],
+                    qfilt,
+                    netted_base=bool(filtration_segments),
+                )
+            )
             # Expose to the .tampl renderer (it renders from the raw
             # config) so the cap switches to the netted carrier.
             self._cfg["use_qdefm_carrier"] = True
@@ -807,6 +875,7 @@ class LajaAgreement(_RightsAgreementBase):
             # bound_rule on the lake volume, so the cap row reads
             # qdefm - qfilt = max(C - F(V0), 0) with no volume column.
             self._cfg["use_qfilt_carrier"] = bool(filtration_segments)
+        self._cfg["qdefm_layers"] = qdefm_layers
 
         # --- User constraint expressions ---
         expression_partition = (
@@ -824,6 +893,11 @@ class LajaAgreement(_RightsAgreementBase):
             # FlowRight: laja_q_turbinado
             "vol_max": cfg["vol_max"],
             "turbinado_fmax": turbinado_fmax,
+            "toro_forced": self._toro_forced,
+            "rights_forfeit": self._rights_forfeit(),
+            # irrigation_sign_form = balance_cost: the anticipado ledger
+            # is the remaining allowance a = A - g (A = max_anticipated).
+            "balance_cost": self.balance_cost,
             # FlowRight: laja_der_riego
             "fmax_irr": fmax_irr,
             "use_value_irr": use_value_irr,
@@ -841,6 +915,8 @@ class LajaAgreement(_RightsAgreementBase):
             "reset_month_antic": reset_month_antic,
             # FlowRight: districts
             "district_flow_rights": district_flow_rights,
+            # laja_primary_target = hydrology: QPRiego carriers
+            "primary_layers": self._cfg.get("primary_layers", []),
             # VolumeRight common
             "central": central,
             # VolumeRight: irrigation
@@ -860,6 +936,9 @@ class LajaAgreement(_RightsAgreementBase):
             "ini_anticipated": cfg["ini_anticipated"],
             "max_anticipated": cfg["max_anticipated"],
             "qmax_anticipated": cfg.get("qmax_anticipated", 0.0),
+            # balance_cost: remaining allowance eini = A - spent so far.
+            "ini_anticipated_remaining": float(cfg["max_anticipated"])
+            - float(cfg["ini_anticipated"]),
             # VolumeRight: economy
             "convenio_1958": convenio_1958,
             "econ_reserve_cancel": econ_reserve_cancel,
@@ -870,6 +949,7 @@ class LajaAgreement(_RightsAgreementBase):
             "saving_rate_econ": cfg.get("qmax_elec", 200),
             # qdefm netting carrier (None -> omitted; gross cap fallback)
             "qdefm_sched": qdefm_sched,
+            "qdefm_layers": qdefm_layers,
             # volume-dependent filtration carrier (empty -> static
             # QFiltHist approximation folded into qdefm_sched)
             "filtration_segments": (
@@ -879,6 +959,200 @@ class LajaAgreement(_RightsAgreementBase):
             "expression_partition": expression_partition,
             "description_partition": description_partition,
         }
+
+    def _operation_tables(self) -> list[dict[str, Any]]:
+        if self._table_demand is None:
+            return []
+        cfg = self._cfg
+        return apply_laja_tables(
+            cfg,
+            self._table_demand,
+            self.flow_rights,
+            self.volume_rights,
+            months={
+                "mes_riego": HYDRO_TO_CALENDAR[int(cfg.get("mes_inicio_riego", 9)) - 1],
+                "mes_anticipo": HYDRO_TO_CALENDAR[
+                    int(cfg.get("mes_inicio_anticipos", 6)) - 1
+                ],
+            },
+            remaining_allowance=self.balance_cost,
+        )
+
+    def _qdefm_layers(
+        self,
+        gross: list[list[float]],
+        qfilt: float,
+        *,
+        netted_base: bool,
+    ) -> list[dict[str, Any]]:
+        """Carriers of PLP ``qdefm`` driven by each hydrology's inflow.
+
+        ``laja_qdefm_inflow = hydrology``: GetQsLajaM (genpdlajam.f:
+        403-473) nets the primary demand by the hoya-intermedia inflow
+        of the simulation, ``min(QP - QHoya, K) + QN + QS + QE - F``
+        floored at 0 (``K = QFiltHist``, ``F = 0`` when the
+        ``laja_qfilt`` carrier subtracts the volume-dependent
+        filtration; ``K = F = QFiltLaja`` otherwise).  As a function of
+        the inflow ``q`` it is flat up to ``QP - K`` and falls with
+        slope -1 after: an inflow rule (stage mean of the hoya Flows),
+        one pair of pieces per calendar month, so every scenario and
+        aperture gets its own requirement.  A carrier with no ``fmax``
+        is pinned at its rule value.  Stages of one month with other
+        demands go to another carrier, whose cap row covers only them.
+        Empty with the ``mean`` variant or without the Flow references.
+        """
+        cfg = self._cfg
+        refs = list(cfg.get("hoya_flow_refs") or [])
+        if (
+            self._variant["laja_qdefm_inflow"] != "hydrology"
+            or self._stage_parser is None
+            or not refs
+        ):
+            return []
+        knee = qfilt
+        shift = 0.0 if netted_base else qfilt
+        stages = self._get_stages()
+        layers: list[tuple[dict[int, tuple[float, float]], list[int]]] = []
+        for i, stage in enumerate(stages):
+            month = int(stage["month"])
+            number = int(stage.get("number", i + 1))
+            qp = gross[0][i] if i < len(gross[0]) else 0.0
+            rest = sum(g[i] if i < len(g) else 0.0 for g in gross[1:]) - shift
+            key = (round(qp, 9), round(rest, 9))
+            for months, numbers in layers:
+                if months.setdefault(month, key) == key:
+                    numbers.append(number)
+                    break
+            else:
+                layers.append(({month: key}, [number]))
+        out: list[dict[str, Any]] = []
+        for k, (months, numbers) in enumerate(layers, start=1):
+            segments: list[dict[str, Any]] = []
+            for m in sorted(months):
+                qp, rest = months[m]
+                when = [MONTH_NAMES[m - 1]]
+                q_knee = qp - knee
+                if q_knee > 0.0:
+                    segments.append(
+                        {
+                            "volume": 0.0,
+                            "slope": 0.0,
+                            "constant": knee + rest,
+                            "months": when,
+                        }
+                    )
+                segments.append(
+                    {
+                        "volume": max(q_knee, 0.0),
+                        "slope": -1.0,
+                        "constant": qp + rest,
+                        "months": when,
+                    }
+                )
+            # gtopt requires the whole list sorted by breakpoint (months
+            # ignored); a stable sort keeps each month's pieces in order,
+            # and the evaluator reads a month's pieces in list order.
+            segments.sort(key=lambda seg: seg["volume"])
+            suffix = f"_{k}" if k > 1 else ""
+            out.append(
+                {
+                    "suffix": suffix,
+                    "stages": numbers,
+                    "rule": {
+                        "axis": "inflow",
+                        "flows": refs,
+                        "aggregate": "stage_mean",
+                        "floor": 0.0,
+                        "segments": segments,
+                    },
+                }
+            )
+        return out
+
+    def _primary_layers(self, qfilt_hist: float) -> list[dict[str, Any]]:
+        """Carriers of PLP's re-set first-irrigators demand ``QPRiego``.
+
+        ``laja_primary_target = hydrology``: GetQsLajaM
+        (genpdlajam.f:448-467) re-sets ``QPRiego = QTLajaMin + QHoya +
+        QFiltLaja = min(QP, QFiltHist + QHoya)`` per simulation (the
+        volume-dependent filtration cancels).  As a function of the
+        hoya-intermedia inflow ``q`` it rises with slope 1 from
+        ``QFiltHist`` and is flat at ``QP`` from ``QP - QFiltHist`` on:
+        an inflow rule (stage mean of the hoya Flows), one pair of pieces
+        per calendar month.  A carrier with no ``fmax`` is pinned at the
+        rule value.  Stages of one month with another ``QP`` go to
+        another carrier.  ``stages`` lists only the stages with a
+        primary demand.  Empty with the ``mean`` variant or without the
+        Flow references.
+        """
+        cfg = self._cfg
+        refs = list(cfg.get("hoya_flow_refs") or [])
+        if (
+            self._variant["laja_primary_target"] != "hydrology"
+            or self._stage_parser is None
+            or not refs
+        ):
+            return []
+        demand = float(cfg["demand_1o_reg"])
+        gross = self._category_stage_demand(
+            "1o_reg",
+            [demand * v for v in self._hydro_to_stage_schedule(cfg["seasonal_1o_reg"])],
+        )
+        layers: list[tuple[dict[int, float], list[int]]] = []
+        for i, stage in enumerate(self._get_stages()):
+            qp = gross[i] if i < len(gross) else 0.0
+            if qp <= 0.0:
+                continue
+            month = int(stage["month"])
+            number = int(stage.get("number", i + 1))
+            key = round(qp, 9)
+            for months, numbers in layers:
+                if months.setdefault(month, key) == key:
+                    numbers.append(number)
+                    break
+            else:
+                layers.append(({month: key}, [number]))
+        out: list[dict[str, Any]] = []
+        for k, (months, numbers) in enumerate(layers, start=1):
+            segments: list[dict[str, Any]] = []
+            for m in sorted(months):
+                qp = months[m]
+                when = [MONTH_NAMES[m - 1]]
+                q_knee = qp - qfilt_hist
+                if q_knee > 0.0:
+                    segments.append(
+                        {
+                            "volume": 0.0,
+                            "slope": 1.0,
+                            "constant": qfilt_hist,
+                            "months": when,
+                        }
+                    )
+                segments.append(
+                    {
+                        "volume": max(q_knee, 0.0),
+                        "slope": 0.0,
+                        "constant": qp,
+                        "months": when,
+                    }
+                )
+            # sorted by breakpoint across months (gtopt requirement);
+            # the stable sort keeps each month's pieces in order.
+            segments.sort(key=lambda seg: seg["volume"])
+            out.append(
+                {
+                    "suffix": f"_{k}" if k > 1 else "",
+                    "stages": numbers,
+                    "rule": {
+                        "axis": "inflow",
+                        "flows": refs,
+                        "aggregate": "stage_mean",
+                        "floor": 0.0,
+                        "segments": segments,
+                    },
+                }
+            )
+        return out
 
     def _hoya_series(self) -> list[float] | None:
         """Per-stage hoya-intermedia inflow used by the qdefm netting.
@@ -1091,6 +1365,89 @@ class LajaAgreement(_RightsAgreementBase):
         # prices it at the small tie-breaker instead.
         fr["fmin"] = deliverable
 
+    #: Calendar months (stage ``month``, 1 = January) in which the unused
+    #: mixed volume may go to generation: May to November, 2017 Acuerdo
+    #: Art. 1 b.
+    _MIXED_GENERATION_MONTHS = frozenset(range(5, 12))
+
+    def _mixed_generation_context(self) -> None:
+        """Stages where ``laja_der_mixto`` leaves the riego-side cap.
+
+        2017 Acuerdo Art. 1 b: the mixed volume not used by irrigation by
+        the end of the season (1 May, or 20 May when the March demand
+        needs it) may go to generation until 30 November.  PLP keeps
+        ``qdmh`` inside ``qdrh + qdmh + qgah <= qdefm`` in every stage
+        (genpdlajam.f:289-296); with qdefm = 0 from May to August the
+        mixed volume can then never be used for generation.
+
+        * ``until_november`` (agreement default) sets
+          ``laja_mixto_libre_stages`` (the May-Nov stages) and
+          ``laja_all_stages`` for the template, which emits the cap of
+          those stages without the mixed term;
+        * ``riego_cap`` (PLP) leaves the cap unchanged.
+
+        Nothing changes when there is no mixed right or no stage data.
+        """
+        cfg = self._cfg
+        cfg.pop("laja_mixto_libre_stages", None)
+        cfg.pop("laja_all_stages", None)
+        if self._variant["laja_mixed_generation"] != "until_november":
+            return
+        if float(cfg.get("max_mixed", 0.0) or 0.0) <= 0.0:
+            return
+        stages = self._get_stages() if self._stage_parser is not None else []
+        if not stages:
+            return
+        numbers = [int(st.get("number", i + 1)) for i, st in enumerate(stages)]
+        free = [
+            n
+            for n, st in zip(numbers, stages, strict=True)
+            if int(st.get("month", 0)) in self._MIXED_GENERATION_MONTHS
+        ]
+        if not free:
+            return
+        cfg["laja_all_stages"] = numbers
+        cfg["laja_mixto_libre_stages"] = free
+
+    def _select_districts(self) -> None:
+        """Apply ``laja_districts`` to ``cfg["districts"]`` in place.
+
+        PLP's reader skips every retiro whose injection central is blank
+        (``IF (NumCen.eq.0 .or. NumIny.eq.0) CYCLE``, leelajam.f:290),
+        although the LP builder supports retiros without one
+        (``ICenInyRiego = 0``, genpdlajam.f:111): a reader bug.  In the
+        CEN ``plplajam.dat`` it drops RIEGZACO and RieTucapel, leaving
+        only RieSaltos.
+
+        * ``all`` (default) keeps every district and warns about the
+          ones PLP drops;
+        * ``plp`` drops them, as PLP does (``--legacy-profile cen``).
+
+        The parsed list is kept as ``districts_data`` so a rebuild from
+        the same configuration starts from the data again.
+        """
+        cfg = self._cfg
+        data = cfg.setdefault("districts_data", list(cfg.get("districts") or []))
+        blank = [str(d.get("name")) for d in data if not d.get("injection")]
+        if self._variant["laja_districts"] == "plp":
+            cfg["districts"] = [d for d in data if d.get("injection")]
+            if blank:
+                _logger.info(
+                    "laja: laja_districts = plp — districts %s dropped (blank"
+                    " injection, as PLP leelajam.f:290)",
+                    ", ".join(blank),
+                )
+            return
+        cfg["districts"] = list(data)
+        if blank:
+            _logger.warning(
+                "laja: districts %s have no injection central; PLP drops them"
+                " (leelajam.f:290 skips a blank injection) and models only"
+                " the others.  gtopt keeps them (laja_districts = all); use"
+                " --irrigation-option laja_districts=plp for PLP parity.",
+                ", ".join(blank),
+            )
+
     def _compute_district_flow_rights(
         self,
         cost_irr_ns: float,
@@ -1147,6 +1504,8 @@ class LajaAgreement(_RightsAgreementBase):
         # inflow means.
         q_hoya = self._hoya_series()
         qfilt = float(cfg.get("filtracion_laja", 0.0))
+        primary_layers = self._primary_layers(qfilt)
+        primary_rows: list[dict[str, Any]] = []
 
         result: list[dict[str, Any]] = []
         categories_by_district: dict[str, list[str]] = {}
@@ -1208,7 +1567,56 @@ class LajaAgreement(_RightsAgreementBase):
                     "target": target_sched,
                     "fcost": fail_cost,
                 }
-                self._apply_district_rule(fr_district, category, target_values)
+                if self._variant["laja_district_deficit"] == "stage_average":
+                    # PLP books one deficit per retiro on the stage
+                    # average (genpdlajam.f:302-303, cost :356): the
+                    # average is capped by the target, the blocks are
+                    # free.  No demand: the right stays closed.
+                    fr_district["use_average"] = True
+                    fr_district["fmax"] = self._to_tb_sched(
+                        [PLP_UNBOUNDED_FLOW if v > 0.0 else 0.0 for v in target_values]
+                    )
+                if category == "1o_reg" and primary_layers and pct > 0:
+                    # laja_primary_target = hydrology: PLP re-sets QPRiego
+                    # = min(QP, QFiltHist + QHoya) per simulation
+                    # (genpdlajam.f:448-467) and books the retiro deficit
+                    # qrhr against it (rows :302-309).  The demand moves
+                    # with each scenario's inflow, so it is a row on the
+                    # laja_qpr carrier, not a fixed target: delivered +
+                    # deficit >= pct x qpr, the deficit priced like the
+                    # target's fcost (target 0 + negative uvalue).
+                    open_sched = self._to_tb_sched(
+                        [PLP_UNBOUNDED_FLOW if v > 0.0 else 0.0 for v in target_values]
+                    )
+                    for key in ("target", "fcost", "use_average"):
+                        fr_district.pop(key, None)
+                    fr_district["fmax"] = open_sched
+                    deficit_name = f"{fr_name}_deficit"
+                    fail_values = [
+                        fail_cost_base * f
+                        for f in self._hydro_to_stage_schedule(
+                            cfg["monthly_cost_irr_ns"]
+                        )
+                    ]
+                    result.append(
+                        {
+                            "name": deficit_name,
+                            "purpose": "irrigation",
+                            "direction": -1,
+                            "target": 0.0,
+                            "uvalue": self._to_tb_sched([-v for v in fail_values]),
+                            "fmax": open_sched,
+                        }
+                    )
+                    primary_rows.append(
+                        {
+                            "name": fr_name,
+                            "deficit": deficit_name,
+                            "pct": float(pct),
+                        }
+                    )
+                else:
+                    self._apply_district_rule(fr_district, category, target_values)
                 anchor_junction = district.get("anchor_junction")
                 if anchor_junction and cfg.get("enable_physical_anchoring", True):
                     # Pure irrigation withdrawal (no diversion central,
@@ -1227,8 +1635,13 @@ class LajaAgreement(_RightsAgreementBase):
         # from the raw config): the attribution cap sums exactly the
         # district FlowRights that were actually created, and the
         # dist_anclaje_* constraints need the per-district breakdown.
-        self._cfg["district_fr_names"] = [fr["name"] for fr in result]
+        deficits = {row["deficit"] for row in primary_rows}
+        self._cfg["district_fr_names"] = [
+            fr["name"] for fr in result if fr["name"] not in deficits
+        ]
         self._cfg["district_categories"] = categories_by_district
+        self._cfg["primary_layers"] = primary_layers if primary_rows else []
+        self._cfg["primary_rows"] = primary_rows
 
         return result
 

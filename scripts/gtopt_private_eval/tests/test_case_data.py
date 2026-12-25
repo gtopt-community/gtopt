@@ -32,6 +32,31 @@ def test_generator_rows(gen_case: Callable[..., Path]) -> None:
     assert sysd.dispatch[(1, 1, 1)][1][3] == pytest.approx(50.0)
 
 
+def test_cvar_duals_become_physical_prices(
+    gen_case: Callable[..., Path], caplog: pytest.LogCaptureFixture
+) -> None:
+    """[regresión] The duals of a CVaR run carry the risk weight pi / p of
+    their scenario: with a weight of 2 the prices are 15 and 5, not 30, 10."""
+    rdir = gen_case()
+    head = (
+        "scene,phase,scenario,probability,cost,eta,excess,dual,"
+        "risk_probability,risk_factor,alpha,weight\n"
+    )
+    risk = rdir / "risk_measure.csv"
+    risk.write_text(head + "0,0,1,0.5,1,1,0,0.5,1,2,0.5,1\n", encoding="utf-8")
+    sysd = load_system(rdir)
+    (g,) = sysd.projects
+    assert [r.price for r in g.rows] == [15.0, 5.0]
+    assert g.captured_price() == pytest.approx(10.0)
+    assert not caplog.records
+    risk.write_text(
+        head + "0,0,1,0.5,1,1,0,0,0,0,0.5,1\n0,0,2,0.5,1,1,0,1,1,2,0.5,1\n",
+        encoding="utf-8",
+    )
+    load_system(rdir)
+    assert "scenarios [1] have no weight" in caplog.text
+
+
 def test_overnight_and_wacc_fields(gen_case: Callable[..., Path]) -> None:
     sysd = load_system(gen_case(overnight_capcost=1.0e6, wacc=0.1, annual_capcost=None))
     g = sysd.projects[0]

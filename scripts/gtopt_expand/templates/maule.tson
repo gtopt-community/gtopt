@@ -9,9 +9,12 @@
 {#                                                                   #}
 {# Key design difference PLP vs gtopt:                               #}
 {#   PLP: FijaMaule callback uses if/else logic to activate one      #}
-{#        zone at a time based on Colbun reservoir volume             #}
-{#   gtopt: overlapping bound_rule segments with step functions       #}
-{#          achieve zone exclusivity — same result, data-driven      #}
+{#        zone at a time based on the Laguna del Maule volume        #}
+{#   gtopt: the same calculation as data.  With                      #}
+{#          operation_tables = tables the converter replaces the     #}
+{#          bound rules and resets below by the operation tables     #}
+{#          maule_* (operation_table_lp.py), written to the same     #}
+{#          JSON; with rules overlapping bound_rule steps do it      #}
 {# ================================================================= #}
 
 {# ================================================================= #}
@@ -32,8 +35,8 @@
 {#   Normal       > 581 hm3            Full rights for both parties  #}
 {#                                                                   #}
 {# Additional features:                                              #}
-{#   - Resolution 105 (DGA, 1983): mandatory minimum ecological     #}
-{#     flow at the Melado river junction, year-round                 #}
+{#   - Resolution 105 (DGA, 1983): the river's monthly irrigation   #}
+{#     rights curve (dotacion), not an ecological flow               #}
 {#   - La Invernada: seasonal storage reservoir for winter banking   #}
 {#   - Bocatoma Canelon: canal intake infrastructure cost            #}
 {#   - 7 irrigation districts with proportional allocation           #}
@@ -187,8 +190,8 @@
     {# ============================================================= #}
     {# FlowRight: maule_gasto_normal_elec (PLP: IQMNE)              #}
     {#                                                               #}
-    {# Normal zone electric rights.  Active only when Colbun volume  #}
-    {# is in the normal zone (above v_zone_normal = 581 hm3).       #}
+    {# Normal zone electric rights.  Active only when the LMAULE    #}
+    {# useful volume is in the normal zone (above v_zone_normal).   #}
     {#                                                               #}
     {# PLP: genpdmaule.f creates m_qmne_j per block.  FijaMaule     #}
     {# sets upper bound = gasto_elec_dia_max (30 m3/s) when in      #}
@@ -211,13 +214,13 @@
       "purpose": "generation",
       "direction": -1,
       "target": 0,
-      "fmax": {{ elec_day_max }},
+      "fmax": {{ elec_block_max }},
       "use_average": true,
       "bound_rule": {
         "reservoir": {{ res_maule }},
         "segments": [
           {"volume": 0, "slope": 0, "constant": 0},
-          {"volume": {{ v_zone_normal }}, "slope": 0, "constant": {{ elec_day_max }}}
+          {"volume": {{ v_zone_normal }}, "slope": 0, "constant": {{ elec_block_max }}}
         ]
       }
     },
@@ -259,7 +262,11 @@
           {"volume": {{ v_zone_normal }}, "slope": 0, "constant": {{ riego_cap }}}
         ]
       }
-      {% if valor_riego > 0 %}
+      {% if sign_form.balance_cost %}
+      {% if sign_form.riego_uvalue is not none %}
+      ,"uvalue": {{ sign_form.riego_uvalue }}
+      {% endif %}
+      {% elif valor_riego > 0 %}
       ,"uvalue": {{ valor_riego }}
       {% endif %}
     },
@@ -293,8 +300,15 @@
       "bound_rule": {
         "reservoir": {{ res_maule }},
         "segments": [
+          {% if ordinary_open_below_extraord %}
+          {# PLP FijaMaule (genpdmaule.f:760-767): the regime test is
+             binary at the normal threshold; only the floor row limits
+             the ordinary rights below it. #}
+          {"volume": 0, "slope": 0, "constant": {{ elec_block_max }}},
+          {% else %}
           {"volume": 0, "slope": 0, "constant": 0},
-          {"volume": {{ v_zone_extraord }}, "slope": 0, "constant": {{ elec_day_max }}},
+          {"volume": {{ v_zone_extraord }}, "slope": 0, "constant": {{ elec_block_max }}},
+          {% endif %}
           {"volume": {{ v_zone_normal }}, "slope": 0, "constant": 0}
         ]
       }
@@ -321,12 +335,20 @@
       "bound_rule": {
         "reservoir": {{ res_maule }},
         "segments": [
+          {% if ordinary_open_below_extraord %}
+          {"volume": 0, "slope": 0, "constant": {{ riego_cap }}},
+          {% else %}
           {"volume": 0, "slope": 0, "constant": 0},
           {"volume": {{ v_zone_extraord }}, "slope": 0, "constant": {{ riego_cap }}},
+          {% endif %}
           {"volume": {{ v_zone_normal }}, "slope": 0, "constant": 0}
         ]
       }
-      {% if valor_riego > 0 %}
+      {% if sign_form.balance_cost %}
+      {% if sign_form.riego_uvalue is not none %}
+      ,"uvalue": {{ sign_form.riego_uvalue }}
+      {% endif %}
+      {% elif valor_riego > 0 %}
       ,"uvalue": {{ valor_riego }}
       {% endif %}
     },
@@ -362,8 +384,8 @@
     {# ============================================================= #}
     {# FlowRight: maule_resolucion_105 (PLP: IQA105)                #}
     {#                                                               #}
-    {# Resolution 105 (DGA, 1983): mandatory minimum ecological     #}
-    {# flow at the Melado river junction, year-round.  This is a     #}
+    {# Resolution 105 (DGA, 1983): the river's monthly irrigation   #}
+    {# rights curve (not an ecological flow).  This is a            #}
     {# FIXED discharge (not variable) — the optimizer MUST deliver   #}
     {# this flow.  Failure incurs fail_cost penalty.                 #}
     {#                                                               #}
@@ -376,7 +398,7 @@
     {# The discharge is an STBRealFieldSched (3D: scenario x stage   #}
     {# x block) with monthly values replicated across blocks.        #}
     {#                                                               #}
-    {# use_value: benefit of ecological flow delivery (valor_res105).#}
+    {# use_value: value of the Res. 105 delivery (valor_res105).     #}
     {# Only emitted if > 0.                                          #}
     {# ============================================================= #}
     {
@@ -390,8 +412,20 @@
       "purpose": "irrigation",
       "direction": -1,
       "target": 0,
+      {% if res105_uniform %}
+      {# PLP qa105 is one column per stage (genpdmaule.f:476-487). #}
+      "flow_mode": "stage_uniform",
+      {% endif %}
       "fmax": {{ res105_discharge }}
-      {% if valor_riego_res105 > 0 %}
+      {% if sign_form.balance_cost %}
+      {# irrigation_sign_form = balance_cost: the ValorRiego105 reward
+         as a shortfall cost below QRiego105 (fail = D - qa105); the
+         constant v105 * D is reported in maule_sign_form.json. #}
+      {% if sign_form.res105_shortfall_cost is not none %}
+      ,"target": {{ res105_discharge }},
+      "fcost": {{ sign_form.res105_shortfall_cost }}
+      {% endif %}
+      {% elif valor_riego_res105 > 0 %}
       ,"uvalue": {{ valor_riego_res105 }}
       {% endif %}
     },
@@ -404,10 +438,107 @@
       "purpose": "irrigation",
       "direction": -1,
       "target": 0,
+      {% if sign_form.balance_cost %}
+      "fmax": {{ qdrah_fmax }}
+      {% if sign_form.qdrah_uvalue is not none %}
+      ,"uvalue": {{ sign_form.qdrah_uvalue }}
+      {% endif %}
+      {% else %}
       "fmax": {{ qdrah_fmax }},
       "uvalue": {{ -costo_riego_ns_maule }}
+      {% endif %}
     }
-    {% if qdef_riego is not none %}
+    {% if sign_form.balance_cost and sign_form.riego_no_cargado_cost is not none %}
+    {# balance_cost R1: u = qdrah - (qmnr + qmor) >= 0 (row
+       maule_riego_cargado is an equality), priced CostoRiegoNSMaule:
+       c*qdrah - v*qter = c*u + (c - v)*qter, every term a cost. #}
+    ,{
+      "name": "maule_riego_no_cargado",
+      "purpose": "irrigation",
+      "direction": -1,
+      "target": 0,
+      "fmax": {{ sign_form.qdrah_fmax }},
+      "uvalue": {{ sign_form.riego_no_cargado_cost }}
+    }
+    {% endif %}
+    {% if sign_form.balance_cost and sign_form.riego_shortfall_cost is not none %}
+    {# balance_cost R1, reward above the charge (v > c, or the
+       MACHICURA variant): carrier of qter = qmnr + qmor with
+       target = fmax = D (1947 art. 2 curve), the remaining reward as
+       the shortfall cost on D - qter; constant in maule_sign_form.json. #}
+    ,{
+      "name": "maule_riego_entregado",
+      "purpose": "irrigation",
+      "direction": -1,
+      "target": {{ sign_form.riego_target }},
+      "fmax": {{ sign_form.riego_target }},
+      "fcost": {{ sign_form.riego_shortfall_cost }}
+    }
+    {% endif %}
+    {% if elec_avg_caps %}
+    {# PLP bounds the STAGE AVERAGES qmneh / qmoeh by GastoElecDiaMax
+       (genpdmaule.f:816/825) and leaves the block columns free (:203):
+       fixed carriers of the caps of the maule_tope_elec_* rows. #}
+    ,{
+      "name": "maule_tope_elec_normal",
+      "purpose": "carrier",
+      "direction": -1,
+      "fmin": {{ elec_day_max }},
+      "fmax": {{ elec_day_max }}
+    }
+    ,{
+      "name": "maule_tope_elec_ordinario",
+      "purpose": "carrier",
+      "direction": -1,
+      "fmin": {{ elec_ord_cap }},
+      "fmax": {{ elec_ord_cap }}
+    }
+    {% endif %}
+    {% for layer in qdef_layers %}
+    ,{
+      "name": {{ layer.name }},
+      {# PLP QDefRiego = max(friego*GastoRiegoMax - QHoyaInter, 0) with
+         the inflow of the scenario / aperture (GetQsMaule): the floor is
+         an inflow rule, one linear piece per calendar month. #}
+      "purpose": "carrier",
+      "direction": -1,
+      "fmax": {{ layer.fmax }},
+      "fmin_rule": {{ layer.rule }}
+    }
+    {% endfor %}
+    {% for layer in cap_layers %}
+    ,{
+      "name": {{ layer.name }},
+      {# maule_irrigation_cap_inflow = hydrology: the per-hydrology
+         QDefRiego pinned from both sides (fmin_rule = fmax_rule). #}
+      "purpose": "carrier",
+      "direction": -1,
+      "fmax": {{ layer.fmax }},
+      "fmin_rule": {{ layer.rule }},
+      "fmax_rule": {{ layer.rule }}
+    }
+    {% endfor %}
+    {% if cap_mean == "maule_qdef_tope" %}
+    ,{
+      "name": "maule_qdef_tope",
+      {# Mean-hydrology QDefRiego for the irrigation cap while the
+         deficit carriers follow each hydrology. #}
+      "purpose": "carrier",
+      "direction": -1,
+      "fmin": {{ qdef_tope_mean }},
+      "fmax": {{ qdef_tope_mean }}
+    }
+    {% endif %}
+    {% if maule_aporte_reserva | default(false) %}
+    ,{
+      "name": "maule_aporte_reserva",
+      {# PLP IQMNIH: the Maule inflow while the ordinary reserve is active,
+         0 in the normal regime.  The operation table sets it. #}
+      "purpose": "carrier",
+      "direction": -1
+    }
+    {% endif %}
+    {% if qdef_riego is not none and not qdef_layers %}
     ,{
       "name": "maule_qdef_riego",
       {# Fixed carrier of PLP QDefRiego = max(friego*GastoRiegoMax -
@@ -441,7 +572,8 @@
     {# RelaxInvern (plpmaulen flag 1) turns IQNINV into `<=` with    #}
     {# qninv free below, which DEACTIVATES the rule — PLP's own      #}
     {# comment (genpdmaule.f:449-452).  The level rule is then not   #}
-    {# emitted at all.                                               #}
+    {# emitted, but the FInvernDesemb gate (:896-911) still sets the #}
+    {# per-stage fmax of invernada_deficit / invernada_sin_deficit.  #}
     {# ============================================================= #}
     {
       "name": "invernada_deficit",
@@ -474,6 +606,18 @@
       ,"uvalue": {{ -costo_embalsar }}
       {% endif %}
     },
+    {% if invernada_excess | default(none) %}
+    {# invernada_excess = physical: the inflow the tunnel cannot      #}
+    {# carry, stored for free (inflow fmax_rule, per aperture).       #}
+    {
+      "name": "invernada_exceso",
+      "purpose": "economy",
+      "direction": -1,
+      "target": 0,
+      "fmax": {{ invernada_excess.fmax }},
+      "fmax_rule": {{ invernada_excess.rule }}
+    },
+    {% endif %}
     {# qhnein: release above the inflow in the ordinary regime under  #}
     {# NoDesembInv — PLP FO(IQHNEIN) = +CostoNoEmbalsar.              #}
     {
@@ -647,7 +791,7 @@
       "purpose": "generation",
       "eini": {{ ledger.men_ini }},
       "emax": {{ ledger.men_emax }},
-      "forfeit": true,
+      "forfeit": {{ rights_forfeit }},
       "use_state_variable": true,
       "reset_monthly": true
     },
@@ -657,7 +801,7 @@
       "purpose": "generation",
       "eini": {{ ledger.anu_ini }},
       "emax": {{ v_der_elect_anu_max }},
-      "forfeit": true,
+      "forfeit": {{ rights_forfeit }},
       "use_state_variable": true,
       "reset_month": "january"
     },
@@ -667,7 +811,7 @@
       "purpose": "irrigation",
       "eini": {{ ledger.riego_ini }},
       "emax": {{ v_der_riego_temp_max }},
-      "forfeit": true,
+      "forfeit": {{ rights_forfeit }},
       "use_state_variable": true,
       "reset_month": {{ reset_month_riego }}
     },
@@ -684,7 +828,7 @@
       "purpose": "generation",
       "eini": {{ v_comp_elec_ini }},
       "emax": {{ v_comp_elec_max }},
-      "forfeit": true,
+      "forfeit": {{ rights_forfeit }},
       "use_state_variable": true
     },
 

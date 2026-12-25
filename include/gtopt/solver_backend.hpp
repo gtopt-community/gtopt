@@ -53,8 +53,28 @@ namespace gtopt
  *     plugin with newer headers can never overflow the host's buffer
  *     (audit 2026-12, P1).  The symbol signatures changed, so plugins
  *     exporting the old 2-argument forms must not load.
+ * 25: `native_lp_algo` (the algorithm a backend really runs for a gtopt
+ *     LPAlgo), so the fallback cycle skips steps that repeat the failed
+ *     method (cuOpt: default / dual / primal are all dual simplex;
+ *     #1214).
+ * 26: `SolverBackend::skip_scaling_when_equilibrated` (new virtual) and
+ *     `SolverScaling::auto_equilibrated` (new enum value; resolved by the
+ *     core, a backend only maps it defensively to `automatic`).
+ * 27: `LPAlgo::automatic` (= 4, `last_algo` = 5) crosses into the plugins
+ *     through `SolverOptions`; an older plugin would misread algorithm 4.
+ * 28: `SolverScaling::auto_equilibrated_with_cuts` (new enum value 4;
+ *     resolved by the core like `auto_equilibrated`, mapped defensively
+ *     to `automatic` by the backends) and `SolverOptions::fallback_attempt`
+ *     (new int field at the end of the struct: 0 = first attempt, k = the
+ *     k-th algorithm-fallback retry).
+ * 29: `SolverOptions::hipo_engine` (new field after `barrier_solver`,
+ *     which moves every later field).
+ * 30: new virtual `SolverBackend::solution_quality` (moves the vtable
+ *     entries after it).
+ * 31: `SolverOptions::mip_root_diving` and `SolverOptions::basis_lu` (new
+ *     fields after `mip_heuristic_effort`, which move every later field).
  */
-inline constexpr int k_solver_abi_version = 24;
+inline constexpr int k_solver_abi_version = 31;
 
 /// TEST-ONLY hook: true when the environment variable
 /// `GTOPT_TEST_FORCE_SOS_BAIL=1` is set.  Forces the dual-recovery pass
@@ -105,6 +125,29 @@ inline constexpr double k_kappa_infinite = 1e75;
 ///   - no native time  → the plugin measures wall time itself.
 /// Any backend returning the default `{0,0}` is handled generically by the
 /// LinearInterface solve layer, which substitutes its own wall measurement.
+struct SolutionQuality
+{
+  /// Native status code / name of the last solve (`raw_status`).
+  int status_code {-1};
+  std::string status_name {"n/a"};
+  /// Largest primal violation of the returned point (bounds + rows), in the
+  /// UNSCALED model units, and in the solver's scaled model.
+  double primal_infeas {0.0};
+  double scaled_primal_infeas {0.0};
+  /// Largest dual violation (reduced-cost sign errors), unscaled / scaled.
+  double dual_infeas {0.0};
+  double scaled_dual_infeas {0.0};
+  /// Largest complementarity product |x_j * d_j| / |s_i * y_i| (unscaled);
+  /// nullopt when the solver does not report it.
+  std::optional<double> comp_slack {};
+  /// Largest absolute primal value, for relative measures.
+  double max_x {0.0};
+  /// Largest absolute row-dual value (nullopt when not reported).
+  std::optional<double> max_pi {};
+  /// Objective value of the returned point.
+  double obj {0.0};
+};
+
 struct SolveEffort
 {
   double seconds {0.0};
@@ -597,73 +640,33 @@ public:
       return -1;  // no incumbent solution available
     }
     const std::vector<double> sol(sol_ptr, sol_ptr + n);
+    return fix_at_values_and_resolve(sol, opts, sos_member_cols, nullptr);
+  }
 
-    // Snapshot the original bounds of every column BEFORE any pin — the
-    // bail path restores exactly these.  (`col_lower()`/`col_upper()`
-    // may alias live backend storage, so the copy must precede the
-    // first mutation.)
-    const double* lb_ptr = col_lower();
-    const double* ub_ptr = col_upper();
-    const std::vector<double> lb0(lb_ptr, lb_ptr + n);
-    const std::vector<double> ub0(ub_ptr, ub_ptr + n);
-
-    std::vector<int> pinned_cols;  // bound-restore list (integers + SOS)
-    std::vector<int> integer_cols;  // integrality-restore list
-
-    for (int i = 0; i < n; ++i) {
-      if (is_integer(i)) {
-        // Round to the nearest integer: an integer column may report a
-        // value a hair off the lattice (e.g. 0.9999997) under tolerance.
-        const double pinned = std::round(sol[static_cast<std::size_t>(i)]);
-        set_col_lower(i, pinned);
-        set_col_upper(i, pinned);
-        pinned_cols.push_back(i);
-        integer_cols.push_back(i);
-      }
+  /// `fix_mip_and_resolve_duals` with the discrete decisions taken from
+  /// @p values (dense, one entry per column) instead of the backend's MIP
+  /// incumbent: integer columns are pinned to `round(values[j])`, SOS
+  /// members to `values[j]`.  Usable without a MIP solve (a verified MIP
+  /// start whose MIP is skipped) and after one whose incumbent has the same
+  /// integers.  When @p warm_basis is non-null and the backend installs it
+  /// (`set_basis`, after integrality is relaxed), the LP is re-solved by
+  /// dual simplex from it (`advanced_basis`, no forced barrier); otherwise
+  /// with @p opts through `cold_fixed_lp_options`.  Same return / bail /
+  /// post-fix contracts as `fix_mip_and_resolve_duals` (the bail re-installs @p
+  /// values as the primal).  Portable on every backend (CPLEX included: no
+  /// `CPXPROB_FIXEDMILP`, which needs an incumbent).
+  virtual int fix_mip_at_and_resolve_duals(std::span<const double> values,
+                                           const SolverOptions& opts,
+                                           std::span<const int> sos_member_cols,
+                                           const Basis* warm_basis)
+  {
+    if (fixed_mip_live()) {
+      return 0;
     }
-
-    // Pin the SOS-member columns to the incumbent (see the contract
-    // above).  Continuous values — no rounding.  A column that is both
-    // integer and SOS member is already pinned by the loop above.
-    for (const int c : sos_member_cols) {
-      if (c < 0 || c >= n || is_integer(c)) {
-        continue;
-      }
-      set_col_lower(c, sol[static_cast<std::size_t>(c)]);
-      set_col_upper(c, sol[static_cast<std::size_t>(c)]);
-      pinned_cols.push_back(c);
-    }
-
-    if (pinned_cols.empty()) {
-      return 0;  // pure LP — caller's duals are already valid
-    }
-
-    relax_all_integers();
-    apply_options(opts);
-    resolve();
-
-    // TEST-ONLY: `GTOPT_TEST_FORCE_SOS_BAIL=1` forces the bail branch
-    // below (as if the fixed-LP solve had failed) so tests can exercise
-    // the full production bail contract end-to-end.  See
-    // `test_force_fix_duals_bail()`.
-    if (test_force_fix_duals_bail() || !is_proven_optimal()) {
-      // The fixed LP did not solve — its primal/duals are garbage, and
-      // the live problem currently holds them.  Honour the bail
-      // contract: un-pin the mutated bounds, restore integrality, and
-      // re-install the incumbent primal so downstream live-backend
-      // reads see the MIP result.  Duals stay unavailable — correct:
-      // there is no LP dual solution conditional on the incumbent.
-      for (const int c : pinned_cols) {
-        set_col_lower(c, lb0[static_cast<std::size_t>(c)]);
-        set_col_upper(c, ub0[static_cast<std::size_t>(c)]);
-      }
-      restore_integers(integer_cols);
-      set_col_solution(sol.data());
+    if (std::cmp_not_equal(values.size(), get_num_cols())) {
       return -1;
     }
-
-    record_fixed_mip(pinned_cols, lb0, ub0, std::move(integer_cols));
-    return static_cast<int>(pinned_cols.size());
+    return fix_at_values_and_resolve(values, opts, sos_member_cols, warm_basis);
   }
 
   /// Undo a successful `fix_mip_and_resolve_duals`: give every pinned
@@ -948,8 +951,13 @@ public:
   /// next solve starts cold.  Needed after an abandoned solve: a backend
   /// that warm-starts implicitly from its resident basis (HiGHS reuses it
   /// and skips presolve) would otherwise restart from the same, possibly
-  /// corrupted, basis.  Default: no-op (backends that only warm-start on
-  /// request, e.g. CPLEX `ADVIND`, have nothing to drop).
+  /// corrupted, basis; also the cold branch of the fixed-integer LP
+  /// (`fix_at_values_and_resolve`).  A later `set_basis` installs a basis
+  /// that is used again.  CPLEX: no call drops its resident start, and its
+  /// default `ADVIND = 1` reuses it on every solve (after a barrier without
+  /// crossover: a crossover from that point, unpresolved), so the next solve
+  /// runs with `ADVIND = 0`.  Default: no-op (backends that warm-start only
+  /// on request have nothing to drop).
   virtual void clear_basis() {}
 
   // ---- infeasibility diagnosis ----
@@ -1024,6 +1032,17 @@ public:
     return {-1, "n/a"};
   }
 
+  /// Measured quality of the point the last LP solve returned (residuals,
+  /// complementarity, magnitudes): lets a caller judge a barrier solve
+  /// WITHOUT crossover that ended neither optimal nor proven infeasible
+  /// (CPLEX `CPX_STAT_NUM_BEST`, `CPX_STAT_OPTIMAL_INFEAS`, ...) by what it
+  /// returned instead of by the status alone.  nullopt when the backend
+  /// does not report it or no point is available.
+  [[nodiscard]] virtual std::optional<SolutionQuality> solution_quality() const
+  {
+    return std::nullopt;
+  }
+
   /// True when the last solve was a MIP that stopped holding an
   /// integer-feasible incumbent that `col_solution()` returns — whatever
   /// the termination status: optimal, or stopped early by a time / node /
@@ -1076,8 +1095,38 @@ public:
    */
   [[nodiscard]] virtual SolverOptions optimal_options() const = 0;
 
+  /** @brief Whether this backend should skip its own matrix scaling on an
+   *  LP that gtopt already equilibrated.
+   *
+   *  Consulted by `LinearInterface` to resolve the default
+   *  `SolverScaling::auto_equilibrated` (solver_scaling_policy.hpp), only
+   *  for monolithic LPs with no cut rows that gtopt equilibrated.
+   *  @p opts are the effective options of the solve (backend defaults +
+   *  the caller's, before `apply_options`).  True only where a gain was
+   *  measured: HiGHS dual / primal simplex, cuOpt PDLP.  Default false:
+   *  the backend keeps its own scaling (CPLEX, Gurobi, MindOpt, OSI, SCIP).
+   *  ABI 25. */
+  [[nodiscard]] virtual bool skip_scaling_when_equilibrated(
+      const SolverOptions& /*opts*/) const
+  {
+    return false;
+  }
+
   /** @brief Query the currently configured LP algorithm. */
   [[nodiscard]] virtual LPAlgo get_algorithm() const = 0;
+
+  /** @brief The algorithm this backend actually runs for @p algo.
+   *
+   *  Identity unless the backend substitutes one method for another
+   *  (cuOpt has no primal simplex and runs `default` as dual simplex:
+   *  `default` / `dual` / `primal` all map to `dual`).  The LP fallback
+   *  cycle uses it to skip a step that would re-run the method that
+   *  just failed (`next_distinct_fallback_algo`).  ABI 25.
+   */
+  [[nodiscard]] virtual LPAlgo native_lp_algo(LPAlgo algo) const noexcept
+  {
+    return algo;
+  }
 
   /** @brief Query the currently configured thread count (0 = solver default).
    */
@@ -1212,6 +1261,102 @@ public:
   [[nodiscard]] virtual std::unique_ptr<SolverBackend> clone() const = 0;
 
 protected:
+  /// The portable fix-and-resolve pass shared by `fix_mip_and_resolve_duals`
+  /// and `fix_mip_at_and_resolve_duals`: pin to @p sol, relax integrality,
+  /// optionally install @p warm_basis, re-solve (see their contracts).
+  int fix_at_values_and_resolve(std::span<const double> sol,
+                                const SolverOptions& opts,
+                                std::span<const int> sos_member_cols,
+                                const Basis* warm_basis)
+  {
+    const int n = get_num_cols();
+
+    // Snapshot the original bounds of every column BEFORE any pin — the
+    // bail path restores exactly these.  (`col_lower()`/`col_upper()`
+    // may alias live backend storage, so the copy must precede the
+    // first mutation.)
+    const double* lb_ptr = col_lower();
+    const double* ub_ptr = col_upper();
+    const std::vector<double> lb0(lb_ptr, lb_ptr + n);
+    const std::vector<double> ub0(ub_ptr, ub_ptr + n);
+
+    std::vector<int> pinned_cols;  // bound-restore list (integers + SOS)
+    std::vector<int> integer_cols;  // integrality-restore list
+
+    for (int i = 0; i < n; ++i) {
+      if (is_integer(i)) {
+        // Round to the nearest integer: an integer column may report a
+        // value a hair off the lattice (e.g. 0.9999997) under tolerance.
+        const double pinned = std::round(sol[static_cast<std::size_t>(i)]);
+        set_col_lower(i, pinned);
+        set_col_upper(i, pinned);
+        pinned_cols.push_back(i);
+        integer_cols.push_back(i);
+      }
+    }
+
+    // Pin the SOS-member columns to the incumbent (see the contract
+    // above).  Continuous values — no rounding.  A column that is both
+    // integer and SOS member is already pinned by the loop above.
+    for (const int c : sos_member_cols) {
+      if (c < 0 || c >= n || is_integer(c)) {
+        continue;
+      }
+      set_col_lower(c, sol[static_cast<std::size_t>(c)]);
+      set_col_upper(c, sol[static_cast<std::size_t>(c)]);
+      pinned_cols.push_back(c);
+    }
+
+    if (pinned_cols.empty()) {
+      return 0;  // pure LP — caller's duals are already valid
+    }
+
+    relax_all_integers();
+    // Warm start: install the basis on the (now continuous) fixed LP and
+    // re-solve it by dual simplex from there.  A basis the backend
+    // rejects (no basis I/O, size mismatch) leaves the cold options.
+    if (warm_basis != nullptr && !warm_basis->empty() && set_basis(*warm_basis))
+    {
+      SolverOptions warm = opts;
+      warm.algorithm = LPAlgo::dual;
+      warm.advanced_basis = true;
+      warm.force_barrier_crossover = false;
+      apply_options(warm);
+    } else {
+      // A COLD solve on every backend: drop the start resident from the
+      // previous solve (the verify LP's barrier point, a MIP's basis).
+      // CPLEX's default ADVIND = 1 otherwise crosses over from that point on
+      // the unpresolved model (CEN weekly UC: 402-410 s instead of ~100 s);
+      // HiGHS skips presolve whenever a basis is resident.
+      clear_basis();
+      apply_options(cold_fixed_lp_options(opts, solver_name(), get_num_rows()));
+    }
+    resolve();
+
+    // TEST-ONLY: `GTOPT_TEST_FORCE_SOS_BAIL=1` forces the bail branch
+    // below (as if the fixed-LP solve had failed) so tests can exercise
+    // the full production bail contract end-to-end.  See
+    // `test_force_fix_duals_bail()`.
+    if (test_force_fix_duals_bail() || !is_proven_optimal()) {
+      // The fixed LP did not solve — its primal/duals are garbage, and
+      // the live problem currently holds them.  Honour the bail
+      // contract: un-pin the mutated bounds, restore integrality, and
+      // re-install the incumbent primal so downstream live-backend
+      // reads see the MIP result.  Duals stay unavailable — correct:
+      // there is no LP dual solution conditional on the incumbent.
+      for (const int c : pinned_cols) {
+        set_col_lower(c, lb0[static_cast<std::size_t>(c)]);
+        set_col_upper(c, ub0[static_cast<std::size_t>(c)]);
+      }
+      restore_integers(integer_cols);
+      set_col_solution(sol.data());
+      return -1;
+    }
+
+    record_fixed_mip(pinned_cols, lb0, ub0, std::move(integer_cols));
+    return static_cast<int>(pinned_cols.size());
+  }
+
   /// What `unfix_mip` needs to release a fixed pass: the pinned columns
   /// with their pre-fix bounds, and the columns to re-mark integer.
   struct FixedMipRecord
@@ -1380,7 +1525,10 @@ using solver_plugin_resource_desc_fn = int (*)(const char* solver_name,
 /// monolithic solve): a backend then makes the running LP / MIP return
 /// as soon as it can, keeping the incumbent (CPLEX `CPXsetterminate`,
 /// HiGHS interrupt callbacks, Gurobi `GRBterminate`, CLP / CBC event
-/// handlers).  Read it with `plugin_interrupt_requested()`.
+/// handlers; MindOpt and SCIP through `gtopt_solver_interrupt_notify`;
+/// cuOpt through `cuOptSetInterruptFlag` when the loaded libcuopt exports
+/// it, `gtopt/cuopt_interrupt.hpp`; upstream cuOpt has no interrupt and
+/// its solve finishes).  Read it with `plugin_interrupt_requested()`.
 ///
 /// Optional (same convention as `gtopt_solver_infinity`): a plugin that
 /// does not export `gtopt_solver_set_interrupt_flag` is never
@@ -1415,6 +1563,18 @@ using solver_plugin_set_interrupt_fn = void (*)(int* word);
   return word != nullptr
       && std::atomic_ref<int>(word[1]).load(std::memory_order_relaxed) > 0;
 }
+
+/// Plugin interrupt-notify hook (optional export
+/// `gtopt_solver_interrupt_notify`, #1115): the host calls it
+/// every time it raises the interrupt word, from whatever thread raised
+/// it (the signal dispatcher, a solver thread).  It serves the backends
+/// whose running solve offers no polling hook the plugin can use
+/// (MindOpt LP, SCIP): the plugin stops its in-flight solves from outside
+/// (`MDOterminate`, `SCIPinterruptSolve`; see `gtopt/plugin_interrupt.hpp`).
+/// Must return promptly, never throw and never call back into the host.
+/// Same optional-symbol convention as `gtopt_solver_set_interrupt_flag`:
+/// no `k_solver_abi_version` bump.
+using solver_plugin_interrupt_notify_fn = void (*)();
 
 /// Plugin shutdown function type (optional export `gtopt_plugin_shutdown`):
 /// releases solver-global worker threads of the CALLING thread while the

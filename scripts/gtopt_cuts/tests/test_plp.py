@@ -132,7 +132,6 @@ def test_validate_failure_raises(
             name_alias=None,
             grad_scale=1000.0,
             mode=None,
-            num_scenarios=None,
             validate=(tmp_path / "tail.json", "gtopt"),
         )
 
@@ -159,7 +158,6 @@ def test_validate_success_is_validated(
         name_alias={"LMAULE": "MAULE"},
         grad_scale=1000.0,
         mode="combined",
-        num_scenarios=4,
         sign_key=load_sign_key(key),
         validate=(tmp_path / "tail.json", "gtopt"),
     )
@@ -168,7 +166,9 @@ def test_validate_success_is_validated(
     m = loaded[0]
     assert m["status"] == "validated"
     assert m["states"][0]["name"] == "MAULE"
-    assert "/NVarPhi=4" in m["states"][0]["source_variable"]
+    # unit probability: no NVarPhi divisor is recorded (2026-12-19)
+    assert "NVarPhi" not in m["states"][0]["source_variable"]
+    assert "x1000" in m["states"][0]["source_variable"]
 
 
 def test_plp_cut_format_parquet(plp_case: Path, keypair, tmp_path: Path) -> None:

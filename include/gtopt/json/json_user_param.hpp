@@ -32,12 +32,35 @@ struct json_data_contract<UserParam>
                                        json_number_no_name<gtopt::Uid>>,
                        json_array_null<"stage_values",
                                        std::optional<std::vector<Real>>,
-                                       json_number_no_name<Real>>>;
+                                       json_number_no_name<Real>>,
+                       json_string_null<"module", gtopt::OptName>,
+                       json_bool_null<"option", gtopt::OptBool>,
+                       json_number_null<"default", gtopt::OptReal>,
+                       json_number_null<"lower", gtopt::OptReal>,
+                       json_number_null<"upper", gtopt::OptReal>,
+                       json_string_null<"domain", gtopt::OptName>,
+                       json_string_null<"doc", gtopt::OptName>,
+                       json_array_null<"folded",
+                                       std::optional<std::vector<gtopt::Name>>,
+                                       std::string>,
+                       json_string_null<"source", gtopt::OptName>>;
 
   [[nodiscard]] constexpr static auto to_json_data(UserParam const& p)
   {
-    return std::forward_as_tuple(
-        p.name, p.value, p.monthly, p.stage_uids, p.stage_values);
+    return std::forward_as_tuple(p.name,
+                                 p.value,
+                                 p.monthly,
+                                 p.stage_uids,
+                                 p.stage_values,
+                                 p.module,
+                                 p.option,
+                                 p.option_default,
+                                 p.lower,
+                                 p.upper,
+                                 p.domain,
+                                 p.doc,
+                                 p.folded,
+                                 p.source);
   }
 };
 

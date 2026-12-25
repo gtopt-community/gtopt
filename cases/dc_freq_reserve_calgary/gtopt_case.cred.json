@@ -1,0 +1,63 @@
+{
+  "_type": "https://in-toto.io/Statement/v1",
+  "subject": [
+    {
+      "name": "dc_freq_reserve_calgary.json",
+      "digest": {
+        "sha256": "d0e87364d7c1afc4f36142a1b19b2de6fe97ded7ad144f67ff40b8be6f7ce0b4"
+      }
+    }
+  ],
+  "predicateType": "https://github.com/gtopt-community/gtopt/blob/master/docs/design/certification-spec.md#case-credential-v1",
+  "predicate": {
+    "format": "gtopt-case-credential",
+    "format_version": 1,
+    "status": "uncertified",
+    "certification": {
+      "level": "",
+      "key_id": ""
+    },
+    "producer": {
+      "tool": "__main__.py",
+      "version": "unknown+v1.4.0-134-g0b32b0e2d6-dirty",
+      "git_sha": "",
+      "created_at": "2026-12-15T17:50:36Z",
+      "author": "Marcelo Matus"
+    },
+    "source": {
+      "description": "",
+      "source_hash": ""
+    },
+    "case": {
+      "name": "dc_freq_reserve_calgary",
+      "planning_files": [
+        "dc_freq_reserve_calgary.json"
+      ],
+      "model_options_sha256": ""
+    },
+    "expires_at": "",
+    "inputs": [
+      {
+        "path": "dc_freq_reserve_calgary.json",
+        "role": "planning_json",
+        "size": 22802
+      }
+    ],
+    "inputs_digest": "aa3197a06b7601ef503737f839b8a71272b461f6b16c138b89c706ed691e9018",
+    "sums_file": "SHA256SUMS",
+    "lp_fingerprint": {
+      "level": 0,
+      "cells": []
+    },
+    "cuts": [],
+    "state_variables": [
+      {
+        "class": "Battery",
+        "name": "gfm_bess",
+        "uid": 1,
+        "attribute": "efin",
+        "unit": "MWh"
+      }
+    ]
+  }
+}

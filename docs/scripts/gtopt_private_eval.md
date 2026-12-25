@@ -92,6 +92,50 @@ rewrite the candidates' costs in a planning JSON:
 | `-o`, `--output FILE` | Output planning JSON |
 | `--json` | Print JSON |
 
+`price-taker` writes a gtopt case whose bus price **is** an exogenous
+hourly price (one column per scenario), for merchant projects that do
+not move the price.  Solve it with gtopt and evaluate it with
+`--existing`.  Per bus, a load `L` and a `market` unit of capacity
+`2 L` priced at the scenario price keep the bus dual equal to the given
+price; each project injects its hourly profile (must-take).
+
+| Option | Meaning |
+|--------|---------|
+| `--price CSV` | Wide hourly prices: index columns, then one column per scenario; a path or `archive.zip::member` (read in memory, never extracted) |
+| `--profile NAME=CSV` | Output per MW installed of project `NAME`, same layout (repeatable) |
+| `--capacity NAME=MW` | Project capacity (default 1 MW) |
+| `--finance NAME.FIELD=VALUE` | A generator field of the project (`overnight_capcost`, `economic_life`, `wacc`, `fixed_om_cost`, ...) |
+| `--sep`, `--index-cols` | CSV separator (default `;`) and leading non-scenario columns (default 4) |
+| `--scenarios N` | Keep the first N scenarios |
+| `--reduce {month_hour,none}` | One block per (month, hour of day), duration = hours averaged (default), or every hour |
+| `--pricing {capture,spot}` | `capture` (default): one bus per project at the generation-weighted price of each cell, so energy and revenue stay exact; `spot`: one bus at the mean price |
+| `--price-scale X` | Multiply the prices (e.g. an FX rate to the capex currency) |
+| `-o FILE` | Planning JSON to write; `--name`, `--json` (print the revenue check as JSON) |
+
+The command prints, per project, the yearly energy, the capture price
+and the revenue error of the reduced case against the hourly data.
+Example with the Brazil NE 2025 scenarios of IEEE DataPort hpne-gs66
+(200 SDDP (PSR) simulated price scenarios in BRL/MWh, coupled with 1 MW
+wind and solar output):
+
+```bash
+Z="Dataport files.zip"
+gtopt_private_eval price-taker --price "$Z::3. spot_price_2025_psr.csv" \
+  --profile "wind=$Z::2. wind_gen_2025_psr.csv" \
+  --profile "solar=$Z::1. solar_gen_2025_psr.csv" \
+  --finance wind.overnight_capcost=6e6 --finance wind.economic_life=25 \
+  --finance wind.wacc=0.10 --finance wind.fixed_om_cost=120000 \
+  --finance solar.overnight_capcost=4e6 --finance solar.economic_life=25 \
+  --finance solar.wacc=0.10 --finance solar.fixed_om_cost=80000 \
+  --name ne_spot_2025 -o ne_spot_2025.json
+gtopt ne_spot_2025.json --solver highs --output-directory out
+gtopt_private_eval out --planning ne_spot_2025.json \
+  --existing wind --existing solar --json-out eval.json
+```
+
+Details and results:
+[Private-investor evaluation, exogenous price scenarios](../methods/private-investor-evaluation.md#25-exogenous-price-scenarios-price-taker-cases).
+
 ## Example
 
 ```bash

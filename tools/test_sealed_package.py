@@ -6,6 +6,8 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -128,15 +130,19 @@ def test_companion_libs_add_highs_extras_and_openblas(tmp_path: Path) -> None:
 
 
 def _fake_hipo_prefix(tmp_path: Path) -> tuple[Path, Path]:
-    """A HiGHS lib dir with HiPO, and a symlinked view of its prefix."""
+    """A HiGHS lib dir with HiPO, and a symlinked view of its prefix.
+
+    OpenBLAS is linked into libhighs_extras.so (its marker string), and a
+    libmetis.so.5 next to it stands for any other library of that dir.
+    """
     real = tmp_path / "home" / "user" / "opt" / "highs-1.16.1"
     lib = real / "lib"
     _touch(lib / "libhighs.so.1.16.1")
     (lib / "libhighs.so.1").symlink_to("libhighs.so.1.16.1")
-    _touch(lib / "libhighs_extras.so")
-    _touch(lib / "libopenblas.so.0.3")
-    (lib / "libopenblas.so.0").symlink_to("libopenblas.so.0.3")
-    link = tmp_path / "opt"  # ~/opt as a symlink to another directory
+    _touch(lib / "libhighs_extras.so", "elf..OPENBLAS_NUM_THREADS..")
+    _touch(lib / "libmetis.so.5.1")
+    (lib / "libmetis.so.5").symlink_to("libmetis.so.5.1")
+    link = tmp_path / "opt"  # ~/opt -> another user's opt dir, as on a shared host
     link.symlink_to(real.parent)
     return lib, link / "highs-1.16.1" / "lib"
 
@@ -147,7 +153,7 @@ def test_hipo_stage_libs_through_a_symlinked_prefix(tmp_path: Path) -> None:
     def fake_ldd(path: str) -> str:
         # ldd prints the REAL path, not the symlinked prefix.
         return (
-            f"\tlibopenblas.so.0 => {lib}/libopenblas.so.0 (0x00007f0000000000)\n"
+            f"\tlibmetis.so.5 => {lib}/libmetis.so.5 (0x00007f0000000000)\n"
             "\tlibstdc++.so.6 => /usr/lib/libstdc++.so.6 (0x00007f0000000000)\n"
         )
 
@@ -155,25 +161,46 @@ def test_hipo_stage_libs_through_a_symlinked_prefix(tmp_path: Path) -> None:
     want = [
         ("libhighs.so.1", str(real / "libhighs.so.1.16.1")),
         ("libhighs_extras.so", str(real / "libhighs_extras.so")),
-        ("libopenblas.so.0", str(real / "libopenblas.so.0.3")),
+        ("libmetis.so.5", str(real / "libmetis.so.5.1")),
     ]
     assert sp.hipo_stage_libs(via_link, fake_ldd) == want
     assert sp.hipo_stage_libs(lib, fake_ldd) == want
+
+
+def test_hipo_stage_libs_openblas_linked_in(tmp_path: Path) -> None:
+    lib, via_link = _fake_hipo_prefix(tmp_path)
+    real = lib.resolve()
+    assert sp.hipo_stage_libs(via_link, lambda _p: "") == [
+        ("libhighs.so.1", str(real / "libhighs.so.1.16.1")),
+        ("libhighs_extras.so", str(real / "libhighs_extras.so")),
+    ]
 
 
 def test_hipo_stage_libs_ldd_via_symlink_view(tmp_path: Path) -> None:
     lib, via_link = _fake_hipo_prefix(tmp_path)
 
     def ldd_symlinked(path: str) -> str:  # the other way round
-        return f"\tlibopenblas.so.0 => {via_link}/libopenblas.so.0 (0x1)\n"
+        return f"\tlibmetis.so.5 => {via_link}/libmetis.so.5 (0x1)\n"
 
     got = sp.hipo_stage_libs(lib, ldd_symlinked)
-    assert ("libopenblas.so.0", str(lib.resolve() / "libopenblas.so.0.3")) in got
+    assert ("libmetis.so.5", str(lib.resolve() / "libmetis.so.5.1")) in got
+
+
+def test_hipo_stage_libs_refuse_shared_openblas(tmp_path: Path) -> None:
+    # The old layout: a shared libopenblas.so.0 next to libhighs shares its
+    # soname with the distro OpenBLAS (the CLP/CBC plugin then fails).
+    lib, via_link = _fake_hipo_prefix(tmp_path)
+    _touch(lib / "libopenblas.so.0")
+    with pytest.raises(ValueError, match="needs a shared libopenblas"):
+        sp.hipo_stage_libs(
+            via_link, lambda _p: f"\tlibopenblas.so.0 => {lib}/libopenblas.so.0 (0x1)\n"
+        )
 
 
 def test_hipo_stage_libs_refuse_missing_extras_or_openblas(tmp_path: Path) -> None:
     lib, via_link = _fake_hipo_prefix(tmp_path)
-    with pytest.raises(ValueError, match="links no OpenBLAS"):
+    _touch(lib / "libhighs_extras.so", "stub without blas")
+    with pytest.raises(ValueError, match="holds no OpenBLAS"):
         sp.hipo_stage_libs(via_link, lambda _p: "")
     (lib / "libhighs_extras.so").unlink()
     with pytest.raises(ValueError, match="without HiPO"):
@@ -185,11 +212,11 @@ def test_companion_libs_symlinked_prefix(tmp_path: Path) -> None:
     libs = [("libhighs.so.1", str(via_link / "libhighs.so.1"))]
     got = dict(
         sp.companion_libs(
-            libs, lambda _p: f"\tlibopenblas.so.0 => {lib}/libopenblas.so.0 (0x1)\n"
+            libs, lambda _p: f"\tlibmetis.so.5 => {lib}/libmetis.so.5 (0x1)\n"
         )
     )
     assert got["libhighs_extras.so"] == str(lib.resolve() / "libhighs_extras.so")
-    assert got["libopenblas.so.0"] == f"{lib}/libopenblas.so.0"
+    assert got["libmetis.so.5"] == f"{lib}/libmetis.so.5"
 
 
 def test_companion_libs_without_extras_unchanged(tmp_path: Path) -> None:
@@ -306,7 +333,7 @@ def test_ensure_solver_keeps_an_existing_solver(tmp_path: Path) -> None:
     ok, _ = sp.ensure_solver(
         tmp_path, tmp_path / "hp", run=lambda c: calls.append(list(c))
     )
-    assert ok and calls == []  # no extra build when a solver exists
+    assert ok and not calls  # no extra build when a solver exists
 
 
 def test_ensure_solver_fails_without_solver_and_without_fetch(
@@ -379,3 +406,114 @@ def test_lu_check_requires_builtin_and_expected(
     assert sp.main(["lu-check", "--expect", "eigen"]) == 0
     monkeypatch.setattr(sys, "stdin", io.StringIO(LU_LISTING))
     assert sp.main(["lu-check", "--expect", "klu"]) == 1
+
+
+# ── HiGHS fork check (highs-check) ─────────────────────────────────────
+
+PIN = sp.read_highs_pin()
+FORK_COMMIT = PIN["HIGHS_FORK_COMMIT"]
+UPSTREAM_COMMIT = PIN["HIGHS_UPSTREAM_COMMIT"]
+
+
+def _fake_libhighs(path: Path, githash: str) -> Path:
+    """A shared library whose C API ``Highs_githash()`` returns ``githash``."""
+    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    if cc is None:
+        pytest.skip("no C compiler for the fake libhighs")
+    src = path.with_suffix(".c")
+    src.write_text(
+        f'const char* Highs_githash(void) {{ return "{githash}"; }}\n',
+        encoding="utf-8",
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [cc, "-shared", "-fPIC", "-o", str(path), str(src)],
+        check=True,
+        capture_output=True,
+    )
+    src.unlink()
+    return path
+
+
+def _highs_tree(tmp_path: Path, githash: str, hipo: bool = True) -> Path:
+    """An installed tree with the HiGHS plugin and a fake libhighs.so.1."""
+    prefix = tmp_path / "prefix"
+    plugins = prefix / "lib" / "gtopt" / "plugins"
+    _touch(plugins / "libgtopt_solver_highs.so")
+    _fake_libhighs(plugins / "libhighs.so.1", githash)
+    if hipo:
+        _touch(plugins / "libhighs_extras.so")
+    return prefix
+
+
+def test_read_highs_pin_matches_the_pin_file() -> None:
+    assert PIN["HIGHS_FORK_TAG"].startswith("gtopt-")
+    assert len(FORK_COMMIT) == 40
+    assert FORK_COMMIT != UPSTREAM_COMMIT
+
+
+def test_githash_is_mirrors_build_highs_hipo() -> None:
+    tag = PIN["HIGHS_FORK_TAG"]
+    assert sp.githash_is(FORK_COMMIT[:9], FORK_COMMIT, tag)
+    assert sp.githash_is(FORK_COMMIT[:7], FORK_COMMIT, tag)
+    assert sp.githash_is(tag, FORK_COMMIT, tag)
+    assert not sp.githash_is(FORK_COMMIT[:6], FORK_COMMIT, tag)  # too short
+    assert not sp.githash_is(UPSTREAM_COMMIT[:9], FORK_COMMIT, tag)
+    assert not sp.githash_is("", FORK_COMMIT, tag)
+    assert not sp.githash_is("v1.16.1", FORK_COMMIT, tag)
+
+
+def test_highs_check_refuses_a_fake_upstream_libhighs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prefix = _highs_tree(tmp_path, UPSTREAM_COMMIT[:7])
+    assert sp.main(["highs-check", str(prefix)]) == 1
+    err = capsys.readouterr().err
+    assert "not the pinned HiGHS fork" in err
+    assert UPSTREAM_COMMIT[:7] in err
+    # --allow-no-hipo never waives the fork check.
+    assert sp.main(["highs-check", str(prefix), "--allow-no-hipo"]) == 1
+
+
+def test_highs_check_accepts_the_pinned_fork(tmp_path: Path) -> None:
+    prefix = _highs_tree(tmp_path, FORK_COMMIT[:9])
+    assert sp.main(["highs-check", str(prefix)]) == 0
+
+
+def test_highs_check_refuses_an_unloadable_library(tmp_path: Path) -> None:
+    prefix = tmp_path / "prefix"
+    plugins = prefix / "lib" / "gtopt" / "plugins"
+    _touch(plugins / "libgtopt_solver_highs.so")
+    _touch(plugins / "libhighs.so.1", "not an ELF file")
+    _touch(plugins / "libhighs_extras.so")
+    assert sp.library_githash(plugins / "libhighs.so.1") == ""
+    assert sp.main(["highs-check", str(prefix)]) == 1
+
+
+def test_highs_check_missing_hipo_is_an_error_unless_allowed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prefix = _highs_tree(tmp_path, FORK_COMMIT[:9], hipo=False)
+    assert sp.main(["highs-check", str(prefix)]) == 1
+    assert "libhighs_extras.so" in capsys.readouterr().err
+    assert sp.main(["highs-check", str(prefix), "--allow-no-hipo"]) == 0
+    assert "WARNING:" in capsys.readouterr().err
+
+
+def test_highs_check_static_plugin_and_no_highs(tmp_path: Path) -> None:
+    # No HiGHS plugin: nothing to check.
+    assert sp.highs_problems(tmp_path, PIN) == ([], [])
+    # HiGHS linked statically into the plugin: the plugin is the library.
+    _touch(tmp_path / "libgtopt_solver_highs.so")
+    _touch(tmp_path / "libhighs_extras.so")
+    seen: list[str] = []
+
+    def githash_of(path: Path) -> str:
+        seen.append(path.name)
+        return FORK_COMMIT[:9]
+
+    assert sp.highs_problems(tmp_path, PIN, githash_of) == ([], [])
+    assert seen == ["libgtopt_solver_highs.so"]
+    assert sp.highs_problems(tmp_path, {}, githash_of)[0] == [
+        "tools/highs_pin.sh has no HIGHS_FORK_COMMIT"
+    ]

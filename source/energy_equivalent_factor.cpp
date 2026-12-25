@@ -23,6 +23,7 @@
 #include <vector>
 
 #include <gtopt/energy_equivalent_factor.hpp>
+#include <gtopt/fuel_oil_tank.hpp>
 #include <gtopt/logging.hpp>
 #include <gtopt/reservoir.hpp>
 #include <gtopt/reservoir_production_factor.hpp>
@@ -504,8 +505,11 @@ EnergyFactorFillSummary fill_energy_equivalent_factors(System& sys)
 {
   EnergyFactorFillSummary summary;
 
+  // The hydro chain serves the reservoirs and the volume rights.
+  std::optional<HydroChain> hydro_chain;
   if (!sys.reservoir_array.empty()) {
-    const HydroChain chain(sys);
+    hydro_chain.emplace(sys);
+    const HydroChain& chain = *hydro_chain;
     for (auto& rsv : sys.reservoir_array) {
       std::optional<double> value;
       if (!rsv.energy_equivalent_factor.has_value()) {
@@ -559,6 +563,207 @@ EnergyFactorFillSummary fill_energy_equivalent_factors(System& sys)
                "generator heat_rate");
   }
 
+  // Diesel tanks [MWh/m³]: the plain mean over the diesel generator links
+  // of 1 / heat_rate (heat_rate in m³/MWh), as for the LngTerminal.
+  {
+    double sum = 0.0;
+    std::size_t n = 0;
+    for (const auto& link : sys.diesel_generator_link_array) {
+      if (const double hr = link.heat_rate.value_or(0.0); hr > 0.0) {
+        sum += 1.0 / hr;
+        ++n;
+      }
+    }
+    const auto value = n > 0
+        ? std::optional<double> {sum / static_cast<double>(n)}
+        : std::nullopt;
+    for (auto& tank : sys.diesel_tank_array) {
+      eef_record(summary,
+                 tank.energy_equivalent_factor,
+                 DieselTank::class_name.full_name(),
+                 tank.name,
+                 tank.uid,
+                 value,
+                 "diesel generator link heat_rate");
+    }
+  }
+
+  // Fuel-oil tanks [MWh/m³]: the plain mean over the fuel-oil generator
+  // links of 1 / heat_rate (heat_rate in m³/MWh), as for the DieselTank.
+  {
+    double sum = 0.0;
+    std::size_t n = 0;
+    for (const auto& link : sys.fuel_oil_generator_link_array) {
+      if (const double hr = link.heat_rate.value_or(0.0); hr > 0.0) {
+        sum += 1.0 / hr;
+        ++n;
+      }
+    }
+    const auto value = n > 0
+        ? std::optional<double> {sum / static_cast<double>(n)}
+        : std::nullopt;
+    for (auto& tank : sys.fuel_oil_tank_array) {
+      eef_record(summary,
+                 tank.energy_equivalent_factor,
+                 FuelOilTank::class_name.full_name(),
+                 tank.name,
+                 tank.uid,
+                 value,
+                 "fuel-oil generator link heat_rate");
+    }
+  }
+
+  // Coal stockpiles [MWh/t]: the plain mean over the coal generator links
+  // of hv / heat_rate, hv the heating value [GJ/t] of the grade of the
+  // link's first node (graded: heat_rate in GJ/MWh), or 1 for an
+  // ungraded node (heat_rate in t/MWh).
+  {
+    const auto heating_value = [&sys](const SingleId& node_ref)
+    {
+      const auto nit =
+          std::ranges::find_if(sys.coal_node_array,
+                               [&](const CoalNode& nd)
+                               {
+                                 return node_ref == SingleId {nd.uid}
+                                 || node_ref == SingleId {nd.name};
+                               });
+      if (nit == sys.coal_node_array.end() || !nit->grade) {
+        return 1.0;
+      }
+      const auto& gref = *nit->grade;
+      const auto git = std::ranges::find_if(
+          sys.coal_grade_array,
+          [&](const CoalGrade& g)
+          { return gref == SingleId {g.uid} || gref == SingleId {g.name}; });
+      return git == sys.coal_grade_array.end()
+          ? 1.0
+          : git->heating_value.value_or(1.0);
+    };
+    double sum = 0.0;
+    std::size_t n = 0;
+    for (const auto& link : sys.coal_generator_link_array) {
+      const double hr = link.heat_rate.value_or(0.0);
+      OptSingleId node = link.coal_node;
+      if (!node && !link.blend.empty()) {
+        node = link.blend.front().coal_node;
+      }
+      if (hr > 0.0 && node) {
+        sum += heating_value(*node) / hr;
+        ++n;
+      }
+    }
+    const auto value = n > 0
+        ? std::optional<double> {sum / static_cast<double>(n)}
+        : std::nullopt;
+    for (auto& pile : sys.coal_stockpile_array) {
+      eef_record(summary,
+                 pile.energy_equivalent_factor,
+                 CoalStockpile::class_name.full_name(),
+                 pile.name,
+                 pile.uid,
+                 value,
+                 "coal generator link heat_rate");
+    }
+  }
+
+  // Gas line pack [MWh/km³]: the plain mean over the gas turbines of
+  // 1 / heat_rate (heat_rate in km³/MWh), as for the LngTerminal.  Only
+  // pipes with `linepack` carry a state.
+  {
+    double sum = 0.0;
+    std::size_t n = 0;
+    for (const auto& gt : sys.gas_turbine_array) {
+      if (const double hr = eef_inline_mean(gt.heat_rate).value_or(0.0);
+          hr > 0.0)
+      {
+        sum += 1.0 / hr;
+        ++n;
+      }
+    }
+    const auto value = n > 0
+        ? std::optional<double> {sum / static_cast<double>(n)}
+        : std::nullopt;
+    for (auto& pipe : sys.gas_pipe_array) {
+      if (!pipe.linepack.value_or(false)) {
+        continue;
+      }
+      eef_record(summary,
+                 pipe.energy_equivalent_factor,
+                 GasPipe::class_name.full_name(),
+                 pipe.name,
+                 pipe.uid,
+                 value,
+                 "gas turbine heat_rate");
+    }
+  }
+
+  // Volume rights [MWh/hm³]: the water of the right is water of its
+  // source reservoir, valued by that reservoir's downstream hydro chain
+  // over the right's own flow_conversion_rate.  A child right without a
+  // `reservoir` takes the source of the first right up its
+  // `right_reservoir` chain.  No source reservoir or no plant downstream:
+  // a pure ledger without energy conversion (left unset: the SDDP
+  // elastic price falls back to the mean price of the energy states).
+  if (!sys.volume_right_array.empty()) {
+    const EefIndex rights(sys.volume_right_array);
+    const EefIndex reservoirs(sys.reservoir_array);
+    const auto source_reservoir =
+        [&](std::size_t i) -> std::optional<std::size_t>
+    {
+      // Bounded walk: a cyclic right_reservoir chain stops here.
+      for (std::size_t hop = 0; hop <= sys.volume_right_array.size(); ++hop) {
+        const auto& vr = sys.volume_right_array[i];
+        if (vr.reservoir) {
+          return reservoirs.find(*vr.reservoir);
+        }
+        if (!vr.right_reservoir) {
+          return std::nullopt;
+        }
+        const auto parent = rights.find(*vr.right_reservoir);
+        if (!parent) {
+          return std::nullopt;
+        }
+        i = *parent;
+      }
+      return std::nullopt;
+    };
+    for (std::size_t i = 0; i < sys.volume_right_array.size(); ++i) {
+      auto& vr = sys.volume_right_array[i];
+      if (vr.energy_equivalent_factor.has_value()) {
+        ++summary.explicit_set;
+        continue;
+      }
+      double value = 0.0;
+      if (const auto r = source_reservoir(i); r && hydro_chain) {
+        const double fcr = vr.flow_conversion_rate.value_or(
+            VolumeRight::default_flow_conversion_rate);
+        if (fcr > 0.0) {
+          value =
+              hydro_chain->value_from(sys.reservoir_array[*r].junction) / fcr;
+        }
+      }
+      if (value > 0.0) {
+        vr.energy_equivalent_factor = value;
+        ++summary.filled;
+        SPDLOG_DEBUG(
+            "energy_equivalent_factor {} '{}' (uid {}) = {:.6g} (source "
+            "reservoir hydro chain)",
+            VolumeRight::class_name.full_name(),
+            vr.name,
+            vr.uid,
+            value);
+      } else {
+        ++summary.exempt;
+        SPDLOG_DEBUG(
+            "energy_equivalent_factor: {} '{}' (uid {}) has no source "
+            "reservoir with a plant downstream (no energy conversion)",
+            VolumeRight::class_name.full_name(),
+            vr.name,
+            vr.uid);
+      }
+    }
+  }
+
   eef_fill_output_efficiency(
       summary, sys.battery_array, Battery::class_name.full_name());
   eef_fill_output_efficiency(summary,
@@ -576,8 +781,6 @@ EnergyFactorFillSummary fill_energy_equivalent_factors(System& sys)
 
   eef_log_exempt(
       summary, sys.allowance_pool_array, AllowancePool::class_name.full_name());
-  eef_log_exempt(
-      summary, sys.volume_right_array, VolumeRight::class_name.full_name());
   eef_log_exempt(
       summary, sys.emission_zone_array, EmissionZone::class_name.full_name());
   eef_log_exempt(summary,

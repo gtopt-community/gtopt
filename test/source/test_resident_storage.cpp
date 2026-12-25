@@ -214,6 +214,9 @@ struct RstRun
   planning.options.lp_matrix_options.solver_name = pick_non_mindopt_solver();
   planning.options.sddp_options.low_memory_mode = low_memory;
   planning.options.lp_matrix_options.output_plan_storage = plan_storage;
+  // `output_plan_storage` only acts on a captured plan; unset, the plan
+  // is `rebuild` under `compress` (`PlanningOptionsLP::output_plan`).
+  planning.options.lp_matrix_options.output_plan = OutputPlanMode::capture;
   planning.options.lp_matrix_options.aperture_resident_storage =
       aperture_storage;
   RstRun run;
@@ -685,20 +688,17 @@ TEST_CASE(  // NOLINT
       {
         auto& sys = *got_cells[i];
         auto& ref_sys = *ref_cells[i];
-        REQUIRE(sys.elements<FlowLP>().size()
-                == ref_sys.elements<FlowLP>().size());
         CHECK(sys.aperture_state_freed());
         CHECK(sys.aperture_state().empty() == false);
         CHECK((storage == ResidentStorage::disk)
               == !sys.aperture_state().spilled.empty());
-        // Freed: the live objects hold no index maps.
-        StateWriter empty_w;
-        for (const auto& f : sys.elements<FlowLP>()) {
-          f.write_aperture_state(empty_w);
-        }
-        CHECK(empty_w.bytes() != flow_bytes(ref_sys));
+        // Freed: the element objects themselves are dropped.
+        CHECK(sys.elements<FlowLP>().empty());
+        CHECK_FALSE(ref_sys.elements<FlowLP>().empty());
         sys.restore_aperture_state();
         CHECK_FALSE(sys.aperture_state_freed());
+        REQUIRE(sys.elements<FlowLP>().size()
+                == ref_sys.elements<FlowLP>().size());
         CHECK(flow_bytes(sys) == flow_bytes(ref_sys));
         sys.release_aperture_state();
         CHECK(sys.aperture_state_freed());

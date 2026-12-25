@@ -17,7 +17,7 @@ All data are synthetic.
 | `g3` | `b2` | 200 MW at 50 $/MWh |
 | `dA` (user A) | `b1` | 50 MW in every block |
 | `dB` (user B) | `b2` | 60 / 150 / 250 MW |
-| `l12` | `b1`→`b2` | T = 100 MW, R = 10 Ω, V = 100 kV (c = R/V² = 10⁻³ MW⁻¹), `bidirectional`, K = 4 uniform segments, `loss_allocation_mode = split`, `loss_cost_eps = 0` |
+| `l12` | `b1`→`b2` | T = 100 MW, R = 10 Ω, V = 100 kV (c = R/V² = 10⁻³ MW⁻¹), `bidirectional`, K = 4 uniform segments, `loss_allocation_mode = split`, `loss_thermal_cost = 0` |
 
 The three blocks last 8000, 600 and 160 h (one year).  Block 1 is
 uncongested; in blocks 2 and 3 the line is at its limit and `g2`

@@ -387,18 +387,18 @@ def _build_generators_keyed(
 def _split_absorbing_units(system: dict[str, Any]) -> int:
     """Split every generator with ``pmin < 0`` into a unit plus a sink.
 
-    gtopt clamps a negative ``Generator.pmin`` to 0 (a generator column
-    cannot absorb power), so a MATPOWER unit with PMIN < 0 (pegase1354:
- 67 units, -10 527 MW) silently lost its absorbing range.
-    The unit ``p in [PMIN, PMAX]`` at cost ``c`` becomes
+       gtopt clamps a negative ``Generator.pmin`` to 0 (a generator column
+       cannot absorb power), so a MATPOWER unit with PMIN < 0 (pegase1354:
+    67 units, -10 527 MW) silently lost its absorbing range.
+       The unit ``p in [PMIN, PMAX]`` at cost ``c`` becomes
 
-    * the generator, ``pmin = max(0, PMIN)``, ``pmax = max(0, PMAX)``;
-    * a Demand ``<name>_absorb`` at the same bus, ``lmin = max(0, -PMAX)``,
-      ``lmax = -PMIN``, with ``sink_price = c``: served load earns ``c``
-      per MWh, so ``c * g - c * d = c * (g - d)`` keeps the unit's cost
-      on its net output ``g - d in [PMIN, PMAX]``.
+       * the generator, ``pmin = max(0, PMIN)``, ``pmax = max(0, PMAX)``;
+       * a Demand ``<name>_absorb`` at the same bus, ``lmin = max(0, -PMAX)``,
+         ``lmax = -PMIN``, with ``sink_price = c``: served load earns ``c``
+         per MWh, so ``c * g - c * d = c * (g - d)`` keeps the unit's cost
+         on its net output ``g - d in [PMIN, PMAX]``.
 
-    Returns the number of units split.
+       Returns the number of units split.
     """
     gens = system.get("generator_array", [])
     demands = system.setdefault("demand_array", [])
@@ -846,13 +846,24 @@ SUPPORTED_SOLVERS: tuple[str, ...] = ("monolithic", "sddp", "cascade")
 DEFAULT_SOLVER: str = "cascade"
 
 
-def _default_cascade_options() -> dict[str, Any]:
+def _default_cascade_options(
+    use_kirchhoff: bool = True, lossless: bool = False
+) -> dict[str, Any]:
     """Build a 3-level default cascade configuration for OPF cases.
 
     Levels mirror the plp2gtopt defaults so behaviour is consistent:
     uninodal (single-bus) → transport (lines, no Kirchhoff/losses) →
-    full network (Kirchhoff enabled).  Each transition inherits the
-    Benders optimality cuts from the previous level.
+    full network (the case's ``use_kirchhoff``).  Each transition
+    inherits the Benders optimality cuts from the previous level, so the
+    last level keeps the case's Kirchhoff switch: forcing it on would
+    solve another model than the one asked for.
+
+    Every level states ``model_options.lossless``: levels inherit
+    ``model_options`` cumulatively, so the ``lossless = true`` of the
+    two relaxation levels (no fictitious electrical / network losses;
+    water losses such as seepage stay) would otherwise carry into the
+    final level, which follows the case (*lossless*, ``false`` unless
+    the case itself is lossless).
     """
     transition: dict[str, Any] = {
         "inherit_optimality_cuts": -1,
@@ -862,7 +873,7 @@ def _default_cascade_options() -> dict[str, Any]:
             {
                 "uid": 1,
                 "name": "uninodal",
-                "model_options": {"use_single_bus": True},
+                "model_options": {"use_single_bus": True, "lossless": True},
             },
             {
                 "uid": 2,
@@ -871,6 +882,7 @@ def _default_cascade_options() -> dict[str, Any]:
                     "use_single_bus": False,
                     "use_kirchhoff": False,
                     "use_line_losses": False,
+                    "lossless": True,
                 },
                 "transition": transition,
             },
@@ -882,8 +894,11 @@ def _default_cascade_options() -> dict[str, Any]:
                 # under line_losses_mode = none)
                 "model_options": {
                     "use_single_bus": False,
-                    "use_kirchhoff": True,
+                    "use_kirchhoff": use_kirchhoff,
                     "use_line_losses": True,
+                    # stated, not inherited: the earlier levels are
+                    # lossless relaxations
+                    "lossless": lossless,
                 },
                 "transition": transition,
             },
@@ -1533,7 +1548,10 @@ def convert(  # pylint: disable=too-many-arguments
         options["model_options"]["line_impedance_units"] = "pu"
         options["model_options"]["ac_check_base_mva"] = _BASE_MVA
     if solver_type == "cascade":
-        options["cascade_options"] = _default_cascade_options()
+        options["cascade_options"] = _default_cascade_options(
+            use_kirchhoff,
+            lossless=bool(options["model_options"].get("lossless", False)),
+        )
 
     data: dict[str, Any] = {
         "options": options,

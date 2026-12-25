@@ -6,7 +6,7 @@ One bus, three monthly stages of one 720-h block, demand 100 MW.
 |---|---|
 | `gas` | 150 MW, `gcost` 5 \$/MWh (non-fuel VOM only), linked to the tank, heat rate 0.2 m³/MWh |
 | `backup` | 200 MW, 200 \$/MWh (not linked) |
-| `tank` | 0–20,000 m³, `eini` 0, no boil-off; vent 5 \$/m³ |
+| `tank` | 0–20,000 m³, `eini` 0, no boil-off; vent = gas-side flare at GasNode `tank_gas` (`surplus_mode` flare, `flare_cost` 5/0.6 \$/km³ = 5 \$/m³_LNG, `flare_capacity` 60,000 km³/h: a PLP-parity vent, not a physical flare) |
 | contracted cargo | `delivery` [40,000, 0, 0] m³ at `delivery_cost` 30 \$/m³ |
 | spot cargoes | 6,000 m³ each, up to 2 per stage (`spot_integer`), `spot_cost` [20, 45, 35] \$/m³, `spot_annual_max` 1 |
 
@@ -15,7 +15,8 @@ The gas unit needs 100 × 720 × 0.2 = 14,400 m³ per stage.
 ## Hand solution
 
 - **Stage 1** — the 40,000 m³ contracted cargo arrives; the unit burns
-  14,400 m³ and the tank is full (20,000 m³), so 5,600 m³ are vented.
+  14,400 m³ and the tank is full (20,000 m³), so 5,600 m³ are vented
+  (`flare_sol` 0.6 × 5,600 / 720 = 4.667 km³/h).
   The tank binds at `emax`: a spot cargo (the cheapest, 20 \$/m³) has no
   room and would only be vented.  Tank value ϑ₁ = −5 \$/m³ (the vent
   cost), so CMg₁ = 5 + 0.2 × (−5) = **4 \$/MWh**.

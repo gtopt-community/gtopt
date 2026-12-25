@@ -103,7 +103,7 @@ gtopt --lp-only -s gtopt_demo/gtopt_demo.json
 | `--import-limit MW`           | —       | `.dat` path: cap aggregate interconnection import (GUA↔MEX ≈ 200); see [Interconnection imports](#interconnection-imports) |
 | `--blocks-per-stage K`        | `0`     | `0` = single-stage monolithic; divisor of horizon → daily stages → sddp/cascade |
 | `--num-scenarios N`           | all     | Block studies: keep the first N historical series |
-| `--method {sddp,monolithic,cascade}` | `sddp` | Block studies: planning method written to the JSON |
+| `--method {sddp,monolithic,cascade}` | `sddp` | Block studies: planning method written to the JSON.  `sddp`/`cascade`: one phase per stage, one scene per scenario, apertures; `monolithic`: one phase over the whole horizon (one full-horizon LP per scenario; gtopt solves a multi-phase case phase by phase, myopically) |
 | `--additional-years auto\|N` | `auto` | Block studies: buffer years appended to the horizon (`auto` = `NUMERO DE ANOS ADICIONAL`); each repeats the last study year's data, stages named `<label>-buffer`.  The inflow series run on into the next historical years, as PSR's forward series do; the PSR replay (no wrap) stops with an error when the `hinflw` record has no such year |
 | `--water-values-from XLSX` | — | Block studies: XM long-term SDDP workbook (sheet `VALOR MARGINAL AGUA`, optional `Evo Embalses`) → one boundary cut on the reservoir end volumes (`boundary_cuts.csv`, `future_cost_array`); see [XM water values](#xm-water-values-as-a-boundary-cut---water-values-from) |
 | `--water-values-month YYYY-MM` | horizon end | Month of `--water-values-from` used (default: the month the converted horizon ends, buffer years included) |
@@ -118,7 +118,7 @@ gtopt --lp-only -s gtopt_demo/gtopt_demo.json
 | `--spillway-capacity {source,default,none}` | `source` | Block studies: spillway `vt_` capacity: published value of the dam (`data/*_spillway_capacity.csv`) else the default; the default for all; or uncapped |
 | `--spillway-default-capacity M3S` | `6000` | Block studies: spillway capacity of a reservoir with no published value (flagged in the log) |
 | `--spill-pond-below HM3` | `5` | Block studies: below this usable storage `VMax − VMin` a plant is a run-of-river intake pond: its spill stays the river (`s_` to `VAA`), no spillway |
-| `--spill-destination {sink,downstream}` | `sink` | Block studies: where reservoir spill goes: `sink` leaves the system (never turbined, withdrawn or counted towards a minimum flow downstream); `downstream` reaches the `VAA` plant, for comparison |
+| `--spill-destination {sink,downstream}` | `sink` | Block studies: where reservoir spill goes: `sink` leaves the system (never turbined, withdrawn or counted towards a minimum flow downstream), except for a diversion reservoir whose `VAA` plant is not below its turbine (the spill is that river's only water: it keeps the PSR route); `downstream` reaches the `VAA` plant, for comparison |
 | `--spill-cost {none,psr}` | `none` | Block studies: price of spilled water (spillways, PSR spill waterways, junction drains): `none` = free; `psr` = the `sddp.dat` spill penalty on every spill path, for comparison |
 | `--spill-om-cost USD_PER_HM3` | `0.1` | `model_options.spill_om_cost` (both front-ends): reservoir-gate spill O&M tie-break, added on top of any `--spill-cost psr` price; `0` writes `0` (off). See [usage](../usage.md#reservoir-spill-om-cost) |
 | `--legacy-profile coes` | none | Block studies: replicate the COES PSR SDDP conventions: `--no-spillway` and `--spill-cost psr` (explicit flags win).  Default: the clean gtopt network (spillways to the sink, free spill) |
@@ -646,9 +646,11 @@ hydros to generators:
 - a spillway **Waterway** `vt_<plant>` on every reservoir (see
   [Spillways](#spillways---spillway));
 - a **Reservoir** on that junction for every storage plant — `emin`/`emax`
-  = `VMin`/`VMax` [hm³], and the **initial volume** interpolated from the
-  initial *elevation* `VInic` (metres) over the reservoir's embedded
-  cota–vol curve; `use_state_variable` so the end-volume couples to the cut;
+  = `VMin`/`VMax` [hm³], and the **initial volume** from `VInic`: per-unit
+  of the useful volume (`VMin + VInic·(VMax − VMin)`) when the header has no
+  `tini` column or `tini` = 0, or an *elevation* (metres) interpolated over
+  the reservoir's embedded cota–vol curve when `tini` = 1 (the Guatemalan
+  AMM files); `use_state_variable` so the end-volume couples to the cut;
 - a **Turbine** per plant debiting its junction and crediting the
   junction of the `TAA` plant (a blank `TAA` sends the turbined water to
   sea).  `production_factor = FPMed`, `capacity = QMax`;
@@ -775,7 +777,7 @@ sddp2gtopt -i coes_2026/ -o coes_small/ --num-scenarios 8 --method monolithic
 | `mntome`, `riegme<sfx>.dat` | soft minimum outflow / irrigation withdrawal `Waterway`s (`fmin_fcost`; `mntome` `Penal: -1` = PSR automatic penalty) |
 | `chidro<sfx>.dat` `QMin` | minimum turbined flow: `qmin_<plant>` `Waterway` feeding the turbine's own junction, soft by default (`fmin_fcost`), see [Minimum turbined flow](#minimum-turbined-flow---qmin) |
 | `mxtome<sfx>.dat` | soft maximum total outflow (turbined + spilled): outlet `Waterway` `out_<plant>` with `fmax` = cap plus a parallel `xs_<plant>` priced at `fcost` = `Penal` |
-| `chidro<sfx>.dat` (reservoirs, `VMax − VMin` ≥ `--spill-pond-below`) | spill to the sink: PSR `VAA` dropped; spillway `Waterway` `vt_<plant>` from the reservoir junction with no `junction_b`, `fmax` = spillway capacity (`--spillway-capacity`); free (`--spill-cost psr`: `fcost` = `sddp.dat` spill penalty); `--spill-destination downstream` keeps the `VAA`.  Ponds and run-of-river plants keep the river spill `s_<plant>` to `VAA` |
+| `chidro<sfx>.dat` (reservoirs, `VMax − VMin` ≥ `--spill-pond-below`) | spill to the sink: PSR `VAA` dropped; spillway `Waterway` `vt_<plant>` from the reservoir junction with no `junction_b`, `fmax` = spillway capacity (`--spillway-capacity`); free (`--spill-cost psr`: `fcost` = `sddp.dat` spill penalty); `--spill-destination downstream` keeps the `VAA`; so does a diversion reservoir whose `VAA` plant is not reachable through its turbined water (PSR `JORDAO` → `Jordao Fic01`).  Ponds and run-of-river plants keep the river spill `s_<plant>` to `VAA` |
 | `mxtbme<sfx>.dat` | turbine flow cap |
 | `hinflw.dat` | `Flow` inflows: scenario *s* = historical year `ANO COND. INIC. HIDRO` + *s* − 1, same calendar month, advancing with the study year (buffer years included); a year past the record is an error.  Station = plant `PV`.  Stations of plants that never operate in the horizon flow to the next in-service plant downstream |
 | `cgnd<sfx>.dat`, `gndsite<sfx>.dat`, `mgnd<sfx>.dat` | renewable `Generator` (PotIns × FatOpe) |
@@ -786,7 +788,12 @@ Each phase carries an explicit `apertures` list.  The scenarios are
 ranked by their total inflow in that stage and visited in bit-reversed
 rank order, so `--set sddp_options.num_apertures=N` keeps N hydrologies
 spread across the dry-to-wet range.  Without this list `num_apertures`
-has no effect, and every series becomes an aperture.
+has no effect, and every series becomes an aperture.  gtopt 1.5.0 does
+not trust the written order by default: under `sddp_options.aperture_order
+= "auto"` (the default for every case) it ranks each list by inflow
+energy into its own index; set `aperture_order = "given"` by hand to keep
+the converter's order (e.g. the `stratified` prefix).  The converter does
+not write the option, so its output still loads in gtopt 1.4.0.
 
 Existence flags (`Tipo`/`Type`/`Existing` = 1) mark *future* elements.  A
 future element enters service at the date of its first modification record.
@@ -805,8 +812,11 @@ irrigation and minimum outflow enter the hard rows and their
 deliverability screen; a soft `QMin` counts as 0 there.
 
 `--qmin hard` imposes the floor as a binding rule after the deliverability
-screen (cascade-aware: upstream plants first, their screened floors
-netted out of the closure inflow, the shared storage credited once), with
+screen (cascade-aware: upstream plants first; the closure water is netted
+of the upstream irrigation and of the screened floors of upstream plants
+whose turbined water leaves towards another river, while a floor turbined
+on down the river reaches the plant and only makes the shared storage be
+drawn earlier), with
 every cut listed in the conversion notes.  `--qmin off` drops it.  The
 `.dat` dispatch front-end follows the same modes (soft: priced
 `fmin_fcost`, no screen; hard: screened floor).

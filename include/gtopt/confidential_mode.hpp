@@ -48,10 +48,12 @@
 #include <gtopt/sealed_file.hpp>
 #include <gtopt/staged_output.hpp>
 
+#if GTOPT_USE_ARROW
 namespace arrow::io
 {
 class OutputStream;
 }  // namespace arrow::io
+#endif
 
 namespace gtopt
 {

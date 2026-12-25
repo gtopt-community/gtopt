@@ -173,7 +173,8 @@ def test_exogenous_conversion(tmp_path: Path) -> None:
     assert bat["name"] == "BAT1"
     assert bat["emax"] == pytest.approx(150.0)
     assert bat["reserve_sustain_hours"] == pytest.approx(1.0)
-    # Deployment energy is per provision (CF_*_COMP: 0.3 CSF, 0 CPF).
+    # The reserve holds energy (sustain hours) and moves none: no
+    # expected deployment by default (--bess-energy-usage off).
     assert "reserve_energy_usage_up" not in bat
     assert "reserve_energy_usage_down" not in bat
     bprov = {p["name"]: p for p in system["reserve_provision_array"]}
@@ -186,14 +187,12 @@ def test_exogenous_conversion(tmp_path: Path) -> None:
     profile = [30.0] * 12 + [40.0] * 12
     assert csf_b["urmax_response"] == [profile]
     assert csf_b["urmax_charge_response"] == [profile]
-    assert csf_b["ur_energy_usage"] == pytest.approx(0.3)
     # The BESS CSF provision counts in the native zone (Reserve-level
     # Provision Coefficient of CSF_RS_BESS on CSF_UpMinProvision).
     assert csf_b["reserve_zones"] == ["CSF_UpMinProvision"]
     csf_lw = bprov["provision_BAT1_gen__CSF_LW_BESS"]
     assert "urmax_response" not in csf_lw
-    assert csf_lw["dr_energy_usage"] == pytest.approx(0.3)
-    assert "ur_energy_usage" not in csf_lw
+    assert not any("energy_usage" in key for p in bprov.values() for key in p)
 
     provs = {p["name"]: p for p in system["reserve_provision_array"]}
     # One provision per reserve family, sharing the unit's headroom.
@@ -217,8 +216,9 @@ def test_exogenous_conversion(tmp_path: Path) -> None:
     assert "CSF_RS" not in factors
 
     # Default --plexos-reserve-ucs auto: native zones were built, so the
-    # PLEXOS reserve rows are gone; the native-owned requirement-cost link
-    # rows stay, and the variables only the dropped rows used are pruned.
+    # PLEXOS reserve rows are gone, no requirement-cost link row is written
+    # (--reserve-requirement-cost off), and the variables only those rows
+    # used are pruned.
     text = _pampl(out_dir)
     for name in (
         "CPF_Up10Calculation_I",
@@ -231,10 +231,9 @@ def test_exogenous_conversion(tmp_path: Path) -> None:
         "SpecialCPFNorth:",
     ):
         assert f"constraint {name}" not in text, name
-    for zone in ("CPF10s", "CPF5mUp", "CPF5mDown"):
-        assert f"constraint {zone}_RequirementCost:" in text
+    assert "_RequirementCost" not in text
     dvs = {d["name"] for d in planning["system"]["decision_variable_array"]}
-    assert "CPF10s_Requirement" in dvs
+    assert "CPF10s_Requirement" not in dvs
     assert "CSF_RS_Requirement" not in dvs
     # Non-reserve families are untouched.
     assert "inactive constraint Generation_Calculation" in text
@@ -242,7 +241,9 @@ def test_exogenous_conversion(tmp_path: Path) -> None:
         assert f"inactive constraint {name}" in text
 
     # --plexos-reserve-ucs keep: the PLEXOS reserve rows ship as before.
-    _, keep_dir = _convert(tmp_path / "keep", plexos_reserve_ucs="keep")
+    _, keep_dir = _convert(
+        tmp_path / "keep", plexos_reserve_ucs="keep", auxiliary_ucs="keep"
+    )
     text = _pampl(keep_dir)
     # Replaced rows are inactive stubs; the ST-excluded row stays inactive,
     # never converted.  CTFOFF_GAS (GAS may not offer CTF) is now the zero
@@ -260,8 +261,7 @@ def test_exogenous_conversion(tmp_path: Path) -> None:
     assert gas_ctf[0]["urmax"] == [[0.0] * 24]
     assert "inactive constraint SpecialCPFNorth:" in text
     assert "replaced by ReserveZone 'SpecialCPFNorth'" not in text
-    assert 'reserve_zone("CPF10s").up = 0' in text
-    assert 'reserve_zone("CPF5mDown").dn = 0' in text
+    assert "_RequirementCost" not in text
     # CSF_RS_Def stays a user constraint, as the PLEXOS definition.
     assert 'reserve_provision("provision_BAT1_gen__CSF_RS_BESS").up = 0;' in text
     assert 'decision_variable("CSF_RS_Requirement").value' in text
@@ -270,6 +270,33 @@ def test_exogenous_conversion(tmp_path: Path) -> None:
         assert f"inactive constraint {name}" in text
     for name in ("UPStorageBound_BAT1", "DOWNStorageBound_BAT1"):
         assert f"inactive constraint {name}" in text
+
+
+def test_requirement_cost_kept_on_request(tmp_path: Path) -> None:
+    """--reserve-requirement-cost plexos: the 10 $/MW through link rows."""
+    planning, out_dir = _convert(tmp_path, reserve_requirement_cost="plexos")
+    text = _pampl(out_dir)
+    for zone in ("CPF10s", "CPF5mUp", "CPF5mDown"):
+        assert f"constraint {zone}_RequirementCost:" in text
+    assert 'reserve_zone("CPF10s").up = 0' in text
+    assert 'reserve_zone("CPF5mDown").dn = 0' in text
+    costs = {
+        d["name"]: d.get("cost") for d in planning["system"]["decision_variable_array"]
+    }
+    assert costs["CPF10s_Requirement"] == pytest.approx(10.0)
+
+
+@pytest.mark.parametrize("mode", ["file", "static"])
+def test_bess_energy_usage_for_comparison(tmp_path: Path, mode: str) -> None:
+    """PLEXOS' deployment (CF_*_COMP: 0.3 CSF, 0 CPF) stays reachable."""
+    planning, _out = _convert(tmp_path, bess_energy_usage=mode)
+    provs = {p["name"]: p for p in planning["system"]["reserve_provision_array"]}
+    assert "ur_energy_usage" not in provs["provision_BAT1_gen__CPF_RS_BESS"]
+    csf_up = provs["provision_BAT1_gen__CSF_RS_BESS"]
+    assert csf_up["ur_energy_usage"] == pytest.approx(0.3)
+    csf_dn = provs["provision_BAT1_gen__CSF_LW_BESS"]
+    assert csf_dn["dr_energy_usage"] == pytest.approx(0.3)
+    assert "ur_energy_usage" not in csf_dn
 
 
 def test_north_special_opt_in(tmp_path: Path) -> None:
@@ -318,7 +345,9 @@ def test_exogenous_solve_has_no_negative_lmp(tmp_path: Path) -> None:
     pd = pytest.importorskip("pandas")
     binary = _gtopt_binary()
     assert binary is not None
-    planning, out_dir = _convert(tmp_path, **_SOLVE_OPTS)
+    planning, out_dir = _convert(
+        tmp_path, reserve_requirement_cost="plexos", **_SOLVE_OPTS
+    )
     json_file = out_dir / "native_reserve.json"
     proc = subprocess.run(
         [str(binary), json_file.name, "-d", "output"],
@@ -461,3 +490,15 @@ def test_default_native_reserves_solve_without_plexos_reserve_rows(
     out = _solve(binary, out_dir, "native_reserve.json", "output")
     req = next(iter((out / "ReserveZone").glob("urequirement_sol*")))
     assert req.stat().st_size > 0
+
+
+def test_auxiliary_variables_go_by_default(tmp_path: Path) -> None:
+    """``CSF_RS_Requirement`` only names a sum: no row, no variable."""
+    planning, out_dir = _convert(tmp_path, plexos_reserve_ucs="keep")
+    text = "".join(p.read_text() for p in sorted(out_dir.glob("uc_*.pampl")))
+    assert "constraint CSF_RS_Def" not in text
+    names = {d["name"] for d in planning["system"].get("decision_variable_array", [])}
+    assert "CSF_RS_Requirement" not in names
+    report = json.loads((out_dir / "native_reserve.provenance.json").read_text())
+    gone = report["native_user_constraints"]["auxiliary_variables_eliminated"]
+    assert "CSF_RS_Requirement" in {e["variable"] for e in gone}

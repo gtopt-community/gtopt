@@ -33,6 +33,13 @@
 #include <gtopt/capacity_profile.hpp>
 #include <gtopt/carrier_converter.hpp>
 #include <gtopt/carrier_process.hpp>
+#include <gtopt/coal_demand.hpp>
+#include <gtopt/coal_generator_link.hpp>
+#include <gtopt/coal_grade.hpp>
+#include <gtopt/coal_node.hpp>
+#include <gtopt/coal_route.hpp>
+#include <gtopt/coal_stockpile.hpp>
+#include <gtopt/coal_supply.hpp>
 #include <gtopt/commitment.hpp>
 #include <gtopt/commodity_demand.hpp>
 #include <gtopt/commodity_node.hpp>
@@ -43,12 +50,29 @@
 #include <gtopt/decision_variable.hpp>
 #include <gtopt/demand.hpp>
 #include <gtopt/demand_profile.hpp>
+#include <gtopt/diesel_demand.hpp>
+#include <gtopt/diesel_generator_link.hpp>
+#include <gtopt/diesel_node.hpp>
+#include <gtopt/diesel_route.hpp>
+#include <gtopt/diesel_supply.hpp>
+#include <gtopt/diesel_tank.hpp>
+#include <gtopt/element_origin.hpp>
 #include <gtopt/emission.hpp>
 #include <gtopt/emission_source.hpp>
 #include <gtopt/emission_zone.hpp>
+#include <gtopt/firewood_demand.hpp>
+#include <gtopt/firewood_generator_link.hpp>
+#include <gtopt/firewood_node.hpp>
+#include <gtopt/firewood_supply.hpp>
 #include <gtopt/flow.hpp>
 #include <gtopt/flow_right.hpp>
 #include <gtopt/fuel.hpp>
+#include <gtopt/fuel_oil_demand.hpp>
+#include <gtopt/fuel_oil_generator_link.hpp>
+#include <gtopt/fuel_oil_node.hpp>
+#include <gtopt/fuel_oil_route.hpp>
+#include <gtopt/fuel_oil_supply.hpp>
+#include <gtopt/fuel_oil_tank.hpp>
 #include <gtopt/future_cost.hpp>
 #include <gtopt/gas_compressor.hpp>
 #include <gtopt/gas_demand.hpp>
@@ -64,11 +88,20 @@
 #include <gtopt/inertia_provision.hpp>
 #include <gtopt/inertia_zone.hpp>
 #include <gtopt/junction.hpp>
+#include <gtopt/kerosene_demand.hpp>
+#include <gtopt/kerosene_node.hpp>
+#include <gtopt/kerosene_supply.hpp>
 #include <gtopt/line.hpp>
 #include <gtopt/line_commitment.hpp>
 #include <gtopt/lng_terminal.hpp>
+#include <gtopt/lpg_demand.hpp>
+#include <gtopt/lpg_node.hpp>
+#include <gtopt/lpg_supply.hpp>
+#include <gtopt/operating_map.hpp>
+#include <gtopt/operation_table.hpp>
 #include <gtopt/plant.hpp>
 #include <gtopt/pump.hpp>
+#include <gtopt/reliability_zone.hpp>
 #include <gtopt/reserve_market.hpp>
 #include <gtopt/reserve_provision.hpp>
 #include <gtopt/reserve_zone.hpp>
@@ -77,12 +110,14 @@
 #include <gtopt/reservoir_production_factor.hpp>
 #include <gtopt/reservoir_seepage.hpp>
 #include <gtopt/simple_commitment.hpp>
+#include <gtopt/thermal_demand.hpp>
 #include <gtopt/thermal_node.hpp>
 #include <gtopt/thermal_storage.hpp>
 #include <gtopt/turbine.hpp>
 #include <gtopt/user_constraint.hpp>
 #include <gtopt/user_model.hpp>
 #include <gtopt/user_param.hpp>
+#include <gtopt/user_table.hpp>
 #include <gtopt/utils.hpp>
 #include <gtopt/volume_right.hpp>
 #include <gtopt/waterway.hpp>
@@ -154,6 +189,58 @@ struct System
       ammonia_storage_array {};  ///< Refrigerated NH₃ tanks; canonical
                                  ///< seasonal-storage carrier.
 
+  // ── Diesel carrier (m³): terminals, tanks, trucks, ships, burners ───────
+  Array<DieselNode> diesel_node_array {};  ///< Diesel balance nodes [m³/h].
+  Array<DieselTank> diesel_tank_array {};  ///< Terminal / plant tanks [m³].
+  Array<DieselRoute>
+      diesel_route_array {};  ///< Truck / pipeline / ship routes [m³/h].
+  Array<DieselSupply>
+      diesel_supply_array {};  ///< Ship arrivals, imports, refineries.
+  Array<DieselDemand>
+      diesel_demand_array {};  ///< Non-power offtake (transport, heat, …).
+  Array<DieselGeneratorLink>
+      diesel_generator_link_array {};  ///< Generators burning node diesel.
+
+  // ── Fuel-oil carrier (m³, heated): refineries, tanks, tankers, burners ──
+  Array<FuelOilNode>
+      fuel_oil_node_array {};  ///< Fuel-oil balance nodes [m³/h].
+  Array<FuelOilTank>
+      fuel_oil_tank_array {};  ///< Heated tanks (refinery, port, plant) [m³].
+  Array<FuelOilRoute>
+      fuel_oil_route_array {};  ///< Tanker truck / pipeline / ship [m³/h].
+  Array<FuelOilSupply>
+      fuel_oil_supply_array {};  ///< Refinery output, imports, ship arrivals.
+  Array<FuelOilDemand>
+      fuel_oil_demand_array {};  ///< Non-power offtake (industry, marine).
+  Array<FuelOilGeneratorLink>
+      fuel_oil_generator_link_array {};  ///< Generators burning fuel oil.
+
+  // ── Coal carrier (t): grades, ports, yards, conveyors, burners ─────────
+  Array<CoalGrade> coal_grade_array {};  ///< Grades (HV, sulfur, EF/t).
+  Array<CoalNode> coal_node_array {};  ///< Coal balance nodes [t/h].
+  Array<CoalStockpile> coal_stockpile_array {};  ///< Port / plant yards [t].
+  Array<CoalRoute>
+      coal_route_array {};  ///< Conveyor / rail / truck routes [t/h].
+  Array<CoalSupply> coal_supply_array {};  ///< Ship arrivals, rail, mines.
+  Array<CoalDemand> coal_demand_array {};  ///< Non-power offtake (cement, …).
+  Array<CoalGeneratorLink>
+      coal_generator_link_array {};  ///< Generators burning coal.
+
+  // ── Thermal-use fuels and useful heat (an internal design note) ──
+  Array<FirewoodNode> firewood_node_array {};  ///< Firewood nodes [t/h].
+  Array<FirewoodSupply> firewood_supply_array {};  ///< Priced supply [t/h].
+  Array<FirewoodDemand> firewood_demand_array {};  ///< Offtake (elastic).
+  Array<FirewoodGeneratorLink>
+      firewood_generator_link_array {};  ///< Biomass plants on firewood.
+  Array<LpgNode> lpg_node_array {};  ///< LPG nodes [t/h].
+  Array<LpgSupply> lpg_supply_array {};  ///< Priced supply [t/h].
+  Array<LpgDemand> lpg_demand_array {};  ///< Offtake (elastic).
+  Array<KeroseneNode> kerosene_node_array {};  ///< Kerosene nodes [m³/h].
+  Array<KeroseneSupply> kerosene_supply_array {};  ///< Priced supply.
+  Array<KeroseneDemand> kerosene_demand_array {};  ///< Offtake (elastic).
+  Array<ThermalDemand>
+      thermal_demand_array {};  ///< Useful-heat demand of a heat node.
+
   // ── Multi-carrier converters (electrolyser, fuel cell, HB, cracker, …) ──
   Array<CarrierConverter>
       carrier_converter_array {};  ///< One-stage flow converters between
@@ -168,7 +255,10 @@ struct System
       commodity_demand_array {};  ///< Exogenous withdrawals of a commodity.
   Array<CarrierProcess>
       carrier_process_array {};  ///< Multi-input / multi-output technologies
-                                 ///< (OSeMOSYS TECHNOLOGY, TIMES process).
+  /// State-dependent conversion tables bound to a host process
+  /// (`OperatingMap`, an internal design note).
+  Array<OperatingMap> operating_map_array {};
+  ///< (OSeMOSYS TECHNOLOGY, TIMES process).
 
   // ── CO₂ / pollutant allowance pools (cap-and-trade) ─────────────────────
   Array<AllowancePool>
@@ -259,6 +349,8 @@ struct System
       inertia_zone_array {};  ///< System inertia requirement zones
   Array<InertiaProvision>
       inertia_provision_array {};  ///< Generator → inertia zone links
+  Array<ReliabilityZone>
+      reliability_zone_array {};  ///< Distribution reliability indices
 
   // ── Hydro cascade ───────────────────────────────────────────────────────
   Array<Junction> junction_array {};  ///< Hydraulic nodes
@@ -280,9 +372,14 @@ struct System
   Array<FlowRight> flow_right_array {};  ///< Flow-based water rights (m³/s)
   Array<VolumeRight>
       volume_right_array {};  ///< Volume-based water rights (hm³)
+  Array<OperationTable>
+      operation_table_array {};  ///< Values set between stages from the state
 
   // ── User parameters and constraints ─────────────────────────────────────
   Array<UserParam> user_param_array {};  ///< Named parameters for constraints
+  Array<UserSet> user_set_array {};  ///< Numeric sets (PAMPL `set S := ...`)
+  /// Multi-dimensional params (PAMPL `param p{S1, S2}`, `table ... IN`)
+  Array<UserTable> user_table_array {};
   Array<DecisionVariable>
       decision_variable_array {};  ///< Free continuous decision vars referenced
                                    ///< by user constraints (PLEXOS DV maps
@@ -304,6 +401,19 @@ struct System
       user_constraint_file {};  ///< External JSON/PAMPL file with constraints
   std::vector<Name>
       user_constraint_files {};  ///< Multiple external constraint files
+  /// System fragment files (planning JSONs, usually `{"system": {...}}`)
+  /// merged into the case right after the file that names them, as if
+  /// they followed it on the command line.  A relative entry is resolved
+  /// against the directory of the naming file first, then as a planning
+  /// file (`options.input_directory`).  Lets one case file pull in the
+  /// self-contained fragments of an optional model (an irrigation
+  /// agreement: `laja_water_rights.json`), which a cascade level can then
+  /// drop with `exclude_files`.
+  std::vector<Name> system_files {};
+
+  /// Internal (not JSON): the case file each loaded element came from
+  /// (`element_origin.hpp`); read by the cascade level file filter.
+  ElementOrigins element_origins {};
 
   /**
    * @brief Merges another system into this one
@@ -420,6 +530,25 @@ struct System
   void expand_datacenters();
 
   /**
+   * @brief Prepare every OperatingMap for the LP (idempotent).
+   *
+   * - Copies the data of AMPL params (`MapValue::param`, `"param:NAME"`
+   *   into `user_table_array`) into the map's inline `points`, checking
+   *   units, dimensions and that every value param has the same keys;
+   *   checks the points against declared axis grids (`"set:NAME"`).
+   * - `fixed`: writes value(reference) × factor into the bound host
+   *   flow ratios.
+   * - `modes`: replaces the single-mode host's flows by one copy per
+   *   choice tuple (mode k = tuple k, `map_choice_tuples` order), the
+   *   bound ratios taken from the table.
+   * - `indexed`: nothing (`OperatingMapLP` gives per-block ratios).
+   *
+   * @param override_mode `model_options.operating_map_mode`.
+   * @throws std::invalid_argument naming the map on any input error.
+   */
+  void expand_operating_maps(const OptName& override_mode = {});
+
+  /**
    * @brief Move inline `Generator.emissions[]` entries into the flat
    *        `emission_source_array`, stamping `generator = <this gen>`
    *        and auto-allocating uids/names where missing.
@@ -475,6 +604,19 @@ struct System
    * that the LP layer iterates.
    */
   void expand_fuel_emission_sources();
+
+  /**
+   * @brief Synthesize the `EmissionSource` rows of the carrier generator
+   *        links (diesel / coal fuel chains).
+   *
+   * One source per (link, pollutant, covering zone) whose pollutant has
+   * a factor in the link's `fuel` or, for coal, in the grade of one of
+   * its nodes.  The source carries `diesel_generator_link` /
+   * `coal_generator_link`; `EmissionSourceLP` reads the link's draw legs
+   * with their factors (per grade for a coal blend).  Idempotent (skips
+   * names already present).
+   */
+  void expand_link_emission_sources();
 
   /**
    * @brief Auto-fold the legacy `Generator.emission_rate` (scalar

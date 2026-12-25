@@ -3,7 +3,7 @@
 @file      log_async.hpp
  * @brief     Logging that can neither crash nor hang gtopt: async policy,
  *            bounded flushes, guarded sinks, crash / terminate flush
- *  * @date      2026-12-11
+ * @date      2026-12-11
  * @author    marcelo
  * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
  *            see LICENSING.md
@@ -33,7 +33,7 @@
  *
  * (* default).  `block` and `sync` can hang the run when a sink stalls
  * (a hung NFS mount, a full pipe): explicit opt-ins only (`--trace-log`
- * forces `sync`). `overrun_oldest` is the policy before;
+ * forces `sync`).  `overrun_oldest` is the older policy;
  * it never blocks but can evict a queued warning.
  *
  * `nonblocking` and `block` are built from two `spdlog::async_logger`s on
@@ -390,5 +390,22 @@ bool log_crash_flush_signal_safe(
  * call use it.  Returns false (never throws) when that fails.
  */
 bool restart_log_thread_pool_after_fork() noexcept;
+
+/**
+ * @brief In a fork child, point EVERY reachable logger at @p sink.
+ *
+ * Replaces the sinks of the default logger, of every logger in spdlog's
+ * registry (`spdlog::apply_all`) and of the retired default loggers kept
+ * alive by `install_default_logger`, so a call through any of them —
+ * by name, through a pointer taken before the fork, or as the default —
+ * writes to @p sink and never reaches a sink whose lock another parent
+ * thread may have held at `fork()` time (spdlog's process-wide console
+ * mutex).  The replaced sinks are kept alive, never
+ * destroyed: a file sink's destructor would flush the parent's buffered
+ * lines a second time.  The retired list is skipped when its own mutex
+ * is held.  Child-only: in the parent it would redirect every logger
+ * for good.  Never throws; a null @p sink is a no-op.
+ */
+void redirect_loggers_after_fork(const spdlog::sink_ptr& sink) noexcept;
 
 }  // namespace gtopt

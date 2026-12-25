@@ -1,0 +1,74 @@
+{
+  "version": 2,
+  "level": 2,
+  "scene_uid": 0,
+  "phase_uid": 0,
+  "structural": {
+    "columns": {
+      "template": [
+        {"class": "Commitment", "variable": "shutdown", "context_type": "BlockContext"},
+        {"class": "Commitment", "variable": "startup", "context_type": "BlockContext"},
+        {"class": "Commitment", "variable": "status", "context_type": "BlockContext"},
+        {"class": "Demand", "variable": "load", "context_type": "BlockContext"},
+        {"class": "Generator", "variable": "generation", "context_type": "BlockContext"}
+      ],
+      "untracked_count": 0,
+      "hash": "d17a0a2b29a7a02865194d39d3f5c27bd079f2298eefb9bc90de19db22d525bb"
+    },
+    "rows": {
+      "template": [
+        {"class": "Bus", "constraint": "balance", "context_type": "BlockContext"},
+        {"class": "Commitment", "constraint": "exclusion", "context_type": "BlockContext"},
+        {"class": "Commitment", "constraint": "gen_lower", "context_type": "BlockContext"},
+        {"class": "Commitment", "constraint": "gen_upper", "context_type": "BlockContext"},
+        {"class": "Commitment", "constraint": "logic", "context_type": "BlockContext"},
+        {"class": "Commitment", "constraint": "min_down_time", "context_type": "BlockContext"},
+        {"class": "Commitment", "constraint": "min_up_time", "context_type": "BlockContext"}
+      ],
+      "untracked_count": 0,
+      "hash": "22c90c819730e389bf6622a117c12eb15c02baee25ef8306aacf3980c47f4049"
+    },
+    "hash": "c205ed8035ed5aff52cb221eee9c82febda7b50e5c57c5cfa56f1e5238cae5a3"
+  },
+  "stats": {
+    "total_cols": 78,
+    "total_rows": 88,
+    "cols_by_class": {
+      "Commitment": 54,
+      "Demand": 6,
+      "Generator": 18
+    },
+    "rows_by_class": {
+      "Bus": 6,
+      "Commitment": 82
+    }
+  },
+  "incidence": [
+    {"row_class": "Bus", "col_class": "Demand", "nnz": 6},
+    {"row_class": "Bus", "col_class": "Generator", "nnz": 18},
+    {"row_class": "Commitment", "col_class": "Commitment", "nnz": 171},
+    {"row_class": "Commitment", "col_class": "Generator", "nnz": 36}
+  ],
+  "values": {
+    "exact": "8a1695d8215ec874e25ec710f2cd88670a19a6cca176ee554e00f98b16889937",
+    "rounded": "cd7eea916cadbc71860124628152e737f6a07db1fc3289b30db247831b99619c",
+    "classes": [
+      {"class": "Bus", "exact": "71e1ec64c81f0419afcce08159c8459b290aeade295fc7a285e30ad0b4acaa55", "rounded": "36b335c577d9d2b0eecd180d8b6021849b6815829a24a37fc44a3e98bd27f576", "elements": [
+        {"uid": 1, "cols": 0, "rows": 6, "exact": "73b9ff6553bbd3eb53861f305b41942ba8b526fb614a734ad418fc39115f8a70", "rounded": "a0fea89ec135eec9e3572445c0a07c2ec6aecf0fa80a218fd2779699a20270dd"}
+      ]},
+      {"class": "Commitment", "exact": "cd96168cdbdf3e1ca6a2fc256d2de1e44d46331ea8f5e809e117bf397736f03d", "rounded": "8afde0f28f7435798a3ff79127ac30b21551a08090f75be2b2231bf47e744c66", "elements": [
+        {"uid": 1, "cols": 18, "rows": 24, "exact": "d298c43a9c6b6744637a4c2c0e3d308888990ab8fe794407e8667f94cf34246e", "rounded": "cde4ef8d118df21d10bff4c1caa7dbf149a40f10a6fa7ad8f5e93a1920baf823"},
+        {"uid": 2, "cols": 18, "rows": 34, "exact": "650249269a21a5bf325ded898f3743775481b1e2141431e63e453e90da8a7cb9", "rounded": "0779ceed1f684b4b12275db74f8161f4f00c525fefa7a9923908d111f04baafd"},
+        {"uid": 3, "cols": 18, "rows": 24, "exact": "d924854f296bfea44608411c2d34864cb83b92910ef9e927777fe17d8103d812", "rounded": "a8a23e344ae15fba7efe0150b3af991afe2adb6dccd99a9ba4f7bc71f74a3659"}
+      ]},
+      {"class": "Demand", "exact": "8560800f24dda6c47723d0f266c60d886ba8591f1a2129035970aef4bad67448", "rounded": "a23db433e65985da8675d206ed02d2981895a462cf1e7df3cadb1083a7ba978c", "elements": [
+        {"uid": 1, "cols": 6, "rows": 0, "exact": "144637d9eed50601fff29bce02a234384b6b4fa91af720c1a1571d078ad134f9", "rounded": "1ce40bc38b85013d4d197d9a5bd54416132d9a1542f3dd4e9730811d500c5960"}
+      ]},
+      {"class": "Generator", "exact": "3d85159f5fbe937c59f9b33d825e11f55961c567fce948cf1aba34a8806a3ad1", "rounded": "fdd40ef5f2c992469ac7dd4c8d1ef363f44e1ab770803f91588c077a35367d9b", "elements": [
+        {"uid": 1, "cols": 6, "rows": 0, "exact": "d3dafe42f90ea4194cc0a47c33275343762a4b24a38580cc91d37446c16aaf35", "rounded": "435a117c079d05a51bf533aea2475160370e93095d6d5cb396a7e595afbb5c2e"},
+        {"uid": 2, "cols": 6, "rows": 0, "exact": "74888f01217ac963da300a0545fd059943be82881b143418245ae477518f053d", "rounded": "8f69b76efe0f66bc1c29d564db994c948edd98dd66d0434dab33ce13a830ebc0"},
+        {"uid": 3, "cols": 6, "rows": 0, "exact": "11fa1bb41fab74106a4e79c854ec9758b00ff574b3091f29785786ad2981128d", "rounded": "9e4932f365740c55dac4faffb69a3bf698eb694b5c007d8c570329bd3c76a742"}
+      ]}
+    ]
+  }
+}

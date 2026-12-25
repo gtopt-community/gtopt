@@ -25,6 +25,7 @@
 #include <fstream>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -36,6 +37,7 @@
 #include <gtopt/confidential_mode.hpp>
 #include <gtopt/enum_option.hpp>
 #include <gtopt/error.hpp>
+#include <gtopt/infeasibility_verdict.hpp>
 #include <gtopt/kappa_mode.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/logging.hpp>
@@ -43,6 +45,7 @@
 #include <gtopt/pricing_mode.hpp>
 #include <gtopt/signal_manager.hpp>
 #include <gtopt/solver_options.hpp>
+#include <gtopt/solver_scaling_policy.hpp>
 #include <gtopt/whole_number.hpp>
 
 namespace gtopt
@@ -279,6 +282,50 @@ void scale_mip_gap_abs_for_objective(SolverOptions& opts,
 
 }  // namespace
 
+bool LinearInterface::has_post_build_rows() const
+{
+  return active_cuts_size() > 0
+      || (m_base_numrows_set_ && get_numrows() > m_base_numrows_);
+}
+
+bool LinearInterface::resolve_solve_scaling(
+    SolverOptions& effective,
+    std::optional<SolverScaling> user,
+    std::optional<SolverScaling> backend_default) const
+{
+  if (!is_auto_solver_scaling(user)) {
+    return false;  // explicit value: kept as the overlay left it
+  }
+  const SolverScalingContext ctx {
+      .equilibrated =
+          m_scaling_.equilibration_method != LpEquilibrationMethod::none,
+      .has_cut_rows = has_post_build_rows(),
+      .method_allows_skip = m_solver_scaling_skip_allowed_,
+      .backend_skips = m_backend_->skip_scaling_when_equilibrated(effective),
+  };
+  const auto resolved = resolve_solver_scaling(user, backend_default, ctx);
+  effective.scaling = resolved.scaling;
+  if (resolved.none_from_auto) {
+    static std::once_flag logged;
+    std::call_once(
+        logged,
+        [&]
+        {
+          SPDLOG_INFO(
+              "solver scaling {} -> none: the LP is "
+              "{}-equilibrated by gtopt, monolithic and {} "
+              "({} {}); solver_options.scaling=automatic keeps "
+              "the solver's scaling",
+              enum_name(user.value_or(SolverScaling::auto_equilibrated)),
+              enum_name(m_scaling_.equilibration_method),
+              ctx.has_cut_rows ? "carries cut rows" : "without cut rows",
+              m_backend_->solver_name(),
+              effective.algorithm);
+        });
+  }
+  return resolved.none_from_auto;
+}
+
 std::expected<int, Error> LinearInterface::initial_solve(
     const SolverOptions& solver_options)
 {
@@ -312,7 +359,12 @@ std::expected<int, Error> LinearInterface::initial_solve(
   try {
     // Start from backend-optimal defaults, overlay user settings on top.
     auto effective = m_backend_->optimal_options();
+    const auto backend_scaling = effective.scaling;
     effective.overlay(solver_options);
+    // Default scaling `auto_equilibrated` (or unset): `none` on a
+    // gtopt-equilibrated monolithic LP where the backend gains from it.
+    const bool scaling_none_from_auto = resolve_solve_scaling(
+        effective, solver_options.scaling, backend_scaling);
     // Resolve the optimality tolerance: user / parameter-file value, else
     // the scale_objective-derived one (EPOPT scale-leak, see helper).
     scale_optimality_tol_for_objective(
@@ -326,6 +378,7 @@ std::expected<int, Error> LinearInterface::initial_solve(
       effective.log_level = 0;
     }
     m_last_solver_options_ = effective;
+    m_last_fallback_attempt_ = effective.fallback_attempt;
 
     m_backend_->apply_options(effective);
 
@@ -380,7 +433,18 @@ std::expected<int, Error> LinearInterface::initial_solve(
       proven_infeasible_opts = effective;
     }
 
-    if (!is_optimal() && effective.max_fallbacks > 0) {
+    // A proof of infeasibility confirmed by a second, different algorithm
+    // (the fallback runs without presolve and with the solver's scaling)
+    // is final: the first fallback rules out a numerical verdict, more
+    // attempts only repeat it (the cycle ran barrier -> dual -> primal on
+    // every infeasible SDDP clone, three solves for one verdict).
+    // Only a conclusive proof counts (`infeasibility_is_proven`): an
+    // ambiguous verdict (INF_OR_UNBD, cuOpt's tolerance-based detection)
+    // keeps the whole cycle, also when the caller skips the confirmation.
+    int infeasibility_proofs = infeasibility_is_proven() ? 1 : 0;
+    if (!is_optimal() && effective.max_fallbacks > 0 && !mip_verdict_is_final()
+        && (infeasibility_proofs == 0 || solver_options.confirm_infeasibility))
+    {
       // Algorithm fallback cycle: try alternative algorithms
       auto fallback_opts = effective;
       // The fallback cycle is a cold algorithm sweep (barrier -> dual ->
@@ -407,7 +471,11 @@ std::expected<int, Error> LinearInterface::initial_solve(
         {
           break;
         }
-        const auto next_algo = next_fallback_algo(current_algo);
+        // skip a step the backend runs as the method that just failed
+        // (cuOpt: default / dual / primal are all dual simplex)
+        const auto next_algo = next_distinct_fallback_algo(
+            current_algo,
+            [this](LPAlgo a) { return m_backend_->native_lp_algo(a); });
         SPDLOG_WARN(
             "{}: initial_solve non-optimal with {} (backend {}), fallback to "
             "{}",
@@ -418,14 +486,19 @@ std::expected<int, Error> LinearInterface::initial_solve(
 
         fallback_opts.algorithm = next_algo;
         fallback_opts.presolve = false;
+        // Tells the backend this is a retry (cuOpt: the GTOPT_CUOPT_METHOD
+        // override applies to the first attempt only; one log per attempt).
+        fallback_opts.fallback_attempt = attempt + 1;
         // Reset aggressive scaling on fallback — aggressive scaling can
         // cause numerical difficulties (high kappa) that prevent the
         // primary algorithm from converging; the fallback algorithm may
-        // succeed with the solver's default scaling strategy.
-        if (fallback_opts.scaling == SolverScaling::aggressive) {
-          fallback_opts.scaling = SolverScaling::automatic;
-        }
+        // succeed with the solver's default scaling strategy.  A `none`
+        // chosen by the auto mode goes back to the solver's scaling too
+        // (stable first); an explicit `none` stays.
+        fallback_opts.scaling = fallback_solver_scaling(fallback_opts.scaling,
+                                                        scaling_none_from_auto);
         m_backend_->apply_options(fallback_opts);
+        m_last_fallback_attempt_ = fallback_opts.fallback_attempt;
 
         ++m_solver_stats_.fallback_solves;
         timed_solve();
@@ -435,6 +508,15 @@ std::expected<int, Error> LinearInterface::initial_solve(
         }
 
         current_algo = next_algo;
+        // Two algorithms agree (infeasible, not numerical); or the caller
+        // judges a proof itself, also one reached by a fallback after an
+        // inconclusive first attempt.
+        if (infeasibility_is_proven()
+            && (!solver_options.confirm_infeasibility
+                || ++infeasibility_proofs >= 2))
+        {
+          break;
+        }
       }
 
       // The cycle ended on a weaker verdict (abandoned / unknown) than an
@@ -444,6 +526,7 @@ std::expected<int, Error> LinearInterface::initial_solve(
           && proven_infeasible_opts.has_value())
       {
         m_backend_->apply_options(*proven_infeasible_opts);
+        m_last_fallback_attempt_ = proven_infeasible_opts->fallback_attempt;
         ++m_solver_stats_.fallback_solves;
         timed_solve();
       }
@@ -528,7 +611,12 @@ std::expected<int, Error> LinearInterface::resolve(
   try {
     // Start from backend-optimal defaults, overlay user settings on top.
     auto effective = m_backend_->optimal_options();
+    const auto backend_scaling = effective.scaling;
     effective.overlay(solver_options);
+    // Default scaling `auto_equilibrated` (or unset): `none` on a
+    // gtopt-equilibrated monolithic LP where the backend gains from it.
+    const bool scaling_none_from_auto = resolve_solve_scaling(
+        effective, solver_options.scaling, backend_scaling);
     // Resolve the optimality tolerance: user / parameter-file value, else
     // the scale_objective-derived one (EPOPT scale-leak, see helper).
     scale_optimality_tol_for_objective(
@@ -542,6 +630,7 @@ std::expected<int, Error> LinearInterface::resolve(
       effective.log_level = 0;
     }
     m_last_solver_options_ = effective;
+    m_last_fallback_attempt_ = effective.fallback_attempt;
 
     m_backend_->apply_options(effective);
 
@@ -598,7 +687,18 @@ std::expected<int, Error> LinearInterface::resolve(
       proven_infeasible_opts = effective;
     }
 
-    if (!is_optimal() && effective.max_fallbacks > 0) {
+    // A proof of infeasibility confirmed by a second, different algorithm
+    // (the fallback runs without presolve and with the solver's scaling)
+    // is final: the first fallback rules out a numerical verdict, more
+    // attempts only repeat it (the cycle ran barrier -> dual -> primal on
+    // every infeasible SDDP clone, three solves for one verdict).
+    // Only a conclusive proof counts (`infeasibility_is_proven`): an
+    // ambiguous verdict (INF_OR_UNBD, cuOpt's tolerance-based detection)
+    // keeps the whole cycle, also when the caller skips the confirmation.
+    int infeasibility_proofs = infeasibility_is_proven() ? 1 : 0;
+    if (!is_optimal() && effective.max_fallbacks > 0 && !mip_verdict_is_final()
+        && (infeasibility_proofs == 0 || solver_options.confirm_infeasibility))
+    {
       // Algorithm fallback cycle: try alternative algorithms
       auto fallback_opts = effective;
       // The fallback cycle is a cold algorithm sweep (barrier -> dual ->
@@ -625,7 +725,11 @@ std::expected<int, Error> LinearInterface::resolve(
         {
           break;
         }
-        const auto next_algo = next_fallback_algo(current_algo);
+        // skip a step the backend runs as the method that just failed
+        // (cuOpt: default / dual / primal are all dual simplex)
+        const auto next_algo = next_distinct_fallback_algo(
+            current_algo,
+            [this](LPAlgo a) { return m_backend_->native_lp_algo(a); });
         // Demoted to DEBUG: these fallback-cycle lines were printing 2–3
         // consecutive warn lines per infeasible LP (barrier→dual→primal).
         // Final outcome is covered by the single "elastic ok" / "installed
@@ -642,14 +746,19 @@ std::expected<int, Error> LinearInterface::resolve(
 
         fallback_opts.algorithm = next_algo;
         fallback_opts.presolve = false;
+        // Tells the backend this is a retry (cuOpt: the GTOPT_CUOPT_METHOD
+        // override applies to the first attempt only; one log per attempt).
+        fallback_opts.fallback_attempt = attempt + 1;
         // Reset aggressive scaling on fallback — aggressive scaling can
         // cause numerical difficulties (high kappa) that prevent the
         // primary algorithm from converging; the fallback algorithm may
-        // succeed with the solver's default scaling strategy.
-        if (fallback_opts.scaling == SolverScaling::aggressive) {
-          fallback_opts.scaling = SolverScaling::automatic;
-        }
+        // succeed with the solver's default scaling strategy.  A `none`
+        // chosen by the auto mode goes back to the solver's scaling too
+        // (stable first); an explicit `none` stays.
+        fallback_opts.scaling = fallback_solver_scaling(fallback_opts.scaling,
+                                                        scaling_none_from_auto);
         m_backend_->apply_options(fallback_opts);
+        m_last_fallback_attempt_ = fallback_opts.fallback_attempt;
 
         ++m_solver_stats_.fallback_solves;
         timed_solve();
@@ -659,6 +768,15 @@ std::expected<int, Error> LinearInterface::resolve(
         }
 
         current_algo = next_algo;
+        // Two algorithms agree (infeasible, not numerical); or the caller
+        // judges a proof itself, also one reached by a fallback after an
+        // inconclusive first attempt.
+        if (infeasibility_is_proven()
+            && (!solver_options.confirm_infeasibility
+                || ++infeasibility_proofs >= 2))
+        {
+          break;
+        }
       }
 
       // The cycle ended on a weaker verdict (abandoned / unknown) than an
@@ -668,6 +786,7 @@ std::expected<int, Error> LinearInterface::resolve(
           && proven_infeasible_opts.has_value())
       {
         m_backend_->apply_options(*proven_infeasible_opts);
+        m_last_fallback_attempt_ = proven_infeasible_opts->fallback_attempt;
         ++m_solver_stats_.fallback_solves;
         timed_solve();
       }
@@ -721,6 +840,46 @@ std::expected<int, Error> LinearInterface::resolve(
 std::expected<LinearInterface::FixIntegersOutcome, Error>
 LinearInterface::fix_integers_and_resolve(const SolverOptions& opts)
 {
+  return fix_integers_impl(opts, {}, nullptr);
+}
+
+std::expected<LinearInterface::FixIntegersOutcome, Error>
+LinearInterface::fix_integers_at_and_resolve(std::span<const double> values,
+                                             const SolverOptions& opts,
+                                             const Basis* warm_basis)
+{
+  if (values.empty()) {
+    return std::unexpected(Error {
+        .code = ErrorCode::InvalidInput,
+        .message = "fix_integers_at_and_resolve: empty value vector",
+    });
+  }
+  return fix_integers_impl(opts, values, warm_basis);
+}
+
+namespace
+{
+
+/// TEST-ONLY: `GTOPT_TEST_FORCE_POLISH_RETRY=1` makes the fixed LP without
+/// crossover count as failed, so tests can exercise the crossover retry
+/// (a real failure needs numerical trouble).  Read fresh on every call.
+[[nodiscard]] bool test_force_polish_retry() noexcept
+{
+#ifdef GTOPT_TEST_HOOKS
+  const char* const v = std::getenv("GTOPT_TEST_FORCE_POLISH_RETRY");
+  return v != nullptr && v[0] == '1';
+#else
+  return false;  // test hooks compiled out (GTOPT_TEST_HOOKS, Release)
+#endif
+}
+
+}  // namespace
+
+std::expected<LinearInterface::FixIntegersOutcome, Error>
+LinearInterface::fix_integers_impl(const SolverOptions& opts,
+                                   std::span<const double> values,
+                                   const Basis* warm_basis)
+{
   using Clock = std::chrono::steady_clock;
 
   ensure_backend();
@@ -733,13 +892,25 @@ LinearInterface::fix_integers_and_resolve(const SolverOptions& opts)
   // the scale-objective optimality-tolerance correction — exactly what
   // `resolve()` applies before a solve (this TU owns the helper).  The
   // common backend method re-applies these via `apply_options(opts)`
-  // internally; the CPLEX override then overrides only the LP method to
-  // warm dual simplex for the throwaway fixed-LP pass.
+  // internally; the CPLEX override then sets the LP method of the
+  // throwaway fixed-LP pass (`mip_polish_algorithm`: cold barrier by
+  // default, or warm simplex off the incumbent basis).
   auto effective = m_backend_->optimal_options();
+  const auto backend_scaling = effective.scaling;
   effective.overlay(opts);
+  // The fixed-LP pass has no fallback cycle to recover a failed solve,
+  // so the auto scaling keeps the solver's own scaling here (stable
+  // first): the backend default, as before the auto mode.
+  effective.scaling =
+      resolve_solver_scaling(opts.scaling, backend_scaling, {}).scaling;
   scale_optimality_tol_for_objective(effective, opts, m_scale_objective_);
   scale_mip_gap_abs_for_objective(effective, m_scale_objective_);
   effective.kappa_mode = resolve_kappa_mode(effective.kappa_mode);
+  // Confidential market mode: no solver log file and no solver echo.
+  if (confidential_mode_active()) {
+    effective.log_mode = SolverLogMode::nolog;
+    effective.log_level = 0;
+  }
   m_last_solver_options_ = effective;
 
   // Snapshot the MIP incumbent primal BEFORE the backend mutates
@@ -749,12 +920,14 @@ LinearInterface::fix_integers_and_resolve(const SolverOptions& opts)
   // solution span) publish the MIP primal after a bail, whatever state
   // the backend's own restore achieved.  One vector copy, paid only on
   // LPs with discrete structure.
-  const auto pre_fix_sol = get_col_sol_raw();
+  // With explicit `values` (`fix_integers_at_and_resolve`) those are the
+  // solution to republish instead.
+  const auto pre_fix_sol = values.empty() ? get_col_sol_raw() : values;
   const std::vector<double> incumbent(pre_fix_sol.begin(), pre_fix_sol.end());
 
   // Delegate the fix + re-solve to the one common backend virtual.  Each
   // plugin implements it with its native mechanism (CPLEX: single-call
-  // `CPXPROB_FIXEDMILP` warm dual pass; everyone else: the portable
+  // `CPXPROB_FIXEDMILP` pass; everyone else: the portable
   // pin-bounds -> relax -> resolve default).  The fix happens on the LIVE
   // backend right after the MIP solve — no compress/reconstruct between
   // fix and read — so this is intentionally NOT routed through the LI
@@ -767,9 +940,56 @@ LinearInterface::fix_integers_and_resolve(const SolverOptions& opts)
   // re-solve — the members must be pinned to the incumbent too or the
   // fixed LP re-optimizes them to SOS-infeasible vertices (λ-form loss
   // ladders re-inflate to the envelope under negative dual pair-sums).
+  //
+  // Solver log: the fixed-LP pass writes into the cell's solver log file
+  // like `resolve()` does, so its algorithm trace (barrier / warm simplex,
+  // iterations, time) sits after the MIP's in `<solver>_sc*_ph*.log`.
+  const auto log_mode = effective.log_mode.value_or(SolverLogMode::nolog);
+  const auto log_level = log_mode != SolverLogMode::nolog
+      ? std::max(effective.log_level, 1)
+      : effective.log_level;
+
   const auto t0 = Clock::now();
-  const int fixed =
-      m_backend_->fix_mip_and_resolve_duals(effective, sos2_member_cols());
+  const auto run_fix = [&]
+  {
+    if (values.empty()) {
+      return m_backend_->fix_mip_and_resolve_duals(effective,
+                                                   sos2_member_cols());
+    }
+    return m_backend_->fix_mip_at_and_resolve_duals(
+        values, effective, sos2_member_cols(), warm_basis);
+  };
+  const auto run_fix_logged = [&]
+  {
+    if (log_mode != SolverLogMode::nolog && !m_log_file_.empty()) {
+      const LogFileGuard log_guard(*this, m_log_file_, log_level);
+      return run_fix();
+    }
+    return run_fix();
+  };
+  int fixed = run_fix_logged();
+
+  // A barrier without crossover can stop short of optimality on a badly
+  // conditioned LP that a crossover finishes (CEN weekly UC: the caller
+  // then solved a MIP whose start was already proven).  Solve the same
+  // fixed LP again with crossover before giving up.  The bail restored the
+  // bounds, integrality and incumbent, so the second pass starts clean.
+  const bool skipped_crossover = warm_basis == nullptr
+      && effective.mip_polish_crossover == CrossoverMode::none;
+  if (skipped_crossover && test_force_polish_retry() && fixed > 0) {
+    m_backend_->unfix_mip();
+    m_backend_->set_col_solution(incumbent.data());
+    fixed = -1;
+  }
+  if (skipped_crossover && fixed < 0) {
+    SPDLOG_WARN(
+        "fixed-integer LP: the barrier without crossover did not reach "
+        "optimality ({:.1f}s) — solving it again with crossover",
+        std::chrono::duration<double>(Clock::now() - t0).count());
+    effective.mip_polish_crossover = CrossoverMode::automatic;
+    m_last_solver_options_.mip_polish_crossover = CrossoverMode::automatic;
+    fixed = run_fix_logged();
+  }
   const double fix_wall =
       std::chrono::duration<double>(Clock::now() - t0).count();
   m_solver_stats_.total_solve_time_s += fix_wall;
@@ -831,9 +1051,46 @@ bool LinearInterface::has_mip_incumbent() const
   }
 }
 
+bool LinearInterface::infeasibility_is_proven() const
+{
+  if (m_backend_released_ || m_backend_ == nullptr || m_solution_installed_) {
+    return false;
+  }
+  try {
+    return infeasibility_verdict_conclusive(
+        m_backend_->solver_name(),
+        m_backend_->is_proven_primal_infeasible(),
+        m_backend_->is_proven_dual_infeasible());
+  } catch (...) {
+    return false;
+  }
+}
+
+bool LinearInterface::mip_verdict_is_final() const
+{
+  if (get_status() != 2 && !has_mip_incumbent()) {
+    return false;
+  }
+  return sos2_set_count() > 0 || has_integer_cols();
+}
+
 bool LinearInterface::has_usable_solution() const
 {
-  return is_optimal() || last_mip_polish().polished || has_mip_incumbent();
+  // `bailed`: the polish found an incumbent but its fixed LP failed; the
+  // incumbent primal was republished through the LI cache, while the
+  // backend (CPLEX restores the MILP after a failed FIXEDMILP pass) may
+  // no longer report it (#1131).
+  const auto& polish = last_mip_polish();
+  return is_optimal() || polish.polished || polish.bailed
+      || has_mip_incumbent();
+}
+
+bool LinearInterface::polish_skipped_crossover(const SolverOptions& opts) const
+{
+  // Asked for, and no basis left: the fixed LP stopped at the barrier's
+  // interior optimum.  A warm simplex (or a crossover) leaves a basis.
+  return opts.mip_polish_crossover == CrossoverMode::none
+      && !get_basis().has_value();
 }
 
 std::expected<LinearInterface::MipPolishOutcome, Error>
@@ -867,6 +1124,47 @@ LinearInterface::polish_mip(const SolverOptions& opts)
   } else if (fix->fixed_columns > 0) {
     out.polished = true;
     out.polished_obj = get_obj_value();
+    out.no_crossover = polish_skipped_crossover(opts);
+  }
+  m_last_mip_polish_ = out;
+  return out;
+}
+
+std::expected<LinearInterface::MipPolishOutcome, Error>
+LinearInterface::polish_mip_at(std::span<const double> values,
+                               double incumbent_obj,
+                               bool mip_optimal,
+                               const SolverOptions& opts,
+                               const Basis* warm_basis)
+{
+  ensure_backend();
+
+  MipPolishOutcome out {};
+  if (sos2_set_count() == 0 && !has_integer_cols()) {
+    return out;  // pure LP — nothing to polish
+  }
+  out.mip_optimal = mip_optimal;
+  out.incumbent_obj = incumbent_obj;
+
+  auto fix = fix_integers_at_and_resolve(values, opts, warm_basis);
+  if (fix && fix->bailed && warm_basis != nullptr) {
+    // The warm pass bailed (its bail restored the bounds, integrality and
+    // `values`): solve the same fixed LP cold, as without a basis.
+    SPDLOG_WARN(
+        "polish_mip_at: warm fixed-integer LP failed — re-solving it cold");
+    fix = fix_integers_at_and_resolve(values, opts, nullptr);
+  }
+  if (!fix) {
+    return std::unexpected(std::move(fix.error()));
+  }
+  out.attempted = true;
+  out.fixed_columns = fix->fixed_columns;
+  if (fix->bailed) {
+    out.bailed = true;
+  } else if (fix->fixed_columns > 0) {
+    out.polished = true;
+    out.polished_obj = get_obj_value();
+    out.no_crossover = polish_skipped_crossover(opts);
   }
   m_last_mip_polish_ = out;
   return out;
@@ -1063,6 +1361,78 @@ void LinearInterface::install_pricing_duals(PricingDuals pricing)
     }
   }
   m_last_pricing_ = std::move(outcome);
+}
+
+bool LinearInterface::install_solution(std::span<const double> col_sol_raw,
+                                       std::span<const double> col_cost_raw,
+                                       std::span<const double> row_dual_raw,
+                                       double obj_value_raw)
+{
+  const auto ncols = static_cast<std::size_t>(get_numcols());
+  const auto nrows = static_cast<std::size_t>(get_numrows());
+  const auto all_finite = [](std::span<const double> v)
+  { return std::ranges::all_of(v, [](double x) { return std::isfinite(x); }); };
+  if (col_sol_raw.size() != ncols || col_cost_raw.size() != ncols
+      || row_dual_raw.size() != nrows || !std::isfinite(obj_value_raw)
+      || !all_finite(col_sol_raw) || !all_finite(col_cost_raw)
+      || !all_finite(row_dual_raw))
+  {
+    return false;
+  }
+  // Column bounds for the physical clamp of `get_col_sol()` (same
+  // source as `install_pricing_duals`).
+  if (m_cache_.col_low().size() != ncols || m_cache_.col_upp().size() != ncols)
+  {
+    ensure_backend();
+    m_backend_->fill_col_lower(m_cache_.col_low_buffer(ncols));
+    m_backend_->fill_col_upper(m_cache_.col_upp_buffer(ncols));
+  }
+  std::ranges::copy(col_sol_raw, m_cache_.col_sol_buffer(ncols).begin());
+  std::ranges::copy(col_cost_raw, m_cache_.col_cost_buffer(ncols).begin());
+  std::ranges::copy(row_dual_raw, m_cache_.row_dual_buffer(nrows).begin());
+  m_cache_.set_obj_value(obj_value_raw);
+  m_cache_.set_numrows(static_cast<Index>(nrows));
+  m_cache_.set_numcols(static_cast<Index>(ncols));
+  m_cache_.set_is_optimal(/*v=*/true);
+  // The backend's buffers hold the infeasible solve: never refresh the
+  // cache from them (`release_backend`).
+  m_cache_.mark_solution_fresh(/*v=*/false);
+  m_duals_unavailable_ = false;
+  m_solution_installed_ = true;
+  return true;
+}
+
+std::optional<LinearInterface::MipPolishOutcome>
+LinearInterface::publish_fixed_solution(std::span<const double> col_sol_raw,
+                                        std::span<const double> col_cost_raw,
+                                        std::span<const double> row_dual_raw,
+                                        double obj_value_raw,
+                                        double incumbent_obj,
+                                        bool mip_optimal,
+                                        bool interior)
+{
+  int fixed = 0;
+  for (int j = 0; j < static_cast<int>(get_numcols()); ++j) {
+    if (is_integer(ColIndex {j})) {
+      ++fixed;
+    }
+  }
+  if (fixed == 0
+      || !install_solution(
+          col_sol_raw, col_cost_raw, row_dual_raw, obj_value_raw))
+  {
+    return std::nullopt;
+  }
+  m_last_mip_polish_ = MipPolishOutcome {
+      .attempted = true,
+      .polished = true,
+      .mip_optimal = mip_optimal,
+      .no_crossover = interior,
+      .incumbent_obj = incumbent_obj,
+      .polished_obj = get_obj_value(),
+      .fixed_columns = Index {fixed},
+  };
+  return m_last_mip_polish_;
 }
 
 }  // namespace gtopt

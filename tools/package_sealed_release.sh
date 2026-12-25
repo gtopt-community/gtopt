@@ -12,7 +12,7 @@
 #   tools/package_sealed_release.sh --build-dir DIR --name NAME --out DIST
 #       [--site] [--stage DIR] [--runtime-lib LIB]... [--sign-key KEY]
 #       [--comment TEXT] [--highs-prefix DIR] [--highs-src DIR]
-#       [--no-fetch-highs]
+#       [--no-fetch-highs] [--allow-no-hipo]
 #
 #   --build-dir DIR    configured, built Ninja build dir (normal build)
 #   --name NAME        package base name (gtopt-<tag>-linux-x86_64-sealed)
@@ -35,6 +35,8 @@
 #                      LP solver plugin (default STAGE/.highs-<pin>)
 #   --highs-src DIR    offline HiGHS checkout for that case
 #   --no-fetch-highs   never build HiGHS: no LP solver plugin = exit 1
+#   --allow-no-hipo    accept a packaged HiGHS without HiPO
+#                      (libhighs_extras.so): a warning instead of exit 1
 #
 # Minimum contents (docs/security/sealed-install.md, "Minimum contents"):
 # at least one LP solver (HiGHS guaranteed) and the built-in sparse LU.
@@ -53,9 +55,13 @@
 #   4. relink, install the gtopt project and the executable (plugins that
 #      were configured but not built are skipped), SBOM, install manifest;
 #   5. publication gate (not --site) and "nothing unlisted" check: every
-#      file under bin/ and lib/ is a manifest subject;
+#      file under bin/ and lib/ is a manifest subject; a packaged HiGHS
+#      must be the pinned fork of tools/highs_pin.sh (the githash the
+#      library reports, the check release.yml runs) with HiPO
+#      (sealed_package.py highs-check; --allow-no-hipo for the latter);
 #   6. sign share/gtopt/install-manifest.json (minisign);
-#   7. from the installed tree: --solvers reports sealed mode, every
+#   7. from the installed tree (GTOPT_SEALED_REQUIRE_SIGNATURE=0: the
+#      release key is not installed here): --solvers reports sealed mode, every
 #      solver plugin loaded, no refusal, >= 1 LP solver; --list-linear-
 #      solvers reports builtin (+ eigen when compiled in, + every packaged
 #      LU plugin); every available LP solver solves cases/ieee_9b with
@@ -68,7 +74,7 @@ umask 022
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 src=$(cd -- "$here/.." && pwd)
 build="" name="" out="" stage="" comment="gtopt sealed package" site=0
-sign_key="" highs_prefix="" highs_src="" fetch_highs=1
+sign_key="" highs_prefix="" highs_src="" fetch_highs=1 allow_no_hipo=0
 runtime=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -83,7 +89,8 @@ while [ $# -gt 0 ]; do
     --highs-prefix) highs_prefix=$2; shift 2 ;;
     --highs-src) highs_src=$2; shift 2 ;;
     --no-fetch-highs) fetch_highs=0; shift ;;
-    -h | --help) sed -n '3,66p' "$0"; exit 0 ;;
+    --allow-no-hipo) allow_no_hipo=1; shift ;;
+    -h | --help) sed -n '3,69p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -175,11 +182,14 @@ for p in "${plugins[@]}"; do
   }
 done
 
-say "5. licence gate (publish=$publish) + nothing unlisted"
+say "5. licence gate (publish=$publish) + nothing unlisted + HiGHS fork"
 if [ "$publish" = ON ]; then
   pkg publish-check "$prefix"
 fi
 pkg unlisted "$prefix"
+hcheck=(highs-check "$prefix")
+if [ "$allow_no_hipo" = 1 ]; then hcheck+=(--allow-no-hipo); fi
+pkg "${hcheck[@]}"
 
 say "6. sign the install manifest"
 sigdir=$(mktemp -d "${TMPDIR:-/tmp}/gtopt-sealed-sign.XXXXXX")
@@ -193,6 +203,12 @@ fi
 rm -rf "$sigdir"
 
 say "7. verify every plugin + smoke solve per solver, from the installed tree"
+# A sealed install requires a manifest signature verified by a key of
+# /etc/gtopt/release_keys.d (#1214 H11); the staged tree is checked here
+# before that key is installed anywhere (and is unsigned without
+# --sign-key), so step 7 checks the plugin listing and hashes with the
+# explicit opt-out.  The signature itself is minisign's (step 6).
+export GTOPT_SEALED_REQUIRE_SIGNATURE=0
 listing=$("$prefix/bin/gtopt" --solvers 2>&1)
 printf '%s\n' "$listing"
 grep -q 'Sealed gtopt: plugins load only after verification' <<< "$listing" || {
@@ -244,12 +260,13 @@ for s in "${solvers[@]}"; do
 done
 rm -rf "$run"
 # HiPO (required since 1.4.0): a packaged HiGHS with libhighs_extras must
-# run its barrier on HiPO from the installed tree.
+# run its barrier on HiPO from the installed tree.  Without it step 5
+# already failed, unless --allow-no-hipo.
 if [ -e "$prefix/lib/gtopt/plugins/libhighs_extras.so" ]; then
   bash "$here/check_hipo_smoke.sh" "$prefix/bin/gtopt" "$src/cases/ieee_9b"
 elif printf '%s\n' "${solvers[@]}" | grep -qx highs; then
-  echo "  WARNING: HiGHS packaged without libhighs_extras.so (no HiPO):" \
-       "barrier runs the serial IPX" >&2
+  echo "  WARNING: HiGHS packaged without libhighs_extras.so (no HiPO," \
+       "--allow-no-hipo): barrier runs the serial IPX" >&2
 fi
 
 say "8. package"

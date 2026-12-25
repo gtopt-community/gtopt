@@ -40,7 +40,8 @@ $GTOPT_HOME/
 Nothing is written to `~/.local`, `/usr/local` or `/usr`, except system
 packages installed with `apt` (compiler, Boost, Arrow, CBC/CLP, SCIP
 `.deb`, ...).  Build caches stay outside the install and are never needed
-at run time: the source checkout `~/.cache/gtopt/src`, the CMake helper
+at run time: the source checkout `~/.cache/gtopt/src` (one per repository:
+`--repo URL` uses `~/.cache/gtopt/src-<host_path>`), the CMake helper
 venv `~/.cache/gtopt/cmake-venv`, and `uv` when the `--ai` mode installs
 it (`~/.cache/gtopt/uv`).  Deleting `~/.cache/gtopt` breaks nothing.
 
@@ -49,7 +50,7 @@ HiGHS (when the distribution package is older than the pin) is installed
 straight into `$GTOPT_HOME/lib` and `include`, not into a
 `deps/highs-<ver>` subtree, because the HiGHS plugin's `RUNPATH` already
 ends in `$ORIGIN/../..` (= `$GTOPT_HOME/lib`) and the build records the
-HiGHS root explicitly, so the plugin identity check sees
+HiGHS root explicitly (#804), so the plugin identity check sees
 exactly the library it was built against.  cuOpt lives in
 `$GTOPT_HOME/lib/gtopt/cuopt`.
 

@@ -242,9 +242,21 @@ curl -fsSL https://raw.githubusercontent.com/gtopt-community/gtopt/master/instal
 
 By default the installer also builds every commercial solver it finds
 installed (CPLEX, Gurobi, MindOpt; newest version) and, with an NVIDIA GPU,
-installs and builds cuOpt.  Run `install.sh --help` for all options. For other
-platforms, manual builds
-and build options, see the **[Building Guide](BUILDING.md)**.
+installs and builds cuOpt.
+Run `install.sh --help` for all options.
+
+Build every repository of the project from source, in order (gtopt-lu,
+HiGHS-dse, gtopt, gtopt-dynamics and gtopt-cases):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/gtopt-community/gtopt/master/install.sh \
+  | bash -s -- --all
+```
+
+New to Linux or compiling? Follow the
+**[step-by-step install guide](docs/install-step-by-step.md)**
+([en español](docs/install-step-by-step.es.md)); other platforms:
+**[Building Guide](BUILDING.md)**.
 
 ## AI working environment (Claude Code and other agents)
 

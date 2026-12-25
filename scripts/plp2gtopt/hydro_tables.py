@@ -20,12 +20,13 @@ converted case:
     unless the table documents no flexibility (``b1_evidence``).
 
 Both are **data only**: gtopt applies the travel times only with
-``model_options.use_water_travel_time = true`` (monolithic) and builds a
-pond only with ``model_options.regulation_ponds = cyclic``; with the
-default options the LP is unchanged.  Each table option takes ``None``
-(the packaged table), ``"none"`` (disabled) or a CSV path (overrides the
-packaged table; its unmatched rows warn, the packaged table's only log at
-debug because small cases lack most plants).
+``model_options.use_water_travel_time = true`` (off by default: the
+travel times are unvalidated, own calculations only) and builds a pond
+only with ``model_options.regulation_ponds = cyclic``; with the default
+options the LP is unchanged.  Each table option takes ``None`` (the
+packaged table), ``"none"`` (disabled) or a CSV path (overrides the
+packaged table; its unmatched rows warn, the packaged table's only log
+at debug because small cases lack most plants).
 """
 
 from __future__ import annotations

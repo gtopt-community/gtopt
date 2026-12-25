@@ -52,6 +52,8 @@ from gtopt_shared.case_csv import add_compress_csv_argument
 from gtopt_shared.case_csv import configure as configure_compress_csv
 from gtopt_shared.case_csv import store_csv
 from gtopt_shared.committed_csv import read_csv_dicts
+from gtopt_shared.arg_types import finite_float
+from gtopt_shared.check_options import parse_args_checked
 
 from cen2gtopt._heatrate_cen import (
     FuelCurve,
@@ -827,7 +829,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Regex on tipo_tecnologia_nombre ('' = all; default thermal)",
     )
     pf.add_argument(
-        "--pause", type=float, default=2.0, help="Seconds between requests (>= 2)"
+        "--pause",
+        type=finite_float(minimum=0.0),
+        default=2.0,
+        help="Seconds between requests (>= 2)",
     )
     pf.add_argument(
         "--max-doc-mb", type=float, default=25.0, help="Skip larger annexes"
@@ -870,9 +875,11 @@ def build_parser() -> argparse.ArgumentParser:
     pe.set_defaults(func=cmd_emit)
 
     pa = sub.add_parser("apply", help="Merge a patch into a planning JSON")
-    pa.add_argument("--patch", type=Path, required=True)
+    pa.add_argument(
+        "--patch", type=Path, required=True, help="Heat-rate patch written by emit"
+    )
     pa.add_argument("--case", type=Path, required=True, help="Planning JSON")
-    pa.add_argument("--output", type=Path, required=True)
+    pa.add_argument("--output", type=Path, required=True, help="Output planning JSON")
     pa.add_argument(
         "--strict-convex",
         action="store_true",
@@ -883,7 +890,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    args = parse_args_checked(build_parser(), argv)
     configure_compress_csv(args)
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,

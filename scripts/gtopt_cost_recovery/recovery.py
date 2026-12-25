@@ -11,17 +11,29 @@ from pathlib import Path
 from typing import Any
 
 from gtopt_shared.numeric import capital_recovery_factor
+from gtopt_shared.risk_measure import (
+    RiskScenario,
+    physical_dual_scale,
+    read_risk_measure_csv,
+    rescale_duals,
+)
+from gtopt_shared.solution_csv import method_of, total_objective
 
 from gtopt_pricing_uplift._data import (
     Case,
     Period,
     SeriesMap,
+    StageSeries,
     _uid_of,
+    expected_stage_values,
     load_case,
     load_series,
+    load_stage_series,
     name_index,
     read_pricing_csv,
     resolve_ref,
+    scene_scenarios,
+    scene_weights,
     sched_value,
 )
 
@@ -30,9 +42,6 @@ log = logging.getLogger(__name__)
 HOURS_PER_YEAR = 8760.0
 #: gtopt's ``model_options.demand_fail_cost`` default [$/MWh]
 DEFAULT_DEMAND_FAIL_COST = 1000.0
-
-#: (scenario, stage, uid) -> value of a stage-level stream
-StageMap = dict[tuple[int, int, int], float]
 
 
 def _stage_value(value: Any, stage_index: int) -> float | None:
@@ -307,15 +316,6 @@ class RecoveryReport:
 # ── loading ────────────────────────────────────────────────────────────
 
 
-def _load_stage(results_dir: Path, stem: str) -> StageMap:
-    """Stage-level stream (block column ignored) as ``{(scen, stage, uid)}``."""
-    series = load_series(results_dir, stem)
-    out: StageMap = {}
-    for (scen, stage, _block, uid), value in (series or {}).items():
-        out[(scen, stage, uid)] = value
-    return out
-
-
 @dataclass
 class _Ctx:
     case: Case
@@ -325,7 +325,7 @@ class _Ctx:
     stages: dict[int, tuple[int, float, float]]
     price: SeriesMap
     cache: dict[str, SeriesMap | None] = field(default_factory=dict)
-    stage_cache: dict[str, StageMap] = field(default_factory=dict)
+    stage_cache: dict[str, StageSeries] = field(default_factory=dict)
     #: (scenario, stage, block, bus) -> PriceSplit, built on first use
     split: dict[tuple[int, int, int, int], PriceSplit] | None = None
     #: scenario uid -> 1 / ζ_s: turns a risk-adjusted dual (``*_dual``) back
@@ -342,73 +342,28 @@ class _Ctx:
         if stem not in self.cache:
             data = load_series(self.rdir, stem)
             if data is not None and stem.endswith("_dual"):
-                data = _rescale_duals(data, self.dual_scale)
+                data = rescale_duals(data, self.dual_scale)
             self.cache[stem] = data
         return self.cache[stem]
 
-    def stage_series(self, stem: str) -> StageMap:
+    def stage_series(self, stem: str) -> StageSeries:
         if stem not in self.stage_cache:
-            self.stage_cache[stem] = _load_stage(self.rdir, stem)
+            self.stage_cache[stem] = load_stage_series(self.rdir, stem, self.case)
         return self.stage_cache[stem]
+
+    def expected_stage(self, stem: str) -> dict[tuple[int, int], float]:
+        """``{(stage, uid)}`` probability-weighted over the scenes."""
+        return expected_stage_values(self.stage_series(stem), scene_weights(self.case))
+
+    def scene_of(self, scenario: int) -> int | None:
+        """Scene uid of a scenario (None: the case has a single scene)."""
+        scenes = scene_scenarios(self.case).items()
+        return next((s for s, uids in scenes if scenario in uids), None)
 
     def weight(self, p: Period) -> float:
         """Probability × discount of a period (duration applied by caller)."""
         disc = self.stages.get(p.stage, (0, 0.0, 1.0))[2]
         return self.case.scenario_weight.get(p.scenario, 1.0) * disc
-
-
-@dataclass
-class RiskScenario:
-    """One row of ``risk_measure.csv`` (mean-CVaR objective)."""
-
-    scenario: int
-    probability: float  #: p_s
-    cost: float  #: O_s, the scenario's discounted operating cost
-    excess: float  #: u_s = max(O_s − η, 0)
-    dual: float  #: μ_s, dual of the CVaR row of s
-    risk_probability: float  #: π_s = (1 − λ)·p_s + μ_s
-    risk_factor: float  #: ζ_s = π_s / p_s
-    eta: float = 0.0  #: η, the value at risk
-    alpha: float = 0.0
-    weight: float = 0.0
-    measure: str = "cvar"  #: cvar | trim
-    rank_by: str = "cost"  #: cost (endogenous) | index (Scenario.risk_index)
-    tail: str = "upper"
-
-
-def read_risk_measure_csv(rdir: Path) -> list[RiskScenario]:
-    """Rows of ``<rdir>/risk_measure.csv`` (empty when absent)."""
-    path = rdir / "risk_measure.csv"
-    if not path.is_file():
-        return []
-    out: list[RiskScenario] = []
-    with open(path, encoding="utf-8", newline="") as fh:
-        for row in csv.DictReader(fh):
-            out.append(
-                RiskScenario(
-                    scenario=int(row["scenario"]),
-                    probability=float(row["probability"]),
-                    cost=float(row["cost"]),
-                    excess=float(row["excess"]),
-                    dual=float(row["dual"]),
-                    risk_probability=float(row["risk_probability"]),
-                    risk_factor=float(row["risk_factor"]),
-                    eta=float(row["eta"]),
-                    alpha=float(row["alpha"]),
-                    weight=float(row["weight"]),
-                    measure=row.get("measure") or "cvar",
-                    rank_by=row.get("rank_by") or "cost",
-                    tail=row.get("tail") or "upper",
-                )
-            )
-    return out
-
-
-def _rescale_duals(data: SeriesMap, scale: dict[int, float]) -> SeriesMap:
-    """Divide every dual of scenario s by ζ_s (no-op without ``scale``)."""
-    if not scale:
-        return data
-    return {k: v * scale.get(k[0], 1.0) for k, v in data.items()}
 
 
 def apply_risk_weights(
@@ -425,14 +380,11 @@ def apply_risk_weights(
     π_s = 0 (λ = 1, outside the tail) gets factor 0: its dispatch is
     unpriced.
     """
-    total = sum(r.risk_probability for r in risk)
-    if total <= 0.0:
-        return {}
-    scale: dict[int, float] = {}
-    for r in risk:
-        if risk_adjusted:
+    scale = physical_dual_scale(risk)
+    if scale and risk_adjusted:
+        total = sum(r.risk_probability for r in risk)
+        for r in risk:
             case.scenario_weight[r.scenario] = r.risk_probability / total
-        scale[r.scenario] = 1.0 / r.risk_factor if r.risk_factor > 0.0 else 0.0
     return scale
 
 
@@ -509,26 +461,26 @@ def _capacity(
     modules built per stage and returned separately (capex excludes it).
     """
     uid = int(elem["uid"])
-    capainst = ctx.stage_series(f"{cls}/capainst_sol")
-    capacost = ctx.stage_series(f"{cls}/capacost_sol")
+    capainst = ctx.expected_stage(f"{cls}/capainst_sol")
+    capacost = ctx.expected_stage(f"{cls}/capacost_sol")
     last = max(ctx.stages, key=lambda s: ctx.stages[s][0]) if ctx.stages else 1
-    expmod = ctx.stage_series(f"{cls}/expmod_sol")
+    expmod = ctx.expected_stage(f"{cls}/expmod_sol")
     installed = 0.0
     capex = 0.0
     cost_per_unit = 0.0
     fixed_om = 0.0
     built_fom = 0.0  #: Σ built·F of the modules built so far [$/year]
     wedge: float | None = 0.0
-    # Capacity is scene-wide (stage-level streams, scenario column 0); the
-    # capex carries the scene probability, which sums to 1 here.
+    # Capacity is scene-wide: each scene of an SDDP run builds its own, so
+    # MW and capex are the probability-weighted means over the scenes.
     for stage_uid, (s_idx, dur, disc) in sorted(
         ctx.stages.items(), key=lambda kv: kv[1][0]
     ):
         fom = _stage_value(elem.get(f"{prefix}fixed_om_cost"), s_idx) or 0.0
         expcap = _stage_value(elem.get(f"{prefix}expcap"), s_idx) or 0.0
-        built_fom += _first(expmod, stage_uid, uid) * expcap * fom
+        built_fom += expmod.get((stage_uid, uid), 0.0) * expcap * fom
         stage_fom = built_fom * dur / HOURS_PER_YEAR * disc
-        stage_capex = _first(capacost, stage_uid, uid) * dur * disc - stage_fom
+        stage_capex = capacost.get((stage_uid, uid), 0.0) * dur * disc - stage_fom
         fixed_om += stage_fom
         capex += stage_capex + stage_fom
         frac = financing_wedge_fraction(elem, s_idx, ctx.social_rate, prefix)
@@ -543,7 +495,7 @@ def _capacity(
             * disc
         )
         if stage_uid == last:
-            installed = _first(capainst, stage_uid, uid)
+            installed = capainst.get((stage_uid, uid), 0.0)
     existing = _stage_value(elem.get(f"{prefix}capacity"), len(ctx.stages) - 1)
     existing = existing if existing is not None else 0.0
     if installed == 0.0 and existing > 0.0 and not capainst:
@@ -569,14 +521,6 @@ def _capacity(
 
 def _sum_wedge(a: float | None, b: float | None) -> float | None:
     return None if a is None or b is None else a + b
-
-
-def _first(series: StageMap, stage_uid: int, uid: int) -> float:
-    """Value of a stage-level stream at (stage, uid), any scenario column."""
-    for (_scen, stage, elem), value in series.items():
-        if stage == stage_uid and elem == uid:
-            return value
-    return 0.0
 
 
 def _expandable(elem: dict[str, Any], prefix: str = "") -> bool:
@@ -635,7 +579,7 @@ def _profile_factor(ctx: _Ctx, gen: dict[str, Any], p: Period) -> float:
     a warning).
     """
     for value in _profiles_of(ctx, gen):
-        for idx in (p.scenario - 1, ctx.stages[p.stage][0], p.block_index):
+        for idx in (p.scenario_index, ctx.stages[p.stage][0], p.block_index):
             if not isinstance(value, list):
                 break
             if not value:
@@ -890,7 +834,8 @@ def _installed(ctx: _Ctx, cls: str, elem: dict[str, Any], p: Period) -> float | 
     uid = int(elem["uid"])
     capainst = ctx.stage_series(f"{cls}/capainst_sol")
     if any(e == uid and st == p.stage for (_s, st, e) in capainst):
-        return _first(capainst, p.stage, uid)
+        scene = ctx.scene_of(p.scenario)
+        return capainst.get((scene, p.stage, uid), 0.0)
     cap = sched_value(
         elem.get("capacity"), p, uid, class_name=cls, input_dir=ctx.case.input_dir
     )
@@ -1262,16 +1207,13 @@ def _scaled(p: ProjectRecovery, k: float) -> ProjectRecovery:
     return p
 
 
-def _read_obj(rdir: Path) -> float | None:
+def _read_obj(rdir: Path, method: str | None) -> float | None:
     path = rdir / "solution.csv"
     if not path.is_file():
         return None
     with open(path, encoding="utf-8", newline="") as fh:
         rows = list(csv.DictReader(fh))
-    try:
-        return sum(float(r["obj_value"]) for r in rows)
-    except (KeyError, ValueError):
-        return None
+    return total_objective(rows, method)
 
 
 def compute_recovery(
@@ -1325,7 +1267,7 @@ def compute_recovery(
         rdir=rdir,
         social_rate=rate,
         stages=_stage_table(case.planning, rate),
-        price=_rescale_duals(price, dual_scale),
+        price=rescale_duals(price, dual_scale),
         dual_scale=dual_scale,
     )
     horizon = sum(d for _, d, _ in ctx.stages.values())
@@ -1339,7 +1281,7 @@ def compute_recovery(
         results_dir=str(rdir),
         horizon_hours=horizon,
         scale=scale,
-        obj_value=_read_obj(rdir),
+        obj_value=_read_obj(rdir, method_of(case.planning)),
         pricing_mode=str(mode),
         applied_modes=sorted({r.get("applied_mode", "") for r in rows} - {""}),
         risk=risk,

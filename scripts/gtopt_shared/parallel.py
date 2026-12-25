@@ -27,6 +27,7 @@ caller's thread: the serial code path.
 
 from __future__ import annotations
 
+import logging
 import math
 import multiprocessing
 import os
@@ -40,6 +41,8 @@ from typing import Any
 #: Environment variable overriding the ``auto`` worker count.
 WORKERS_ENV = "GTOPT_CHECK_WORKERS"
 AUTO = "auto"
+
+_log = logging.getLogger(__name__)
 
 _SYS_CPU = Path("/sys/devices/system/cpu")
 
@@ -111,7 +114,12 @@ def parse_workers(value: str | int | None) -> int | None:
     text = str(value).strip().lower()
     if text in ("", AUTO):
         return None
-    count = int(text)
+    try:
+        count = int(text)
+    except ValueError:
+        raise ValueError(
+            f"worker count must be an integer >= 1 or 'auto', got {value!r}"
+        ) from None
     if count < 1:
         raise ValueError(f"worker count must be >= 1 or 'auto', got {value!r}")
     return count
@@ -129,7 +137,13 @@ def resolve_workers(
     explicit = parse_workers(value)
     if explicit is not None:
         return explicit
-    from_env = parse_workers(os.environ.get(env))
+    try:
+        from_env = parse_workers(os.environ.get(env))
+    except ValueError as exc:
+        # A bad environment value must not kill a run (possibly after
+        # gtopt has finished): report it, name the variable, ignore it.
+        _log.warning("$%s ignored: %s", env, exc)
+        from_env = None
     if from_env is not None:
         return from_env
     if default is not None and default >= 1:

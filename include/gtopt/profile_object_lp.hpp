@@ -105,6 +105,9 @@ public:
   using Base::is_active;
   using Base::uid;
 
+  /// Row tying a demand's `fail` column to the load asked for.
+  static constexpr std::string_view RequestName {"request"};
+
   /**
    * @brief Construct a new ProfileObjectLP
    *
@@ -146,6 +149,13 @@ public:
    * @param capacity_col Capacity column index (if any)
    * @param stage_capacity Stage capacity value
    * @param mode Owner-kind specific formulation switches
+   * @param fail_cols Unserved-load columns of a demand, already priced at
+   *        its failure cost; null when this profile does not set the load
+   *        asked for.  Fixed capacity with `lmax ≥ C`: the column IS the
+   *        slack `s`.  Otherwise the slack stays and the row
+   *        `x + fail = min(p·C̄, lmax)` ties the column: load above `lmax`
+   *        is not asked for, and with a capacity column (upper bound `C̄`)
+   *        serving the full profile pays for the expansion.
    * @return true if successful
    */
   bool add_profile_to_lp(std::string_view full_class_name,
@@ -156,7 +166,8 @@ public:
                          const auto& element_cols,
                          const std::optional<ColIndex>& capacity_col,
                          double stage_capacity,
-                         ProfileLPMode mode = {})
+                         ProfileLPMode mode = {},
+                         const BIndexHolder<ColIndex>* fail_cols = nullptr)
   {
     if (!is_active(stage)) {
       return true;
@@ -182,6 +193,8 @@ public:
     map_reserve(ecols, blocks.size());
     map_reserve(elem_upps, blocks.size());
     map_reserve(avails, blocks.size());
+    BIndexHolder<RowIndex> requests;
+    BIndexHolder<double> request_upps;
 
     double max_profile = 0.0;
 
@@ -268,17 +281,56 @@ public:
                    ? std::max(0.0, eff_profile * max_capacity)
                    : LinearProblem::DblMax)
             : std::max(0.0, avail);
-        const auto scol = lp.add_col(SparseCol {
-            .lowb = 0.0,
-            .uppb = scol_upp,
-            .cost = block_scost,
-            .class_name = full_class_name,
-            .variable_name = profile_name,
-            .variable_uid = uid(),
-            .context = block_ctx,
-        });
+        const auto fcol = [&] -> std::optional<ColIndex>
+        {
+          if (fail_cols == nullptr) {
+            return std::nullopt;
+          }
+          const auto it = fail_cols->find(buid);
+          return it == fail_cols->end() ? std::nullopt
+                                        : std::optional {it->second};
+        }();
+        // The load limit `lmax`, which the profile load may exceed.
+        const double request_upp =
+            fcol ? lp.get_col_uppb(ecol) : LinearProblem::DblMax;
+        const double request_capacity =
+            capacity_col ? max_capacity : stage_capacity;
+        const bool has_request_row = fcol
+            && (capacity_col ? std::min(request_upp, max_capacity)
+                        < LinearProblem::DblMax
+                             : request_upp < stage_capacity);
+        ColIndex scol {unknown_index};
+        if (fcol && !has_request_row) {
+          scol = *fcol;
+          auto& col = lp.col_at(scol);
+          col.uppb = scol_upp;
+          col.cost += block_scost;
+        } else {
+          scol = lp.add_col(SparseCol {
+              .lowb = 0.0,
+              .uppb = scol_upp,
+              .cost = block_scost,
+              .class_name = full_class_name,
+              .variable_name = profile_name,
+              .variable_uid = uid(),
+              .context = block_ctx,
+          });
+        }
         scols[buid] = scol;
         srow[scol] = 1;
+        if (has_request_row) {
+          auto rrow = SparseRow {
+              .class_name = full_class_name,
+              .constraint_name = RequestName,
+              .variable_uid = uid(),
+              .context = block_ctx,
+          };
+          rrow[ecol] = 1;
+          rrow[*fcol] = 1;
+          requests[buid] = lp.add_row(std::move(rrow.equal(
+              std::min(request_upp, eff_profile * request_capacity))));
+          request_upps[buid] = request_upp;
+        }
       }
 
       if (capacity_col) {
@@ -317,6 +369,8 @@ public:
         .elem_cols = std::move(ecols),
         .elem_upp = std::move(elem_upps),
         .avail = std::move(avails),
+        .request_rows = std::move(requests),
+        .request_upp = std::move(request_upps),
     };
 
     return true;
@@ -422,6 +476,15 @@ public:
     return spillover_cols;
   }
 
+  /// Profile value the LP is built with; nullopt = no value there (the
+  /// block has no profile row).
+  [[nodiscard]] std::optional<double> profile_value(ScenarioUid scenario_uid,
+                                                    StageUid stage_uid,
+                                                    BlockUid block_uid) const
+  {
+    return profile.optval(scenario_uid, stage_uid, block_uid);
+  }
+
   /// Return the profile value for a given scenario/stage/block.
   [[nodiscard]] std::optional<double> aperture_value(ScenarioUid scenario_uid,
                                                      StageUid stage_uid,
@@ -510,6 +573,17 @@ public:
           li.set_col_upp(*scol, std::max(0.0, new_rhs));
         }
       }
+      if (const auto r_it = info.request_rows.find(block_uid);
+          r_it != info.request_rows.end())
+      {
+        // Row: element + fail = min(capacity * profile, lmax)
+        const double request = std::min(
+            info.request_upp.at(block_uid),
+            *new_profile
+                * (info.cap_col ? info.max_capacity : info.stage_capacity));
+        li.set_row_low(r_it->second, request);
+        li.set_row_upp(r_it->second, request);
+      }
     }
     return true;
   }
@@ -561,12 +635,16 @@ private:
     BIndexHolder<double> elem_upp {};
     /// Fixed capacity: available `A`; capacity column: effective profile.
     BIndexHolder<double> avail {};
+    /// Rows `x + fail = min(p·C̄, lmax)` of a demand and their `lmax`.
+    BIndexHolder<RowIndex> request_rows {};
+    BIndexHolder<double> request_upp {};
 
     [[nodiscard]] std::size_t approx_heap_bytes() const noexcept
     {
       return gtopt::approx_heap_bytes(elem_cols)
-          + gtopt::approx_heap_bytes(elem_upp)
-          + gtopt::approx_heap_bytes(avail);
+          + gtopt::approx_heap_bytes(elem_upp) + gtopt::approx_heap_bytes(avail)
+          + gtopt::approx_heap_bytes(request_rows)
+          + gtopt::approx_heap_bytes(request_upp);
     }
 
     void write_state(StateWriter& w) const
@@ -579,6 +657,8 @@ private:
       w.put(elem_cols);
       w.put(elem_upp);
       w.put(avail);
+      w.put(request_rows);
+      w.put(request_upp);
     }
     void read_state(StateReader& r)
     {
@@ -590,6 +670,8 @@ private:
       r.get(elem_cols);
       r.get(elem_upp);
       r.get(avail);
+      r.get(request_rows);
+      r.get(request_upp);
     }
   };
 

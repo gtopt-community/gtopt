@@ -28,6 +28,7 @@
 #pragma once
 
 #include <algorithm>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -64,6 +65,13 @@ public:
   [[nodiscard]] constexpr auto&& user_model(this auto&& self) noexcept
   {
     return self.object();
+  }
+
+  /// The bundled constraints, in declaration order.
+  [[nodiscard]] constexpr std::span<const UserConstraintLP> constraints()
+      const noexcept
+  {
+    return m_constraints_;
   }
 
   /// Operational build: drives every internal `DecisionVariableLP` then every

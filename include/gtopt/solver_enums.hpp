@@ -73,8 +73,20 @@ enum class LPAlgo : uint8_t
   /** @brief Use the interior point (barrier) algorithm */
   barrier = 3,
 
+  /**
+   * @brief Explicitly request the solver's own automatic / concurrent LP
+   *        method (CPLEX `CPX_ALG_AUTOMATIC`, HiGHS `solver = choose`,
+   *        Gurobi / MindOpt `Method = -1`, cuOpt CONCURRENT).
+   *
+   * Unlike @c default_algo (unset: the backend's `optimal_options()`
+   * decide, barrier for CPLEX) this is an explicit user choice and
+   * survives the overlay on the backend defaults.  CLP / CBC and SCIP
+   * have no automatic method and run their default (noted once).
+   */
+  automatic = 4,
+
   /** @brief Sentinel value for iteration/validation */
-  last_algo = 4,
+  last_algo = 5,
 };
 
 /**
@@ -87,6 +99,7 @@ inline constexpr auto lp_algo_entries = std::to_array<EnumEntry<LPAlgo>>({
     {.name = "primal", .value = LPAlgo::primal},
     {.name = "dual", .value = LPAlgo::dual},
     {.name = "barrier", .value = LPAlgo::barrier},
+    {.name = "automatic", .value = LPAlgo::automatic},
 });
 
 /// ADL customization point for NamedEnum concept
@@ -95,9 +108,20 @@ inline constexpr auto lp_algo_entries = std::to_array<EnumEntry<LPAlgo>>({
   return std::span {lp_algo_entries};
 }
 
+/// True when @p algo may solve an LP by barrier: `barrier`, the unset
+/// default (which picks barrier on the SDDP / CPLEX LPs) or the solver's
+/// own `automatic` choice (which may pick barrier or concurrent).  Used
+/// to decide whether a pass needs crossover for a vertex.
+[[nodiscard]] constexpr bool may_run_barrier(LPAlgo algo) noexcept
+{
+  return algo == LPAlgo::barrier || algo == LPAlgo::default_algo
+      || algo == LPAlgo::automatic;
+}
+
 /// Return the next algorithm in the LP fallback cycle:
-/// barrier → dual → primal → barrier.  `default_algo` and `last_algo`
-/// both map to `dual` (the cycle starts as if the input were barrier).
+/// barrier → dual → primal → barrier.  `default_algo`, `automatic` and
+/// `last_algo` map to `dual` (the cycle starts as if the input were
+/// barrier): a failed automatic solve falls back to an explicit method.
 ///
 /// Used by `LinearInterface::initial_solve` / `resolve` to walk the
 /// algorithm space when the primary algorithm fails to reach optimal.
@@ -113,10 +137,32 @@ inline constexpr auto lp_algo_entries = std::to_array<EnumEntry<LPAlgo>>({
     case LPAlgo::primal:
       return LPAlgo::barrier;
     case LPAlgo::default_algo:
+    case LPAlgo::automatic:
     case LPAlgo::last_algo:
       return LPAlgo::dual;
   }
   return LPAlgo::dual;
+}
+
+/// The next algorithm of the fallback cycle (next_fallback_algo()) that
+/// the backend runs differently from @p current: @p native maps a gtopt
+/// algorithm to the one the backend actually runs
+/// (`SolverBackend::native_lp_algo`).  Skips the steps that would repeat
+/// the method that just failed: cuOpt runs `default`, `dual` and `primal`
+/// all as dual simplex, so a failed default solve goes to `barrier`
+/// instead of re-running dual simplex twice (#1214).  With the
+/// identity map this is next_fallback_algo().
+template<class NativeAlgo>
+[[nodiscard]] constexpr LPAlgo next_distinct_fallback_algo(
+    LPAlgo current, const NativeAlgo& native) noexcept
+{
+  const LPAlgo ran = native(current);
+  LPAlgo next = next_fallback_algo(current);
+  // the cycle has three algorithms: at most two steps to leave `ran`
+  for (int step = 0; step < 2 && native(next) == ran; ++step) {
+    next = next_fallback_algo(next);
+  }
+  return next;
 }
 
 // --- SolverScaling -----------------------------------------------------------
@@ -134,13 +180,40 @@ inline constexpr auto lp_algo_entries = std::to_array<EnumEntry<LPAlgo>>({
  * | aggressive    |  1 (aggressive)   | 3 (forced equilibration)     | 2   |
  *
  * HiGHS `automatic` restores HiGHS's own default value instead of writing
- * a number.  Gurobi, MindOpt, SCIP and cuOpt ignore the option.
+ * a number.  cuOpt maps only `none` with the PDLP method (Curtis-Reid
+ * scaling off, `pdlp_hyper_enable_curtis_reid_scaling = false`); Gurobi,
+ * MindOpt and SCIP ignore the option.
+ *
+ * `auto_equilibrated` is the default (an unset `solver_options.scaling`
+ * means the same).  It never reaches a backend: `LinearInterface` resolves
+ * it per solve (`resolve_solver_scaling`, solver_scaling_policy.hpp) to
+ * `none` when gtopt equilibrated the LP, the LP carries no cut rows, the
+ * planning method is monolithic and the backend reports a measured gain
+ * (`SolverBackend::skip_scaling_when_equilibrated`: HiGHS simplex, cuOpt
+ * PDLP), else to the backend's default (`automatic`).  A fallback retry
+ * of an LP whose auto mode gave `none` runs with `automatic`.  Explicit
+ * `automatic` keeps the behaviour before the auto mode.
+ *
+ * `auto_equilibrated_with_cuts` (opt-in) is `auto_equilibrated` without
+ * the cut-row exception: a monolithic LP that carries boundary / hot-start
+ * cut rows (normalised by `add_row` on their alpha pivot) still gets
+ * `none` when the other conditions hold.  Measured on cuOpt PDLP (CEN PCP
+ * week 2026-05-17 with boundary cuts: optimal in 24 s with Curtis-Reid
+ * off, still at 1e-3 relative gap after 1300 s with it on).  SDDP /
+ * cascade phase LPs are unaffected (they never skip).
  */
 enum class SolverScaling : uint8_t
 {
   none = 0,  ///< Disable solver-internal scaling
-  automatic = 1,  ///< Solver's default/auto strategy (recommended)
+  automatic = 1,  ///< Solver's default/auto strategy
   aggressive = 2,  ///< Aggressive equilibration (for high-kappa LPs)
+  /// Default: `none` where gtopt's equilibration makes the solver's own
+  /// scaling a measured loss (monolithic, equilibrated, no cut rows,
+  /// HiGHS simplex / cuOpt PDLP), else `automatic`.
+  auto_equilibrated = 3,
+  /// `auto_equilibrated` that also skips the solver's scaling on a
+  /// monolithic LP carrying (boundary / hot-start) cut rows.
+  auto_equilibrated_with_cuts = 4,
 };
 
 inline constexpr auto solver_scaling_entries =
@@ -148,6 +221,10 @@ inline constexpr auto solver_scaling_entries =
         {.name = "none", .value = SolverScaling::none},
         {.name = "automatic", .value = SolverScaling::automatic},
         {.name = "aggressive", .value = SolverScaling::aggressive},
+        {.name = "auto_equilibrated",
+         .value = SolverScaling::auto_equilibrated},
+        {.name = "auto_equilibrated_with_cuts",
+         .value = SolverScaling::auto_equilibrated_with_cuts},
     });
 
 /// ADL customization point for NamedEnum concept
@@ -217,9 +294,9 @@ inline constexpr auto crossover_mode_entries =
  *   CPLEX: `CPX_EXACT_KAPPA`.
  * - `off`: never computed (kappa reported as unavailable).
  *
- * - Gurobi: `Kappa` / `KappaExact`.  OSI/CLP: estimate and exact both
- *   return its dual-error proxy.  MindOpt, SCIP, cuOpt: no kappa query
- *   (always unavailable).
+ * - Gurobi: `Kappa` / `KappaExact`.  MindOpt, SCIP, cuOpt and OSI
+ *   (CLP / CBC): no kappa query (always unavailable; CLP's
+ *   largestDualError() is a dual error, not a condition number).
  *
  * `off` is honoured above the backend too: LinearInterface does not call
  * the backend at all.  With any mode, kappa is read once per solve.
@@ -250,17 +327,17 @@ inline constexpr auto kappa_mode_entries = std::to_array<EnumEntry<KappaMode>>({
  *
  * Only backends that ship more than one IPM read it; the others ignore it.
  *
- * - `auto` (default): IPX on HiGHS, in every method (monolithic, SDDP,
- *   cascade): the barrier gtopt ran before HiPO was shipped.  HiPO is an
- *   opt-in (under `auto` = HiPO the eflow SDDP forward
- *   pass stalled at a lower bound of 11.6111 vs the 11.7222 golden).
+ * - `auto` (default): on HiGHS, HiPO in the monolithic method
+ *   (`PlanningOptionsLP::monolithic_solver_options` writes it) and IPX in
+ *   SDDP and cascade (#1111: with HiPO the eflow SDDP forward pass
+ *   stalled at a lower bound of 11.6111 vs the 11.7222 golden).
  * - `ipx`: HiGHS IPX (serial, basis-preconditioned CG).
  * - `hipo`: HiGHS HiPO (multithreaded), shipped with gtopt since 1.4.0.
  *   Falls back to IPX when the HiGHS build has no HiPO.
  */
 enum class BarrierSolver : uint8_t
 {
-  automatic = 0,  ///< gtopt default: IPX (HiPO only on request, #1111)
+  automatic = 0,  ///< HiPO in the monolithic method, else IPX
   ipx = 1,  ///< HiGHS IPX
   hipo = 2,  ///< HiGHS HiPO
 };
@@ -278,13 +355,130 @@ inline constexpr auto barrier_solver_entries =
   return std::span {barrier_solver_entries};
 }
 
-/// The IPM a barrier solve runs: `auto` (or unset) is IPX, in every
-/// method; HiPO only when asked for.
+/// The IPM a barrier solve runs: `auto` (or unset) is IPX (#1111).  The
+/// monolithic options never get here with `auto`: they carry `hipo`.
 [[nodiscard]] constexpr BarrierSolver resolve_barrier_solver(
     std::optional<BarrierSolver> bs) noexcept
 {
   const auto v = bs.value_or(BarrierSolver::automatic);
   return v == BarrierSolver::automatic ? BarrierSolver::ipx : v;
+}
+
+// --- HipoEngine --------------------------------------------------------------
+
+/**
+ * @brief Which engine of HiGHS HiPO runs (`barrier_solver = hipo`).
+ *
+ * Only the gtopt HiGHS fork ships two engines (its option `hipo_engine`,
+ * whose own default is `v1`); any other HiGHS has one and ignores this.
+ *
+ * - `auto` (default): `adaptive`, gtopt's choice for its LPs and MIPs.
+ * - `v1`: the HiPO of HiGHS 1.16.1 (fixed regularisation).  Stalls on
+ *   large unit-commitment LPs and leaves the end of the solve to IPX.
+ * - `adaptive`: the HiPO after HiGHS 1.16.1 (regularisation adapted to the
+ *   accuracy of each Newton system).
+ */
+enum class HipoEngine : uint8_t
+{
+  automatic = 0,  ///< gtopt default: adaptive
+  v1 = 1,  ///< HiPO of HiGHS 1.16.1
+  adaptive = 2,  ///< HiPO after HiGHS 1.16.1
+};
+
+inline constexpr auto hipo_engine_entries =
+    std::to_array<EnumEntry<HipoEngine>>({
+        {.name = "auto", .value = HipoEngine::automatic},
+        {.name = "v1", .value = HipoEngine::v1},
+        {.name = "adaptive", .value = HipoEngine::adaptive},
+    });
+
+/// ADL customization point for NamedEnum concept
+[[nodiscard]] constexpr auto enum_entries(HipoEngine /*tag*/) noexcept
+{
+  return std::span {hipo_engine_entries};
+}
+
+/// The HiPO engine gtopt asks for: `auto` (or unset) is `adaptive`.
+[[nodiscard]] constexpr HipoEngine resolve_hipo_engine(
+    std::optional<HipoEngine> engine) noexcept
+{
+  const auto v = engine.value_or(HipoEngine::automatic);
+  return v == HipoEngine::automatic ? HipoEngine::adaptive : v;
+}
+
+// --- MipRootDiving -----------------------------------------------------------
+
+/**
+ * @brief Whether HiGHS dives for a first MIP solution at the root node.
+ *
+ * Only the gtopt HiGHS fork (option `mip_heuristic_root_diving`) has it.
+ * The values are the fork's own; `auto` leaves the choice to the fork,
+ * which decides from the structure of the model.
+ */
+enum class MipRootDiving : int8_t
+{
+  automatic = -1,  ///< the fork decides (gtopt default)
+  off = 0,  ///< no root dive
+  early = 1,  ///< before the root separation
+  late = 2,  ///< after the other root heuristics
+};
+
+inline constexpr auto mip_root_diving_entries =
+    std::to_array<EnumEntry<MipRootDiving>>({
+        {.name = "auto", .value = MipRootDiving::automatic},
+        {.name = "off", .value = MipRootDiving::off},
+        {.name = "early", .value = MipRootDiving::early},
+        {.name = "late", .value = MipRootDiving::late},
+    });
+
+/// ADL customization point for NamedEnum concept
+[[nodiscard]] constexpr auto enum_entries(MipRootDiving /*tag*/) noexcept
+{
+  return std::span {mip_root_diving_entries};
+}
+
+// --- BasisLu -----------------------------------------------------------------
+
+/**
+ * @brief Which sparse LU factorises the simplex basis.
+ *
+ * Only a gtopt HiGHS fork built with gtopt-lu has a choice.
+ *
+ * - `auto` (default): `gtlu` for an LP where the solver has it; `native`
+ *   for a MIP and for every other solver.
+ * - `native`: the solver's own LU (HiGHS: HFactor).
+ * - `gtlu`: gtopt-lu.
+ */
+enum class BasisLu : uint8_t
+{
+  automatic = 0,  ///< gtlu for an LP, native for a MIP
+  native = 1,  ///< the solver's own LU
+  gtlu = 2,  ///< gtopt-lu
+};
+
+inline constexpr auto basis_lu_entries = std::to_array<EnumEntry<BasisLu>>({
+    {.name = "auto", .value = BasisLu::automatic},
+    {.name = "native", .value = BasisLu::native},
+    {.name = "gtlu", .value = BasisLu::gtlu},
+});
+
+/// ADL customization point for NamedEnum concept
+[[nodiscard]] constexpr auto enum_entries(BasisLu /*tag*/) noexcept
+{
+  return std::span {basis_lu_entries};
+}
+
+/// The LU gtopt asks for: `auto` (or unset) is `gtlu` for an LP and
+/// `native` for a MIP: a fuzz of small MIPs found one where HiGHS with
+/// gtopt-lu proved a wrong optimum.
+[[nodiscard]] constexpr BasisLu resolve_basis_lu(std::optional<BasisLu> lu,
+                                                 bool is_mip) noexcept
+{
+  const auto v = lu.value_or(BasisLu::automatic);
+  if (v != BasisLu::automatic) {
+    return v;
+  }
+  return is_mip ? BasisLu::native : BasisLu::gtlu;
 }
 
 // --- DualPricing -------------------------------------------------------------

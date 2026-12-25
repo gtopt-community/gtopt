@@ -270,4 +270,49 @@ TEST_CASE("LpReplayBuffer clear() RELEASES active-cut capacity")  // NOLINT
   CHECK(buf.active_cuts_capacity() == 0);  // freed, not merely cleared
 }
 
+// ── approx_heap_bytes: memory accounting of the journal ─────────────────
+
+TEST_CASE(
+    "LpReplayBuffer approx_heap_bytes tracks rows, cols, clear")  // NOLINT
+{
+  LpReplayBuffer buf {};
+  CHECK(buf.approx_heap_bytes() == 0);
+
+  SparseRow cut {};
+  cut[ColIndex {0}] = 1.0;
+  cut[ColIndex {3}] = -2.0;
+  cut[ColIndex {7}] = 0.5;
+  buf.record_cut_row_if_tracked(cut);
+  const auto one_cut = buf.approx_heap_bytes();
+  // At least the row object and its three coefficients.
+  CHECK(one_cut
+        >= sizeof(SparseRow) + (3 * (sizeof(ColIndex) + sizeof(double))));
+
+  buf.record_cut_row_if_tracked(cut);
+  CHECK(buf.approx_heap_bytes() > one_cut);
+  const auto two_cuts = buf.approx_heap_bytes();
+
+  buf.record_dynamic_row_if_tracked(cut);
+  CHECK(buf.approx_heap_bytes() > two_cuts);
+  const auto with_row = buf.approx_heap_bytes();
+
+  buf.record_dynamic_col_if_tracked(SparseCol {});
+  CHECK(buf.approx_heap_bytes() >= with_row + sizeof(SparseCol));
+
+  // Monotone in the coefficient count of a row.
+  SparseRow wide {};
+  for (int c = 0; c < 100; ++c) {
+    wide[ColIndex {c}] = 1.0;
+  }
+  LpReplayBuffer a {};
+  LpReplayBuffer b {};
+  a.record_cut_row_if_tracked(cut);
+  b.record_cut_row_if_tracked(wide);
+  CHECK(b.approx_heap_bytes() > a.approx_heap_bytes());
+
+  // `clear()` releases everything.
+  buf.clear();
+  CHECK(buf.approx_heap_bytes() == 0);
+}
+
 }  // namespace

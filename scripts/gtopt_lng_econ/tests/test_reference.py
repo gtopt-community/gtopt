@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import copy
+
 import pytest
 
 import gtopt_lng_econ.cells as cells_mod
@@ -84,10 +86,12 @@ def test_outlet_bounds() -> None:
         ("lng_econ_room_flare", -1.1),
     ):
         assert solve(cell(name).case).room["gnl"][1] == pytest.approx(room)
+    # Net-back reroute (diversion_value ≥ diversion_cost): no negative
+    # floor, the rerouted cargo is a sale, not a disposal cost.
     rer = cell("lng_econ_loss_reroute").case
-    assert lmp_floor(rer) == pytest.approx(-0.963)
+    assert lmp_floor(rer) == pytest.approx(0.0)
     assert lmp_floor(cell("lng_econ_loss_flare").case) == pytest.approx(-0.33)
-    assert solve(rer).lmp["lng"][0] == pytest.approx(-0.963)
+    assert min(solve(rer).lmp["lng"]) >= -1e-6
 
 
 def test_flare_emissions_unpriced() -> None:
@@ -108,12 +112,26 @@ def test_chain_recovery() -> None:
 
 
 def test_degeneracy_probe() -> None:
-    """Timing degenerate in hard / flare; boil-off or ecost break it."""
+    """Timing degenerate in hard / flare; ecost breaks it, BOG partly.
+
+    The boil-off is handled at the flare O&M (1.1 USD/m³): cheaper than
+    burning against solar (10 USD/m³), so the hard + BOG trajectory stays
+    unique (latest burn), but equal to the flare, so flare + BOG is
+    degenerate again; a handling cost above the outlet cost makes the
+    gas leave early.
+    """
     for mode in ("hard", "flare"):
         c = cell(f"lng_econ_degenerate_{mode}")
         assert degeneracy(c.case)["gnl"] > 1000.0
-        for key in ("bog", "ecost"):
-            assert degeneracy(c.variants[key])["gnl"] < 1.0
+        assert degeneracy(c.variants["ecost"])["gnl"] < 1.0
+    hard = cell("lng_econ_degenerate_hard")
+    assert degeneracy(hard.variants["bog"])["gnl"] < 1.0
+    flare = cell("lng_econ_degenerate_flare")
+    assert degeneracy(flare.variants["bog"])["gnl"] > 1000.0
+    dear = copy.deepcopy(flare.variants["bog"])
+    dear.terminals[0].boil_off_cost = 5.0
+    assert degeneracy(dear)["gnl"] < 1.0
+    assert solve(dear).flare["gnl"][0] > 100.0  # flared in week 1
     c = cell("lng_econ_degenerate_reroute")
     assert degeneracy(c.case)["gnl"] < 1.0
     twin = cell("lng_econ_hydro_twin")
@@ -155,7 +173,10 @@ def test_violation_marginal_cost_and_spot() -> None:
     assert "withheld" in bad and "runs at a loss" in bad and "spot" in bad
     c = cell("lng_econ_room_reroute")
     res = solve(c.case)
-    res.value["gnl"][1] = -1.0
+    # The whole cargo is sold at the net-back (197.95 USD/m³); a landed
+    # value above it contradicts the release.
+    assert res.release["gnl"][1] == pytest.approx(1.0)
+    res.value["gnl"][1] = 300.0
     assert "release" in " ".join(violations(c.case, res))
     res.flare["gnl"] = [5.0, 0.0, 0.0]
     assert "flares in reroute" in " ".join(violations(c.case, res))
@@ -209,13 +230,23 @@ def test_case_helpers() -> None:
 
 @pytest.mark.parametrize("name", NO_SURPLUS)
 def test_no_surplus_prices_free_of_outlet_costs(name: str) -> None:
-    """No surplus: the outlet mode changes nothing; 1.1 / 3.21 never priced."""
+    """No surplus: the flare changes nothing (1.1 never priced).
+
+    A net-back reroute is a sale option, not a surplus outlet: it may
+    lower the cost (a cargo worth less than the net-back is sold), never
+    raise it, and never creates a violation.
+    """
     base_case = cell(name).case
     base = solve(base_case)
     assert not no_surplus_violations(base_case, base)
     for mode in ("flare", "reroute"):
         case = with_mode(base_case, mode)
         res = solve(case)
+        if mode == "reroute" and cells_mod.REROUTE_NETBACK is not None:
+            assert res.objective <= base.objective * (1 + 1e-9)
+            assert min(min(v) for v in res.lmp.values()) >= -1e-6
+            assert not violations(case, res)
+            continue
         assert res.objective == pytest.approx(base.objective, rel=1e-9)
         assert close(res.lmp["b1"], base.lmp["b1"])
         assert not no_surplus_violations(case, res)
@@ -251,8 +282,10 @@ def test_reroute_netback_switch(monkeypatch: pytest.MonkeyPatch) -> None:
             res = solve(case)
             assert min(min(v) for v in res.lmp.values()) >= -1e-6, case.name
             assert not violations(case, res), case.name
-        if any(cells_mod.is_reroute(k) for k in (c.case,)):
-            assert c.name == "lng_econ_resale" or "objective" not in c.expect
+        if cells_mod.is_reroute(c.case) and c.name != "lng_econ_resale":
+            # Hand numbers written for NETBACK are checked by
+            # test_hand_solution.
+            assert "objective" in c.expect, c.name
     assert seen >= 8
     noroom = cells_mod.with_mode(
         cells_mod.cell("lng_econ_spot_marginal").case, "reroute"
@@ -330,3 +363,15 @@ def test_dual_interval_kinks() -> None:
     # a terminal absent from the states (written as a reservoir) is free
     twin = cell("lng_econ_hydro_twin").case
     assert dual_intervals(twin, {})["lmp"] == dual_intervals(twin)["lmp"]
+
+
+def test_gas_price_floor_is_the_flare_cost() -> None:
+    """Surplus gas may cost its flare O&M, never less."""
+    c = cell("lng_econ_room_flare")
+    res = solve(c.case)
+    t = c.case.terminals[0]
+    at_floor = -t.flare_cost() / t.regas_factor
+    res.gas_price["gnl_gas"] = [at_floor] * len(c.case.durations)
+    assert "negative gas price" not in " ".join(violations(c.case, res))
+    res.gas_price["gnl_gas"][0] = at_floor * 1.5
+    assert "negative gas price" in " ".join(violations(c.case, res))

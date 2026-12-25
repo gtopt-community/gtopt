@@ -24,6 +24,7 @@ from gtopt_shared.cli_signals import (
     install_termination_handlers,
     signal_handler as _signal_handler,  # noqa: F401  re-export for tests
 )
+from gtopt_shared.check_options import parse_args_checked
 
 from .info_display import display_psse_info
 from .psse2gtopt import convert_psse_case, validate_psse_case
@@ -260,7 +261,7 @@ def main(argv: list[str] | None = None) -> None:
     install_termination_handlers()
 
     parser = make_parser()
-    args = parser.parse_args(argv)
+    args = parse_args_checked(parser, argv)
 
     logging.basicConfig(
         level=getattr(logging, args.log_level),

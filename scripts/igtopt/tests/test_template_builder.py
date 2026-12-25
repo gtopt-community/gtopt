@@ -538,6 +538,11 @@ class TestCascadeOptionKeys:
             # aperture-system feature; resolution chain is
             # Phase → CascadeLevel → sddp_options → regular system.
             "aperture_system_file",
+            # per-level case-file filter (exclude_files / only_files)
+            "exclude_files",
+            "only_files",
+            # per-level PAMPL run-time options (ampl.<module>.<param>)
+            "ampl",
         }
         assert expected == cpp_fields, (
             f"CascadeLevel fields mismatch: expected {expected}, got {cpp_fields}"
@@ -584,6 +589,9 @@ class TestCascadeOptionKeys:
             # Feasibility-cut inheritance (separate from the optimality
             # cuts above).
             "inherit_feasibility_cuts",
+            # Analytic line losses of the previous level served as demand.
+            "demand_loss_estimate",
+            "demand_loss_scale",
         }
         assert expected == cpp_fields, (
             f"CascadeTransition fields mismatch: expected {expected}, got {cpp_fields}"
@@ -612,11 +620,14 @@ class TestCascadeOptionKeys:
             "apertures",
             "num_apertures",
             "aperture_selection_mode",
+            "aperture_quantile",
+            "forward_scenes",
             "convergence_tol",
             # Stationary-convergence knobs (added at the C++ JSON
             # binding pre-2026-05; this test was just stale).
             "stationary_tol",
-            "stationary_gap_ceiling",
+            "stationary_lb_tol",
+            "stationary_stop_with_fcuts",
             "stationary_window",
             # Per-level stationary stop signal (ub_best / ub / lb / ...).
             "stationary_bound",
@@ -624,6 +635,8 @@ class TestCascadeOptionKeys:
             "stationary_ub_best_filter",
             "stationary_ub_best_max_gap",
             "stationary_window_scope",
+            # Per-level deterministic phase-0 sharing.
+            "shared_root_phase",
             # Elastic-filter knobs (also long-standing).
             "elastic_penalty",
             "elastic_mode",
@@ -643,6 +656,11 @@ class TestCascadeOptionKeys:
             "aperture_fcut_sharing",
             "aperture_fcut_after_drops",
             "aperture_fcut_reduced_iterations",
+            "aperture_timeout_retry",
+            "aperture_timeout_barrier_factor",
+            "aperture_barrier_after_timeouts",
+            "aperture_timeout_floor",
+            "aperture_barrier_reset",
             # Per-level LP solver options for the forward / backward
             # passes (HiGHS barrier / crossover per cascade level).
             "forward_solver_options",

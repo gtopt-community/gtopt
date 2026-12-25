@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <array>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -403,11 +404,54 @@ TEST_CASE(  // NOLINT
 TEST_CASE(  // NOLINT
     "aperture_blocked_text reports drops and fcuts")
 {
-  // Only feasibility cuts: no "0 aperture(s) infeasible", no rescaling.
-  CHECK(aperture_blocked_text(0, 3) == "0 dropped, 3 aperture fcut(s)");
-  CHECK(aperture_blocked_text(2, 1)
-        == "2 dropped, 1 aperture fcut(s), the LB is over a rescaled "
-           "distribution");
+  // Only feasibility cuts: no "0 aperture(s) infeasible", no cut clause.
+  CHECK(aperture_blocked_text(0, 3, {}) == "0 dropped, 3 aperture fcut(s)");
+  // The clause names what happened to the expected cuts, never a
+  // rescaling that did not take place.
+  CHECK(aperture_blocked_text(2, 1, {.skipped = 1})
+        == "2 dropped, 1 aperture fcut(s); expected cuts: 1 skipped (no cut "
+           "for those cells)");
+  CHECK(aperture_blocked_text(4, 0, {.lower_bound = 2, .renormalised = 1})
+        == "4 dropped, 0 aperture fcut(s); expected cuts: 2 completed with "
+           "the per-aperture lower bound, 1 renormalised (the LB may be "
+           "inflated)");
+  CHECK(aperture_drop_cuts_text({}) == "no expected cut affected");
+}
+
+TEST_CASE(  // NOLINT
+    "ApertureDropTracker - a persistent time-out is not an infeasibility")
+{
+  const auto s1 = make_uid<Scene>(1);
+  const auto p2 = make_uid<Phase>(2);
+  const auto escalated = [&](bool first_infeasible)
+  {
+    ApertureDropTracker tracker(/*warn_after=*/2);
+    const std::array<ApertureDrop, 1> first {
+        ApertureDrop {
+            .aperture_uid = Uid {3},
+            .infeasible = first_infeasible,
+        },
+    };
+    const std::array<ApertureDrop, 1> timed_out {
+        ApertureDrop {
+            .aperture_uid = Uid {3},
+            .infeasible = false,
+        },
+    };
+    std::ignore = tracker.record(s1, p2, IterationIndex {0}, 4, first);
+    return tracker.record(s1, p2, IterationIndex {1}, 4, timed_out)
+        .newly_persistent;
+  };
+
+  // Two time-outs in a row: nothing was proven infeasible.
+  const auto pure = escalated(/*first_infeasible=*/false);
+  REQUIRE(pure.size() == 1);
+  CHECK_FALSE(pure.front().infeasible);
+
+  // One proof in the streak is enough to report an infeasibility.
+  const auto mixed = escalated(/*first_infeasible=*/true);
+  REQUIRE(mixed.size() == 1);
+  CHECK(mixed.front().infeasible);
 }
 
 TEST_CASE(  // NOLINT

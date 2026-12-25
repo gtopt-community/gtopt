@@ -1,0 +1,5 @@
+plant,normal_level_m,dead_level_m,capacity_mw,qmax_m3s,regulation
+A,2600,1530,1280,1192,Multi-year Regulation
+B,2180,2178,2000,1508,Daily Regulation
+C,2005,2002,1500,1694,Daily Regulation
+D,1856,1841,1020,1729,Daily Regulation

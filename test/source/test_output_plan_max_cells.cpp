@@ -40,6 +40,8 @@ namespace
   auto planning = make_2scene_3phase_hydro_planning();
   planning.options.method = MethodType::sddp;
   planning.options.lp_matrix_options.output_plan_max_cells = max_cells;
+  // Explicit: under `compress` the unset default is `rebuild`.
+  planning.options.lp_matrix_options.output_plan = OutputPlanMode::capture;
   return planning;
 }
 

@@ -9,7 +9,7 @@
       "scale_objective": 1,
       "demand_fail_cost": 1000.0,
       "line_losses_mode": "adaptive",
-      "loss_cost_eps": 0.1
+      "loss_thermal_cost": 0.1
     }
   },
   "simulation": {
@@ -149,7 +149,9 @@
             "heat_rate": 0.3
           }
         ],
-        "delivery_cost": 214.0
+        "delivery_cost": 214.0,
+        "diversion_cost": 0.0,
+        "diversion_value": 197.95
       }
     ]
   }

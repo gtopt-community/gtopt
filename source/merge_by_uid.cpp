@@ -121,11 +121,11 @@ std::expected<void, std::string> CaseMerger::add_text(std::string_view text,
     });
     return std::unexpected(std::move(msg));
   }
-  add(*doc, file);
+  add(std::move(*doc), file);
   return {};
 }
 
-void CaseMerger::add(const JsonNode& doc, std::string_view file)
+void CaseMerger::add(JsonNode doc, std::string_view file)
 {
   if (!doc.is_object()) {
     issue(MergeIssue {
@@ -142,11 +142,11 @@ void CaseMerger::add(const JsonNode& doc, std::string_view file)
 
 // NOLINTNEXTLINE(misc-no-recursion)
 void CaseMerger::merge_object(JsonNode& dst,
-                              const JsonNode& src,
+                              JsonNode& src,
                               const std::string& path,
                               std::string_view file)
 {
-  for (const auto& [key, value] : src.members) {
+  for (auto& [key, value] : src.members) {
     if (value.is_null()) {
       continue;  // null == absent: never overrides, never deletes
     }
@@ -183,14 +183,14 @@ void CaseMerger::merge_object(JsonNode& dst,
       merge_array(*cur, value, sub, key, file);
       m_field_files_.try_emplace(sub, std::string {file});
     } else {
-      *cur = value;
+      *cur = std::move(value);
       m_field_files_.insert_or_assign(sub, std::string {file});
     }
   }
 }
 
 void CaseMerger::merge_array(JsonNode& dst,
-                             const JsonNode& src,
+                             JsonNode& src,
                              const std::string& path,
                              std::string_view key,
                              std::string_view file)
@@ -198,10 +198,10 @@ void CaseMerger::merge_array(JsonNode& dst,
   const bool annotation =
       std::ranges::contains(m_options_.annotation_arrays, key);
   auto& state = m_arrays_[path];
-  for (const auto& e : src.items) {
+  for (auto& e : src.items) {
     const auto* uid_node = annotation ? nullptr : e.find("uid");
     if (uid_node == nullptr || uid_node->is_null()) {
-      dst.items.push_back(e);  // annotation / uid-less: verbatim
+      dst.items.push_back(std::move(e));  // annotation / uid-less: verbatim
       continue;
     }
     auto uid = jcs::write(*uid_node);
@@ -257,7 +257,7 @@ void CaseMerger::merge_array(JsonNode& dst,
                                .canonical = std::move(canon),
                                .file = std::string {file},
                            });
-    dst.items.push_back(e);
+    dst.items.push_back(std::move(e));
     m_elements_.push_back(MergeOrigin {
         .path = path,
         .uid = std::move(uid),

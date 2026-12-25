@@ -69,7 +69,6 @@ inline constexpr auto ampl_attribute_aliases = std::to_array<
      .canonical = "dn"},
     {.class_name = "reserve_zone", .alias = "down", .canonical = "dn"},
     {.class_name = "reservoir", .alias = "spill", .canonical = "drain"},
-    {.class_name = "lng_terminal", .alias = "spill", .canonical = "drain"},
 });
 
 /// Canonical attribute of @p alias on @p class_name; nullopt when

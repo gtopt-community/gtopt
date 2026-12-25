@@ -38,6 +38,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 #include <gtopt/active_ref.hpp>
@@ -172,12 +173,14 @@ struct FlowNames
   std::string_view kink_name;
 };
 
-/// Output of `attach_flow`.  Kink slacks/row are present iff the call
-/// passed a target AND BOTH slack costs were non-zero (full-kink path).
-/// One-sided substitution (fcost-only or uvalue-only) folds the slack
-/// + row into the primary flow column and reports the elision via
-/// `substituted_target` + `substituted_fcost_only` so the caller can
-/// cache the target for downstream reconstruction.
+/// Output of `attach_flow`.  The kink row is present iff the call passed
+/// a target and at least one non-zero slack cost that was not
+/// substituted; each slack iff its own cost is non-zero.
+/// One-sided substitution (fcost-only or uvalue-only, target fixed at
+/// build) folds the slack + row into the primary flow column and
+/// reports the elision via `substituted_target` +
+/// `substituted_fcost_only` so the caller can cache the target for
+/// downstream reconstruction.
 struct FlowAttachment
 {
   ColIndex flow_col;
@@ -193,6 +196,44 @@ struct FlowAttachment
   /// `excess = max(0, flow − target)`).
   bool substituted_fcost_only {false};
 };
+
+/// Upper bounds of the two kink slacks.
+struct SlackCaps
+{
+  Real excess {LinearProblem::DblMax};
+  Real fail {LinearProblem::DblMax};
+};
+
+/// Cap each kink slack at its physically reachable maximum.  The kink
+/// `flow − excess + fail = target` only models excess = max(0, flow −
+/// target) and fail = max(0, target − flow) when at most one slack is
+/// nonzero.  With BOTH slacks unbounded above, the solver can inflate
+/// excess and fail together (flow fixed: Δexcess = Δfail) for a net
+/// per-unit cost of `sp_cost_cf + sn_cost_cf = (fcost − uvalue)·cf`,
+/// which is negative — an UNBOUNDED ray — whenever the excess reward
+/// `uvalue` exceeds the shortfall penalty `fcost` (a real PLP datum:
+/// e.g. maule_gasto_normal_riego ships uvalue=1100 > fcost=1000).
+/// Since flow ∈ [fmin, fmax], excess ≤ fmax − target and fail ≤ target
+/// − fmin; bounding the slacks at those caps removes the spurious ray
+/// while leaving the true kink optimum untouched.  When fmax is +∞ the
+/// flow itself is unbounded (a separate modelling choice), so the
+/// excess cap stays +∞ too.  A slack without its twin has no such ray
+/// (the row fixes it from the flow) and needs no cap.
+[[nodiscard]] constexpr SlackCaps slack_caps(Real fmin,
+                                             Real target,
+                                             Real fmax,
+                                             bool both_slacks,
+                                             bool fmax_unbounded) noexcept
+{
+  SlackCaps caps;
+  if (both_slacks) {
+    if (!fmax_unbounded) {
+      caps.excess = std::max(0.0, fmax - target);
+    }
+    caps.fail = std::max(0.0, target - fmin);
+  }
+  return caps;
+}
 
 /// Single point of truth for installing one "flow point" into the LP.
 /// Used identically in three call sites:
@@ -212,6 +253,13 @@ struct FlowAttachment
 ///     excess_col ≥ 0,  cost = sp_cost_cf   (negative ⇒ bonus above target)
 ///     fail_col   ≥ 0,  cost = sn_cost_cf   (positive ⇒ penalty below target)
 ///
+/// With only one slack cost active the slack is substituted into the
+/// flow column, unless @p target_moves: a target that a rule cap
+/// rewrites after the build (`reapply_bounds`) keeps its row, so the
+/// refresh is a right-hand-side write.  The substituted form would also
+/// need a new objective constant in every LP (forward, aperture clone,
+/// reloaded snapshot), and the aperture clones share the element.
+///
 /// `fmax` may be `LinearProblem::DblMax` (unbounded above).
 template<typename Context>
 [[nodiscard]] FlowAttachment attach_flow(LinearProblem& lp,
@@ -220,6 +268,7 @@ template<typename Context>
                                          std::optional<Real> target,
                                          Real sp_cost_cf,
                                          Real sn_cost_cf,
+                                         bool target_moves,
                                          Uid variable_uid,
                                          FlowNames names,
                                          Context ctx)
@@ -245,13 +294,14 @@ template<typename Context>
   // The full-kink case (both sp and sn active) still emits the
   // explicit slacks + equality row — the two-sided substitution
   // would conflict and require both bounds to align with target.
+  // So does a target that moves after the build (see above).
   Real flow_lowb = fmin;
   Real flow_uppb = fmax;
   Real flow_cost = 0.0;
-  const bool fcost_only =
-      target.has_value() && sn_cost_cf != 0.0 && sp_cost_cf == 0.0;
-  const bool uvalue_only =
-      target.has_value() && sp_cost_cf != 0.0 && sn_cost_cf == 0.0;
+  const bool has_fail = target.has_value() && sn_cost_cf != 0.0;
+  const bool has_excess = target.has_value() && sp_cost_cf != 0.0;
+  const bool fcost_only = has_fail && !has_excess && !target_moves;
+  const bool uvalue_only = has_excess && !has_fail && !target_moves;
   std::optional<Real> substituted_target;
   bool substituted_fcost_only = false;
   if (fcost_only) {
@@ -288,46 +338,17 @@ template<typename Context>
       .substituted_fcost_only = substituted_fcost_only,
   };
 
-  // Full-kink path (both sp_cost and sn_cost active): explicit
-  // slack pair + equality row.  Skipped when the one-sided
-  // substitution above folded the kink into the primary column.
-  if (target.has_value() && sp_cost_cf != 0.0 && sn_cost_cf != 0.0) {
-    // Cap each kink slack at its physically reachable maximum.  The kink
-    // `flow − excess + fail = target` only models excess = max(0, flow −
-    // target) and fail = max(0, target − flow) when at most one slack is
-    // nonzero.  With BOTH slacks unbounded above, the solver can inflate
-    // excess and fail together (flow fixed: Δexcess = Δfail) for a net
-    // per-unit cost of `sp_cost_cf + sn_cost_cf = (fcost − uvalue)·cf`,
-    // which is negative — an UNBOUNDED ray — whenever the excess reward
-    // `uvalue` exceeds the shortfall penalty `fcost` (a real PLP datum:
-    // e.g. maule_gasto_normal_riego ships uvalue=1100 > fcost=1000).
-    // Since flow ∈ [fmin, fmax], excess ≤ fmax − target and fail ≤ target
-    // − fmin; bounding the slacks at those caps removes the spurious ray
-    // while leaving the true kink optimum untouched.  When fmax is +∞ the
-    // flow itself is unbounded (a separate modelling choice), so the
-    // excess cap stays +∞ too.
-    const Real excess_uppb = is_infinity(fmax, lp.infinity())
-        ? LinearProblem::DblMax
-        : std::max(0.0, fmax - *target);
-    const Real fail_uppb = std::max(0.0, *target - fmin);
-    const auto excess_col = lp.add_col(SparseCol {
-        .lowb = 0.0,
-        .uppb = excess_uppb,
-        .cost = sp_cost_cf,
-        .class_name = names.class_name,
-        .variable_name = names.sp_name,
-        .variable_uid = variable_uid,
-        .context = ctx,
-    });
-    const auto fail_col = lp.add_col(SparseCol {
-        .lowb = 0.0,
-        .uppb = fail_uppb,
-        .cost = sn_cost_cf,
-        .class_name = names.class_name,
-        .variable_name = names.sn_name,
-        .variable_uid = variable_uid,
-        .context = ctx,
-    });
+  // Explicit kink: slack column(s) + equality row.  Skipped when the
+  // one-sided substitution above folded the kink into the primary column.
+  // With one cost only its own slack exists: `flow + fail = target`
+  // (flow <= target) or `flow - excess = target` (flow >= target), the
+  // same feasible set as the substituted form.
+  if ((has_fail || has_excess) && !fcost_only && !uvalue_only) {
+    const auto caps = slack_caps(fmin,
+                                 *target,
+                                 fmax,
+                                 has_fail && has_excess,
+                                 is_infinity(fmax, lp.infinity()));
     auto row =
         SparseRow {
             .class_name = names.class_name,
@@ -337,10 +358,32 @@ template<typename Context>
         }
             .equal(*target);
     row[flow_col] = 1.0;
-    row[excess_col] = -1.0;
-    row[fail_col] = 1.0;
-    out.excess_col = excess_col;
-    out.fail_col = fail_col;
+    if (has_excess) {
+      const auto excess_col = lp.add_col(SparseCol {
+          .lowb = 0.0,
+          .uppb = caps.excess,
+          .cost = sp_cost_cf,
+          .class_name = names.class_name,
+          .variable_name = names.sp_name,
+          .variable_uid = variable_uid,
+          .context = ctx,
+      });
+      row[excess_col] = -1.0;
+      out.excess_col = excess_col;
+    }
+    if (has_fail) {
+      const auto fail_col = lp.add_col(SparseCol {
+          .lowb = 0.0,
+          .uppb = caps.fail,
+          .cost = sn_cost_cf,
+          .class_name = names.class_name,
+          .variable_name = names.sn_name,
+          .variable_uid = variable_uid,
+          .context = ctx,
+      });
+      row[fail_col] = 1.0;
+      out.fail_col = fail_col;
+    }
     out.kink_row = lp.add_row(std::move(row));
   }
   return out;
@@ -367,12 +410,100 @@ FlowRightLP::FlowRightLP(const FlowRight& pflow, const InputContext& ic)
   }
 }
 
-WaterTravelMode FlowRightLP::travel_mode(const SystemContext& sc) const
+WaterTravelMode FlowRightLP::travel_mode(const SystemContext& sc,
+                                         const StageLP& stage) const
 {
   return resolve_water_travel_mode(sc,
+                                   stage,
                                    flow_right().water_travel(),
                                    flow_right().junction_a.has_value()
                                        && flow_right().junction_b.has_value());
+}
+
+bool FlowRightLP::target_follows_rule() const noexcept
+{
+  // `fmin_rule` never moves the target (resolve_bounds clamps the floor
+  // to it), and a `stage_month` cap is the same number at every refresh.
+  const auto& rule = flow_right().bound_rule;
+  return flow_right().fmax_rule.has_value()
+      || (rule.has_value() && axis_uses_reservoir(rule->axis));
+}
+
+FlowRightLP::BlockPoint FlowRightLP::resolve_block(
+    const StageLP& stage,
+    BlockUid buid,
+    Real rule_cap,
+    const BIndexHolder<double>* rule_fmin,
+    const BIndexHolder<double>* rule_fmax) const
+{
+  // `fcost` / `uvalue` are per-(stage, block), in raw $/(m³/s·h) so that
+  // `CostHelper::*_ecost` (which multiplies by block / stage duration)
+  // produces $/m³ × m³ totals consistent with `Demand::fcost`.  An unset
+  // cell falls back to the global hydro_spill_cost / hydro_use_value
+  // ($/m³, ×3600 to share units).
+  //
+  // The activity flags treat any schedule / non-zero global fallback as
+  // "active"; a literal `0.0` global (e.g. test fixtures explicitly
+  // zeroing `hydro_spill_cost`) leaves the kink machinery dormant —
+  // preserving the legacy `stage_fcost_val > 0.0` decision boundary.
+  //
+  // The GLOBAL fallbacks are scoped (Maule review R2):
+  //   * `hydro_spill_cost` prices an unmet REQUIREMENT, so it only
+  //     applies to blocks whose target is > 0.  On a target-0 right it
+  //     made the target a hard zero cap (fcost-only kink substitution),
+  //     pinning every anchored physical arc to 0.
+  //   * `hydro_use_value` values water actually USED, so it only
+  //     applies to a right that withdraws water (`junction_a` set) or
+  //     carries a requirement (target > 0).  On a target-0
+  //     accounting-only right it paid for flow with no water behind
+  //     it.
+  // Explicit per-element `fcost` / `uvalue` cells are unaffected.
+  BlockPoint pt;
+  pt.raw_target = target_sched.at(stage.uid(), buid);
+
+  const double global_fc = m_global_fc_.value_or(0.0);
+  const double global_uv = m_global_uv_.value_or(0.0);
+  const bool global_fc_applies =
+      global_fc != 0.0 && has_positive_target(pt.raw_target);
+  const bool global_uv_applies = global_uv != 0.0
+      && (flow_right().junction_a.has_value()
+          || has_positive_target(pt.raw_target));
+  pt.fcost = fcost.optval(stage.uid(), buid)
+                 .value_or(global_fc_applies ? global_fc * 3600.0 : 0.0);
+  pt.uvalue = uvalue_sched.optval(stage.uid(), buid)
+                  .value_or(global_uv_applies ? global_uv * 3600.0 : 0.0);
+  const bool fcost_active = fcost.has_value() || global_fc_applies;
+  const bool uvalue_active = uvalue_sched.has_value() || global_uv_applies;
+
+  auto raw_fmin = fmin_sched.at(stage.uid(), buid);
+  if (rule_fmin != nullptr && m_fmin_rule_src_.has_value()) {
+    // Rule value combined with the own fmin (`combine`); none (rule
+    // inactive in the stage's month): the own fmin.
+    if (const auto it = rule_fmin->find(buid); it != rule_fmin->end()) {
+      raw_fmin = combine_rule_floor(
+          m_fmin_rule_src_->rule().combine, it->second, raw_fmin);
+    }
+  }
+  auto raw_fmax = fmax_sched.at(stage.uid(), buid);
+  if (rule_fmax != nullptr) {
+    // Rule value, never above the own fmax; none (rule inactive in the
+    // stage's month): the own fmax.
+    if (const auto it = rule_fmax->find(buid); it != rule_fmax->end()) {
+      raw_fmax = combine_rule_cap(it->second, raw_fmax);
+    }
+  }
+
+  const auto rb = resolve_bounds(raw_fmin,
+                                 pt.raw_target,
+                                 raw_fmax,
+                                 rule_cap,
+                                 fcost_active,
+                                 uvalue_active,
+                                 !fcost_active && pt.uvalue < 0.0);
+  pt.fmin = rb.fmin;
+  pt.target = rb.target;
+  pt.fmax = rb.fmax;
+  return pt;
 }
 
 bool FlowRightLP::add_to_lp(SystemContext& sc,
@@ -419,72 +550,10 @@ bool FlowRightLP::add_to_lp(SystemContext& sc,
     initial_rule_bound = evaluate_bound_rule(*opt_rule, axis_value);
   }
 
-  // `fcost` / `uvalue` are now per-(stage, block).  Both fields are
-  // expressed in raw $/(m³/s·h) so that `CostHelper::*_ecost` (which
-  // multiplies by block / stage duration) produces $/m³ × m³ totals
-  // consistent with `Demand::fcost`.  Falls back to the global
-  // hydro_spill_cost / hydro_use_value ($/m³, ×3600 to share units).
-  //
-  // Activity flag treats any non-zero cell / global fallback as
-  // "active"; a literal `0.0` global (e.g. test fixtures explicitly
-  // zeroing `hydro_spill_cost`) leaves the kink machinery dormant —
-  // preserving the legacy `stage_fcost_val > 0.0` decision boundary.
-  //
-  // The GLOBAL fallbacks are scoped (Maule review R2):
-  //   * `hydro_spill_cost` prices an unmet REQUIREMENT, so it only
-  //     applies to blocks whose target is > 0.  On a target-0 right it
-  //     made the target a hard zero cap (fcost-only kink substitution),
-  //     pinning every anchored physical arc to 0.
-  //   * `hydro_use_value` values water actually USED, so it only
-  //     applies to a right that withdraws water (`junction_a` set) or
-  //     carries a requirement (target > 0).  On a target-0
-  //     accounting-only right it paid for flow with no water behind
-  //     it.
-  // Explicit per-element `fcost` / `uvalue` cells are unaffected.
-  const auto global_fc_opt = options.hydro_spill_cost();
-  const bool global_fc_nonzero =
-      global_fc_opt.has_value() && global_fc_opt.value() != 0.0;
-  const auto global_fc_applies = [&](const BlockLP& b) -> bool
-  {
-    return global_fc_nonzero
-        && has_positive_target(target_sched.at(stage.uid(), b.uid()));
-  };
-
-  const auto global_uv_opt = options.hydro_use_value();
-  const bool global_uv_nonzero =
-      global_uv_opt.has_value() && global_uv_opt.value() != 0.0;
-  const bool withdraws = flow_right().junction_a.has_value();
-  const auto global_uv_applies = [&](const BlockLP& b) -> bool
-  {
-    return global_uv_nonzero
-        && (withdraws
-            || has_positive_target(target_sched.at(stage.uid(), b.uid())));
-  };
-  const auto block_uvalue_active = [&](const BlockLP& b) -> bool
-  { return uvalue_sched.has_value() || global_uv_applies(b); };
-
-  // Per-block fcost / uvalue resolver.  Mirrors the per-stage logic
-  // (×3600 lift for the global-fallback case, raw value for explicit
-  // schedule cells) on a per-block grain.  A literal `0.0` global
-  // produces `0.0` (the `*3600.0` lift is a no-op then anyway).
-  const auto block_fcost_at = [&](const BlockLP& b) -> Real
-  {
-    const auto fc_cell = fcost.optval(stage.uid(), b.uid());
-    if (fc_cell.has_value()) {
-      return *fc_cell;
-    }
-    return global_fc_applies(b) ? *global_fc_opt * 3600.0 : 0.0;
-  };
-  const auto block_fcost_active = [&](const BlockLP& b) -> bool
-  { return fcost.has_value() || global_fc_applies(b); };
-  const auto block_uvalue_at = [&](const BlockLP& b) -> Real
-  {
-    const auto uv_cell = uvalue_sched.optval(stage.uid(), b.uid());
-    if (uv_cell.has_value()) {
-      return *uv_cell;
-    }
-    return global_uv_applies(b) ? *global_uv_opt * 3600.0 : 0.0;
-  };
+  // Global cost fallbacks read by `resolve_block`, here and in every
+  // later refresh.
+  m_global_fc_ = options.hydro_spill_cost();
+  m_global_uv_ = options.hydro_use_value();
 
   // Resolve the time-resolution mode (see `FlowMode` doc).
   const auto mode = m_flow_mode_;
@@ -498,6 +567,10 @@ bool FlowRightLP::add_to_lp(SystemContext& sc,
   Real fmax_e = 0.0;
   Real target_e = 0.0;
   bool has_target_e = false;
+  // A positive target under a cap that is re-evaluated after the build:
+  // its kink keeps the explicit row (see `attach_flow`).
+  const bool follows_rule = target_follows_rule();
+  bool target_e_moves = false;
   // Duration-weighted mean of fcost / uvalue across the stage's
   // blocks; consumed by stage-scope `attach_flow` for stage_average
   // and stage_uniform modes (mirrors the rb.fmin / rb.target volume-
@@ -518,39 +591,31 @@ bool FlowRightLP::add_to_lp(SystemContext& sc,
     rule_fmin = m_fmin_rule_src_->values_from_schedule(sc, scenario, stage);
     m_inflow_terms_[std::tuple {scenario.uid(), stage.uid()}] =
         m_fmin_rule_src_->terms(sc.elements<FlowLP>(), scenario, stage);
-    m_global_fc_ = global_fc_opt;
-    m_global_uv_ = global_uv_opt;
+  }
+  // Inflow-driven `fmax_rule`: the cap twin of `fmin_rule`, same data
+  // path (build time here, apertures / realizations in
+  // `update_inflow_rule` / `update_lp`).
+  std::optional<BIndexHolder<double>> rule_fmax;
+  if (const auto& fr = flow_right().fmax_rule; fr.has_value()) {
+    if (!m_fmax_rule_src_.has_value()) {
+      m_fmax_rule_src_.emplace(
+          sc, *fr, std::format("FlowRight {} fmax_rule", uid()));
+    }
+    rule_fmax = m_fmax_rule_src_->values_from_schedule(sc, scenario, stage);
+    m_fmax_inflow_terms_[std::tuple {scenario.uid(), stage.uid()}] =
+        m_fmax_rule_src_->terms(sc.elements<FlowLP>(), scenario, stage);
   }
 
   for (auto&& block : blocks) {
     const auto buid = block.uid();
 
-    const auto raw_fmin_block = [&] -> std::optional<Real>
-    {
-      const auto own = fmin_sched.at(stage.uid(), buid);
-      if (rule_fmin.has_value()) {
-        // Rule value combined with the own fmin (`combine`); none (rule
-        // inactive in the stage's month): the own fmin.
-        const auto it = rule_fmin->find(buid);
-        if (it != rule_fmin->end()) {
-          return combine_rule_floor(
-              m_fmin_rule_src_->rule().combine, it->second, own);
-        }
-      }
-      return own;
-    }();
-    const auto raw_fmax_block = fmax_sched.at(stage.uid(), buid);
-    const auto raw_target_block = target_sched.at(stage.uid(), buid);
-
-    const bool fcost_active = block_fcost_active(block);
-    const auto rb =
-        resolve_bounds(raw_fmin_block,
-                       raw_target_block,
-                       raw_fmax_block,
-                       initial_rule_bound,
-                       fcost_active,
-                       block_uvalue_active(block),
-                       !fcost_active && block_uvalue_at(block) < 0.0);
+    const auto rb = resolve_block(stage,
+                                  buid,
+                                  initial_rule_bound,
+                                  rule_fmin ? &*rule_fmin : nullptr,
+                                  rule_fmax ? &*rule_fmax : nullptr);
+    const bool target_moves =
+        follows_rule && has_positive_target(rb.raw_target);
 
     // Accumulate stage-aggregate triple (used by `stage_average` and
     // `stage_uniform` modes).  Any infinite `fmax_b` propagates
@@ -568,9 +633,10 @@ bool FlowRightLP::add_to_lp(SystemContext& sc,
       if (rb.target.has_value()) {
         target_e += dur_ratio * *rb.target;
         has_target_e = true;
+        target_e_moves = target_e_moves || target_moves;
       }
-      fcost_e += dur_ratio * block_fcost_at(block);
-      uvalue_e += dur_ratio * block_uvalue_at(block);
+      fcost_e += dur_ratio * rb.fcost;
+      uvalue_e += dur_ratio * rb.uvalue;
     }
 
     if (!emit_block_flow) {
@@ -580,23 +646,16 @@ bool FlowRightLP::add_to_lp(SystemContext& sc,
     const auto block_ctx =
         make_block_context(scenario.uid(), stage.uid(), block.uid());
 
-    // Per-block fcost / uvalue resolution.  Falls back to the global
-    // hydro_spill_cost / hydro_use_value (lifted ×3600) when the
-    // schedule cell is unset — same fallback chain as the legacy
-    // per-stage path.
-    const Real block_fcost_val = block_fcost_at(block);
-    const Real block_uvalue_val = block_uvalue_at(block);
-
     // Per-block flow column.  Kink/target are attached at the block
     // scope only in `per_block` mode; in `stage_average` the kink
     // moves to qeh (target = nullopt at block scope).
     const auto block_target =
         block_kink_active ? rb.target : std::optional<Real> {};
-    const Real sn_cost_cf = (block_kink_active && block_fcost_val > 0.0)
-        ? CostHelper::block_ecost(scenario, stage, block, block_fcost_val)
+    const Real sn_cost_cf = (block_kink_active && rb.fcost > 0.0)
+        ? CostHelper::block_ecost(scenario, stage, block, rb.fcost)
         : 0.0;
-    const Real sp_cost_cf = (block_kink_active && block_uvalue_val != 0.0)
-        ? -CostHelper::block_ecost(scenario, stage, block, block_uvalue_val)
+    const Real sp_cost_cf = (block_kink_active && rb.uvalue != 0.0)
+        ? -CostHelper::block_ecost(scenario, stage, block, rb.uvalue)
         : 0.0;
 
     const auto fa = attach_flow(lp,
@@ -605,6 +664,7 @@ bool FlowRightLP::add_to_lp(SystemContext& sc,
                                 block_target,
                                 sp_cost_cf,
                                 sn_cost_cf,
+                                target_moves,
                                 uid(),
                                 FlowNames {
                                     .class_name = cname,
@@ -717,6 +777,7 @@ bool FlowRightLP::add_to_lp(SystemContext& sc,
                                 stage_target,
                                 sp_cost_cf,
                                 sn_cost_cf,
+                                target_e_moves,
                                 uid(),
                                 FlowNames {
                                     .class_name = cname,
@@ -749,9 +810,9 @@ bool FlowRightLP::add_to_lp(SystemContext& sc,
     if (fa.kink_row) {
       qkink_rows[st_key] = *fa.kink_row;
     }
-    // qeh-scope substitution cache: consumed by `update_lp` to keep
-    // the target-side clamp on a bound-rule re-clamp (there is still
-    // no stage-scope output reconstruction path).
+    // qeh-scope substitution cache: consumed by `reapply_bounds` to keep
+    // the target-side clamp on a re-clamp (there is still no stage-scope
+    // output reconstruction path).
     if (fa.substituted_target.has_value()) {
       qeh_target_values_[st_key] = *fa.substituted_target;
       qeh_fcost_only_[st_key] =
@@ -789,7 +850,7 @@ bool FlowRightLP::add_to_lp(SystemContext& sc,
   // Water travel time of the water credited to `junction_b` (return +
   // bypass): the credits are collected as route sources and the
   // arrival credits `junction_b` (WaterTravelRoute, end of add_to_lp).
-  const auto routing = travel_mode(sc);
+  const auto routing = travel_mode(sc, stage);
   WaterTravelRoute::SourceCols route_sources;
   const BIndexHolder<RowIndex>* route_rows = nullptr;
   const auto credit_b =
@@ -871,7 +932,7 @@ bool FlowRightLP::add_to_lp(SystemContext& sc,
         }
       }
     } else {
-      const auto& my_fcols = flow_cols[st_key];
+      const auto& my_fcols = flow_cols_at(scenario, stage);
       for (auto&& block : blocks) {
         const auto buid = block.uid();
         const auto brow_it = j_brows.find(buid);
@@ -1242,12 +1303,12 @@ int FlowRightLP::update_lp(SystemLP& sys,
 {
   const auto& opt_rule = flow_right().bound_rule;
   const bool has_fmin_rule = m_fmin_rule_src_.has_value();
-  if (!opt_rule.has_value() && !has_fmin_rule) {
+  const bool has_fmax_rule = m_fmax_rule_src_.has_value();
+  if (!opt_rule.has_value() && !has_fmin_rule && !has_fmax_rule) {
     return 0;
   }
 
   auto& li = sys.linear_interface();
-  const auto& options = sys.options();
   const auto st_key = std::tuple {scenario.uid(), stage.uid()};
 
   // Inflow-driven fmin of the cell, re-read from the CURRENT pinned
@@ -1261,6 +1322,14 @@ int FlowRightLP::update_lp(SystemLP& sys,
     }
     rule_fmin = m_fmin_rule_src_->values_from_lp(terms_it->second, li, stage);
   }
+  std::optional<BIndexHolder<double>> rule_fmax;
+  if (has_fmax_rule) {
+    const auto terms_it = m_fmax_inflow_terms_.find(st_key);
+    if (terms_it == m_fmax_inflow_terms_.end()) {
+      return 0;  // cell not built
+    }
+    rule_fmax = m_fmax_rule_src_->values_from_lp(terms_it->second, li, stage);
+  }
 
   Real rule_cap = LinearProblem::DblMax;
   double axis_value = 0.0;
@@ -1271,7 +1340,7 @@ int FlowRightLP::update_lp(SystemLP& sys,
     // bound.
     const auto state_it = m_bound_states_.find(st_key);
     if (state_it == m_bound_states_.end()) {
-      if (!rule_fmin.has_value()) {
+      if (!rule_fmin.has_value() && !rule_fmax.has_value()) {
         return 0;
       }
     } else {
@@ -1301,12 +1370,11 @@ int FlowRightLP::update_lp(SystemLP& sys,
   // reload while `state.current_bound` survives (see
   // reservoir_discharge_limit_lp.cpp::update_lp).
   const int total = reapply_bounds(li,
-                                   options.hydro_spill_cost(),
-                                   options.hydro_use_value(),
                                    scenario,
                                    stage,
                                    rule_cap,
-                                   rule_fmin ? &*rule_fmin : nullptr);
+                                   rule_fmin ? &*rule_fmin : nullptr,
+                                   rule_fmax ? &*rule_fmax : nullptr);
 
   SPDLOG_TRACE(
       "FlowRightLP uid={}: updated flow bounds "
@@ -1328,153 +1396,168 @@ InflowRuleUpdate FlowRightLP::update_inflow_rule(
     const StageLP& stage) const
 {
   InflowRuleUpdate out;
-  if (!m_fmin_rule_src_.has_value()) {
+  if (!m_fmin_rule_src_.has_value() && !m_fmax_rule_src_.has_value()) {
     return out;
   }
   const auto st_key = std::tuple {scenario.uid(), stage.uid()};
-  const auto terms_it = m_inflow_terms_.find(st_key);
-  if (terms_it == m_inflow_terms_.end()) {
-    return out;  // cell not built
+  std::optional<BIndexHolder<double>> fmin_values;
+  if (m_fmin_rule_src_.has_value()) {
+    const auto terms_it = m_inflow_terms_.find(st_key);
+    if (terms_it == m_inflow_terms_.end()) {
+      return out;  // cell not built
+    }
+    fmin_values = m_fmin_rule_src_->values_from_lp(terms_it->second, li, stage);
   }
-  const auto values =
-      m_fmin_rule_src_->values_from_lp(terms_it->second, li, stage);
+  std::optional<BIndexHolder<double>> fmax_values;
+  if (m_fmax_rule_src_.has_value()) {
+    const auto terms_it = m_fmax_inflow_terms_.find(st_key);
+    if (terms_it == m_fmax_inflow_terms_.end()) {
+      return out;  // cell not built
+    }
+    fmax_values = m_fmax_rule_src_->values_from_lp(terms_it->second, li, stage);
+  }
   // Keep the cell's volume `bound_rule` cap (last `update_lp`).
   Real rule_cap = LinearProblem::DblMax;
   if (const auto it = m_bound_states_.find(st_key); it != m_bound_states_.end())
   {
     rule_cap = it->second.current_bound;
   }
-  out.bound_writes = reapply_bounds(
-      li, m_global_fc_, m_global_uv_, scenario, stage, rule_cap, &values);
+  int kink_rows = 0;
+  out.bound_writes = reapply_bounds(li,
+                                    scenario,
+                                    stage,
+                                    rule_cap,
+                                    fmin_values ? &*fmin_values : nullptr,
+                                    fmax_values ? &*fmax_values : nullptr,
+                                    &kink_rows);
+  // Only `fmax_rule` moves the target with the inflow.  With `fmin_rule`
+  // alone the kink rows are rewritten with the value they already have
+  // (the volume cap is the cell's own), which is no data change.
+  if (m_fmax_rule_src_.has_value()) {
+    out.row_writes = kink_rows;
+  }
   return out;
 }
 
 int FlowRightLP::reapply_bounds(LinearInterface& li,
-                                std::optional<double> global_fc,
-                                std::optional<double> global_uv,
                                 const ScenarioLP& scenario,
                                 const StageLP& stage,
                                 Real rule_cap,
-                                const BIndexHolder<double>* fmin_override) const
+                                const BIndexHolder<double>* rule_fmin,
+                                const BIndexHolder<double>* rule_fmax,
+                                int* kink_rows_written) const
 {
   const auto st_key = std::tuple {scenario.uid(), stage.uid()};
-
-  // Re-resolve the fcost / uvalue activity flags the same way
-  // add_to_lp does (only used to drive resolve_bounds's defaults —
-  // the kink slacks themselves are NOT touched on a re-clamp).  Same
-  // scoping of the global fallbacks as add_to_lp: the spill cost only
-  // on target > 0 blocks, the use value only on a right that withdraws
-  // water (`junction_a`) or has a target > 0.
-  const bool global_fc_nonzero = global_fc.has_value() && *global_fc != 0.0;
-  const bool global_uv_nonzero = global_uv.has_value() && *global_uv != 0.0;
-  const bool withdraws = flow_right().junction_a.has_value();
-
   int total = 0;
-  const auto mode = m_flow_mode_;
-  const bool re_clamp_blocks = (mode != FlowMode::stage_uniform);
-  const bool re_clamp_qeh = (mode != FlowMode::per_block);
 
-  const auto fcols_it = flow_cols.find(st_key);
+  // Rewrite one flow point of the LP from its freshly resolved
+  // `(fmin, target, fmax)`: the flow column bounds and, for an explicit
+  // kink, the row right-hand side and the slack caps.  Nothing here is
+  // cached between refreshes.
+  const auto write_point = [&](ColIndex flow_col,
+                               std::optional<ColIndex> excess_col,
+                               std::optional<ColIndex> fail_col,
+                               std::optional<RowIndex> kink_row,
+                               Real fmin,
+                               std::optional<Real> target,
+                               Real fmax)
+  {
+    li.set_col_low(flow_col, fmin);
+    li.set_col_upp(flow_col, fmax);
+    ++total;
+    if (!kink_row.has_value() || !target.has_value()) {
+      return;
+    }
+    li.set_row_bounds(*kink_row, *target, *target);
+    if (kink_rows_written != nullptr) {
+      ++*kink_rows_written;
+    }
+    if (excess_col.has_value() && fail_col.has_value()) {
+      const bool unbounded = li.is_pos_inf(fmax);
+      const auto caps =
+          slack_caps(fmin, *target, fmax, /*both_slacks=*/true, unbounded);
+      li.set_col_upp(*excess_col, unbounded ? li.infinity() : caps.excess);
+      li.set_col_upp(*fail_col, caps.fail);
+    }
+  };
+  // A substituted one-sided kink (target fixed since the build): the
+  // folded slack cost on the flow column is only valid on its own side of
+  // the target, so the clamp keeps uppb = min(fmax, target) under
+  // fcost-only and lowb = max(fmin, target) under uvalue-only.
+  const auto clamp_substituted =
+      [](bool fcost_only, Real target, Real& fmin, Real& fmax)
+  {
+    if (fcost_only) {
+      fmax = std::min(fmax, target);
+    } else {
+      fmin = std::max(fmin, target);
+    }
+  };
+  const auto stage_entry = [&st_key](const auto& holder)
+  {
+    using IndexT = std::remove_cvref_t<decltype(holder)>::mapped_type;
+    const auto it = holder.find(st_key);
+    return it != holder.end() ? std::optional<IndexT> {it->second}
+                              : std::optional<IndexT> {};
+  };
 
-  // Accumulate stage-aggregate (fmin_e, fmax_e) used by stage_average
-  // and stage_uniform; the per-block clamp also runs for both
-  // per_block and stage_average.
+  // Stage aggregates used by stage_average and stage_uniform.
   Real fmin_e = 0.0;
   Real fmax_e = 0.0;
+  Real target_e = 0.0;
+  bool has_target_e = false;
+  const bool has_qeh = m_flow_mode_ != FlowMode::per_block;
   for (auto&& block : stage.blocks()) {
     const auto buid = block.uid();
-    // Same per-unit usage-cost test as add_to_lp (explicit cell, else
-    // the ×3600-lifted global hydro_use_value).
-    const auto raw_target = target_sched.at(stage.uid(), buid);
-    const bool global_uv_applies =
-        global_uv_nonzero && (withdraws || has_positive_target(raw_target));
-    const Real global_uv_lifted =
-        global_uv_applies ? global_uv.value_or(0.0) * 3600.0 : 0.0;
-    const Real block_uvalue =
-        uvalue_sched.optval(stage.uid(), buid).value_or(global_uv_lifted);
-    const bool uvalue_active = uvalue_sched.has_value() || global_uv_applies;
-    const bool fcost_active = fcost.has_value()
-        || (global_fc_nonzero && has_positive_target(raw_target));
-    std::optional<Real> raw_fmin = fmin_sched.at(stage.uid(), buid);
-    if (fmin_override != nullptr && m_fmin_rule_src_.has_value()) {
-      // Same combination as add_to_lp; no value (rule inactive in the
-      // stage's month): the own fmin.
-      if (const auto it = fmin_override->find(buid); it != fmin_override->end())
-      {
-        raw_fmin = combine_rule_floor(
-            m_fmin_rule_src_->rule().combine, it->second, raw_fmin);
-      }
-    }
-    const auto rb = resolve_bounds(raw_fmin,
-                                   raw_target,
-                                   fmax_sched.at(stage.uid(), buid),
-                                   rule_cap,
-                                   fcost_active,
-                                   uvalue_active,
-                                   !fcost_active && block_uvalue < 0.0);
-    if (re_clamp_qeh) {
+    auto pt = resolve_block(stage, buid, rule_cap, rule_fmin, rule_fmax);
+    if (has_qeh) {
       const auto dur_ratio = block.duration() / stage.duration();
-      fmin_e += dur_ratio * rb.fmin;
+      fmin_e += dur_ratio * pt.fmin;
       // Mirror add_to_lp: route the unboundedness check through the
       // backend's infinity sentinel rather than the raw DblMax.
-      if (li.is_pos_inf(rb.fmax)) {
+      if (li.is_pos_inf(pt.fmax)) {
         fmax_e = li.infinity();
       } else if (!li.is_pos_inf(fmax_e)) {
-        fmax_e += dur_ratio * rb.fmax;
+        fmax_e += dur_ratio * pt.fmax;
+      }
+      if (pt.target.has_value()) {
+        target_e += dur_ratio * *pt.target;
+        has_target_e = true;
       }
     }
-    if (re_clamp_blocks && fcols_it != flow_cols.end()) {
-      const auto& my_fcols = fcols_it->second;
-      const auto fcol_it = my_fcols.find(buid);
-      if (fcol_it != my_fcols.end()) {
-        // Preserve the one-sided kink substitution: the folded slack
-        // cost on the flow column is only valid on the kink side of
-        // the CACHED target (the algebra was fixed at build time), so
-        // the re-clamp must keep uppb = min(fmax, target) under
-        // fcost-only and lowb = max(fmin, target) under uvalue-only.
-        // Without this the re-clamp re-opens the far side of the kink
-        // and the folded cost pays/charges beyond the target.
-        Real low = rb.fmin;
-        Real upp = rb.fmax;
-        if (const auto tgt_it = block_target_values_.find(st_key);
-            tgt_it != block_target_values_.end())
-        {
-          if (const auto t_b = tgt_it->second.find(buid);
-              t_b != tgt_it->second.end())
-          {
-            const bool is_fcost_only =
-                block_fcost_only_.at(st_key).at(buid) != 0;
-            if (is_fcost_only) {
-              upp = std::min(upp, t_b->second);
-            } else {
-              low = std::max(low, t_b->second);
-            }
-          }
-        }
-        li.set_col_low(fcol_it->second, low);
-        li.set_col_upp(fcol_it->second, upp);
-        ++total;
-      }
+    // Absent in `stage_uniform` mode: no per-block flow column.
+    const auto flow_col = lookup_inner(flow_cols, scenario, stage, buid);
+    if (!flow_col.has_value()) {
+      continue;
     }
+    if (const auto side =
+            lookup_inner(block_fcost_only_, scenario, stage, buid);
+        side.has_value() && pt.target.has_value())
+    {
+      clamp_substituted(*side != 0, *pt.target, pt.fmin, pt.fmax);
+    }
+    write_point(*flow_col,
+                lookup_inner(excess_cols, scenario, stage, buid),
+                lookup_inner(fail_cols, scenario, stage, buid),
+                lookup_inner(flow_kink_rows, scenario, stage, buid),
+                pt.fmin,
+                pt.target,
+                pt.fmax);
   }
-  if (re_clamp_qeh) {
-    const auto qeh_it = qeh_cols.find(st_key);
-    if (qeh_it != qeh_cols.end()) {
-      // Same substitution preservation as the per-block clamp above,
-      // at stage scope.
-      if (const auto tgt_it = qeh_target_values_.find(st_key);
-          tgt_it != qeh_target_values_.end())
-      {
-        if (qeh_fcost_only_.at(st_key) != 0) {
-          fmax_e = std::min(fmax_e, tgt_it->second);
-        } else {
-          fmin_e = std::max(fmin_e, tgt_it->second);
-        }
-      }
-      li.set_col_low(qeh_it->second, fmin_e);
-      li.set_col_upp(qeh_it->second, fmax_e);
-      ++total;
+  if (const auto qeh_col = stage_entry(qeh_cols); qeh_col.has_value()) {
+    if (const auto side = stage_entry(qeh_fcost_only_);
+        side.has_value() && has_target_e)
+    {
+      clamp_substituted(*side != 0, target_e, fmin_e, fmax_e);
     }
+    write_point(
+        *qeh_col,
+        stage_entry(qeh_sp_cols),
+        stage_entry(qeh_sn_cols),
+        stage_entry(qkink_rows),
+        fmin_e,
+        has_target_e ? std::optional<Real> {target_e} : std::optional<Real> {},
+        fmax_e);
   }
   return total;
 }

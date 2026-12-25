@@ -36,7 +36,7 @@ until it is added there.
    ```bash
    python3 -m plexos2gtopt -i bundles/pcp_2026-11-07 -o pcp_2026-11-07_d1_exo/case \
      --no-check --write-out all --plexos-legacy \
-     --line-losses-mode tangent_signed_flow --loss-cost-eps 1.0 \
+     --line-losses-mode tangent_signed_flow --loss-thermal-cost 1.0 \
      --horizon-mode hourly --horizon-days 1 --lp-relax \
      --reserve-inertia-term exogenous
    ```

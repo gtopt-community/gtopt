@@ -925,7 +925,10 @@ struct ArResidentRun
   bool flows_resident_after {false};
 };
 
-[[nodiscard]] ArResidentRun ar_resident_run(bool resident, bool evict)
+[[nodiscard]] ArResidentRun ar_resident_run(
+    bool resident,
+    bool evict,
+    ResidentStorage storage = ResidentStorage::memory)
 {
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   ar_set_scenario_inflows(planning, kArWetInflow, kArDryInflow);
@@ -933,6 +936,10 @@ struct ArResidentRun
   planning.options.method = MethodType::sddp;
   planning.options.sddp_options.low_memory_mode = LowMemoryMode::compress;
   planning.options.lp_matrix_options.aperture_resident_collections = resident;
+  // `memory` pins the live element objects (the default under compress
+  // packs them: `compressed`, checked separately below).
+  planning.options.lp_matrix_options.aperture_resident_storage = storage;
+  const bool packed = resident && storage != ResidentStorage::memory;
   const auto stats0 = SystemLP::collection_stats();
   PlanningLP plp(std::move(planning));
   const auto stats1 = SystemLP::collection_stats();
@@ -948,9 +955,15 @@ struct ArResidentRun
     const auto& sys = plp.system(first_scene_index(), PhaseIndex {1});
     CHECK_FALSE(sys.disposable_collections_resident());
     CHECK(sys.aperture_collections_resident() == resident);
-    CHECK((sys.elements<FlowLP>().empty()) == !resident);
-    if (resident) {
+    CHECK(sys.aperture_state_freed() == packed);
+    // Packed: the AR flows (rows + lag info) are dropped until a visit.
+    CHECK((sys.elements<FlowLP>().empty()) == (!resident || packed));
+    if (resident && !packed) {
       CHECK(sys.aperture_resident_bytes() > 0);
+    }
+    if (packed) {
+      CHECK(sys.aperture_resident_bytes() == 0);
+      CHECK_FALSE(sys.aperture_state().empty());
     }
   }
 
@@ -1022,6 +1035,21 @@ TEST_CASE(  // NOLINT
   CHECK_FALSE(off.flows_resident_after);
   CHECK(on.flows_resident_after);
   ar_resident_check_same(on, off);
+
+  SUBCASE("packed AR flows (default under compress) match, no rebuild")
+  {
+    const auto packed = ar_resident_run(
+        /*resident=*/true, /*evict=*/false, ResidentStorage::compressed);
+    CHECK(packed.rebuilds == 0);
+    CHECK(packed.resident_cells > 0);
+    // Between visits the AR flows are packed, not live.
+    CHECK_FALSE(packed.flows_resident_after);
+    ar_resident_check_same(packed, off);
+    const auto disk = ar_resident_run(
+        /*resident=*/true, /*evict=*/false, ResidentStorage::disk);
+    CHECK(disk.rebuilds == 0);
+    ar_resident_check_same(disk, off);
+  }
 
   SUBCASE("evicted cells fall back to the rebuild")
   {

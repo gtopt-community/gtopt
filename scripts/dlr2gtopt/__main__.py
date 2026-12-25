@@ -52,6 +52,7 @@ from dlr2gtopt._spans import (
 from gtopt_shared import weather_source as ws
 from gtopt_shared.case_csv import add_compress_csv_argument
 from gtopt_shared.case_csv import configure as configure_compress_csv
+from gtopt_shared.check_options import parse_args_checked
 
 logger = logging.getLogger("dlr2gtopt")
 
@@ -1532,7 +1533,7 @@ def make_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Console entry point."""
-    args = make_parser().parse_args(argv)
+    args = parse_args_checked(make_parser(), argv)
     configure_compress_csv(args)
     logging.basicConfig(
         level=logging.INFO if args.verbose else logging.WARNING,

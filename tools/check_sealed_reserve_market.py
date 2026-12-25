@@ -107,6 +107,8 @@ VERTEX_SUMMED = (
     "status_sol",
 )
 TOL = 1e-6
+# Solver flags of every solve compared against a golden or another run.
+DETERMINISTIC = ["--set", "solver_options.deterministic_parallel=true"]
 
 
 _SIGNER: list = []  # the bidder minisign key of this run (signs every seal)
@@ -758,7 +760,11 @@ def run_case(gtopt: str, case_json: Path, work: Path) -> list[str]:
         work,
         hour_base=0,
         sealed_format="parquet" if "hard" in case_json.stem else "csv",
-        extra=[],
+        # As run_gtopt.cmake: the goldens pin one optimal vertex, and the
+        # opportunistic parallel CPLEX solve picks a load-dependent one of
+        # the degenerate day (book and raw runs then split the energy
+        # differently over the hours, the same objective).
+        extra=DETERMINISTIC,
     )
     if sentinel is None:
         fails.append("no removed offer to carry the price sentinel")
@@ -792,7 +798,9 @@ def run_case(gtopt: str, case_json: Path, work: Path) -> list[str]:
 
     # Every output sealed: decryption equals run (3).
     out_enc = dirs["encrypted"] / "out"
-    proc = _run(gtopt, files["raw_sealed"], out_enc, key, ["--encrypt-outputs"])
+    proc = _run(
+        gtopt, files["raw_sealed"], out_enc, key, [*DETERMINISTIC, "--encrypt-outputs"]
+    )
     if proc.returncode != 0:
         return fails + [f"encrypted run failed: {proc.stderr[-2000:]}"]
     for p in _files(out_enc):
@@ -847,7 +855,7 @@ def run_ieee118(gtopt: str, work: Path) -> list[str]:
         if float(o["price"]) > base.THETA["ocgt"] + base.DELTA:
             o["price"] = float(PRICE_SENTINELS[0])  # 2 decimals: rules "cen"
             break
-    extra = ["--set", "solver_options.deterministic_parallel=true"]
+    extra = DETERMINISTIC
     fails, dirs, sk, _, _ = _three_runs(
         gtopt,
         planning,

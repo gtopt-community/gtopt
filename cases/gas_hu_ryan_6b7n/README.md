@@ -26,7 +26,7 @@ CC BY 4.0, with attribution as above.
 - daily supplier caps spread evenly (`MaxOP / 24`);
 - the node-1 storage acts as a supply priced at `storcost`, limited to its
   initial level / 24 per hour (no injection);
-- gas shedding 50 $/unit, power shedding 1000 $/MWh, Kirchhoff on;
+- gas shedding 50 \$/unit, power shedding 1000 \$/MWh, Kirchhoff on;
 - 16 tangents per pipe; pipes oriented as in the best of the 2^5
   orientations of the radial tree.
 

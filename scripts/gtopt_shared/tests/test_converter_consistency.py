@@ -157,6 +157,21 @@ def _tcheby(_tmp: Path) -> dict[str, Any]:
     return convert(sysm, TimeGrid("point", sim.stages, nodes=24), sim).planning
 
 
+def _almeida(tmp: Path) -> dict[str, Any]:
+    # pylint: disable-next=import-outside-toplevel
+    from almeida2gtopt.convert import convert
+    from almeida2gtopt.reader import read_inflows, read_system  # pylint: disable=C0415
+    from almeida2gtopt.tests.conftest import (  # pylint: disable=C0415
+        SYSTEM_M3S,
+        inflow_text,
+    )
+
+    (tmp / "TOY2.txt").write_bytes(SYSTEM_M3S.encode("latin-1"))
+    (tmp / "inflows_TOY2.txt").write_text(inflow_text(), encoding="utf-8")
+    sysm = read_system(tmp / "TOY2.txt")
+    return convert(sysm, read_inflows(tmp / "inflows_TOY2.txt")).planning
+
+
 def _sienna_reserves(_tmp: Path) -> dict[str, Any]:
     # pylint: disable-next=import-outside-toplevel
     from sienna2gtopt._reserves import build_reserves
@@ -225,6 +240,7 @@ CONVERTERS: dict[str, Builder] = {
     "gasnet2gtopt": _gasnet,
     "cucdata2gtopt": _cucdata,
     "tcheby2gtopt": _tcheby,
+    "almeida2gtopt": _almeida,
     "mpdist2gtopt": _mpdist,
     "sienna2gtopt": _sienna_reserves,
     "rtsgmlc2gtopt": _rts,

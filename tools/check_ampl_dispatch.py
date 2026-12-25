@@ -248,11 +248,16 @@ def parse_python_sets(text: str) -> dict[str, set[str]]:
 # ─── Checks ──────────────────────────────────────────────────────────────────
 
 
+#: Classes the resolver reads as data, without a registry entry:
+#: ``operation_table`` outputs (``source/user_constraint_lp.cpp``).
+_DATA_CLASSES = frozenset({"operation_table"})
+
+
 def check_python_only_classes(
     py_element_types: set[str], cpp_iter_classes: set[str]
 ) -> list[Finding]:
     findings: list[Finding] = []
-    for cls in sorted(py_element_types - cpp_iter_classes):
+    for cls in sorted(py_element_types - cpp_iter_classes - _DATA_CLASSES):
         findings.append(
             Finding(
                 severity="ERROR",

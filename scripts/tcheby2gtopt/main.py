@@ -34,6 +34,7 @@ from gtopt_shared.point_sampling import (
     parse_commitment_breaks,
     read_commitment_breaks_file,
 )
+from gtopt_shared.check_options import parse_args_checked
 
 from .convert import ConvertOptions, convert
 from .library import build_library, write_json
@@ -52,8 +53,8 @@ def _parser() -> argparse.ArgumentParser:
     cv = sub.add_parser("convert", help="convert one system DB")
     cv.add_argument("system_db", type=Path)
     cv.add_argument("--simu", type=Path, help="simulation DB (stages, inflows)")
-    cv.add_argument("--name", required=True)
-    cv.add_argument("--out-dir", type=Path, required=True)
+    cv.add_argument("--name", required=True, help="case name (output file prefix)")
+    cv.add_argument("--out-dir", type=Path, required=True, help="output directory")
     cv.add_argument(
         "--hours",
         type=float,
@@ -67,9 +68,23 @@ def _parser() -> argparse.ArgumentParser:
         default="2016-01-01",
         help="time zero for date-keyed schedules without a simulation DB",
     )
-    cv.add_argument("--start-hour", type=float, default=0.0)
-    cv.add_argument("--point-values", choices=("wcell", "interp"), default="wcell")
-    cv.add_argument("--drop-hydro-pmin", action="store_true")
+    cv.add_argument(
+        "--start-hour",
+        type=float,
+        default=0.0,
+        help="hours from the time zero where the case window starts (default: %(default)s)",
+    )
+    cv.add_argument(
+        "--point-values",
+        choices=("wcell", "interp"),
+        default="wcell",
+        help="node values of hourly series on point stages (default: %(default)s)",
+    )
+    cv.add_argument(
+        "--drop-hydro-pmin",
+        action="store_true",
+        help="drop pmin of hydro generators (water-short horizons)",
+    )
     add_spill_om_cost_argument(cv)
     cv.add_argument(
         "--commitment-period-rule",
@@ -132,7 +147,12 @@ def _parser() -> argparse.ArgumentParser:
 
     lib = sub.add_parser("library", help="rebuild cases/cheby_small")
     lib.add_argument("--src", type=Path, help="tcheby tests/test_dbs")
-    lib.add_argument("--out", type=Path, required=True)
+    lib.add_argument(
+        "--out",
+        type=Path,
+        required=True,
+        help="output root (normally cases/cheby_small)",
+    )
     return ap
 
 
@@ -160,7 +180,7 @@ def commitment_periods(
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
+    args = parse_args_checked(_parser(), argv)
     if args.cmd == "library":
         for p in build_library(args.src, args.out):
             print(p)

@@ -113,7 +113,7 @@ constexpr std::string_view ieee4b_json = R"(
         "loss_segments": 5,
         "loss_secant_segments": 4,
         "loss_use_sos2": true,
-        "loss_cost_eps": 1e-6
+        "loss_thermal_cost": 1e-6
       }
     },
     "simulation": {

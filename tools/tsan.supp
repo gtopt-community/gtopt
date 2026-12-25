@@ -64,6 +64,14 @@ race:_dl_deallocate_tls
 # OutputContext::write / parquet writers (one file per work-pool task, no
 # shared writer object) racing only inside mimalloc / zstd / zlib buffers
 # reused across threads.
+#
+# Same limit as HiGHS above: when libarrow is inside libstdc++ (the
+# std::ostringstream of Schema::ComputeFingerprint) the stack is "memcpy <-
+# libstdc++ <- parquet_write_table" without a libarrow frame, and concurrent
+# writers of tables that share a Schema are reported ("heap block allocated
+# by arrow::Schema::ComputeFingerprint").  False positive: Fingerprintable
+# publishes the string with a std::atomic compare-exchange inside libarrow.
+# Not suppressed (it would need a gtopt frame).
 race:libarrow.so
 race:libparquet.so
 race:libmimalloc.so

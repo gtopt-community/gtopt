@@ -37,8 +37,6 @@ def test_build_options_sddp_tuning_flags(tmp_path: Path) -> None:
             "3",
             "--convergence-confidence",
             "0.9",
-            "--stationary-gap-ceiling",
-            "0.05",
             "--disable-discharge-limit-for",
             "RALCO",
             "--flow-right-fail-cost",
@@ -53,7 +51,7 @@ def test_build_options_sddp_tuning_flags(tmp_path: Path) -> None:
     assert opts["integer_cuts_mode"] == "none"
     assert opts["min_iterations"] == 3
     assert opts["convergence_confidence"] == pytest.approx(0.9)
-    assert opts["stationary_gap_ceiling"] == pytest.approx(0.05)
+    assert "stationary_gap_ceiling" not in opts
     assert opts["disable_discharge_limit_for"] == "RALCO"
     assert opts["flow_right_fail_cost"] == pytest.approx(7.0)
     assert opts["pumped_storage_files"] == [ps]

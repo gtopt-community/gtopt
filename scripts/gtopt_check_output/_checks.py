@@ -12,10 +12,10 @@ from gtopt_shared.checks import severity_rank
 from gtopt_shared.parallel import Task, run_ordered
 
 from ._loss_arbitrage import (
-    EPS_INVALIDATED,
+    THERMAL_COST_INVALIDATED,
     LossArbitrageReport,
     detect_loss_arbitrage,
-    detect_loss_eps_invalidated,
+    detect_loss_thermal_cost_invalidated,
     format_table_lines,
 )
 from ._battery_simultaneity import (
@@ -26,7 +26,7 @@ from ._battery_simultaneity import (
 )
 from ._loss_exposure import (
     CHECK_ID as LOSS_EXPOSURE_CHECK_ID,
-    compute_loss_eps_exposure,
+    compute_loss_thermal_cost_exposure,
     format_exposure_lines,
 )
 from ._negative_dual_attribution import (
@@ -50,6 +50,14 @@ from ._seepage_floor import (
     detect_seepage_slack,
     format_slack_hits as format_seepage_slack_hits,
     format_hits as format_seepage_floor_hits,
+)
+from ._spill_below_vmax import (
+    CHECK_ID as SPILL_BELOW_VMAX_CHECK_ID,
+    KIND_FICTITIOUS as SPILL_KIND_FICTITIOUS,
+    KIND_PULSE as SPILL_KIND_PULSE,
+    detect_spill_below_vmax,
+    format_hits as format_spill_below_vmax_hits,
+    summarize as summarize_spill_below_vmax,
 )
 from ._hydro_negative_lmp import (
     CHECK_ID as HYDRO_NEG_LMP_CHECK_ID,
@@ -578,10 +586,10 @@ def check_negative_duals(
     return findings, indicator
 
 
-def check_loss_eps_exposure(
+def check_loss_thermal_cost_exposure(
     results_dir: Path, planning: dict, *, workers: int = 1
 ) -> tuple[list[Finding], dict]:
-    """Residual exposure of the ``loss_cost_eps`` guard.
+    """Residual exposure of the ``loss_thermal_cost`` guard.
 
     Counts the (line, block) cells with a negative LMP at either end
     (or a negative dual sum) where ``ε < ½·|λ_a + λ_b|`` -- the region
@@ -591,10 +599,10 @@ def check_loss_eps_exposure(
     :mod:`._loss_exposure`).  One streaming pass over the written
     output; missing streams give a "not available" INFO line.  The
     first finding is the status line; the indicator dict is stored under
-    ``indicators["loss_eps_exposure"]``.  ``workers`` > 1: partitions
+    ``indicators["loss_thermal_cost_exposure"]``.  ``workers`` > 1: partitions
     on a pool, same result.
     """
-    stats = compute_loss_eps_exposure(results_dir, planning, workers=workers)
+    stats = compute_loss_thermal_cost_exposure(results_dir, planning, workers=workers)
     severity = "WARNING" if stats["status"] == "WARN" else "INFO"
     findings = [Finding(LOSS_EXPOSURE_CHECK_ID, severity, stats["message"])]
     findings.extend(
@@ -1187,6 +1195,58 @@ def check_seepage_floor(results_dir: Path, planning: dict) -> list[Finding]:
     return findings
 
 
+def check_spill_below_vmax(
+    results_dir: Path, planning: dict
+) -> tuple[list[Finding], dict]:
+    """Large reservoirs (scalar emax >= 50 hm³) spilling below their
+    effective vmax: fictitious spills and intra-stage spill pulses."""
+    hits, skipped, reason = detect_spill_below_vmax(results_dir, planning)
+    findings: list[Finding] = []
+    kinds = {
+        kind: [h for h in hits if h.kind == kind]
+        for kind in (SPILL_KIND_FICTITIOUS, SPILL_KIND_PULSE)
+    }
+    if reason is not None:
+        findings.append(
+            Finding(SPILL_BELOW_VMAX_CHECK_ID, "INFO", f"skipped: {reason}")
+        )
+    elif hits:
+        for kind, sub in kinds.items():
+            if sub:
+                findings.append(
+                    Finding(
+                        SPILL_BELOW_VMAX_CHECK_ID,
+                        "WARNING",
+                        format_spill_below_vmax_hits(sub, kind=kind),
+                    )
+                )
+    else:
+        findings.append(
+            Finding(
+                SPILL_BELOW_VMAX_CHECK_ID,
+                "INFO",
+                "no large reservoir spills below its maximum level",
+            )
+        )
+    if skipped:
+        findings.append(
+            Finding(
+                SPILL_BELOW_VMAX_CHECK_ID,
+                "INFO",
+                "emax schedule, not checked: " + ", ".join(skipped),
+            )
+        )
+    return findings, {
+        "hits": len(hits),
+        "fictitious": len(kinds[SPILL_KIND_FICTITIOUS]),
+        "pulses": len(kinds[SPILL_KIND_PULSE]),
+        "per_reservoir": summarize_spill_below_vmax(hits).to_dict(orient="records"),
+        "per_reservoir_fictitious": summarize_spill_below_vmax(
+            kinds[SPILL_KIND_FICTITIOUS]
+        ).to_dict(orient="records"),
+    }
+
+
 def check_renewable_curtailment(
     results_dir: Path, planning: dict, top_n: int = 10
 ) -> tuple[list[Finding], dict]:
@@ -1326,7 +1386,7 @@ def check_loss_arbitrage(
 ) -> tuple[list[Finding], LossArbitrageReport]:
     """Flag loss-arbitrage symptoms per line (phantom circulation, loss
     inflation, idle-line loss) and report the worst bus-dual pair-sum
-    per flagged line — the sizing input for ``loss_cost_eps``.
+    per flagged line — the sizing input for ``loss_thermal_cost``.
 
     See :mod:`._loss_arbitrage` for the channel taxonomy and the
     override sizing rule.  The full diagnosis (incl. the override
@@ -1358,25 +1418,31 @@ def check_loss_arbitrage(
     return findings, la_report
 
 
-def check_loss_eps(
+def check_loss_thermal_cost(
     results_dir: Path, planning: dict, *, tol: float = 1e-3, top: int = 20
 ) -> list[Finding]:
-    """Loss-eps acceptance: one WARNING per bus-hour priced below ``−ε``.
+    """Loss-thermal-cost acceptance: one WARNING per bus-hour priced below ``−ε``.
 
-    ``loss_cost_eps`` keeps fictitious losses unprofitable only while
+    ``loss_thermal_cost`` keeps fictitious losses unprofitable only while
     every bus price stays at or above ``−ε``; below it the guard is
     invalidated.  Each finding names the bus, hour, ``λ``, ``ε`` and the
     excess loss ``ℓ − (R/V²)·f²`` booked on the bus's lines (the *top*
     most negative bus-hours are listed, then a count).
     """
-    viol = detect_loss_eps_invalidated(results_dir, planning, tol=tol)
+    viol = detect_loss_thermal_cost_invalidated(results_dir, planning, tol=tol)
     if not viol:
-        return [Finding("loss_eps", "INFO", "loss eps holds: no bus price below -eps")]
+        return [
+            Finding(
+                "loss_thermal_cost",
+                "INFO",
+                "loss thermal cost holds: no bus price below -thermal_cost",
+            )
+        ]
     findings = [
         Finding(
-            "loss_eps",
+            "loss_thermal_cost",
             "WARNING",
-            f"{EPS_INVALIDATED}: {len(viol)} bus-hour(s) priced below -eps "
+            f"{THERMAL_COST_INVALIDATED}: {len(viol)} bus-hour(s) priced below -thermal_cost "
             f"({sum(1 for v in viol if v.excess_mw > 0.0)} with excess loss)",
         )
     ]
@@ -1384,16 +1450,18 @@ def check_loss_eps(
         where = f" on {', '.join(v.lines)}" if v.lines else ""
         findings.append(
             Finding(
-                "loss_eps",
+                "loss_thermal_cost",
                 "WARNING",
-                f"{EPS_INVALIDATED}: bus {v.bus} block {v.block} "
-                f"lambda={v.lam:.3f} < -eps={-v.eps:g}, "
+                f"{THERMAL_COST_INVALIDATED}: bus {v.bus} block {v.block} "
+                f"lambda={v.lam:.3f} < -thermal_cost={-v.thermal_cost:g}, "
                 f"excess loss {v.excess_mw:.3f} MW{where}",
             )
         )
     if len(viol) > top:
         findings.append(
-            Finding("loss_eps", "INFO", f"  ... {len(viol) - top} more bus-hour(s)")
+            Finding(
+                "loss_thermal_cost", "INFO", f"  ... {len(viol) - top} more bus-hour(s)"
+            )
         )
     return findings
 
@@ -1414,7 +1482,7 @@ def run_all_checks(  # pylint: disable=too-many-arguments
     neg_dual_warn_share: float = DEFAULT_NEG_DUAL_WARN_SHARE,
     neg_dual_top_n: int = DEFAULT_NEG_DUAL_TOP_N,
     neg_dual_attribution: bool = True,
-    loss_eps_exposure: bool = True,
+    loss_thermal_cost_exposure: bool = True,
     battery_simultaneity: bool = True,
     battery_simultaneity_tol: float = DEFAULT_BATTERY_SIMULTANEITY_TOL,
     hydro_negative_lmp: bool = True,
@@ -1428,7 +1496,7 @@ def run_all_checks(  # pylint: disable=too-many-arguments
     check or indicator); ``neg_dual_warn_share`` (default 0: any negative
     bus-hour warns; 0.01 = the old 1 % threshold) and
     ``neg_dual_attribution=False`` (no A/B split) tune it.
-    ``loss_eps_exposure=False`` skips the
+    ``loss_thermal_cost_exposure=False`` skips the
     residual ε-guard exposure check; ``battery_simultaneity=False``
     the battery simultaneous charge/discharge check;
     ``hydro_negative_lmp=False`` the hydro generation / spill at a
@@ -1487,11 +1555,13 @@ def run_all_checks(  # pylint: disable=too-many-arguments
             ),
             indicator="negative_duals",
         )
-    if loss_eps_exposure:
+    if loss_thermal_cost_exposure:
         run(
             LOSS_EXPOSURE_CHECK_ID,
-            lambda: check_loss_eps_exposure(results_dir, planning, workers=workers),
-            indicator="loss_eps_exposure",
+            lambda: check_loss_thermal_cost_exposure(
+                results_dir, planning, workers=workers
+            ),
+            indicator="loss_thermal_cost_exposure",
         )
     run("cost_breakdown", lambda: compute_cost_breakdown(results_dir, planning))
     run("battery_soc", lambda: check_battery_soc(results_dir, planning))
@@ -1517,6 +1587,11 @@ def run_all_checks(  # pylint: disable=too-many-arguments
         )
     run("reservoir_levels", lambda: check_reservoir_levels(results_dir, planning))
     run(SEEPAGE_FLOOR_CHECK_ID, lambda: check_seepage_floor(results_dir, planning))
+    run(
+        SPILL_BELOW_VMAX_CHECK_ID,
+        lambda: check_spill_below_vmax(results_dir, planning),
+        indicator="spill_below_vmax",
+    )
 
     def _losses() -> tuple[list[Finding], dict]:
         findings, indicators = check_transmission_losses(results_dir, planning)
@@ -1534,8 +1609,8 @@ def run_all_checks(  # pylint: disable=too-many-arguments
         indicator="loss_arbitrage",
     )
     run(
-        "loss_eps",
-        lambda: check_loss_eps(results_dir, planning, tol=loss_arbitrage_tol),
+        "loss_thermal_cost",
+        lambda: check_loss_thermal_cost(results_dir, planning, tol=loss_arbitrage_tol),
     )
     run.finish()
 

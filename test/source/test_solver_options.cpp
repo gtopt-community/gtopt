@@ -122,7 +122,8 @@ TEST_CASE("SolverOptions - LPAlgo enumeration values")
   CHECK(std::to_underlying(LPAlgo::primal) == 1);
   CHECK(std::to_underlying(LPAlgo::dual) == 2);
   CHECK(std::to_underlying(LPAlgo::barrier) == 3);
-  CHECK(std::to_underlying(LPAlgo::last_algo) == 4);
+  CHECK(std::to_underlying(LPAlgo::automatic) == 4);
+  CHECK(std::to_underlying(LPAlgo::last_algo) == 5);
 }
 
 TEST_CASE("SolverOptions - JSON serialization and deserialization")
@@ -980,12 +981,7 @@ namespace
   if (solver_name != "highs") {
     return requested;
   }
-  const int machine = std::max({
-      1,
-      static_cast<int>(std::thread::hardware_concurrency()),
-      static_cast<int>(gtopt::detected_physical_concurrency()),
-  });
-  return std::min(requested, machine);
+  return clamp_explicit_threads(requested);
 }
 
 }  // namespace

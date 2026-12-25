@@ -17,8 +17,13 @@ SEASONS = 2
 CONDS = 3
 
 
-def write_workbook(path: Path) -> Path:
-    """Write the synthetic workbook to *path*."""
+def write_workbook(path: Path, layout: str = "zenodo") -> Path:
+    """Write the synthetic workbook to *path*.
+
+    *layout* ``"dataport"`` writes the IEEE DataPort form of the same
+    system: no total-cost column in the candidate generation, one group
+    of existing feeders and one of candidate feeders (the replacement
+    as a second circuit in parallel)."""
     wb = openpyxl.Workbook()
     wb.remove(wb.active)
 
@@ -41,32 +46,57 @@ def write_workbook(path: Path) -> Path:
         "Existing generation",
         hdr + [[1, 1, 60.0, 60, None, 1, 32, 2.0, 60]],
     )
-    sheet(
-        "Candidate generation",
-        hdr
-        + [
-            [1, 1, 100.0, 120000, 12e6, 0, None, 1, 32, 5.0, 118000, 590000, 0],
-        ],
-    )
-    sheet(
-        "Existing lines",
-        hdr
-        + [
-            [1, 1, 2, 40.0, 0.4, None, 1, 31, 32, 5.0, 0.1, 0.08, None]
-            + [2, 3, 31, 5.0, 0.12, 0.09],
-            [2, 2, 3, 40.0, 0.2],
-        ],
-    )
-    sheet(
-        "Candidate lines",
-        hdr
-        + [
-            [1, 1, 3, 40.0, 0.3, 500000.0, None]
-            + [1, 3, 31, 10.0, 0.06, 0.045, 7000.0, None]
-            + [11, 32, 33, 5.0, 0.08, 0.06, 5000.0],
-            [2, 1, 3, 40.0, 0.3, 500000.0],
-        ],
-    )
+    if layout == "dataport":
+        sheet(
+            "Candidate generation",
+            [["Transmission level", None, None, None, None, None, "Distribution"]]
+            + [["head"], [1, 1, 100.0, 120000, 0, None, 1, 32, 5.0, 118000, 0]],
+        )
+        sheet(
+            "Existing lines",
+            hdr
+            + [
+                [1, 1, 2, 40.0, 0.4, None, 1, 31, 32, 5.0, 0.1, 0.08],
+                [2, 2, 3, 40.0, 0.2, None, 2, 3, 31, 5.0, 0.12, 0.09],
+            ],
+        )
+        sheet(
+            "Candidate lines",
+            hdr
+            + [
+                [1, 1, 3, 40.0, 0.3, 500000.0, None]
+                + [1, 3, 31, 5.0, 0.12, 0.09, 7000.0],
+                [2, 1, 3, 40.0, 0.3, 500000.0, None]
+                + [2, 32, 33, 5.0, 0.08, 0.06, 5000.0],
+            ],
+        )
+    else:
+        sheet(
+            "Candidate generation",
+            hdr
+            + [
+                [1, 1, 100.0, 120000, 12e6, 0, None, 1, 32, 5.0, 118000, 590000, 0],
+            ],
+        )
+        sheet(
+            "Existing lines",
+            hdr
+            + [
+                [1, 1, 2, 40.0, 0.4, None, 1, 31, 32, 5.0, 0.1, 0.08, None]
+                + [2, 3, 31, 5.0, 0.12, 0.09],
+                [2, 2, 3, 40.0, 0.2],
+            ],
+        )
+        sheet(
+            "Candidate lines",
+            hdr
+            + [
+                [1, 1, 3, 40.0, 0.3, 500000.0, None]
+                + [1, 3, 31, 10.0, 0.06, 0.045, 7000.0, None]
+                + [11, 32, 33, 5.0, 0.08, 0.06, 5000.0],
+                [2, 1, 3, 40.0, 0.3, 500000.0],
+            ],
+        )
     sheet(
         "LTU_Demand growth factors",
         [["Long-term"], ["Scenario", "g"], [1, 1.1], [2, 0.9]],

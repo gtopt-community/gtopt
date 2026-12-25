@@ -17,9 +17,11 @@
 #include <cmath>
 #include <cstdlib>
 #include <format>
+#include <iterator>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -27,6 +29,7 @@
 #include <gtopt/json/json_parse_policy.hpp>
 #include <gtopt/json/json_strict.hpp>
 #include <gtopt/json_canonical.hpp>
+#include <gtopt/number_text.hpp>
 
 namespace gtopt::jcs
 {
@@ -53,6 +56,74 @@ constexpr int max_depth = 256;
   return !raw.empty() && raw.find_first_of(".eE") == std::string_view::npos;
 }
 
+/// Every member name of @p members is ASCII: its bytes then compare and
+/// sort as its UTF-16 code units do.
+[[nodiscard]] bool ascii_names(const std::vector<JsonMember>& members) noexcept
+{
+  return std::ranges::all_of(
+      members,
+      [](const JsonMember& m)
+      {
+        return std::ranges::all_of(
+            m.first,
+            [](char c) { return static_cast<unsigned char>(c) < 0x80U; });
+      });
+}
+
+/// The members of an object sorted by name (UTF-16 code units, RFC 8785).
+[[nodiscard]] std::vector<const JsonMember*> sorted_members(
+    const std::vector<JsonMember>& members)
+{
+  std::vector<const JsonMember*> out;
+  out.reserve(members.size());
+  if (ascii_names(members)) {
+    for (const auto& m : members) {
+      out.push_back(&m);
+    }
+    std::ranges::sort(out, {}, [](const auto* m) -> auto& { return m->first; });
+    return out;
+  }
+  std::vector<std::pair<std::u16string, const JsonMember*>> keyed;
+  keyed.reserve(members.size());
+  for (const auto& m : members) {
+    keyed.emplace_back(to_utf16(m.first), &m);
+  }
+  std::ranges::sort(keyed, {}, [](const auto& k) -> auto& { return k.first; });
+  for (const auto& k : keyed) {
+    out.push_back(k.second);
+  }
+  return out;
+}
+
+/// Throws when two members of an object have one name.
+void refuse_duplicates(const std::vector<JsonMember>& members)
+{
+  // the elements of a case: a few names, compared in place
+  constexpr std::size_t few = 24;
+  if (members.size() <= few && ascii_names(members)) {
+    bool unique = true;
+    for (auto it = members.begin(); unique && it != members.end(); ++it) {
+      unique = !std::ranges::contains(
+          members.begin(), it, it->first, &JsonMember::first);
+    }
+    if (unique) {
+      return;
+    }
+  }
+  // the first duplicate in name order
+  const auto sorted = sorted_members(members);
+  const auto dup = std::ranges::adjacent_find(
+      sorted,
+      [](const auto* a, const auto* b)
+      {
+        return a->first == b->first || to_utf16(a->first) == to_utf16(b->first);
+      });
+  if (dup != sorted.end()) {
+    throw std::runtime_error(
+        std::format("duplicate member '{}'", (*std::next(dup))->first));
+  }
+}
+
 // NOLINTNEXTLINE(misc-no-recursion)
 [[nodiscard]] JsonNode to_node(const JsonValue& v,
                                int depth,
@@ -64,30 +135,18 @@ constexpr int max_depth = 256;
   JsonNode node;
   if (v.is_class()) {
     node.kind = JsonNode::Kind::object;
-    std::vector<std::u16string> keys;
+    node.members.reserve(8);  // the size of a usual case element
     for (const auto& jp : v) {
       if (!jp.name) {
         continue;
       }
       auto name =
           member_name(std::string_view {jp.name->data(), jp.name->size()});
-      keys.push_back(to_utf16(name));
       node.members.emplace_back(std::move(name),
                                 to_node(jp.value, depth + 1, options));
     }
     // Duplicates over ALL members (exclusions never change validity).
-    std::vector<std::size_t> order(keys.size());
-    for (std::size_t i = 0; i < order.size(); ++i) {
-      order[i] = i;
-    }
-    std::ranges::sort(
-        order, [&](std::size_t a, std::size_t b) { return keys[a] < keys[b]; });
-    for (std::size_t i = 1; i < order.size(); ++i) {
-      if (keys[order[i]] == keys[order[i - 1]]) {
-        throw std::runtime_error(
-            std::format("duplicate member '{}'", node.members[order[i]].first));
-      }
-    }
+    refuse_duplicates(node.members);
   } else if (v.is_array()) {
     node.kind = JsonNode::Kind::array;
     for (const auto& jp : v) {
@@ -157,25 +216,19 @@ void emit(std::string& out, const JsonNode& n, const WriteOptions& options)
       return;
     }
     case JsonNode::Kind::object: {
-      std::vector<std::pair<std::u16string, const JsonMember*>> mem;
-      mem.reserve(n.members.size());
-      for (const auto& m : n.members) {
-        if (options.drop_null_members && m.second.is_null()) {
+      out += '{';
+      bool first = true;
+      for (const auto* m : sorted_members(n.members)) {
+        if (options.drop_null_members && m->second.is_null()) {
           continue;
         }
-        mem.emplace_back(to_utf16(m.first), &m);
-      }
-      std::ranges::sort(
-          mem, [](const auto& a, const auto& b) { return a.first < b.first; });
-      out += '{';
-      for (bool first = true; const auto& m : mem) {
         if (!first) {
           out += ',';
         }
         first = false;
-        append_string(out, m.second->first);
+        append_string(out, m->first);
         out += ':';
-        emit(out, m.second->second, options);
+        emit(out, m->second, options);
       }
       out += '}';
       return;
@@ -249,9 +302,21 @@ std::u16string to_utf16(std::string_view s)
 
 void append_string(std::string& out, std::string_view s)
 {
+  const auto plain = [](char ch)
+  {
+    return static_cast<unsigned char>(ch) >= 0x20U && ch != '"' && ch != '\\';
+  };
   out += '"';
-  for (const char ch : s) {
-    const auto c = static_cast<unsigned char>(ch);
+  while (true) {
+    // the run up to the next character to escape in one append
+    const auto* const stop = std::ranges::find_if_not(s, plain);
+    const auto n = static_cast<std::size_t>(stop - s.begin());
+    out += s.substr(0, n);
+    if (n == s.size()) {
+      break;
+    }
+    const auto c = static_cast<unsigned char>(s[n]);
+    s.remove_prefix(n + 1);
     switch (c) {
       case '"':
         out += "\\\"";
@@ -275,11 +340,7 @@ void append_string(std::string& out, std::string_view s)
         out += "\\t";
         break;
       default:
-        if (c < 0x20U) {
-          out += std::format("\\u{:04x}", c);
-        } else {
-          out += ch;
-        }
+        out += std::format("\\u{:04x}", c);
     }
   }
   out += '"';
@@ -293,54 +354,10 @@ std::string es_number(double v)
   if (v == 0.0) {
     return "0";  // also -0
   }
-  // Shortest round-trip digits in scientific form: d[.ddd]e[+-]x.
-  std::array<char, 64> buf {};
-  const auto res = std::to_chars(
-      buf.data(), buf.data() + buf.size(), v, std::chars_format::scientific);
-  std::string_view sci {buf.data(), res.ptr};
-  std::string out;
-  if (sci.front() == '-') {
-    out += '-';
-    sci.remove_prefix(1);
-  }
-  const auto epos = sci.find('e');
-  const auto mant = sci.substr(0, epos);
-  int exp10 = 0;
-  const auto exp_text = sci.substr(epos + 1);
-  std::from_chars(exp_text.data() + (exp_text.front() == '+' ? 1 : 0),
-                  exp_text.data() + exp_text.size(),
-                  exp10);
-  std::string digits;
-  for (const char c : mant) {
-    if (c != '.') {
-      digits += c;
-    }
-  }
-  while (digits.size() > 1 && digits.back() == '0') {
-    digits.pop_back();
-  }
-  const auto k = static_cast<int>(digits.size());
-  const int n = exp10 + 1;  // value = 0.digits * 10^n
-  if (k <= n && n <= 21) {
-    out += digits;
-    out.append(static_cast<std::size_t>(n - k), '0');
-  } else if (0 < n && n <= 21) {
-    out += digits.substr(0, static_cast<std::size_t>(n));
-    out += '.';
-    out += digits.substr(static_cast<std::size_t>(n));
-  } else if (-6 < n && n <= 0) {
-    out += "0.";
-    out.append(static_cast<std::size_t>(-n), '0');
-    out += digits;
-  } else {
-    out += digits.front();
-    if (k > 1) {
-      out += '.';
-      out += digits.substr(1);
-    }
-    out += std::format("e{}{}", n - 1 >= 0 ? "+" : "-", std::abs(n - 1));
-  }
-  return out;
+  std::array<char, number_text_capacity> buf {};
+  const auto* const end =
+      write_shortest_number(buf.data(), v, ecmascript_max_int_digits);
+  return std::string {std::string_view {buf.data(), end}};
 }
 
 std::string number_text(std::string_view raw)

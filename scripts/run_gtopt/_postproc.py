@@ -36,6 +36,9 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
+from gtopt_shared.case_files import load_case_planning
+
+from ._paths import options_block
 
 log = logging.getLogger(__name__)
 
@@ -718,7 +721,7 @@ def effective_pricing_mode(planning: dict, explicit: str | None = None) -> str:
     (gtopt's resolution order)."""
     if explicit:
         return explicit
-    mo = planning.get("options", {}).get("model_options", {}) or {}
+    mo = options_block(planning, "model_options")
     if mo.get("pricing_mode"):
         return str(mo["pricing_mode"]).replace("-", "_")
     try:
@@ -743,8 +746,6 @@ def run_final_postproc(
     analysis is a warning in the report."""
     if not analyses:
         return None
-    # pylint: disable-next=import-outside-toplevel
-    from gtopt_shared.json_input import load_json
 
     report = PostprocReport(
         market=preset.name,
@@ -752,7 +753,7 @@ def run_final_postproc(
         analyses=[a for a in ANALYSES if a in analyses],
     )
     try:
-        planning = load_json(planning_json)
+        planning = load_case_planning(planning_json)
     except (OSError, ValueError) as exc:
         report.warnings.append(f"cannot read {planning_json}: {exc}")
         report.failed = list(report.analyses)

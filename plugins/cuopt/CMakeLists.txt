@@ -41,3 +41,10 @@ if(CUOPT_VERSION MATCHES "^([0-9]+)\\.([0-9]+)(\\.([0-9]+))?")
     GTOPT_CUOPT_COMPILED_VERSION_PATCH=${_cuopt_patch}
   )
 endif()
+
+# `crossover_backend = highs`: the plugin names cuOpt the libhighs of
+# gtopt's own HiGHS plugin (cuOpt searches nowhere).
+if(HIGHS_LIBRARY MATCHES "\\.so")
+  target_compile_definitions(gtopt_solver_cuopt PRIVATE
+    "GTOPT_CUOPT_HIGHS_LIBRARY=\"${HIGHS_LIBRARY}\"")
+endif()

@@ -1,0 +1,283 @@
+{
+ "options": {
+  "output_format": "csv",
+  "output_compression": "uncompressed",
+  "model_options": {
+   "use_single_bus": true,
+   "scale_objective": 1000,
+   "demand_fail_cost": 5000
+  }
+ },
+ "simulation": {
+  "annual_discount_rate": 0.0,
+  "block_array": [
+   {
+    "uid": 1,
+    "duration": 1
+   },
+   {
+    "uid": 2,
+    "duration": 1
+   },
+   {
+    "uid": 3,
+    "duration": 1
+   },
+   {
+    "uid": 4,
+    "duration": 1
+   },
+   {
+    "uid": 5,
+    "duration": 1
+   },
+   {
+    "uid": 6,
+    "duration": 1
+   },
+   {
+    "uid": 7,
+    "duration": 1
+   },
+   {
+    "uid": 8,
+    "duration": 1
+   },
+   {
+    "uid": 9,
+    "duration": 1
+   },
+   {
+    "uid": 10,
+    "duration": 1
+   },
+   {
+    "uid": 11,
+    "duration": 1
+   },
+   {
+    "uid": 12,
+    "duration": 1
+   },
+   {
+    "uid": 13,
+    "duration": 1
+   },
+   {
+    "uid": 14,
+    "duration": 1
+   },
+   {
+    "uid": 15,
+    "duration": 1
+   },
+   {
+    "uid": 16,
+    "duration": 1
+   },
+   {
+    "uid": 17,
+    "duration": 1
+   },
+   {
+    "uid": 18,
+    "duration": 1
+   },
+   {
+    "uid": 19,
+    "duration": 1
+   },
+   {
+    "uid": 20,
+    "duration": 1
+   },
+   {
+    "uid": 21,
+    "duration": 1
+   },
+   {
+    "uid": 22,
+    "duration": 1
+   },
+   {
+    "uid": 23,
+    "duration": 1
+   },
+   {
+    "uid": 24,
+    "duration": 1
+   }
+  ],
+  "stage_array": [
+   {
+    "uid": 1,
+    "first_block": 0,
+    "count_block": 24,
+    "chronological": true
+   }
+  ],
+  "scenario_array": [
+   {
+    "uid": 1
+   }
+  ]
+ },
+ "system": {
+  "name": "uc_configuration",
+  "bus_array": [
+   {
+    "uid": 1,
+    "name": "b1"
+   }
+  ],
+  "demand_array": [
+   {
+    "uid": 1,
+    "name": "load",
+    "bus": 1,
+    "lmax": [
+     [
+      300,
+      280,
+      270,
+      265,
+      270,
+      300,
+      360,
+      430,
+      500,
+      560,
+      600,
+      620,
+      630,
+      620,
+      600,
+      580,
+      590,
+      640,
+      660,
+      640,
+      580,
+      500,
+      420,
+      350
+     ]
+    ]
+   }
+  ],
+  "generator_array": [
+   {
+    "uid": 1,
+    "name": "COAL",
+    "bus": 1,
+    "gcost": 45,
+    "pmax": 250,
+    "capacity": 250
+   },
+   {
+    "uid": 2,
+    "name": "CC1_DIE",
+    "bus": 1,
+    "gcost": 120,
+    "pmax": 300,
+    "capacity": 300
+   },
+   {
+    "uid": 3,
+    "name": "CC1_GNL",
+    "bus": 1,
+    "gcost": [
+     [
+      [
+       62.0,
+       62.0,
+       62.0,
+       62.0,
+       62.0,
+       62.0,
+       62.0,
+       62.0,
+       150.0,
+       150.0,
+       150.0,
+       150.0,
+       62.0,
+       62.0,
+       62.0,
+       62.0,
+       62.0,
+       62.0,
+       62.0,
+       62.0,
+       62.0,
+       62.0,
+       62.0,
+       62.0
+      ]
+     ]
+    ],
+    "pmax": 350,
+    "capacity": 350
+   },
+   {
+    "uid": 4,
+    "name": "GT1",
+    "bus": 1,
+    "gcost": 180,
+    "pmax": 120,
+    "capacity": 120
+   }
+  ],
+  "commitment_array": [
+   {
+    "uid": 1,
+    "name": "uc_COAL",
+    "generator": "COAL",
+    "pmin": 100,
+    "startup_cost": 20000,
+    "min_up_time": 24,
+    "min_down_time": 24,
+    "initial_status": 1,
+    "initial_hours": 48
+   },
+   {
+    "uid": 2,
+    "name": "uc_CC1",
+    "members": [
+     {
+      "generator": "CC1_DIE",
+      "name": "uc_CC1_DIE",
+      "pmin": 150,
+      "noload_cost": 300
+     },
+     {
+      "generator": "CC1_GNL",
+      "name": "uc_CC1_GNL",
+      "pmin": 180,
+      "noload_cost": 200
+     }
+    ],
+    "startup_cost": 9000,
+    "min_up_time": 6,
+    "min_down_time": 4,
+    "ramp_up": 150,
+    "ramp_down": 150,
+    "startup_ramp": 200,
+    "shutdown_ramp": 200,
+    "initial_status": 0,
+    "initial_hours": -10
+   },
+   {
+    "uid": 3,
+    "name": "uc_GT1",
+    "generator": "GT1",
+    "pmin": 20,
+    "startup_cost": 500,
+    "min_up_time": 1,
+    "min_down_time": 1,
+    "initial_status": 0,
+    "initial_hours": -5
+   }
+  ]
+ }
+}

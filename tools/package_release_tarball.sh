@@ -8,8 +8,8 @@
 #   <name>/bin/gtopt
 #   <name>/lib/libspdlog.so.<soname>          ($ORIGIN/../lib of bin/gtopt)
 #   <name>/lib/gtopt/plugins/libgtopt_solver_highs.so (+ .build-id)
-#   <name>/lib/gtopt/plugins/libhighs.so.1, libhighs_extras.so (HiPO),
-#                            libopenblas.so.0 (next to the plugin, $ORIGIN)
+#   <name>/lib/gtopt/plugins/libhighs.so.1, libhighs_extras.so (HiPO,
+#                            OpenBLAS linked in; next to the plugin, $ORIGIN)
 #   <name>/share/gtopt/gtopt-defaults.conf, install-manifest.json, ...
 #   <name>/LICENSE*, README.md, THIRD_PARTY_NOTICES.md
 #

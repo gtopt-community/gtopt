@@ -14,7 +14,8 @@
  *  - `lp_only`: build all scene/phase LP matrices but skip solving;
  *    validating input without running the solver.
  *  - `json_file`: write the merged Planning to a JSON file before solving.
- *  - `lp_file`: write the flat LP model to a `.lp` file before solving.
+ *  - `lp_file`: write the flat LP model to a `.lp` file before solving
+ *    (the LP as solved: monolithic boundary cuts installed first).
  *  - `print_stats`: log pre- and post-solve system statistics.
  *  - `lp_presolve`: enable/disable LP presolve in the solver.
  *  - `lp_debug`: when true, save LP debug files (one per scene/phase for
@@ -36,19 +37,24 @@
 #include <expected>
 #include <filesystem>
 #include <format>
+#include <iostream>
 #include <optional>
 #include <ranges>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
 
+#include <gtopt/ampl_options.hpp>
 #include <gtopt/atomic_file.hpp>
 #include <gtopt/attestation.hpp>
 #include <gtopt/builtin_defaults.hpp>
 #include <gtopt/case_credential.hpp>
 #include <gtopt/confidential_mode.hpp>
 #include <gtopt/csv_table_writer.hpp>
+#include <gtopt/cut_audit_lp.hpp>
 #include <gtopt/file_io.hpp>
 #include <gtopt/future_cost_aliases.hpp>
 #include <gtopt/gtopt_json_io.hpp>
@@ -59,6 +65,7 @@
 #include <gtopt/log_flush.hpp>
 #include <gtopt/log_redact.hpp>
 #include <gtopt/logging.hpp>
+#include <gtopt/lp_build_error.hpp>
 #include <gtopt/main_options.hpp>
 #include <gtopt/names_registry.hpp>
 #include <gtopt/output_cert.hpp>
@@ -75,6 +82,8 @@
 #include <gtopt/security_checks.hpp>
 #include <gtopt/sha256.hpp>
 #include <gtopt/signal_manager.hpp>
+#include <gtopt/solver_options_visit.hpp>
+#include <gtopt/system_arrays.hpp>
 #include <gtopt/system_file_loader.hpp>
 #include <gtopt/temp_registry.hpp>
 #include <gtopt/validate_option_ranges.hpp>
@@ -318,31 +327,15 @@ void setup_trace_log(const MainOptions& opts)
 }
 
 /// Deterministic re-run mode (`integrity_options.deterministic`): one
-/// solver thread for every solver option set, the exact flat-LP hash
-/// (fingerprint level >= 3) and the run manifest.  The SDDP scene /
-/// aperture dispatch stays parallel, so SDDP results are reproducible
+/// solver thread for every solver option set (cascade levels included), the
+/// exact flat-LP hash (fingerprint level >= 3) and the run manifest.  The SDDP
+/// scene / aperture dispatch stays parallel, so SDDP results are reproducible
 /// only within a tolerance (see docs/design/integrity.md).
 void apply_deterministic_mode(PlanningOptions& options)
 {
-  const auto single_thread = [](SolverOptions& so) { so.threads = 1; };
-  const auto single_thread_opt = [&](std::optional<SolverOptions>& so)
-  {
-    if (so) {
-      single_thread(*so);
-    }
-  };
-  single_thread(options.solver_options);
-  single_thread_opt(options.monolithic_options.solver_options);
-  if (options.monolithic_options.mip_start) {
-    single_thread_opt(
-        options.monolithic_options.mip_start->relax.solver_options);
-  }
-  single_thread_opt(options.sddp_options.forward_solver_options);
-  single_thread_opt(options.sddp_options.backward_solver_options);
-  single_thread_opt(
-      options.cascade_options.sddp_options.forward_solver_options);
-  single_thread_opt(
-      options.cascade_options.sddp_options.backward_solver_options);
+  for_each_solver_options(options,
+                          [](SolverOptions& so, std::string_view /*path*/)
+                          { so.threads = 1; });
 
   auto& integrity = options.integrity_options;
   integrity.fingerprint_level =
@@ -352,6 +345,31 @@ void apply_deterministic_mode(PlanningOptions& options)
       "deterministic mode: solver threads=1, fingerprint level {}, run "
       "manifest on",
       *integrity.fingerprint_level);
+}
+
+/// Trust directories say whose signatures count, so a case must not bring
+/// its own: a value of the planning JSON is dropped with a warning.  They
+/// come from `--set`, the environment or `/etc/gtopt`.  Call before the
+/// operator's options are applied.
+void drop_case_trust_dirs(IntegrityOptions& integrity)
+{
+  const auto drop = [](OptName& dir, std::string_view key, std::string_view env)
+  {
+    if (!dir.has_value()) {
+      return;
+    }
+    SPDLOG_WARN(
+        "integrity_options.{} = '{}' of the planning JSON is ignored: a case "
+        "cannot choose the keys it is checked against; use --set "
+        "integrity_options.{}=DIR or ${}",
+        key,
+        *dir,
+        key,
+        env);
+    dir.reset();
+  };
+  drop(integrity.case_trust_dir, "case_trust_dir", case_cred::trust_dir_env);
+  drop(integrity.cut_trust_dir, "cut_trust_dir", cuts::trust_dir_env);
 }
 
 /// Signed run policy (`integrity_options.policy_file`, `--policy`):
@@ -488,6 +506,7 @@ void apply_deterministic_mode(PlanningOptions& options)
   //   built-in default.
   // The JSON files are already merged into `planning`; the config-file
   // defaults fill only what the JSON left unset.
+  drop_case_trust_dirs(planning.options.integrity_options);
   // The options after each input layer, for the range check below (it
   // names the layer that set a value out of range).
   std::vector<OptionLayer> layers;
@@ -496,8 +515,15 @@ void apply_deterministic_mode(PlanningOptions& options)
       .name = "the planning JSON",
       .json = planning_options_to_json(planning.options),
   });
+  // A name that is not one of an option's values throws in `require_enum` /
+  // `require_bool`: an input error ("Invalid" maps to exit code 2).
   if (opts.config_defaults) {
-    apply_config_file_defaults(planning, *opts.config_defaults);
+    try {
+      apply_config_file_defaults(planning, *opts.config_defaults);
+    } catch (const std::invalid_argument& ex) {
+      return std::unexpected(
+          std::format("Invalid config file value: {}", ex.what()));
+    }
   }
   layers.push_back({
       .name = "the config file",
@@ -520,7 +546,17 @@ void apply_deterministic_mode(PlanningOptions& options)
   });
 
   // Specific CLI flags override --set
-  apply_cli_options(planning, opts);
+  try {
+    apply_cli_options(planning, opts);
+    // `--lp-scales`: ask PlanningLP::write_lp for the JSON sidecar.
+    if (opts.lp_scales) {
+      planning.options.lp_scales =
+          require_enum<LpScalesLevel>("lp-scales", *opts.lp_scales);
+    }
+  } catch (const std::invalid_argument& ex) {
+    return std::unexpected(
+        std::format("Invalid command-line flag: {}", ex.what()));
+  }
   layers.push_back({
       .name = "a command-line flag",
       .json = planning_options_to_json(planning.options),
@@ -584,18 +620,28 @@ void apply_deterministic_mode(PlanningOptions& options)
     planning.options.lp_only = opts.lp_only;
   }
 
-  // `--lp-scales`: ask PlanningLP::write_lp for the JSON sidecar.
-  if (opts.lp_scales) {
-    planning.options.lp_scales =
-        require_enum<LpScalesLevel>("lp-scales", *opts.lp_scales);
-  }
-
   // File-backed System content: user constraint files (PAMPL / JSON),
   // reserve-market book tables and the operator δ table.  The same helper
   // finishes every System loaded from a file (cascade `system_file`,
   // aperture systems), so the expansions cannot diverge.
   if (auto fin = finish_loading_system(planning); !fin) {
     return std::unexpected(std::move(fin.error()));
+  }
+
+  // PAMPL run-time options (`ampl.<module>.<param>`): every key of
+  // options.ampl must name a declared option; one INFO line per option
+  // with its effective value and source.  Opt-in: a case without a
+  // `module` line and without options.ampl does nothing here.
+  {
+    const auto cli_keys = ampl_keys_of_set_options(opts.set_options);
+    if (auto ampl_ok = check_ampl_options(
+            planning.system, planning.options.ampl, cli_keys);
+        !ampl_ok)
+    {
+      // "Invalid" maps to exit code 2 (input error).
+      return std::unexpected(
+          std::format("Invalid AMPL option: {}", ampl_ok.error()));
+    }
   }
 
   // Warn when there is no demand-shedding penalty anywhere in the
@@ -645,6 +691,41 @@ private:
   fio::FileCodec m_codec_ {fio::lp_file_codec()};
   OutputFsync m_fsync_ {fio::fsync_policy()};
 };
+
+/// `integrity_options.security_checks` from the planning options: unset or
+/// empty is `std::nullopt` (the CLI flag / environment / default decide);
+/// an unknown word is an input error (exit code 2).  Shared by the run and
+/// by `--check-options`, so the check never passes a value the run refuses.
+[[nodiscard]] std::expected<std::optional<SecurityChecksMode>, std::string>
+security_checks_option(const PlanningOptions& options)
+{
+  const auto& sc = options.integrity_options.security_checks;
+  if (!sc.has_value() || sc->empty()) {
+    return std::optional<SecurityChecksMode> {};
+  }
+  if (const auto mode = parse_security_checks_mode(*sc); mode) {
+    return mode;
+  }
+  return std::unexpected(
+      std::format("Invalid integrity_options.security_checks '{}': "
+                  "expected auto, full or light",
+                  *sc));
+}
+
+/// `keep_partial_outputs = true` is refused in confidential mode (it would
+/// leave partial outputs behind).  Shared by the run and `--check-options`.
+[[nodiscard]] std::expected<void, std::string> check_keep_partial_outputs(
+    const PlanningOptions& options)
+{
+  if (options.keep_partial_outputs.value_or(false)
+      && confidential_mode_active())
+  {
+    return std::unexpected(std::string {
+        "Invalid options: keep_partial_outputs = true is refused in "
+        "confidential mode (it would leave partial outputs behind)"});
+  }
+  return {};
+}
 
 }  // namespace
 
@@ -918,6 +999,44 @@ void setup_file_logging(const MainOptions& opts, bool suppress_stdout)
   return out_dir / "logs";
 }
 
+namespace
+{
+
+/// Make the snapshot @p planning stand for the run it was taken from.
+///
+/// - A relative directory of a planning file is resolved against that
+///   file's directory, so in `<out>/gtopt_state.json` it would name a
+///   directory inside `<out>`: the snapshot holds absolute ones.
+/// - The case files are merged into one, so a cascade level's
+///   `exclude_files` / `only_files` would match nothing: the snapshot
+///   carries the file of each element.
+void complete_snapshot_for_replay(Planning& planning)
+{
+  namespace fs = std::filesystem;
+  const auto make_absolute =
+      [](std::optional<std::string>& dir, const char* default_dir)
+  {
+    const fs::path path {dir.value_or(default_dir)};
+    std::error_code ec;
+    const auto cwd = fs::current_path(ec);
+    if (!ec && path.is_relative()) {
+      dir = (cwd / path).lexically_normal().string();
+    }
+  };
+  make_absolute(planning.options.input_directory, "input");
+  make_absolute(planning.options.output_directory, "output");
+
+  const auto uses_filter = [](const CascadeLevel& level)
+  { return !level.exclude_files.empty() || !level.only_files.empty(); };
+  if (std::ranges::any_of(planning.options.cascade_options.level_array,
+                          uses_filter))
+  {
+    planning.element_origins = element_origin_records(planning.system);
+  }
+}
+
+}  // namespace
+
 /// `<output_directory>/README.md`: self-documenting output-directory guide
 /// (same `<tool>_state.json` convention as the Python converters).
 constexpr std::string_view gtopt_readme_text = R"MD(# gtopt output directory
@@ -950,7 +1069,9 @@ gtopt -s gtopt_state.json
 The snapshot is self-contained; PAMPL `user_constraint_file` references
 are stripped before write (constraints are inlined into
 `user_constraint_array`), so a reload doesn't re-parse them on top of
-already-merged constraints.
+already-merged constraints.  The input and output directories are written
+as absolute paths.  `element_origins` (only with a cascade level that uses
+`exclude_files` / `only_files`) keeps the case file of each element.
 
 ### Reproducibility contract
 
@@ -1156,6 +1277,34 @@ jq '.system | keys' gtopt_state.json
       // An option combination error: input error (exit code 2).
       return std::unexpected(std::format("Invalid options: {}", cc.error()));
     }
+
+    // `--list-ampl-options`: the PAMPL files are parsed and the options
+    // checked by now; print them and stop before any LP work.
+    if (opts.list_ampl_options.value_or(false)) {
+      std::cout << format_ampl_options(list_ampl_options(my_planning.system))
+                << std::flush;
+      return exit_code::success;
+    }
+
+    // `--check-options`: every source is merged and validated by now;
+    // print the effective options and stop before any output, plugin or
+    // LP work.
+    if (opts.check_options.value_or(false)) {
+      // The option-only refusals of the run below, so a value the run
+      // would reject is never echoed with exit code 0.
+      if (auto sc = security_checks_option(my_planning.options); !sc) {
+        return std::unexpected(std::move(sc.error()));
+      }
+      if (auto kp = check_keep_partial_outputs(my_planning.options); !kp) {
+        return std::unexpected(std::move(kp.error()));
+      }
+      auto text = options_json_text(my_planning);
+      if (!text) {
+        return std::unexpected(std::move(text.error()));
+      }
+      std::cout << *text << '\n' << std::flush;
+      return exit_code::success;
+    }
     if (confidential_mode_active()
         || my_planning.options.integrity_options.encrypt_outputs.value_or(
             false))
@@ -1174,19 +1323,11 @@ jq '.system | keys' gtopt_state.json
     // flag and $GTOPT_SECURITY_CHECKS win): set before any solver plugin
     // is loaded, since the costly plugin hashes depend on it.
     {
-      const auto& sc = my_planning.options.integrity_options.security_checks;
-      std::optional<SecurityChecksMode> option_mode;
-      if (sc.has_value() && !sc->empty()) {
-        option_mode = parse_security_checks_mode(*sc);
-        if (!option_mode) {
-          return std::unexpected(
-              std::format("Invalid integrity_options.security_checks '{}': "
-                          "expected auto, full "
-                          "or light",
-                          *sc));
-        }
+      auto option_mode = security_checks_option(my_planning.options);
+      if (!option_mode) {
+        return std::unexpected(std::move(option_mode.error()));
       }
-      set_security_checks_option(option_mode);
+      set_security_checks_option(*option_mode);
       const auto resolved_checks = effective_security_checks();
       SPDLOG_INFO("{}", resolved_checks.describe());
       log_security_checks_marker(resolved_checks);
@@ -1446,10 +1587,8 @@ jq '.system | keys' gtopt_state.json
       // hidden staging name; never in confidential mode.
       const bool keep_partial =
           my_planning.options.keep_partial_outputs.value_or(false);
-      if (keep_partial && confidential_mode_active()) {
-        return std::unexpected(std::string {
-            "Invalid options: keep_partial_outputs = true is refused in "
-            "confidential mode (it would leave partial outputs behind)"});
+      if (auto kp = check_keep_partial_outputs(my_planning.options); !kp) {
+        return std::unexpected(std::move(kp.error()));
       }
       fio::set_keep_partial_outputs(keep_partial);
       // Anonymous O_TMPFILE staging of the result streams (always on in
@@ -1524,6 +1663,7 @@ jq '.system | keys' gtopt_state.json
           return std::unexpected(std::move(r.error()));
         }
       }
+      complete_snapshot_for_replay(snapshot_planning);
       auto snap = write_json_output(snapshot_planning, snapshot_path);
       if (snap) {
         SPDLOG_INFO("  pre-solve state snapshot: {}", snapshot_path);
@@ -1625,9 +1765,20 @@ jq '.system | keys' gtopt_state.json
     }
     return rc;
 
+  } catch (const LpBuildError& ex) {
+    // A missing/invalid datum surfaced while assembling the LP (the
+    // per-element wrap already logged the element, uid, scenario and
+    // stage): an input error of the run, not an internal crash — report
+    // it as-is.
+    return std::unexpected(std::string {ex.what()});
   } catch (const std::exception& ex) {
-    return std::unexpected(
-        std::format("Unexpected critical error: {}", ex.what()));
+    const std::string_view what = ex.what();
+    if (what.starts_with("invalid value '")) {
+      // A bad option value names the option and the accepted values: a user
+      // error, reported as-is (exit 2, classify_error_exit_code).
+      return std::unexpected(std::string {what});
+    }
+    return std::unexpected(std::format("Unexpected critical error: {}", what));
   } catch (...) {
     return std::unexpected("Unknown critical error occurred");
   }

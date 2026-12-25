@@ -52,6 +52,9 @@ from pathlib import Path
 MIN_ZST_BYTES = 4096
 #: zstd level of committed files.
 ZSTD_LEVEL = 19
+#: Trees the rule does not cover.  ``studies/`` holds study inputs and
+#: results committed as their authors wrote them (owner, 2026-12-16).
+EXCLUDED_DIRS = ("studies/",)
 ALLOW_FILE = "tools/csv_uncompressed_allow.txt"
 ZST = ".csv.zst"
 FORBIDDEN = (".csv.gz", ".csv.xz", ".csv.bz2", ".csv.lz4")
@@ -269,7 +272,14 @@ def _git(root: Path, *args: str) -> str:
 
 def tracked_csvs(root: Path) -> list[str]:
     """Every tracked file with a CSV suffix, sorted."""
-    out = _git(root, "ls-files", "-z", "--", *(f"*{s}" for s in CSV_SUFFIXES))
+    out = _git(
+        root,
+        "ls-files",
+        "-z",
+        "--",
+        *(f"*{s}" for s in CSV_SUFFIXES),
+        *(f":(exclude){d}" for d in EXCLUDED_DIRS),
+    )
     return sorted(
         p
         for p in out.split("\0")

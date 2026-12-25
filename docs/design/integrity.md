@@ -39,6 +39,9 @@ files as before and pays one mutex-guarded set insert per input file.
 | `solver` | backend name and library version |
 | `model_input`, `model_input_hash` | SHA-256 of `gtopt_state.json`, the fully merged pre-solve planning |
 | `options`, `options_sha256` | the resolved `PlanningOptions` (canonical JSON) |
+| `model_signature` | RFC 8785 SHA-256 of the `model` options only (`method`, `build_mode`, `annual_discount_rate`, `model_options`, `monolithic_options`, `cascade_options`, `gas_options`, `reserve_market_options`, `input_options` null/missing-cell policies, `variable_scales`, `constraint_mode`; #1103) |
+| `result_signature` | RFC 8785 SHA-256 of the defaults SHA-256 plus the `model` + `numerical` options (`solver_options`, `sddp_options` algorithm/tolerances, `lp_matrix_options` coefficients/scaling, `lp_scales`, `model_options` scaling/tolerances); invariant to cosmetic options |
+| `config_signature` | RFC 8785 SHA-256 of the defaults SHA-256 plus every resolved option (including cosmetic output/log/pool/sanity settings and security settings) |
 | `inputs` | `{role, path, abs_path, variant, size, sha256}` per file read |
 | `process_inputs` | the gtopt binary (`/proc/self/exe`) and every solver plugin |
 | `inputs_digest` | SHA-256 over the sorted `role NUL abs_path NUL sha256 LF` lines |
@@ -51,6 +54,22 @@ actually opened after the format fallback), `aperture_table`,
 and its sibling files, which plugins derive implicitly), `solver_plugin`,
 `binary`.  Internal spill files (LP name spill, saved bases) are not
 inputs and are not recorded.
+
+**Option classes and signatures (#1103).**  `include/gtopt/option_class.hpp`
+classifies every `PlanningOptions` JSON path as `model`, `numerical`,
+`cosmetic` or `security` (a unit test fails when a new option is not
+classified).  `model_signature` hashes the `model` options as resolved
+from the planning JSON, `.gtopt.conf` and the command line; it does not
+include the defaults file, so a model default changed in
+`gtopt-defaults.conf` leaves it unchanged (compare `result_signature`
+when the defaults may differ); `result_signature` also changes with solver / SDDP numerical
+settings or the defaults file, but not with output format, compression,
+rounding, directories, logging, pools or I/O threads; `config_signature`
+changes with any option or the defaults file.  Unlike
+`case.model_options_sha256` (certification-spec §2.3, which pins solver
+tolerances and SDDP settings too), these three signatures separate model,
+numerical and cosmetic changes; they are recorded whenever the manifest is
+enabled, without changing any run behaviour.
 
 **Hashing.**  The pinned in-tree SHA-256 (`include/gtopt/sha256.hpp`,
 FIPS 180-4 vectors in `test_sha256.cpp`), streamed in 1 MiB chunks.

@@ -19,6 +19,7 @@ from gtopt_shared.source_versions import (
     add_source_version_argument,
     apply_source_version,
 )
+from gtopt_shared.check_options import parse_args_checked
 
 from rtsgmlc2gtopt._converter import (
     LOAD_SERIES,
@@ -165,7 +166,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     add_source_version_argument(parser, SOURCE_FORMAT)
     add_log_level_argument(parser)
-    args = parser.parse_args(argv)
+    args = parse_args_checked(parser, argv)
     configure_logging(args, fmt="%(levelname)s %(message)s")
 
     detected = detect_version(args.cache_dir)

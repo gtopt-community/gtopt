@@ -7,6 +7,7 @@
  *            see LICENSING.md
  */
 
+#include <cerrno>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -439,7 +440,7 @@ TEST_CASE("process-wide sandbox gates")  // NOLINT
       REQUIRE_FALSE(refused.has_value());
       CHECK(refused.error().contains("path sandbox"));
 
-      // The same for a compressed planning file: refused
+      // The same for a compressed planning file (#857): refused
       // outside the sandbox (also through a symlink), and its parse errors
       // are not echoed inside.
       sbx_write_packed(l.outside / "packed.json.zst", "{}");
@@ -470,7 +471,7 @@ TEST_CASE("process-wide sandbox gates")  // NOLINT
 
 TEST_CASE("cut-file sidecars are read through the sandbox")  // NOLINT
 {
-  //: the manifest / signature sidecars of a cut file were
+  // #859: the manifest / signature sidecars of a cut file were
   // read with a plain std::ifstream, so a sidecar symlink leading outside
   // the sandbox was followed.
   const Layout l;
@@ -503,7 +504,7 @@ TEST_CASE("cut-file sidecars are read through the sandbox")  // NOLINT
 
 TEST_CASE("refused sandbox streams test false")  // NOLINT
 {
-  // follow-up: a refused sandbox_ifstream / sandbox_ofstream
+  // #859 follow-up: a refused sandbox_ifstream / sandbox_ofstream
   // was a default-constructed stream, which is good(): a caller testing
   // `if (!in)` (as the header documents) took the refusal for an empty,
   // readable file.  A refused or missing stream must be falsy and closed.
@@ -640,4 +641,72 @@ TEST_CASE("sandbox streams open the checked file through its fd")  // NOLINT
   CHECK_FALSE(sandbox_ofstream(l.root / "file_link").is_open());
   CHECK(sandbox_ifstream(l.root / "file_link").is_open());
   CHECK_FALSE(sandbox_ifstream(l.root / "link_out" / "secret.txt").is_open());
+}
+
+TEST_CASE(  // NOLINT
+    "PathSandbox open without openat2 never follows a symlink [regression]")
+{
+  // #1214: without openat2 (ENOSYS: old kernel, seccomp) open_fd
+  // re-opened the checked canonical path with ::open and followed a
+  // component swapped for a symlink after the check.  The fallback walks
+  // the path from the root's fd with O_NOFOLLOW at every step.
+  const auto base = gtopt::test::unique_test_dir("sandbox_nofollow");
+  const auto root = base / "root";
+  const auto outside = base / "outside";
+  std::filesystem::create_directories(root / "sub");
+  std::filesystem::create_directories(outside);
+  std::ofstream(root / "sub" / "file.txt") << "inside";
+  std::ofstream(outside / "secret.txt") << "secret";
+  std::filesystem::create_directory_symlink(outside, root / "link");
+  std::filesystem::create_symlink(outside / "secret.txt", root / "flink");
+
+  const int root_fd = ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  REQUIRE(root_fd >= 0);
+  const auto walk = [&](const std::filesystem::path& rel) -> int
+  { return detail::sandbox_openat_nofollow(root_fd, rel, O_RDONLY, 0600U); };
+
+  SUBCASE("a plain path opens")
+  {
+    const int fd = walk("sub/file.txt");
+    CHECK(fd >= 0);
+    if (fd >= 0) {
+      ::close(fd);
+    }
+    const int dot = walk(".");
+    CHECK(dot >= 0);
+    if (dot >= 0) {
+      ::close(dot);
+    }
+  }
+  SUBCASE("a symlinked directory component is refused")
+  {
+    errno = 0;
+    CHECK(walk("link/secret.txt") == -1);
+    CHECK(errno == ELOOP);
+  }
+  SUBCASE("a symlinked final component is refused")
+  {
+    errno = 0;
+    CHECK(walk("flink") == -1);
+    CHECK(errno == ELOOP);
+  }
+  SUBCASE("a .. component is refused")
+  {
+    errno = 0;
+    CHECK(walk("../outside/secret.txt") == -1);
+    CHECK(errno == EXDEV);
+  }
+  SUBCASE("open_fd through the fallback still reads a checked file")
+  {
+    auto sb = PathSandbox::create(PathSandboxConfig {.root = root});
+    REQUIRE(sb.has_value());
+    detail::set_sandbox_force_no_openat2(true);
+    const auto fd =
+        sb->open_fd(root / "sub" / "file.txt", O_RDONLY, SandboxAccess::read);
+    detail::set_sandbox_force_no_openat2(false);
+    REQUIRE(fd.has_value());
+    ::close(*fd);
+  }
+  ::close(root_fd);
+  std::filesystem::remove_all(base);
 }

@@ -1488,7 +1488,7 @@ DroppedTermKind classify_dropped_term(const SystemContext& sc,
         if (!generator.lookup_generation_col(scenario, stage, block.uid())) {
           return DroppedTermKind::zero_capacity;
         }
-      } else {
+      } else if (!commitment.is_configuration()) {
         const auto& demand = sc.element(commitment.demand_index());
         if (!demand.is_active(stage)) {
           return DroppedTermKind::inactive;

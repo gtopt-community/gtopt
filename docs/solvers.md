@@ -71,7 +71,7 @@ values only where the solution is known to be unique, or through
 aggregates that are less sensitive to ties (total cost, energy by
 technology, total spill) — these too can move when costs tie exactly.  Small
 tie-break costs (for example
-`loss_cost_eps` on line losses) are a deliberate way to make some of these
+`loss_thermal_cost` on line losses) are a deliberate way to make some of these
 choices unique.
 
 ## Solver versions used in development
@@ -84,7 +84,7 @@ note above).
 | Solver | Versions developed / tested with | Notes |
 |--------|----------------------------------|-------|
 | CPLEX | 22.1.1 | |
-| HiGHS | 1.16.1; 1.16.0; 1.15.0; 1.12.0 | 1.16.1 is the CI pin (parallel MIP by default) and the version `install.sh` builds from source when the distribution package is older (Ubuntu 26.04 / Debian 13 ship 1.12.0) |
+| HiGHS | 1.16.1; 1.16.0; 1.15.0; 1.12.0 | 1.16.1 is the pin (parallel MIP by default), as the gtopt fork [HiGHS-dse](https://github.com/gtopt-community/HiGHS-dse) tag `gtopt-1.16.1-dse.8` (`tools/highs_pin.sh`): the HiGHS of every release, `install.sh` build and CI job; distribution packages (Ubuntu 26.04 / Debian 13 ship upstream 1.12.0) are not used |
 | MindOpt | 2.3.0 | `algorithm: barrier` applies to LP solves only: 2.3.0 crashes with barrier on a model with integer columns, so a MIP solves with MindOpt's automatic method (logged once) |
 | SCIP | 9.1.1 | `install.sh` installs the SCIP Opt Suite 10.1.0 package, not yet covered by the test suites |
 | CBC / CLP | 2.10.12 / 1.17.10 | Ubuntu/Debian `coinor-libcbc-dev` / `coinor-libclp-dev` |
@@ -194,14 +194,19 @@ How gtopt's generic solver options map onto HiGHS (1.16):
 |--------------|---------------|
 | `algorithm: default` | `solver=choose` (dual simplex for LPs) |
 | `algorithm: dual` / `primal` | `solver=simplex`, `simplex_strategy=1` / `4` |
-| `algorithm: barrier` | `solver` from `barrier_solver`: `auto` (default) = `ipx`, IPX (serial) in every method; `hipo` = **HiPO** (parallel, opt-in; IPX if the HiGHS build has none); `ipx` = IPX |
+| `algorithm: barrier` | `solver` from `barrier_solver`: `auto` (default) = `hipo` in the monolithic method, `ipx` in SDDP and cascade (#1111); `hipo` = **HiPO** (parallel; IPX if the HiGHS build has none); `ipx` = IPX (serial) |
 | `crossover: none` | `run_crossover=off` (any other value: `on`), set on every solve |
+| `mip_polish_crossover: none` (MIP) | `run_crossover=off` on the cold barrier fixed-integer LP only (unset: `on` there) |
 | `threads: 0` (default) | 4 for an LP, every physical core for a MIP |
 | `mip_lp_algorithm` (MIP root LP) | `mip_lp_solver`: unset/`default` = `choose`, `primal`/`dual` = `simplex`, `barrier` = the `barrier_solver` IPM |
-| `barrier_solver` (MIP) | `mip_ipm_solver`: `auto` = `ipx`, `ipx`, `hipo` |
+| `barrier_solver` (MIP) | `mip_ipm_solver`: as for an LP (`auto` = `hipo` in the monolithic method) |
 | `mip_heuristic_effort` | `mip_heuristic_effort` (unset: HiGHS 0.05, or 0.5 under `mip_start_effort: repair`) |
+| `mip_root_diving` (MIP) | `mip_heuristic_root_diving` = -1 (`auto`), 0 (`off`), 1 (`early`), 2 (`late`); gtopt fork only |
+| `basis_lu` | `simplex_lu_backend` = `gtlu_basis` (`gtlu`, and `auto` on an LP) or `highs` (`native`, and `auto` on a MIP or on the retries of a failed LP); only a gtopt fork built with gtopt-lu. The crossover keeps the LU of HiGHS (`crossover_lu_backend` = `highs`) unless the options file changes it. The static sealed build has no gtopt-lu in HiGHS |
 | `advanced_basis` (warm start) | simplex, presolve off, off the resident basis; a solve with no resident basis stays cold, with presolve (`cold_solve_without_basis: false` applies the warm settings anyway) |
 | `kappa_mode` | `estimate`: `getKappa(exact=false)`; `exact`: `getKappa(exact=true)`; `off`: not computed nor printed (default: `$GTOPT_KAPPA_MODE`, else the compiled default, `off` in release builds) |
+| `dse_carry_over` | the fork's `carry_over_dse_weights_when_adding_rows` / `_adding_cols` / `_when_setting_identical_basis` (gtopt-community/HiGHS-dse only; probe-guarded, upstream HiGHS ignores the flag). Unset: fork default off. See "DSE weight carry-over" below |
+| `mip_speed_profile` (MIP) | for the MIP `run()` only, restored after it: `ipm_cleanup_simplex_strategy` = 4, `ipm_cleanup_near_optimal_max_primal_infeasibility` = 1e3, `carry_over_dse_weights_when_adding_rows` / `_deleting_rows` / `_setting_identical_basis` = true; each option only when the loaded libhighs has it. Unset: off. See "MIP speed profile" below |
 
 - **Barrier is parallel only with HiPO.**  `solver=ipm` picks HiPO when
   `libhighs_extras.so` (built with `-DHIPO=ON`, see `BUILDING.md`) sits
@@ -241,6 +246,33 @@ How gtopt's generic solver options map onto HiGHS (1.16):
 - **crossover is applied on every solve**, so a forward solve with
   `crossover: none` does not leave the backward re-solves of the same
   LP without crossover.  Set `none` in every pass to keep it off.
+- **DSE weight carry-over** (`dse_carry_over: true`, the gtopt HiGHS fork
+  only).  Adding rows to an LP with a useful basis extends the basis with
+  basic slacks, so the resident dual steepest-edge weights stay valid; the
+  fork can carry them into the next dual simplex solve instead of
+  recomputing the O(num_row) weights (measured at 57 % of a warm re-solve
+  after `addRows` when the patch landed).  The SDDP optimality-cut loop
+  (add cut rows, warm dual re-solve) and the forward-pass coordinated seed
+  (an identical-basis `setBasis`) are the target pattern.  Measured on the
+  dep86 LP dump with the gtopt warm path (30 rounds of 6 biting cuts,
+  7 seeds): a wash on iteration counts, ~25 % median warm-re-solve CPU
+  (wins −20…−44 % on 5/7 seeds, one +4 % regression; docs/analysis/
+  dse-carryover-ab.md).  The options stay "experimental, default off" in
+  the fork, so the gtopt flag is opt-in and unset by default.
+- **MIP speed profile** (`mip_speed_profile: true`, the gtopt HiGHS fork).
+  HiGHS solves the MIP root LP by dual simplex from a slack basis; on the
+  CEN PCP unit-commitment MIP (110 h, 321 k rows) that root alone takes
+  hours.  There, `mip_lp_algorithm: barrier` with `barrier_solver: hipo`
+  solves the root by HiPO + crossover, and the fork keeps the crossover
+  basis for the cut loop.  The profile cleans up an imprecise crossover
+  by primal simplex with a relaxed near-optimal test (standalone root:
+  1265 s → 785 s) and carries the DSE weights across the cut rows added
+  and deleted in every separation round (12 h PCP sub-case to 0.01 %:
+  1968 s → 1523 s).  It leaves the root algorithm alone: on the 12 h
+  sub-case the dual-simplex root wins (1523 s vs 2339 s with HiPO).  The
+  options are written for the MIP `run()` only and restored after it,
+  each one only when the loaded libhighs has it, so continuous LP solves
+  and upstream HiGHS are unaffected.
 
 ### SCIP
 
@@ -265,6 +297,23 @@ cuOpt needs an NVIDIA GPU and driver; without one the plugin loads but
 fails its validation and is skipped.  `install.sh` installs it from the
 `libcuopt-cu12` / `libcuopt-cu13` wheels (version `>= 26.10`) when a GPU is
 present.
+
+With the pluggable-backend cuOpt fork (`feat/pluggable-lu-crossover`), the
+CPU basis LU and CPU crossover are selectable per case through
+`solvers/cuopt.cfg` / `cuopt.prm` (see
+[cuOpt tuning file](usage.md#cuopt-tuning-file-cuoptcfg)):
+`simplex_factor_backend = native | gtlu` (`gtopt-lu::BasisLu`, also used
+inside CPU crossover dual/primal pushes and primal clean-up) and
+`crossover_backend = native | highs | off` (HiGHS/IPX crossover loaded at
+run time via the `highs_xover_*` C ABI v1, degrading cleanly to native when
+libhighs does not export it; gtopt names the libhighs of its own HiGHS
+plugin unless `crossover_highs_library` gives another absolute path), with `crossover_highs_cleanup = none | highs |
+cuopt` for the clean-up of a non-optimal HiGHS vertex.  Defaults: `native` LU, and for
+LPs the `highs` crossover when both libraries support it (faster than
+`native` in 12 of 12 runs on four gtopt LPs; `native` for MIPs).  gtopt's
+presolve policy and interior-point vertex warnings are unchanged.  See
+[analysis/cuopt-pluggable-lu-crossover.md](analysis/cuopt-pluggable-lu-crossover.md)
+for the A/B benchmark (`tools/bench_cuopt_pluggable.py`).
 
 ### Gurobi
 
@@ -505,11 +554,11 @@ Plugin details:
     build-id   18f2b2bbf9a2 (manifest: match)
     build tag  v1.2.0-12-gf0130c3ec2ee+ba9d05d3fbb5 (matches this binary)
     clp        runtime 1.17.10, compiled 1.17.10 (match), /usr/lib/x86_64-linux-gnu/libClp.so.1.14.10 [build-id 87fe0c060258]
-    cbc        runtime unknown, compiled 2.10.12 (unchecked), /usr/lib/x86_64-linux-gnu/libCbc.so.3.10.12 [build-id d60be457ef8f]
+    cbc        runtime not reported, compiled 2.10.12 (unchecked), /usr/lib/x86_64-linux-gnu/libCbc.so.3.10.12 [build-id d60be457ef8f]
   cplex: /path/to/build/plugins/libgtopt_solver_cplex.so
     build-id   6f9a68818dc8 (manifest: match)
     build tag  v1.2.0-12-gf0130c3ec2ee+ba9d05d3fbb5 (matches this binary)
-    cplex      runtime unknown, compiled 22.1.1 (static), linked statically into the plugin
+    cplex      runtime not reported, compiled 22.1.1 (static), linked statically into the plugin
 
 plugin check: error (compiled default)
 ```
@@ -533,6 +582,65 @@ but every one was refused or failed to load:` and the refusals.  Both
 exit with code 3.  `No solver plugins found.` and its install hints are
 kept for a run that finds no plugin at all.  The run log shows the same
 identity lines when a plugin loads.
+
+### Solver library build (`gtopt --version`)
+
+`gtopt --version` ends with one line per open-source solver naming the
+build of its library (#1120):
+
+```text
+LP solver libraries:
+  highs      HiGHS 1.16.1 (gtopt-community/HiGHS-dse gtopt-1.16.1-dse.8, githash b82917cea, HiPO)
+  clp        CLP 1.17.10
+  cbc        CBC 2.10.12 (compiled; on CLP 1.17.10)
+  (run `gtopt --solvers` for all solver libraries)
+```
+
+`--version` stays cheap and free of side effects: it opens only the
+HiGHS and OSI (CLP/CBC) plugins, reads their identity entry points and
+runs no validation probe, so no backend, solver environment or licence
+check is created.  The commercial plugins (CPLEX, Gurobi, MindOpt,
+cuOpt) and SCIP are never opened by `--version`.  `gtopt --solvers`
+loads and probes every plugin, as before, and prints the description
+above each solver's identity line; there a plugin without a description
+shows e.g. `cplex 22.1.2 [build-id 1a2b3c4d5e6f]`.
+
+The description comes from the optional plugin entry point
+`gtopt_solver_library_detail` (a bounded, versioned POD like
+`gtopt_solver_build_info`; see `include/gtopt/solver_build_info.hpp`).
+It is informative only: no check reads it, and a plugin without it
+loads as before (no `k_solver_abi_version` bump).  For HiGHS it is
+built from the libhighs actually loaded:
+
+- `githash`: `highsGithash()`, the `git describe --always` HiGHS baked
+  into the library (gtopt's builds give the 9-character commit);
+- the fork: `gtopt-community/HiGHS-dse <tag>` when that githash is the
+  commit pinned in `tools/highs_pin.sh` (compiled into the plugin) or the
+  exact fork tag, the same test as `tools/release/smoke_test.sh`; a
+  library with the fork's DSE options at another commit reads
+  `gtopt-community/HiGHS-dse, not the pinned <tag>`; upstream HiGHS
+  names no fork;
+- `HiPO` / `no HiPO`: whether HiGHS accepts `solver=hipo` (HiPO built in
+  and `libhighs_extras` found next to libhighs).
+
+In `--solvers`, plugins without the entry point (CPLEX, Gurobi, MindOpt,
+SCIP, cuOpt today) show the version they report through
+`gtopt_solver_build_info` (run time, else compiled) and the ELF build-id
+of the loaded library.
+The run log prints the description when a plugin loads.
+
+### Solver validation probe
+
+Every solver a plugin offers is probed once when the plugin loads (and by
+`gtopt --solvers`): a forked child creates a backend and solves a 1x1 LP,
+so a plugin that crashes (ABI mismatch, missing GPU, no licence) takes
+down the child only and its solver is dropped with the reason.  The
+parent waits at most 60 s for each child (one retry for a transient
+failure); a child that has not answered by then is killed and its solver
+is reported as `validation timed out`, so `--solvers` always finishes.
+Set `GTOPT_SOLVER_PROBE_TIMEOUT` to another number of seconds (e.g. for
+a slow GPU initialisation); an invalid value is ignored with a warning.
+The bound applies only to this probe, never to a solve.
 
 ## Adding support for another solver
 
@@ -566,7 +674,10 @@ needed.
    (`solver_backend.hpp`) and make the solver return with its incumbent
    when set (a callback or event handler).  Plugins without it finish
    the running solve before a SIGTERM stop applies.  No ABI bump: the
-   symbol is looked up with `dlsym` and may be absent.
+   symbol is looked up with `dlsym` and may be absent.  Also optional:
+   `gtopt_solver_library_detail(name, SolverLibraryDetail*, out_size)`,
+   the library's own description of its build for `gtopt --version`
+   (see [Solver library build](#solver-library-build-gtopt---version)).
 3. **Build** — a `Find<Name>.cmake` module in `cmake_local/` that locates
    headers and libraries (search the usual system paths and the user's
    home, e.g. `/opt/<name>` and `~/opt/<name>`), a three-line
@@ -625,6 +736,8 @@ headers are Apache-2.0 (see [LICENSE-EXCEPTION.md](../LICENSE-EXCEPTION.md)).
 
 ## See also
 
+- [Solver corpus](solver-corpus.md) — small cases that isolate solver
+  failures, and the case x solver matrix (`gtopt_check_solvers --corpus`)
 - [Usage Guide](usage.md) — `--solver`, `--solvers` and solver options
 - [SDDP Method](methods/sddp.md) — why warm starts matter for apertures
 - [Monolithic Method](methods/monolithic.md)

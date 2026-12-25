@@ -70,13 +70,16 @@ one-time solver plugin load).
 ./build/test/gtoptTests -tc="numerical stability*"
 ```
 
-The `line_flow_abs` pin of `tangent_signed_flow` is the user option
-`loss_flow_abs_cost` (default 0.001 $/MWh, 1e-6 in the LP under
-`scale_objective = 1000`).  The former internal constant (1e-6 $/MWh,
-1e-9 in the LP) sat below the solvers' dual tolerance and stretched the
-`line_loss_envelope` objective range to 9.0 decades; with the default
-it is 6.0 decades (limit 7 in the C++ test, baseline + 0.5 in
-`numerical_stability_baselines.json`).
+The `line_flow_abs` proxy of `tangent_signed_flow` is opt-in: the user
+option `loss_flow_abs_cost` is unset by default, and then no line has a
+`v` column, abs row or `v` chord.  Set (0.001 $/MWh is 1e-6 in the LP
+under `scale_objective = 1000`) it builds the proxy with that cost.  The
+former internal constant (1e-6 $/MWh, 1e-9 in the LP) sat below the
+solvers' dual tolerance and stretched the `line_loss_envelope`
+objective range to 9.0 decades; with the 0.001 pin it was 6.0 decades
+(limit 7 in the C++ test, baseline + 0.5 in
+`numerical_stability_baselines.json`); without the proxy no pin widens
+the range.
 
 ### e2e tests (CTest, label `numstab`)
 

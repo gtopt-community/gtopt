@@ -2,7 +2,7 @@
 /**
  * @file      test_cut_splice_target_discount.cpp
  * @brief     Target present-value factor of the cut splice honours the
- * target's stage discount_factor overrides 
+ *            target's stage discount_factor overrides (internal #914)
  * @date      2026-12-05
  * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
  *            see LICENSING.md
@@ -325,7 +325,7 @@ TEST_CASE(  // NOLINT
 
 TEST_CASE(  // NOLINT
     "cut splice e2e: PLP-style boundary cuts of the same case load as-is "
-    "")
+    "(internal #914)")
 {
   const auto dir = test::unique_test_dir("splice_tdf_e2e");
   const auto csv = dir / "case" / "boundary_cuts.csv";

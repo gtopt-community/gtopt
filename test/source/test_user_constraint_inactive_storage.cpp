@@ -6,7 +6,7 @@
  * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
  *            see LICENSING.md
  *
- *: a term on an element whose `active` schedule is off in
+ * a term on an element whose `active` schedule is off in
  * stage 1 and on in stage 2 must be an implicit 0 in stage 1 and a normal
  * term in stage 2, for every element class.  Before the fix the stage-1
  * row was built before the element had registered any column (it only

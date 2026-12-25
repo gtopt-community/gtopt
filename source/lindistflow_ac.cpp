@@ -122,6 +122,8 @@ LdfAcConfig LdfAcConfig::from(const ModelOptions& mo)
     throw std::invalid_argument(std::format(
         "ac_check_lu_pivot_mode must be relative or absolute (got '{}')", pm));
   }
+  // a static-order failure re-pivots before the dense LU (after 1.4.0)
+  c.lu.threshold_fallback = mo.ac_check_lu_threshold_fallback.value_or(true);
   c.lu.growth_limit = mo.ac_check_lu_growth_limit.value_or(c.lu.growth_limit);
   if (!std::isfinite(c.lu.growth_limit)
       || (c.lu.growth_limit != 0.0 && c.lu.growth_limit < 1.0))
@@ -313,6 +315,13 @@ struct CheckResult
   std::map<Key, double> caps;  ///< |V_AC|² at the capacitor's bus
   std::map<std::tuple<ScenarioUid, StageUid, BlockUid>, double> block_dv;
   std::vector<BlockReport> reports;  ///< per checked block, in order
+  /// LinDistFlow buses the AC power flow of a block did not reach from
+  /// the slack (another radial island with its own reference bus, #910):
+  /// the most of any block, and the first such bus / its block's slack.
+  int unreached {0};
+  std::string unreached_bus {};
+  std::string unreached_slack {};
+  std::string unreached_at {};
 };
 
 [[nodiscard]] bool finite_bound(double v, const LinearInterface& li) noexcept
@@ -974,6 +983,24 @@ private:
                                   : "loop compensation"));
       }
       ++res.blocks;
+      // LinDistFlow buses off the slack's island (NaN voltage, #910): the
+      // AC check covers only the slack's island, and the SLP cannot
+      // linearise the others (`run_ldf_ac` refuses `slp` then).
+      int unreached = 0;
+      for (std::size_t i = 0; i < nb; ++i) {
+        if (w[i] < 0.0 || !std::isnan(r.v[i].real())) {
+          continue;
+        }
+        if (unreached == 0 && res.unreached_bus.empty()) {
+          res.unreached_bus = m_buses_[i]->bus().name;
+          res.unreached_slack =
+              m_buses_[static_cast<std::size_t>(net.slack)]->bus().name;
+          res.unreached_at = std::format(
+              "scenario {} stage {} block {}", scenario.uid(), stage.uid(), bu);
+        }
+        ++unreached;
+      }
+      res.unreached = std::max(res.unreached, unreached);
       double bmax = 0.0;
       for (std::size_t i = 0; i < nb; ++i) {
         if (w[i] < 0.0 || std::isnan(r.v[i].real())) {
@@ -1438,6 +1465,45 @@ std::expected<LdfAcStats, Error> run_ldf_ac(SystemLP& system,
   double obj = li.get_obj_value();
   history.emplace_back(0, obj, pt.max_dv, mean_of(pt));
 
+  // Several radial islands, each with its own reference bus (#910): one
+  // AC power flow from one slack reaches one island only.  The SLP would
+  // feed the NaN AC terms of the other islands into the LP rows (an
+  // "LP_VALIDATION NaN rhs" re-solve that still exited 0), so it is
+  // refused with a clear error; `report` checks the slack's island and
+  // says so.
+  const auto unreached_message = [&](const CheckResult& c)
+  {
+    return std::format(
+        "{} LinDistFlow bus(es) are not connected to the AC slack bus '{}' "
+        "(first: bus '{}' at {}); the AC check covers the slack's island "
+        "only (several radial islands, each with its own reference bus, "
+        "are not supported yet: #910)",
+        c.unreached,
+        c.unreached_slack,
+        c.unreached_bus,
+        c.unreached_at);
+  };
+  const auto refuse_unreached =
+      [&](const CheckResult& c) -> std::optional<Error>
+  {
+    if (cfg.mode != LdfAcMode::slp || c.unreached == 0) {
+      return std::nullopt;
+    }
+    return Error {
+        .code = ErrorCode::InvalidInput,
+        .message = std::format(
+            "ldf_ac_check = slp: {}; split the case into one case per island "
+            "or use ldf_ac_check = report",
+            unreached_message(c)),
+    };
+  };
+  if (auto err = refuse_unreached(pt)) {
+    return std::unexpected(std::move(*err));
+  }
+  if (pt.unreached > 0) {
+    SPDLOG_WARN("LinDistFlow AC check: {}", unreached_message(pt));
+  }
+
   if (cfg.mode == LdfAcMode::slp) {
     if (cfg.fix_integers) {
       const auto view = li.get_col_sol();
@@ -1453,6 +1519,19 @@ std::expected<LdfAcStats, Error> run_ldf_ac(SystemLP& system,
         }
       }
     }
+    // `ldf_slp_fix_integers = false`: every iteration is a MIP.  The
+    // polish of the previous MIP left its plan fixed (`unfix_mip`):
+    // release it, with that plan as the MIP start.
+    const auto resolve_iteration = [&]
+    {
+      if (!cfg.fix_integers && li.mip_fixed()) {
+        const auto x0 = li.get_col_sol_raw();
+        const std::vector<double> x(x0.begin(), x0.end());
+        std::ignore = li.unfix_mip();
+        std::ignore = li.set_mip_start(x, MipStartEffort::repair);
+      }
+      return system.resolve(solver_options);
+    };
     double best = pt.max_dv;
     stats.converged = pt.max_dv < cfg.tolerance;
     for (int it = 1; it <= cfg.max_iterations && !stats.converged; ++it) {
@@ -1461,14 +1540,14 @@ std::expected<LdfAcStats, Error> run_ldf_ac(SystemLP& system,
       if (tr) {
         checker.trust_region(state, /*on=*/true);
       }
-      auto result = system.resolve(solver_options);
+      auto result = resolve_iteration();
       if (tr && (!result || *result != 0)) {
         SPDLOG_WARN(
             "LinDistFlow SLP iteration {}: infeasible inside the trust "
             "region, re-solving without it",
             it);
         checker.trust_region(state, /*on=*/false);
-        result = system.resolve(solver_options);
+        result = resolve_iteration();
       }
       if (!result) {
         return std::unexpected(std::move(result.error()));
@@ -1485,6 +1564,10 @@ std::expected<LdfAcStats, Error> run_ldf_ac(SystemLP& system,
       stats.iterations = it;
       const double new_obj = li.get_obj_value();
       pt = checker.check(/*store_outputs=*/false);
+      // a re-solve can open a switch and split an island off the slack
+      if (auto err = refuse_unreached(pt)) {
+        return std::unexpected(std::move(*err));
+      }
       history.emplace_back(it, new_obj, pt.max_dv, mean_of(pt));
       SPDLOG_INFO(
           "LinDistFlow SLP iteration {}: obj {}, max |V_LDF - V_AC| "
@@ -1512,6 +1595,7 @@ std::expected<LdfAcStats, Error> run_ldf_ac(SystemLP& system,
   stats.mean_dv = mean_of(pt);
   stats.blocks = pt.blocks;
   stats.skipped = pt.skipped;
+  stats.unreached_buses = pt.unreached;
   const auto horizon = summarize(pt);
   write_report(system, history, pt, horizon);
   const double secs =

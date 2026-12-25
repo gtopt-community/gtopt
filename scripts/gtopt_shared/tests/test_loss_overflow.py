@@ -16,8 +16,8 @@ from gtopt_shared.loss_overflow import (
 )
 
 
-def test_eps_matches_gtopt_loss_cost_eps() -> None:
-    # gtopt's default model_options.loss_cost_eps
+def test_eps_matches_gtopt_loss_thermal_cost() -> None:
+    # gtopt's default model_options.loss_thermal_cost
     assert LOSS_OVERFLOW_EPS == 0.1
 
 

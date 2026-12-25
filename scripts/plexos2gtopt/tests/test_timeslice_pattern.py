@@ -161,6 +161,9 @@ def test_energy_usage_hourly_from_pattern_file(tmp_path: Path) -> None:
     assert _with_energy_usage(rp, "B", idx, static).ur_energy_usage == pytest.approx(
         0.3
     )
+    # off (the default): nothing is written
+    off = _UsageFiles(k.db, b, 24, "off")  # type: ignore[arg-type]
+    assert _with_energy_usage(rp, "B", idx, off) is rp
     # the writer averages the hourly coefficient per block
     entry = build_reserve_provision_array(
         (out,), block_layout=tuple((2 * i + 1, 2 * i + 2) for i in range(12))

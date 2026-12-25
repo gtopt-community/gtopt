@@ -36,6 +36,7 @@ from gtopt_wildfire import _risk as rk
 from gtopt_wildfire import _route as rt
 from gtopt_wildfire import _structural as st
 from gtopt_wildfire._live import DEFAULT_CACHE_ROOT, LiveCache, OfflineMiss, Provenance
+from gtopt_shared.check_options import parse_args_checked
 
 logger = logging.getLogger("gtopt_wildfire")
 
@@ -575,7 +576,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point."""
-    args = build_parser().parse_args(argv)
+    args = parse_args_checked(build_parser(), argv)
     logging.basicConfig(
         level=logging.INFO if args.verbose else logging.WARNING,
         format="%(levelname)s %(name)s: %(message)s",

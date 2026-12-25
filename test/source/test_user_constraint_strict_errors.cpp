@@ -176,15 +176,17 @@ TEST_CASE(  // NOLINT
 }
 
 TEST_CASE(  // NOLINT
-    "UC strict — non-linear product (two variables) parse error throws")
+    "UC strict — non-linear product (two variables) throws")
 {
+  // Two single element references parse (either could be an element
+  // parameter); the LP assembly finds both are variables and throws.
   const auto msg = build_error_message(
       make_json("uc_nonlinear",
                 "generator('g1').generation * generator('g1').generation "
                 "<= 100"));
   REQUIRE_FALSE(msg.empty());
   CHECK(msg.find("uc_nonlinear") != std::string::npos);
-  CHECK(msg.find("parse error") != std::string::npos);
+  CHECK(msg.find("non-linear product") != std::string::npos);
 }
 
 TEST_CASE(  // NOLINT

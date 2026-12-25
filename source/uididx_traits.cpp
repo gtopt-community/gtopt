@@ -26,7 +26,9 @@
 #include <utility>
 #include <vector>
 
-#include <arrow/api.h>
+#if GTOPT_USE_ARROW
+#  include <arrow/api.h>
+#endif
 #include <gtopt/fmap.hpp>
 #include <gtopt/logging.hpp>
 #include <gtopt/map_reserve.hpp>
@@ -37,9 +39,11 @@
 namespace gtopt
 {
 
+#if GTOPT_USE_ARROW
 static_assert(
     std::is_same_v<arrow::CTypeTraits<Uid>::ArrayType, arrow::Int32Array>,
     "UidColumn::make_uid_column returns the Uid column's Arrow array type");
+#endif
 
 namespace
 {
@@ -55,9 +59,9 @@ using LongGroups = gtopt::flat_map<Uid, std::shared_ptr<Map>>;
 /// order per uid costs O(rows²/uids) moves (the PNCP inflow table:
 /// ~20 TB of memmove, ~25 min under the build lock).  @p on_dup reports
 /// the first duplicate in row order and throws.
-template<typename Map, typename KeyAt, typename OnDup>
+template<typename Map, typename UidArray, typename KeyAt, typename OnDup>
 [[nodiscard]] auto long_groups_incremental(ArrowIndex num_rows,
-                                           const arrow::Int32Array& uids,
+                                           const UidArray& uids,
                                            const KeyAt& key_at,
                                            const OnDup& on_dup)
     -> LongGroups<Map>
@@ -84,9 +88,9 @@ template<typename Map, typename KeyAt, typename OnDup>
 /// entries `long_groups_incremental` builds, and a duplicate key reports
 /// the same row (the first second occurrence in row order) through the
 /// same @p on_dup.
-template<typename Map, typename KeyAt, typename OnDup>
+template<typename Map, typename UidArray, typename KeyAt, typename OnDup>
 [[nodiscard]] auto long_groups_sorted(ArrowIndex num_rows,
-                                      const arrow::Int32Array& uids,
+                                      const UidArray& uids,
                                       const KeyAt& key_at,
                                       const OnDup& on_dup) -> LongGroups<Map>
 {
@@ -180,10 +184,10 @@ template<typename Map, typename KeyAt, typename OnDup>
 }
 
 /// Dispatch on `input_options.long_index_build`.
-template<typename Map, typename KeyAt, typename OnDup>
+template<typename Map, typename UidArray, typename KeyAt, typename OnDup>
 [[nodiscard]] auto long_groups(LongIndexBuild build,
                                ArrowIndex num_rows,
-                               const arrow::Int32Array& uids,
+                               const UidArray& uids,
                                const KeyAt& key_at,
                                const OnDup& on_dup) -> LongGroups<Map>
 {
@@ -201,11 +205,15 @@ auto table_has_column(const ArrowTable& table, std::string_view name) noexcept
   if (!table) {
     return false;
   }
+#if GTOPT_USE_ARROW
   return table->GetColumnByName(std::string {name}) != nullptr;
+#else
+  return table->get_column(name) != nullptr;
+#endif
 }
 
 auto UidColumn::make_uid_column(const ArrowTable& table, std::string_view name)
-    -> std::expected<std::shared_ptr<arrow::Int32Array>, std::string>
+    -> std::expected<ArrowInt32Array, std::string>
 {
   if (!table) {
     auto msg = std::format("Null table, no column for name '{}'", name);
@@ -235,6 +243,7 @@ auto UidColumn::make_uid_column(const ArrowTable& table, std::string_view name)
     // producing spurious zero UIDs that look like duplicate keys.
     // Concatenate all chunks into a single contiguous array so
     // `Value(i)` is well-defined for every `i < num_rows()`.
+#if GTOPT_USE_ARROW
     std::shared_ptr<arrow::Array> chunk;
     if (column->num_chunks() == 1) {
       chunk = column->chunk(0);
@@ -270,6 +279,45 @@ auto UidColumn::make_uid_column(const ArrowTable& table, std::string_view name)
       return std::unexpected(std::move(msg));
     }
     return result;
+#else
+    // Native tables are single-chunk by construction; concatenate keeps
+    // the multi-chunk case of foreign-derived tables correct anyway.
+    std::shared_ptr<ColumnArray> chunk;
+    if (column->num_chunks() == 1) {
+      chunk = column->chunk(0);
+    } else {
+      auto concat = concatenate_chunks(column->chunks(), ColumnType::int32);
+      if (!concat) {
+        auto msg =
+            std::format("Failed to concatenate {} chunks for column '{}': {}",
+                        column->num_chunks(),
+                        name,
+                        concat.error());
+        SPDLOG_ERROR(msg);
+        return std::unexpected(std::move(msg));
+      }
+      chunk = std::move(*concat);
+    }
+    if (!chunk) {
+      auto msg = std::format("Null chunk in column '{}'", name);
+      SPDLOG_ERROR(msg);
+      return std::unexpected(std::move(msg));
+    }
+
+    // Input tables are normalised to int32 once at read time
+    // (`normalize_integer_columns_to_int32`): any other type here is
+    // an error, never converted.
+    auto result = as_int32_array(chunk);
+    if (!result) {
+      auto msg = std::format("Type mismatch in column '{}': expected {} got {}",
+                             name,
+                             "int32",
+                             column_type_name(chunk->type()));
+      SPDLOG_ERROR(msg);
+      return std::unexpected(std::move(msg));
+    }
+    return result;
+#endif
   } catch (const std::exception& e) {
     auto msg = std::format("Column cast failed: {}", e.what());
     SPDLOG_ERROR(msg);
@@ -286,9 +334,9 @@ auto UidToArrowIdx<ScenarioUid, StageUid, BlockUid>::make_arrow_uids_idx(
   constexpr ArrowPresentMask kBlockBit = 1U << 2U;
 
   ArrowPresentMask mask = 0;
-  std::shared_ptr<arrow::CTypeTraits<Uid>::ArrayType> scenarios_arr;
-  std::shared_ptr<arrow::CTypeTraits<Uid>::ArrayType> stages_arr;
-  std::shared_ptr<arrow::CTypeTraits<Uid>::ArrayType> blocks_arr;
+  ArrowInt32Array scenarios_arr;
+  ArrowInt32Array stages_arr;
+  ArrowInt32Array blocks_arr;
 
   if (table_has_column(table, Scenario::class_name)) {
     auto col = make_uid_column(table, Scenario::class_name);
@@ -369,9 +417,9 @@ auto UidToArrowIdx<ScenarioUid, StageUid, BlockUid>::make_arrow_uids_idx_long(
   constexpr ArrowPresentMask kBlockBit = 1U << 2U;
 
   ArrowPresentMask mask = 0;
-  std::shared_ptr<arrow::CTypeTraits<Uid>::ArrayType> scenarios_arr;
-  std::shared_ptr<arrow::CTypeTraits<Uid>::ArrayType> stages_arr;
-  std::shared_ptr<arrow::CTypeTraits<Uid>::ArrayType> blocks_arr;
+  ArrowInt32Array scenarios_arr;
+  ArrowInt32Array stages_arr;
+  ArrowInt32Array blocks_arr;
 
   if (table_has_column(table, Scenario::class_name)) {
     auto col = make_uid_column(table, Scenario::class_name);
@@ -455,8 +503,8 @@ auto UidToArrowIdx<StageUid, BlockUid>::make_arrow_uids_idx(
   constexpr ArrowPresentMask kBlockBit = 1U << 1U;
 
   ArrowPresentMask mask = 0;
-  std::shared_ptr<arrow::CTypeTraits<Uid>::ArrayType> stages_arr;
-  std::shared_ptr<arrow::CTypeTraits<Uid>::ArrayType> blocks_arr;
+  ArrowInt32Array stages_arr;
+  ArrowInt32Array blocks_arr;
 
   if (table_has_column(table, Stage::class_name)) {
     auto col = make_uid_column(table, Stage::class_name);
@@ -499,12 +547,21 @@ auto UidToArrowIdx<StageUid, BlockUid>::make_arrow_uids_idx(
     const auto res = uid_idx.emplace(key, i);
     if (!res.second) {
       std::string columns;
+#if GTOPT_USE_ARROW
       for (const auto& n : table->ColumnNames()) {
         if (!columns.empty()) {
           columns += ", ";
         }
         columns += n;
       }
+#else
+      for (const auto& f : table->schema()->fields()) {
+        if (!columns.empty()) {
+          columns += ", ";
+        }
+        columns += f.name;
+      }
+#endif
       SPDLOG_ERROR(
           "duplicate (Stage, Block) key {} at row {} — the table has "
           "more than one row per (stage, block) tuple.  Most common "
@@ -532,8 +589,8 @@ auto UidToArrowIdx<StageUid, BlockUid>::make_arrow_uids_idx_long(
   constexpr ArrowPresentMask kBlockBit = 1U << 1U;
 
   ArrowPresentMask mask = 0;
-  std::shared_ptr<arrow::CTypeTraits<Uid>::ArrayType> stages_arr;
-  std::shared_ptr<arrow::CTypeTraits<Uid>::ArrayType> blocks_arr;
+  ArrowInt32Array stages_arr;
+  ArrowInt32Array blocks_arr;
 
   if (table_has_column(table, Stage::class_name)) {
     auto col = make_uid_column(table, Stage::class_name);
@@ -600,8 +657,8 @@ auto UidToArrowIdx<ScenarioUid, StageUid>::make_arrow_uids_idx(
   constexpr ArrowPresentMask kStageBit = 1U << 1U;
 
   ArrowPresentMask mask = 0;
-  std::shared_ptr<arrow::CTypeTraits<Uid>::ArrayType> scenarios_arr;
-  std::shared_ptr<arrow::CTypeTraits<Uid>::ArrayType> stages_arr;
+  ArrowInt32Array scenarios_arr;
+  ArrowInt32Array stages_arr;
 
   if (table_has_column(table, Scenario::class_name)) {
     auto col = make_uid_column(table, Scenario::class_name);
@@ -664,8 +721,8 @@ auto UidToArrowIdx<ScenarioUid, StageUid>::make_arrow_uids_idx_long(
   constexpr ArrowPresentMask kStageBit = 1U << 1U;
 
   ArrowPresentMask mask = 0;
-  std::shared_ptr<arrow::CTypeTraits<Uid>::ArrayType> scenarios_arr;
-  std::shared_ptr<arrow::CTypeTraits<Uid>::ArrayType> stages_arr;
+  ArrowInt32Array scenarios_arr;
+  ArrowInt32Array stages_arr;
 
   if (table_has_column(table, Scenario::class_name)) {
     auto col = make_uid_column(table, Scenario::class_name);

@@ -9,9 +9,15 @@
 
 #include <gtopt/ammonia_node_lp.hpp>
 #include <gtopt/carrier_node_lp.hpp>
+#include <gtopt/coal_node_lp.hpp>
 #include <gtopt/commodity_node_lp.hpp>
+#include <gtopt/diesel_node_lp.hpp>
+#include <gtopt/firewood_node_lp.hpp>
+#include <gtopt/fuel_oil_node_lp.hpp>
 #include <gtopt/hydrogen_node_lp.hpp>
+#include <gtopt/kerosene_node_lp.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/lpg_node_lp.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/sparse_row.hpp>
 #include <gtopt/system_context.hpp>
@@ -66,6 +72,12 @@ bool CarrierNodeLP<Node>::add_to_output(OutputContext& out) const
 template class CarrierNodeLP<ThermalNode>;
 template class CarrierNodeLP<HydrogenNode>;
 template class CarrierNodeLP<AmmoniaNode>;
+template class CarrierNodeLP<DieselNode>;
+template class CarrierNodeLP<FuelOilNode>;
+template class CarrierNodeLP<CoalNode>;
+template class CarrierNodeLP<FirewoodNode>;
+template class CarrierNodeLP<LpgNode>;
+template class CarrierNodeLP<KeroseneNode>;
 template class CarrierNodeLP<CommodityNode>;
 
 }  // namespace gtopt

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
 """Network fingerprints in physical units (P0-5)."""
+
 from __future__ import annotations
 
 import json

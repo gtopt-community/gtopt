@@ -35,6 +35,7 @@ PASS_STYLES = {0: "dim", 1: "bold green", 2: "bold magenta"}
 FINAL_STATES = {
     "converged": ("converged", "bold green"),
     "max_iterations": ("iteration limit", "bold yellow"),
+    "stalled": ("stalled, not converged", "bold yellow"),
     "stopped": ("stopped", "bold yellow"),
     "done": ("done", "bold green"),
 }

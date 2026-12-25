@@ -55,10 +55,13 @@ _gtopt()
             COMPREPLY=( $(compgen -W "auto 2 4 8 16" -- "$cur") )
             return ;;
         --aperture-failure-dump)
-            COMPREPLY=( $(compgen -W "none no_cut all" -- "$cur") )
+            COMPREPLY=( $(compgen -W "none no_cut all timed_out" -- "$cur") )
             return ;;
         --aperture-rescue)
             COMPREPLY=( $(compgen -W "none numerics" -- "$cur") )
+            return ;;
+        --aperture-timeout-retry)
+            COMPREPLY=( $(compgen -W "none elastic" -- "$cur") )
             return ;;
         --infeasibility-dump-after)
             COMPREPLY=( $(compgen -W "-1 0" -- "$cur") )
@@ -105,7 +108,8 @@ _gtopt()
             --naming-dialect --list-dialects
             --sddp-num-apertures --aperture-chunk-mode --aperture-chunk-size
             --aperture-failure-dump --aperture-failure-dump-max
-            --aperture-rescue --infeasibility-dump-after
+            --aperture-rescue --aperture-timeout-retry
+            --infeasibility-dump-after
             --recover
             --sddp-max-iterations --sddp-min-iterations
             --sddp-convergence-tol --sddp-elastic-penalty

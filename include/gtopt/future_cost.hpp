@@ -17,7 +17,8 @@
  *   - the boundary cuts (`cuts_file`: rows `iteration,scene,rhs,<state...>`;
  *     each row is `α ≥ rhs − Σ wvᵣ·Vfinᵣ`, the per-reservoir `-water_value`
  *     slopes on the terminal storage state variables), how they are loaded
- *     (`mode`, `sharing`, `iteration_limit`, `missing_cut_var_mode`,
+ *     (`mode`, `sharing`, `iteration_limit`, `cut_filter`,
+ *     `missing_cut_var_mode`,
  *     `valuation`, `single_cut_equality`),
  *   - the α / `varphi_s` decision variable(s) (one per source scene under
  *     multicut, priced `1/N`), whose optimal value is the realised
@@ -127,13 +128,16 @@ struct FutureCost
   /// `shared` (broadcast every cut onto every scene's terminal α), or
   /// `multicut` (N dedicated `varphi_s`, one per source scene, priced
   /// `1/N`).  Typed enum (no magic strings).  When unset it is derived from
-  /// `mode` (`combined` → `shared`, otherwise `per_scene`).  Deprecated
-  /// aliases: `{sddp,monolithic}_options.boundary_cut_sharing_mode`.
+  /// `mode` (`combined` / `average` → `shared`, otherwise `per_scene`).
+  /// Deprecated aliases: `{sddp,monolithic}_options.boundary_cut_sharing_mode`.
   std::optional<BoundaryCutSharingMode> sharing {};
 
   /// Boundary-cut load mode: `noload`, `separated` (per-scene, default),
-  /// `combined` (broadcast all cuts to all scenes) or `phi_expectation`
-  /// (PLP-literal NVarPhi plane-hydrology φ_j columns).  Typed enum.
+  /// `combined` (broadcast all cuts to all scenes), `phi_expectation`
+  /// (PLP-literal NVarPhi plane-hydrology φ_j columns, the multicut
+  /// expectation) or `average` (per source iteration, the equal-weight
+  /// average of the N plane cuts — the NEWAVE/DECOMP single cut — installed
+  /// on the single α like `combined`).  Typed enum.
   /// Deprecated aliases: `{sddp,monolithic}_options.boundary_cuts_mode`.
   std::optional<BoundaryCutsMode> mode {};
 
@@ -143,6 +147,15 @@ struct FutureCost
   /// `FCFIterationLimit`.  Deprecated aliases:
   /// `{sddp,monolithic}_options.boundary_max_iterations`.
   OptInt iteration_limit {};
+
+  /// Reduction of the mode's cut set before install: `none` (default, every
+  /// cut) or `dominated` (merge roundoff duplicates, then drop each cut that
+  /// another cut or the max of the others bounds from above everywhere on
+  /// the box of the terminal state columns — exact small LP per cut, within
+  /// each α target group).  The max-envelope is unchanged on the box, so
+  /// the LP optimum is the same with fewer rows.  Applies to every mode and
+  /// to both methods (one loader).
+  std::optional<BoundaryCutFilter> cut_filter {};
 
   /// How a cut row naming a state variable that is not in the model is
   /// handled: `skip_coeff` (default — drop that coefficient, keep the cut)

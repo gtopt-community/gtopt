@@ -211,6 +211,45 @@ describe("authorizeRequest", () => {
     it("keeps the GET /api liveness probe public", () => {
       expect(authorizeRequest({ ...base, path: "/api", host: "evil.com" }, env).ok).toBe(true);
     });
+
+    // CSRF: a page on another site POSTs a case to http://127.0.0.1:3000
+    // (a CORS simple request, no preflight); its Host is loopback.
+    it("rejects cross-origin state changes from browsers", () => {
+      const host = "127.0.0.1:3000";
+      for (const extra of [
+        { origin: "https://evil.example" },
+        { origin: "http://localhost:8080" },
+        { origin: "null" },
+        { origin: "not a url" },
+        { secFetchSite: "cross-site" },
+      ]) {
+        const r = authorizeRequest(
+          { ...base, path: "/api/jobs", host, method: "POST", ...extra },
+          env
+        );
+        expect(r).toEqual(expect.objectContaining({ ok: false, status: 403 }));
+      }
+      const stop = authorizeRequest(
+        { ...base, path: "/api/jobs/x/stop", host, method: "post", origin: "https://evil.example" },
+        env
+      );
+      expect(stop.ok).toBe(false);
+    });
+
+    it("keeps same-origin, non-browser and read-only requests working", () => {
+      const host = "127.0.0.1:3000";
+      for (const extra of [
+        { origin: "http://127.0.0.1:3000", secFetchSite: "same-origin" },
+        {},
+        { method: "GET", origin: "https://evil.example" },
+      ]) {
+        const r = authorizeRequest(
+          { ...base, path: "/api/jobs", host, method: "POST", ...extra },
+          env
+        );
+        expect(r.ok).toBe(true);
+      }
+    });
   });
 
   describe("with a configured token", () => {

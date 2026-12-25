@@ -211,6 +211,34 @@ gtopt my_case.json --set model_options.continuous_phases=all
 5. The LP/MIP is solved; output files include `status_sol`, `startup_sol`,
    and `shutdown_sol` per committed generator
 
+### Non-chronological stages
+
+`Stage.chronological` defaults to `false`.  A stage that is not
+chronological (representative / load-duration blocks, or a plain hourly
+day that forgot the flag) has no block order, so a `Commitment` there
+gets the **per-block formulation**: one status $u$ per block with only
+$P^{\min} u \le p \le P^{\max} u$ and the no-load cost.  Every
+inter-block datum is ignored on that stage: `ramp_up` / `ramp_down`,
+`startup_ramp` / `shutdown_ramp`, `startup_cost` / `shutdown_cost` /
+`startup_wear_cost`, the hot / warm / cold start tiers, `min_up_time` /
+`min_down_time`, `max_starts` / `min_starts`, `commitment_period` and
+`initial_power`.
+
+`validate_planning` reports it according to
+`model_options.uc_nonchronological_data` (#1159):
+
+| Value | Effect |
+|---|---|
+| `warn` (default) | One warning per run: the number of affected commitments, the first five names with their ignored fields, and the first non-chronological stage |
+| `error` | The same message as a validation error: the case is rejected |
+| `ignore` | Silent (e.g. a deliberate load-duration study) |
+
+Set `"chronological": true` on the stage to build the full model, or
+`--set model_options.uc_nonchronological_data=error` to make a run fail
+instead of dropping ramps silently.  Zero-valued start / stop costs are
+not reported (dropping them changes nothing).  The option only affects
+validation; the LP is the same for every value.
+
 ---
 
 ## 4. The Three-Bin Formulation
@@ -235,6 +263,7 @@ and $w$ is selected by `transition_integrality` (per unit, else
 | `auto` (default) | binary (the three-binary model) |
 | `continuous` | always continuous in $[0, 1]$ (smaller MIP, not exact with start / stop ramps) |
 | `binary` | always binary |
+| `selective` | continuous, and binary only for the units whose $v$ / $w$ enter a ramp (C4 / C5), start-up tier, power-based, min-starts or user / PAMPL row, or carry a negative cost — decided after the whole LP is assembled; exact (see below) |
 
 **Why $v$, $w$ are binary.**  C1 ($u_t - u_{t-1} = v_t - w_t$) and C3
 ($v_t + w_t \le 1$) alone admit $v = w = \tfrac12$ on a unit that stays
@@ -246,6 +275,27 @@ binary (UnitCommitment.jl's Gar1962 model: binary `switch_on` /
 (`transition_status_rows`), which make continuous $v$, $w$ exact for an
 integral $u$ (Knueven, Ostrowski & Watson [K20]; Rajan & Takriti
 [RT05]); they were removed — see C3.
+
+**`selective`.**  The tie $v = w = x$ is only harmful where a row rewards
+it.  In C1, C3, the min up / down rows ($\sum u - n \cdot v \ge 0$,
+$\sum u + n \cdot w \le n$, incl. the cross-stage continuations) and the
+max-starts rows ($\sum v \le N$), lowering $v$ and $w$ together to 0
+keeps the row satisfied, and the objective changes by
+$-(c_v + c_w) \cdot x \le 0$.  So `selective` builds $v$, $w$ continuous and,
+once every element and user constraint row is in the LP, declares
+binary all $v$, $w$ of a unit that appear in any other row (ramps with
+$SU\cdot v$ / $SD\cdot w$, start-up tiers, power-based rows, min starts,
+user / PAMPL rows) or have a negative cost.  The selective MIP has the
+same optimal value as `auto`; a remaining tie (possible with zero start /
+stop costs, or in an incumbent within the MIP gap) is a solution of the
+exact model after lowering, and the output does exactly that: each pair
+is written as $\mathrm{round}(v - m)$, $\mathrm{round}(w - m)$ with
+$m = \max(0, \min(v, w))$ (never 1 / 1).  Keeping zero-cost units
+binary instead would forfeit most of the reduction, since many units
+have no start / stop cost.  On the CEN PCP 12 h case: 27 of 1,134 units
+binary, 3,984 instead of 10,344 binaries, HiGHS 1,200 s instead of
+3,038 s at a 0.5 % gap, and within 0.008 % of the CPLEX optimum at a
+1e-4 gap.  CLI: `--set model_options.transition_integrality=selective`.
 
 The hot / warm / cold start selectors (§4.6) follow
 `startup_tier_integrality` (per unit, else `model_options`):
@@ -354,6 +404,30 @@ meaningful ramping limitations (large coal, nuclear).  Set `startup_ramp`
 and `shutdown_ramp` when the startup/shutdown trajectory differs from
 normal ramping.  If omitted, the startup/shutdown ramp defaults to $P_\max$.
 
+#### Relaxed commitments: the $v = w$ ramp bypass
+
+With integral $u$, $v$, $w$ the ramp rows are exact.  In a relaxed run
+(`relax: true`, a phase in `continuous_phases`, `--no-mip`, or
+`transition_integrality = continuous`) $v$ and $w$ are continuous, and
+C1 ($u_t - u_{t-1} = v_t - w_t$) plus C3 ($v_t + w_t \le 1$) admit
+$v_t = w_t = x \le \tfrac12$ on a unit whose status does not change.
+That pair is free in C1 but adds $SU\cdot x$ to the C4 right-hand side
+and $SD\cdot w_{t+1}$-type room to C5, so the unit can ramp by up to
+$RU + \tfrac12 SU$ per period — with the default $SU = P^{\max}$, half
+the unit's capacity on top of `ramp_up`.  The only price of the bypass
+is $`x\,(c^{SU} + c^{SD})`$: with no `startup_cost` / `shutdown_cost` it
+costs nothing, and the relaxed ramp is effectively lifted (#1159:
+a unit with `ramp_up` 20 MW/h moved 110 MW in one hour).
+
+This is a valid but weak relaxation, kept on purpose: the rows
+$v \le u$, $w \le 1 - u$ that close it were removed (C3b) because they
+made the relaxed CEN PCP LP numerically degenerate.  To keep ramps
+binding in a relaxed run, give the unit a start or stop cost (the bypass
+then costs $`x\,(c^{SU} + c^{SD})`$ per period), set an explicit
+`startup_ramp` / `shutdown_ramp` close to `ramp_up` / `ramp_down`, or
+keep $v$, $w$ binary (`transition_integrality = binary`, outside
+`relax` / `continuous_phases`).
+
 ### 4.4 Minimum Up/Down Time (C6–C7)
 
 These constraints prevent short cycling of thermal units.
@@ -391,6 +465,32 @@ least $DT_g$ periods.
 **Non-uniform block durations**: The implementation correctly handles
 variable-length blocks by accumulating durations rather than counting
 fixed-length blocks.
+
+#### C6₀ / C7₀: Carry-over from before the horizon
+
+C6 / C7 fire on in-horizon starts and stops only.  The obligation the
+unit brings into the horizon comes from `initial_status` $u_g^0$ and
+`initial_hours` $H_g^0$ (hours already spent in that status):
+
+```math
+u_{g,p} = 1 \quad orall p:\ t_p < UT_g - H_g^0 \qquad (u_g^0 = 1),
+\qquad
+u_{g,p} = 0 \quad orall p:\ t_p < DT_g - H_g^0 \qquad (u_g^0 = 0)
+```
+
+with $t_p$ the start time [h] of period $p$ counted with real durations
+from the horizon start.  A period that starts inside the window is fixed
+whole (a block or cell partly inside counts as inside, the conservative
+rule).  They are column bounds on $u$, not rows: the MIP-start dive and
+presolve see them directly, and C1 then fixes $v$ / $w$.  Configuration
+commitments bound the configuration status $y$; the window continues over
+the linked stages of the phase (`commitment_cross_stage`) and is not
+re-applied after a phase boundary.  Explicit data wins: the first period
+where `fixed_status` / `must_run` / `Generator.pmin > 0` (against OFF) or
+`fixed_status = 0`, no capacity, `pmax < Commitment.pmin` or a first-block
+`ramp_up` that cannot reach `pmin` from `initial_power` (against ON)
+contradicts the window ends it there, with a WARNING naming the unit and
+blocks (never an infeasible LP).  `initial_hours` unset → no carry-over.
 
 ### 4.5 Startup Cost Tiers (C8–C10)
 
@@ -475,7 +575,13 @@ leaves the LP unchanged.
 stages keep the block formulation.  Point-sampled stages already sample
 instantaneous power at their nodes and keep their own formulation (a
 warning is issued).  Expandable generators (a capacity column) also fall
-back to the energy-block rows, with a warning.
+back to the energy-block rows, with a warning.  Battery commitments
+always use the energy-block rows: the charge mode (a demand target) and
+the discharge mode, both the synthetic `uc_<bat>_gen` and an explicit
+`battery` + `mode = "discharge"` Commitment.  An inverter steps from 0 to
+full discharge within a block, which the trapezoid PB2 forbids (it would
+deliver only half of the step); an explicit `uc_formulation =
+"power_based"` on a battery commitment is a validation error.
 
 **Time grid.**  The blocks $b = 1..B$ of a stage have real durations
 $\Delta_b$ and boundaries $\tau_0 < \tau_1 < \dots < \tau_B$ ($\tau_b$ = end
@@ -516,12 +622,17 @@ let $k^+(b) = k(b) + 1$ be the next period (wrapped on cyclic stages).
 with the events moved to the commitment grid):
 
 ```math
-\hat p_b = \underline P_b\,\bigl(u_{k(b)} + E_b\,v_{k^+(b)}\bigr) + p_b
+\hat p_b = \underline P_b\,u_{k(b)}
+ {}+ E_b\,\bigl(\beta_b\,v_{k^+(b)} - (\underline P_b - \delta_b)\,w_{k^+(b)}\bigr)
+ {}+ p_b
  {}+ \sum_{s} f^{SU}\!\bigl(T_s - \tau_b\bigr)\,v_s
  {}+ \sum_{d} f^{SD}\!\bigl(\tau_b - T_d\bigr)\,w_d .
 ```
 
-Here $T_k$ is the start instant of period $k$.  $f^{SU}(\delta)$, for
+Here $T_k$ is the start instant of period $k$.  $\beta_b$ and $\delta_b$
+are the start-up and shut-down levels at $\tau_b$ (see "Time-varying
+limits" below; both are $\underline P$ for constant limits, the form of
+[5]).  $f^{SU}(\delta)$, for
 $\delta > 0$ hours before the start, is the piecewise-linear start-up
 trajectory through $(0, \underline P)$ and
 $`(j\,h, P^{SU}_{S^U+1-j})`$, $j = 1..S^U$, and $0$ beyond $S^U h$.
@@ -559,8 +670,8 @@ and 26; TSTE 2016 [6], eqs. 13–14):
 
 ```math
 p_b + \sum_i r^{+}_{i,b} \le (\overline P_b - \underline P_b)\,u_{k(b)}
- {}- E_b\,(\overline P_b - SD)\,w_{k^+(b)}
- {}+ E_b\,(SU - \underline P_b)\,v_{k^+(b)},
+ {}- E_b\,\bigl(\overline P_b - \underline P_b - (SD_b - \delta_b)\bigr)\,w_{k^+(b)}
+ {}+ E_b\,(SU_{b+1} - \beta_b)\,v_{k^+(b)},
 \qquad
 p_b - r^{-}_{i,b} \ge 0 .
 ```
@@ -568,8 +679,13 @@ p_b - r^{-}_{i,b} \ge 0 .
 The last boundary of a non-cyclic stage has no next period ($E_B$ terms
 vanish, eq. 5 of [5]).  $r^{\pm}_{i,b}$ are the up / down provisions of
 the unit's `ReserveProvision`s in block $b$, read at $\tau_b$.  $SU$ / $SD$
-are `startup_ramp` / `shutdown_ramp` (default $\overline P$).  A unit
-with a start-up (shut-down) trajectory uses $SU = \underline P$
+are `startup_ramp` / `shutdown_ramp`.  Unset, a unit with `ramp_up`
+(`ramp_down`) gets $SU = \underline P + RU \Delta_b$
+($SD = \underline P + RD \Delta_b$), clamped to $\overline P$: a start or
+a stop cannot jump past the unit's own ramp (before 1.5.0 the default was
+$\overline P$, which let a 25 MW/h unit stop from 60 MW straight to 0).
+A unit without a ramp limit keeps $SU = SD = \overline P$ (quick start).
+A unit with a start-up (shut-down) trajectory uses $SU = \underline P$
 ($SD = \underline P$), the slow-start case of [5].
 
 **PB5 / PB6 — instantaneous ramps and ramp capability** ([6], eqs.
@@ -577,11 +693,11 @@ with a start-up (shut-down) trajectory uses $SU = \underline P$
 
 ```math
 p_b - p_{b-1} + \sum_i r^{+}_{i,b} \le RU\,\Delta_b\,u_{k(b)}
- {}+ E_b\,(SU - \underline P_b)\,v_{k^+(b)},
+ {}+ E_b\,(SU_{b+1} - \beta_b)\,v_{k^+(b)},
 ```
 ```math
 p_{b-1} - p_b + \sum_i r^{-}_{i,b} \le RD\,\Delta_b\,u_{k(b)}
- {}+ F_b\,(SD - \underline P_b)\,w_{k(b)} .
+ {}+ F_b\,(SD_{b-1} - \delta_{b-1})\,w_{k(b)} .
 ```
 
 The power is linear between the boundaries.  Inside the up state
@@ -591,22 +707,56 @@ reserve deliverable: from $\hat p_{b-1}$ the unit can still reach
 $\hat p_b \pm r^{\pm}_b$ at $\tau_b$ (one reserve product per direction is
 both a capacity and a ramp-capability reserve; [6] keeps them separate).
 
+**Time-varying limits: start-up and shut-down levels.**  With per-block
+$\underline P_b$, $\overline P_b$ the boundary $\tau_b$ between blocks $b$
+and $b+1$ belongs to two blocks.  A start-up there ($v_{k^+} = 1$, block $b$
+off) brings the unit to the minimum of the **starting** block $b+1$; a
+shut-down ($w_{k^+} = 1$, block $b+1$ off) leaves from the minimum of the
+**stopping** block $b$.  Each level is capped by the availability of the
+adjacent off block (wrapped on cyclic stages; $x^{+} = \max(x, 0)$):
+
+```math
+\beta_b = \min\bigl(\underline P_{b+1},\ \overline P_b^{+}\bigr),
+\qquad
+\delta_b = \min\bigl(\underline P_b,\ \overline P_{b+1}^{+}\bigr).
+```
+
+The start-up room above $\beta_b$ is $SU_{b+1}$ of the starting block, the
+shut-down room above $\delta_b$ is $SD_b$ of the stopping block.  The cap
+is the physics of an unavailable hour: the off block $b$ before a start
+has $\hat p_b \le \overline P_b$ and $g_b \le \overline P_b$, so a unit
+with $\overline P_b = 0$ (maintenance, a pmax-zero hour) cannot ramp up
+through it; it starts from zero exactly at $\tau_b$ and block $b+1$ holds
+the start-up ramp ($g_{b+1} = \tfrac12(0 + \hat p_{b+1})$).  Likewise a unit
+unavailable after its last up block ramps down to zero by the end of that
+block.  The previous rows used $\underline P_b$ of the off block for the
+start-up term, which made such starts infeasible (e.g. $\overline P = 0$,
+$\underline P = 5$ before a start into a block with $\underline P = 0$:
+$5 \le \hat p_b \le 0$).  For constant limits
+$\beta_b = \delta_b = \underline P$ and the rows are those of [5]; a lower
+$\beta_b$ only appears where the old level was infeasible and a lower
+$\delta_b$ only widens the shut-down range, so no previously feasible
+schedule is cut.  The initial boundary $\tau_0$ of a non-cyclic stage
+keeps $\underline P_1$ (the availability before the horizon is unknown).
+
 **PB7 — one-block outages** (a gtopt addition).  When a commitment
 period $k$ is a single block, a shut-down at $T_k$ followed by a start-up
 at $T_{k+1}$ ($w_k = v_{k^+} = 1$, $u_k = 0$) would let the trapezoid of
 the "off" block run straight from $SD$ to $SU$.  With the default
-$SU = SD = \overline P$ a unit could then cycle off for one block, keep
+$SU = SD = \overline P$ (a unit without ramp limits) a unit could then cycle off for one block, keep
 its output, skip its no-load cost and bypass its ramp limit.  Two rows
-force both boundaries of such an outage to $\hat p = \underline P$:
+force both boundaries of such an outage to the shut-down / start-up
+level ($\hat p_{b-1} = \delta_{b-1}$, $\hat p_b = \beta_b$; $\underline P$ for
+constant limits):
 
 ```math
-p_b + (SU - \underline P)\,w_k - (\overline P - \underline P)\,u_k
- \le SU - \underline P,
+p_b + (SU_{b+1} - \beta_b)\,w_k - (\overline P_b - \underline P_b)\,u_k
+ \le SU_{b+1} - \beta_b,
 ```
 ```math
-p_{b-1} - (\overline P - \underline P)\,u_{k-1}
- {}+ (\overline P - \underline P)\,w_k + (SD - \underline P)\,v_{k^+}
- \le SD - \underline P .
+p_{b-1} - (\overline P_{b-1} - \underline P_{b-1})\,(u_{k-1} - w_k)
+ {}+ (SD_{b-1} - \delta_{b-1})\,v_{k^+}
+ \le SD_{b-1} - \delta_{b-1} .
 ```
 
 Both rows are redundant in every other state of $(u_{k-1}, u_k, v, w)$
@@ -907,6 +1057,62 @@ This ensures that an offline unit ($u = 0$) cannot provide spinning reserve.
 The modification is done **in-place** on existing reserve provision rows,
 not by adding new constraints.
 
+### Prohibited operating zones
+
+A **prohibited zone** (rough-running, vibration or cavitation zone) is a
+gap *inside* $[P_\min, P_\max]$: the unit may run below or above it,
+never inside.  A technical minimum (`Commitment.pmin`) cannot express
+it — "off, or $\ge P_\min$" is one interval — so the zone is a
+disjunction with one binary per allowed band (Lee & Breipohl, IEEE
+TPWRS 8(1), 1993; PLEXOS *Rough Running Point / Range*; SHOP and
+DESSEM model the same restriction).
+
+```json
+{ "uid": 1, "name": "uc_PANGUE_U1", "generator": "PANGUE_U1",
+  "pmin": 18.4, "prohibited_zones": [{"lower": 21, "upper": 80}] }
+```
+
+The zones (sorted, clipped to $[P_\min, P_\max]$, zero-width bands
+dropped) leave the allowed bands $[L_k, U_k]$, $k = 0..K$, with
+$L_0 = P_\min$ and $U_K = P_\max$ unless a zone covers an end.  Per
+block $t$ (status $u$ of the block's commitment period):
+
+```math
+\sum_k y_{k,t} = u_t,\qquad
+  \sum_k L_k\,y_{k,t} \le p_t \le \sum_k U_k\,y_{k,t},\qquad
+  y_{k,t} \in \{0, 1\}
+```
+
+For integer $y$ exactly one band is selected, so $p_t \in [L_k, U_k]$; for
+one block this aggregated form has the same LP relaxation as the
+disaggregated $L_k y_k \le g_k \le U_k y_k$, $p = \sum_k g_k$ (both
+project onto the same set), with no $g_k$ columns.  A zone that leaves a
+single (narrowed) band needs no $y$: $L_0 u_t \le p_t \le U_0 u_t$.  Zones
+that cover the whole range keep the unit off ($u_t = 0$, warned).
+
+**Reserves.**  The headroom of every `ReserveProvision` of the unit is
+taken inside the selected band, so dispatch plus deployed reserve never
+crosses into the zone:
+
+```math
+p_t + \sum r^{\text{up}}_t \le \sum_k U_k\,y_{k,t},\qquad
+  p_t - \sum r^{\text{dn}}_t \ge \sum_k L_k\,y_{k,t}
+```
+
+(rows `zone_up_provision` / `zone_dn_provision`, class `ReserveProvision`,
+copies of the u-gated headroom rows with the band envelope instead of
+$P_\max u$ / $P_\min u$; the u-gated rows stay).
+
+**Where.**  Only on an **integer** commitment: a chronological stage, not
+`relax`, not a continuous phase (`continuous_phases`, `--no-mip`), the
+`energy_block` formulation and `method = "monolithic"` (e.g. the PCP
+week).  Under SDDP / cascade, on a relaxed or non-chronological stage, or
+with `uc_formulation = "power_based"`, the zones are not emitted and an
+INFO line says why (once per run and reason); there is no relaxed
+version.  `model_options.use_prohibited_zones = false` ignores every
+zone.  The rows are `Commitment` `zone_select`, `zone_upper`,
+`zone_lower` and the band binaries `zone_band_<k>`.
+
 ---
 
 ## 8. Commitment Periods
@@ -1069,7 +1275,9 @@ continuous in $[0, 1]$ instead of binary $\lbrace 0, 1\rbrace$:
 }
 ```
 
-This is useful for:
+This is useful for (but see [§4.3, the $v = w$ ramp
+bypass](#relaxed-commitments-the-v--w-ramp-bypass): relaxed start / stop
+columns loosen the ramp rows):
 - **Faster solves**: LP relaxation avoids the branch-and-bound search
 - **Lower bounds**: the LP relaxation objective is a lower bound on the
   MIP objective, useful for gap analysis
@@ -1137,7 +1345,9 @@ dispatchable demand (`demand`) or one operating mode of a battery
 (`battery` + `mode`).  The fields below mean the same for
 every target; on a demand / battery-charge target they act on the served
 load, and the generator-only fields (`noload_fuel`, power-based UC,
-trajectories) are rejected.
+trajectories) are rejected.  A battery discharge target is always
+energy-block too (§4.6): an explicit `uc_formulation = "power_based"` on
+any battery commitment is rejected.
 
 | Battery input | Default `battery_commitment_model = "converter"` | `"commitment"` |
 |---------------|--------------------------------------------------|----------------|
@@ -1177,13 +1387,13 @@ phases).
 | `min_down_time` | real | no | — | hours | Minimum time offline after shutdown |
 | `ramp_up` | real | no | — | MW/hr | Maximum ramp-up rate while online |
 | `ramp_down` | real | no | — | MW/hr | Maximum ramp-down rate while online |
-| `startup_ramp` | real | no | $P_\max$ | MW | Maximum output in startup block |
-| `shutdown_ramp` | real | no | $P_\max$ | MW | Maximum output in shutdown block |
+| `startup_ramp` | real | no | $P_\max$ (power-based with `ramp_up`: $P_\min + RU \Delta_b$) | MW | Maximum output in startup block |
+| `shutdown_ramp` | real | no | $P_\max$ (power-based with `ramp_down`: $P_\min + RD \Delta_b$) | MW | Maximum output in shutdown block |
 | `initial_status` | real | no | 0 | — | Initial state: 1.0 = online, 0.0 = offline |
-| `initial_hours` | real | no | — | hours | Hours in current state at $t = 0$ |
+| `initial_hours` | real | no | — | hours | Hours already in `initial_status` at $t = 0$ (ON hours when 1, OFF hours when 0); enforces the min up / down carry-over ([§4.4](#44-minimum-updown-time-c6c7)) and prices initial-offline starts |
 | `relax` | boolean | no | `false` | — | LP relaxation: $u, v, w \in [0, 1]$ |
 | `must_run` | boolean | no | `false` | — | Force $u = 1$ at all times |
-| `transition_integrality` | string | no | `model_options` (`auto`) | — | Startup / shutdown integrality: `auto` (binary), `continuous`, `binary` ([§4.1](#41-decision-variables)) |
+| `transition_integrality` | string | no | `model_options` (`auto`) | — | Startup / shutdown integrality: `auto` (binary), `continuous`, `binary`, `selective` ([§4.1](#41-decision-variables)) |
 | `startup_tier_integrality` | string | no | `model_options` (`continuous`) | — | Hot / warm / cold selector integrality: `continuous` (TU tier rows) or `integer` ([§4.1](#41-decision-variables)) |
 | `fast_start` | boolean | no | auto | — | Fast-start unit for `pricing_mode = "fast_start"`; unset = auto rule (min up and min down ≤ `fast_start_max_hours`) |
 | `commitment_period` | real \| `"auto"` | no | — | hours | Coarser binary variable resolution (`"auto"`: max(smallest cell, ½·min(MUT, MDT))) |
@@ -1245,8 +1455,10 @@ stays an always-on floor), `relax` / `must_run` / `fixed_status` honoured,
 reserve and inertia gating unchanged, and the no-load cost (and
 `noload_fuel`) charged per block (`noload_cost · u · duration`).  Startup /
 shutdown costs, ramps, min up/down times, start tiers / counts and
-`commitment_period` need chronology and are ignored there (one info note
-per element).
+`commitment_period` need chronology and are ignored there: one info note
+per element, and one run-level warning from `validate_planning` (or an
+error) per `model_options.uc_nonchronological_data`, see
+[§3, non-chronological stages](#non-chronological-stages).
 
 The deprecated `simple_commitment_array` is read as plain Commitments
 (`dispatch_pmin` → `pmin`; the generator's own `pmin`, which the legacy
@@ -1296,8 +1508,10 @@ The sources only report emissions until a zone they point to has a
 | `objective_mode` | string | `"cost"` | — | `"emissions"` minimises emissions instead of cost ([§6.3](#63-combined-use)) |
 | `pricing_mode` | string | `"fixed"` | — | LP used for the nodal prices: `fixed`, `relaxed`, `fast_start` ([§11.1](#111-pricing-modes)) |
 | `fast_start_max_hours` | real | 1 | hours | Auto fast-start rule threshold |
-| `transition_integrality` | string | `"auto"` | — | Default startup / shutdown integrality ([§4.1](#41-decision-variables)) |
+| `transition_integrality` | string | `"auto"` | — | Default startup / shutdown integrality: `auto`, `continuous`, `binary`, `selective` ([§4.1](#41-decision-variables)) |
 | `startup_tier_integrality` | string | `"continuous"` | — | Default start-up tier selector integrality ([§4.1](#41-decision-variables)) |
+| `uc_nonchronological_data` | string | `"warn"` | — | Inter-block data on a non-chronological stage: `warn`, `error` or `ignore` ([§3](#non-chronological-stages)) |
+| `skip_commitment` | bool | `false` | — | Build no commitment at all (no u/v/w, no commitment rows, not even `Commitment.pmin`): only `Generator.pmin` applies.  For LP / SDDP levels ahead of a UC MIP (gtopt-daily's LP cascade levels) |
 
 Emission prices and caps are not model options; they live on
 `EmissionZone` ([§6](#6-emission-cost-and-cap)).
@@ -1693,25 +1907,25 @@ use chronological blocks with full UC.
 
 ### Current Implementation
 
-1. **Initial min-up obligation**: When a unit is initially online
-   (`initial_status = 1`) with `initial_hours < min_up_time`, the current
-   formulation does **not** prevent an early shutdown.  The min-up constraint
-   only fires on startups ($v_t = 1$) within the horizon, not on pre-horizon
-   obligations.  *Workaround*: set `must_run = true` for the initial period
-   or extend the horizon.
-
-2. **Flat emission rate with piecewise heat rate**: an `EmissionSource`
+1. **Flat emission rate with piecewise heat rate**: an `EmissionSource`
    rate is per MWh of total generation $p$, not per heat-rate segment.
    Fuel-derived sources (`Fuel.emission_factors[]`) are only built for a
    scalar `heat_rate`; a generator with `heat_rate_segments` needs an
    explicit `EmissionSource` with a representative rate.
 
-3. **Cross-stage state persistence**: Commitment state ($u$, $v$, $w$) does
-   not persist across stages.  Each stage starts fresh with `initial_status`.
-   For multi-stage problems, the last-period state should be passed as initial
-   conditions for the next stage (not yet automated).
+2. **Cross-stage state persistence**: within one phase (one LP),
+   `model_options.commitment_cross_stage` (default `true`) carries the
+   commitment state ($u$, $v$, $w$) across consecutive chronological,
+   non-cyclic stages: the status, the min up / down windows, the ramps and
+   the start-up tiers continue over the boundary, and a stage where the
+   unit is out (pmax = 0 or `active = 0`) hands the next one an OFF unit.
+   The state restarts from `initial_status` at a phase boundary (SDDP /
+   cascade phases are separate LPs), after a non-chronological stage, and
+   on every stage with `commitment_cross_stage = false`.  `LineCommitment`
+   has no cross-stage link: every stage restarts from its
+   `initial_status` (see `docs/elements/network.md`).
 
-4. **No startup/shutdown profiles**: The current implementation models startup
+3. **No startup/shutdown profiles**: The current implementation models startup
    and shutdown as single-block events.  Multi-period startup trajectories
    (e.g., a 3-hour ramp from cold start) are not yet supported.
 

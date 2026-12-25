@@ -416,12 +416,19 @@ def _resolve_block_totals_from_file(
         ``uid:*`` columns found, or ``None`` if the file cannot be read.
     """
     try:
-        from ._file_reader import build_table_path, try_read_table  # noqa: PLC0415
+        from ._file_reader import (  # noqa: PLC0415
+            build_table_path,
+            long_block_totals,
+            try_read_table,
+        )
     except ImportError:
         return None
 
     root = str(Path(base_dir) / input_dir) if input_dir != "." else base_dir
     table_base = build_table_path(root, class_name, field_name)
+    direct = long_block_totals(table_base, block_uids)
+    if direct is not None:
+        return _BlockTotalsResult(*direct)
     df = try_read_table(table_base)
     if df is None:
         return None
@@ -469,6 +476,7 @@ def _peak_from_file(
     class_name: str,
     elem: dict[str, Any],
     field_name: str,
+    tables: dict[str, Any] | None = None,
 ) -> float | None:
     """Peak of a file-referenced FieldSched (``"pmax_discharge"``,
     ``"Generator@capacity"``) for one element, or ``None``.
@@ -483,7 +491,7 @@ def _peak_from_file(
 
     root = str(Path(base_dir) / input_dir) if input_dir != "." else base_dir
     values = resolve_file_sched_series(
-        root, class_name, fval, elem.get("uid"), elem.get("name")
+        root, class_name, fval, elem.get("uid"), elem.get("name"), tables=tables
     )
     return max(values) if values else None
 
@@ -663,6 +671,7 @@ def compute_indicators(
     renewable_cap = 0.0
     cap_by_type: dict[str, float] = {}
     num_gen = 0
+    tables: dict[str, Any] = {}  # rating files, read once
     for gen in generators:
         if _is_failure_generator(gen):
             continue
@@ -673,8 +682,8 @@ def compute_indicators(
             cap = _peak_scalar(gen.get("pmax"))
         if cap is None:  # file-referenced rating: its peak (needs base_dir)
             cap = _peak_from_file(
-                base_dir, input_dir, "Generator", gen, "capacity"
-            ) or _peak_from_file(base_dir, input_dir, "Generator", gen, "pmax")
+                base_dir, input_dir, "Generator", gen, "capacity", tables
+            ) or _peak_from_file(base_dir, input_dir, "Generator", gen, "pmax", tables)
         if cap is not None:
             total_gen_cap += cap
             num_gen += 1
@@ -700,7 +709,7 @@ def compute_indicators(
         pmax_d = _first_scalar(bat.get("pmax_discharge"))
         if pmax_d is None:  # scheduled discharge rating: its peak
             pmax_d = _peak_from_file(
-                base_dir, input_dir, "Battery", bat, "pmax_discharge"
+                base_dir, input_dir, "Battery", bat, "pmax_discharge", tables
             )
         if pmax_d is not None:
             total_gen_cap += pmax_d
@@ -818,7 +827,9 @@ def compute_indicators(
 
     for fl in flows:
         discharge = fl.get("discharge")
-        if discharge is None:
+        # A priced Flow (``fcost``) is a slack band [0, discharge], not
+        # an inflow: its discharge is a cap (#1161).
+        if discharge is None or fl.get("fcost") is not None:
             continue
         if isinstance(discharge, str):
             if base_dir and discharge not in _file_flow_done:

@@ -1,0 +1,23 @@
+Components compiled into libhighs_extras.so (HiGHS HiPO, built from the
+gtopt fork gtopt-community/HiGHS-dse, tools/highs_pin.sh).  Their licence
+texts are in this directory; see also THIRD_PARTY_NOTICES.md.
+
+AMD -- approximate minimum degree ordering (HiGHS extern/amd)
+  Copyright (c) 1996-2022, Timothy A. Davis, Patrick R. Amestoy and
+  Iain S. Duff.  BSD-3-Clause: AMD.License.txt
+
+RCM -- reverse Cuthill-McKee ordering (HiGHS extern/rcm)
+  Copyright (c) 2005 Alan George, Joseph Liu, John Burkardt.
+  MIT: RCM.LICENSE
+
+METIS / GKlib -- fill-reducing ordering (HiGHS extern/metis)
+  https://github.com/KarypisLab/METIS
+  Copyright Regents of the University of Minnesota (George Karypis).
+  Apache License 2.0: Apache-2.0.txt
+
+QDLDL -- LDL^T factorisation kernels adapted for HiPO (HiGHS extern/qdldl)
+  https://github.com/osqp/qdldl
+  Copyright 2018, Paul Goulart, Bartolomeo Stellato, Goran Banjac, The OSQP
+  developers.  Apache License 2.0: Apache-2.0.txt
+
+OpenBLAS -- dense BLAS kernels: OpenBLAS.LICENSE (one directory up).

@@ -1,0 +1,14 @@
+uid,valor,raw
+1,1.5ÿ,bare_ff_after_number
+2,Ã,truncated_2byte
+3,Ã‘1.5,enye_before_number
+4,2.5Ã,truncated_after_number
+5,1.5À¯,overlong_slash
+6,í €,surrogate_d800
+7,1e5ô€€,above_u10ffff
+8,€,orphan_continuations
+9,1.7976931348623157e308ş,overflow_then_fe
+10,4.9406564584124654e-324ğŸ,truncated_4byte
+11,ColbÃºnÿ,valid_name_then_ff
+12,ğŸ˜€,emoji
+13,1e999í¿¿,surrogate_dfff

@@ -24,6 +24,10 @@
 
 #pragma once
 
+#include <map>
+#include <optional>
+#include <vector>
+
 #include <gtopt/bus_lp.hpp>
 #include <gtopt/collection.hpp>
 #include <gtopt/line_lp.hpp>
@@ -36,11 +40,31 @@ namespace gtopt
 class LinearProblem;
 class SystemContext;
 
-void add_ldf_radiality(const SystemContext& sc,
-                       const ScenarioLP& scenario,
-                       const StageLP& stage,
-                       LinearProblem& lp,
-                       const Collection<BusLP>& buses,
-                       const Collection<LineLP>& lines);
+/// One edge (bus pair) of the radiality rows.
+struct LdfRadialEdge
+{
+  Uid bus_a {};
+  Uid bus_b {};
+  std::vector<Uid> lines {};  ///< lines of the bus pair, in input order
+  /// Parent binaries of the spanning-tree forms (`st_scf`, `mcf_st`):
+  /// `beta_ab` = 1 when `bus_b` hangs from `bus_a`.  Unset under `scf`.
+  std::optional<ColIndex> beta_ab {};
+  std::optional<ColIndex> beta_ba {};
+};
+
+/// What the radiality rows built in one (scenario, stage): read by the
+/// reliability rows (`reliability_radial.hpp`).
+struct LdfRadialTree
+{
+  std::map<Uid, bool> buses {};  ///< buses with rows → is a root
+  std::vector<LdfRadialEdge> edges {};
+};
+
+[[nodiscard]] LdfRadialTree add_ldf_radiality(const SystemContext& sc,
+                                              const ScenarioLP& scenario,
+                                              const StageLP& stage,
+                                              LinearProblem& lp,
+                                              const Collection<BusLP>& buses,
+                                              const Collection<LineLP>& lines);
 
 }  // namespace gtopt

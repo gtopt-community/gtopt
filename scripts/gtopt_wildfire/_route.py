@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from dlr2gtopt._spans import Tower, haversine_m, read_towers, route_towers
-from gtopt_shared.json_input import load_json
+from gtopt_shared.case_files import load_case_planning
 
 
 @dataclass(frozen=True)
@@ -127,5 +127,5 @@ def spans_from_planning(
 
 
 def load_planning(path: Path) -> dict[str, Any]:
-    """Read a planning JSON file."""
-    return dict(load_json(path))
+    """Read a planning JSON file (with its ``system_files`` merged)."""
+    return dict(load_case_planning(path))

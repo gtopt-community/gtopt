@@ -54,9 +54,13 @@
 #include <gtopt/phase.hpp>
 #include <gtopt/scene.hpp>
 #include <gtopt/sddp_aperture_drops.hpp>
+#include <gtopt/sddp_backward_seed.hpp>
 #include <gtopt/sddp_common.hpp>
+#include <gtopt/sddp_elastic_accept.hpp>
 #include <gtopt/sddp_enums.hpp>
 #include <gtopt/sddp_failure_dump.hpp>
+#include <gtopt/sddp_forward_crossover.hpp>
+#include <gtopt/sddp_nested_cvar.hpp>
 #include <gtopt/solver_options.hpp>
 #include <gtopt/sparse_row.hpp>
 #include <gtopt/stage_lp.hpp>
@@ -157,10 +161,10 @@ struct ApertureEntry
 ///   * `num_apertures = N ≥ size()`     → return a copy of the full input.
 ///   * `num_apertures = N > 0` with:
 ///       - `mode = head`   → `phase_apertures.first(N)` (N wettest).
-///       - `mode = stride` → `N` entries at indices `i*size/N`,
-///                            `i = 0..N-1` (evenly spaced across
-///                            the full ordered list — wettest is
-///                            still index 0, last pick is near driest).
+///       - `mode = stride` → `N` entries at indices
+///                            `round(i*(size-1)/(N-1))`, `i = 0..N-1`
+///                            (the wettest and the driest included;
+///                            N = 1 keeps the middle entry `size/2`).
 ///       - `mode = tail`   → `phase_apertures.last(N)` (N driest);
 ///                            mirror of `head`.
 ///
@@ -170,11 +174,16 @@ struct ApertureEntry
 /// @return Owned vector of selected UIDs (preserves input order in `head`
 ///         mode; stride mode walks indices in ascending order so
 ///         wetness order is preserved within the picks).
+///
+/// `aperture_quantile = q` (set) replaces @p mode: the N entries nearest
+/// the exceedance probability q of the wettest-first list are kept
+/// (`select_aperture_quantile_indices`).
 [[nodiscard]] auto select_apertures(
     std::span<const Uid> phase_apertures,
     const std::optional<int>& num_apertures,
-    ApertureSelectionMode mode = ApertureSelectionMode::head)
-    -> std::vector<Uid>;
+    ApertureSelectionMode mode = ApertureSelectionMode::head,
+    const std::optional<double>& aperture_quantile = {},
+    std::span<const double> weights = {}) -> std::vector<Uid>;
 
 /// The positions `select_apertures` keeps out of a list of @p total
 /// entries, ascending (the same rule, on indices, so a parallel list such
@@ -182,8 +191,106 @@ struct ApertureEntry
 [[nodiscard]] auto select_aperture_indices(
     std::size_t total,
     const std::optional<int>& num_apertures,
-    ApertureSelectionMode mode = ApertureSelectionMode::head)
+    ApertureSelectionMode mode = ApertureSelectionMode::head,
+    const std::optional<double>& aperture_quantile = {},
+    std::span<const double> weights = {}) -> std::vector<std::size_t>;
+
+/// Quantile aperture selection (`sddp_options.aperture_quantile`): the
+/// positions of the @p num entries of a wettest → driest list of @p total
+/// entries nearest the exceedance probability @p quantile (clamped to
+/// [0, 1]), ascending.
+///
+/// Entry i covers the probability interval [C(i-1), C(i)) of the
+/// cumulative weight C, normalised to 1 (@p weights when it is parallel
+/// to the list with a positive finite sum and no negative or non-finite
+/// entry, else equal weights).  The centre is the entry whose interval
+/// holds @p quantile (q = 0 → the wettest entry, q = 1 → the driest with
+/// positive weight); with num > 1 the window grows to the neighbour whose
+/// interval midpoint is nearer q (a tie goes to the wetter side).
+/// num ≤ 0 → empty; num ≥ total → every position.
+[[nodiscard]] auto select_aperture_quantile_indices(
+    std::size_t total,
+    int num,
+    double quantile,
+    std::span<const double> weights = {}) -> std::vector<std::size_t>;
+
+/// Result of `select_aperture_strata`: ranks (ascending, wettest first)
+/// and their weights (parallel, sum 1).
+struct ApertureStrata
+{
+  std::vector<std::size_t> ranks {};
+  std::vector<double> weights {};
+};
+
+/// Axis on which `select_aperture_strata` cuts its quantile points.
+enum class StrataBasis : std::uint8_t
+{
+  /// Cumulative inflow energy Σ p E (water): the points split the water
+  /// of the list (`aperture_selection_mode = strata`, the default).
+  water = 0,
+  /// Cumulative probability Σ p (`strata_probability`).
+  probability = 1,
+};
+
+/// `aperture_selection_mode = strata` / `strata_probability`: @p num
+/// apertures out of a wettest → driest order of @p energy (the per-phase
+/// inflow energy of each rank) with probabilities @p weights (parallel;
+/// equal when unusable).
+///
+/// - Quantile point j = 0..num-1 is the rank whose cumulative interval
+///   holds q_j = j / (num - 1), on the cumulative water Σ p E / Σ p E
+///   (`StrataBasis::water`; the cumulative probability when the list has
+///   no positive water) or on the cumulative probability
+///   (`StrataBasis::probability`); two quantiles in one rank count once.
+/// - The points split the list into consecutive ranges on the cumulative
+///   probability: from the midway between a point's midpoint and the
+///   previous point's to the midway to the next one (the ends reach 0
+///   and 1), so the ranges cover the whole list.  The weight of a range
+///   is its probability, and it is never moved or rescaled (Σ w = 1).
+/// - A range is represented by its median: the rank holding the
+///   probability midpoint of the range (a median on a rank boundary
+///   takes the drier rank), not by its quantile point, so an end range's
+///   probability does not sit on the extreme (driest or wettest)
+///   hydrology.
+/// - The subset is never drier than the list: when the medians hold
+///   less expected energy than the list (Σ w E(rep) < Σ p E), the
+///   representatives move to wetter ranks inside their own ranges (a rank
+///   cut by a range boundary belongs to both), choosing the combination
+///   that reaches the list's energy with the least excess (exact branch
+///   and bound from a greedy start; a visit cap keeps the best found on
+///   very large lists).  The wettest rank of a range holds at least the
+///   range's mean water, so it is always reachable.  When the medians are
+///   already not drier they stay.  Two ranges that settle on one rank
+///   share it (their weights add up), so fewer than @p num ranks may
+///   come back.
+/// - The wettest and the driest ranks are no longer always included, and
+///   the subsets of 3, 5, 9, ... points are not nested in general.
+///
+/// num = 1: the wettest rank with probability, with the whole probability
+/// (weight 1).
+/// num ≥ total: every rank with its own probability.  num = 0 or an empty
+/// list: empty.
+[[nodiscard]] auto select_aperture_strata(
+    std::span<const double> energy,
+    std::span<const double> weights,
+    std::size_t num,
+    StrataBasis basis = StrataBasis::water) -> ApertureStrata;
+
+// ─── Per-phase wetness index (sddp_options.aperture_order) ──────────────────
+
+/// The wetness index of one phase list: the positions of @p uids ordered
+/// wettest → driest by @p energy (the per-phase inflow energy of each
+/// entry, parallel to @p uids).  Higher energy first; equal energies by
+/// ascending uid; a repeated uid keeps its list position (stable).  The
+/// list is never reordered: consumers read `uids[order[rank]]`.  When the
+/// two spans are not parallel the identity is returned.
+[[nodiscard]] auto aperture_wet_order(std::span<const double> energy,
+                                      std::span<const Uid> uids)
     -> std::vector<std::size_t>;
+
+/// True when @p order is the identity permutation (or empty).
+[[nodiscard]] auto is_identity_order(
+    std::span<const std::size_t> order) noexcept -> bool;
 
 // ─── Per-phase aperture solve order ─────────────────────────────────────────
 
@@ -217,7 +324,8 @@ struct ApertureEntry
     const std::optional<int>& num_apertures,
     ApertureSelectionMode mode,
     ApertureSolveOrder order,
-    std::span<const Aperture> aperture_defs) -> std::vector<Uid>;
+    std::span<const Aperture> aperture_defs,
+    const std::optional<double>& aperture_quantile = {}) -> std::vector<Uid>;
 
 /// The selected, ordered aperture list of one phase together with its
 /// per-entry weights.
@@ -237,13 +345,44 @@ struct PhaseApertureList
 /// weight.  @p phase_probabilities must be empty or parallel to
 /// @p phase_apertures; any other length is ignored (validation rejects
 /// it upstream) and the result has no probabilities.
+///
+/// @p wet_order (`PhaseLP::aperture_wet_order`, `aperture_order = auto`)
+/// is the phase's wetness index over @p phase_apertures: rank r is the
+/// entry `phase_apertures[wet_order[r]]`.  When given (a full index over
+/// the list), `num_apertures` selects RANKS and `given` / `reverse` walk
+/// the ranks (wettest → driest / driest → wettest), so the backward warm
+/// chain and its contiguous chunks follow the wetness order; `uid` is
+/// unchanged.  Empty (or not a full index) = the list order (identity).
+/// The list is only read through the index, never copied or reordered.
+///
+/// @p wet_energy (`PhaseLP::aperture_wet_energy`, parallel to
+/// @p phase_apertures) feeds `aperture_selection_mode = strata`: the
+/// result then always carries the range weights (`select_aperture_strata`,
+/// with
+/// the entries' `aperture_probabilities`, else `probability_factor`).
+/// Without it `strata` selects like `stride`.
 [[nodiscard]] auto ordered_phase_aperture_list(
     std::span<const Uid> phase_apertures,
     std::span<const double> phase_probabilities,
     const std::optional<int>& num_apertures,
     ApertureSelectionMode mode,
     ApertureSolveOrder order,
-    std::span<const Aperture> aperture_defs) -> PhaseApertureList;
+    std::span<const Aperture> aperture_defs,
+    const std::optional<double>& aperture_quantile = {},
+    std::span<const std::size_t> wet_order = {},
+    std::span<const double> wet_energy = {}) -> PhaseApertureList;
+
+/// @p list (an `ordered_phase_aperture_list` result) put back in the
+/// order of @p phase_apertures: entries sorted by the position of their
+/// uid's first occurrence in the list (stable; weights follow).  For the
+/// consumers whose ORDER is part of their result but not a solve order —
+/// the forward aperture draw table, the cut oracle's branches — so a
+/// wetness index changes which apertures `num_apertures` keeps but not
+/// the order a seeded draw walks.  Unchanged when @p phase_apertures is
+/// empty.
+[[nodiscard]] auto in_phase_list_order(PhaseApertureList list,
+                                       std::span<const Uid> phase_apertures)
+    -> PhaseApertureList;
 
 // ─── Identical apertures (aperture_dedup) ───────────────────────────────────
 
@@ -709,6 +848,12 @@ enum class ApertureFcutFailure : std::uint8_t
   /// `aperture_fcut_eps > 0`: the (scene, phase, aperture) reached
   /// `aperture_fcut_max_repeats` feasibility cuts; no further cut.
   repeat_cap,
+  /// NUMERICAL_ACCEPT: the elastic repair V is within the tolerance
+  /// floor (`elastic_tolerance_gap`), the aperture is feasible up to
+  /// roundoff / the solver tolerance.  No feasibility cut: the aperture
+  /// is valued by its real-cost elastic cut
+  /// (`ApertureFcutRelaxOut::null_value_cut`).
+  numerical_accept,
 };
 
 [[nodiscard]] constexpr auto to_string(ApertureFcutFailure f) noexcept
@@ -725,6 +870,8 @@ enum class ApertureFcutFailure : std::uint8_t
       return "numerically degenerate cut";
     case ApertureFcutFailure::repeat_cap:
       return "repetition cap aperture_fcut_max_repeats reached";
+    case ApertureFcutFailure::numerical_accept:
+      return "repair within the tolerance floor (NUMERICAL_ACCEPT)";
   }
   return "unknown";
 }
@@ -765,6 +912,15 @@ struct ApertureFcutRelax
   /// (`aperture_null_fcut_value_cut`).  Either unset → no value cut.
   ColIndex alpha_col {unknown_index};
   std::optional<double> value_floor {};
+  /// Tolerance floor of the numerical accept (`elastic_tolerance_gap`,
+  /// the forward floor): a Phase-1 repair V_unit within
+  /// max(c·eps·|rhs|, k·feasible_eps) — c = `forward_roundoff_factor`,
+  /// k = `forward_tolerance_factor` — marks the aperture
+  /// `numerically_feasible`: no feasibility cut, valued by its
+  /// real-cost elastic cut (needs `alpha_col`).  c = k = 0 → never.
+  double roundoff_factor {0.0};
+  double tolerance_factor {0.0};
+  double feasible_eps {0.0};
 };
 
 /// What `try_build_aperture_feasibility_cut` did with the relaxation.
@@ -785,8 +941,22 @@ struct ApertureFcutRelaxOut
   /// the trial state already at the edge of its box): the optimality
   /// cut built from the same elastic solve's value and fixing-row duals
   /// (`aperture_null_fcut_value_cut`), when
-  /// `ApertureFcutRelax::alpha_col` / `value_floor` are set.
+  /// `ApertureFcutRelax::alpha_col` / `value_floor` are set.  It is the
+  /// optimality cut of the PRICED elastic solve
+  /// (`build_aperture_elastic_value_cut`: original objective kept, link
+  /// slacks priced at the elastic energy value), so the aperture enters
+  /// the expected cut at its operating cost; only when that solve fails
+  /// the Phase-1 cut L + V₁ + g(x − x̂) (`aperture_null_fcut_value_cut`).
   std::optional<SparseRow> null_value_cut {};
+  /// The Phase-1 repair V of the null cut is within the tolerance floor
+  /// (`ApertureFcutRelax::roundoff_factor` / `tolerance_factor`): the
+  /// aperture is feasible up to the solver's tolerance.  Log / count
+  /// only: the valuation is the same priced elastic cut (V ≈ 0 makes it
+  /// the aperture's true cost).
+  bool numerically_feasible {false};
+  /// The measured repair against the floor (V_unit, |rhs|, floor) when
+  /// the tolerance floor is on; for the NUMERICAL_ACCEPT log line.
+  ElasticToleranceGap tolerance_gap {};
 };
 
 /// Normalised distance between two feasibility cuts `a·x >= ra` and
@@ -842,26 +1012,41 @@ struct ApertureFcutRelaxOut
   return aperture_fcut_distance(a, b) <= std::max(0.0, tol);
 }
 
+/// Intercept of an aperture optimality cut from the clone's objective
+/// @p z solved with @p opts: `z` after a vertex solve, lowered by
+/// `interior_cut_rel_gap · max(1, |z|)` after an interior one (barrier or
+/// the solver default without crossover), whose primal value sits above
+/// the LP optimum Q_a(v̂) by the barrier gap.  The same guard as the
+/// pure-Benders cut (`guarded_cut_intercept`).
+[[nodiscard]] inline auto aperture_cut_intercept(
+    double z, const SolverOptions& opts) noexcept -> double
+{
+  return guarded_cut_intercept(z, is_interior_solve(opts));
+}
+
 /// Outward margin added to the rhs r of the k-th repetition of an
 /// aperture feasibility cut `Σ πᵢ xᵢ ≥ r`:
 ///
-///     margin = k·eps·max(1, |r|) + |Δ|
+///     margin = k·eps·max(1, |r|)
 ///
-/// with Δ = Σ πᵢ (repairedᵢ − x̂ᵢ), the elastic repair distance of the
-/// trial state measured on that aperture (the cut's units).  0 when
-/// eps <= 0 (feature off) or a value is not finite.  PLP adds
-/// `FactEPS·|rhs|` once (plp-agrespd.f:722, :791); here the eps term
-/// grows with the repetition count and the measured correction is
-/// added, so a cut that keeps being re-generated moves outward until
-/// the trial state lands strictly inside the aperture's feasible set.
-[[nodiscard]] inline auto aperture_fcut_margin(
-    double eps, int repeat, double rhs, double separation) noexcept -> double
+/// 0 when eps <= 0 (feature off), k <= 0 or r is not finite.  PLP adds
+/// `FactEPS·|rhs|` once (plp-agrespd.f:722, :791); here the step grows
+/// with the repetition count, so a cut that keeps being re-generated moves
+/// outward until the trial state lands strictly inside the aperture's
+/// feasible set.  The rhs r already carries the elastic repair
+/// `Σ πᵢ Δᵢ = V(x̂)` of the trial state (r = Σ πᵢ x̂ᵢ + V(x̂)), so the
+/// repair is not added a second time.  A margin > 0 is a heuristic, not a
+/// certified cut: it can remove states that are feasible by less than
+/// k·eps·max(1, |r|).
+[[nodiscard]] inline auto aperture_fcut_margin(double eps,
+                                               int repeat,
+                                               double rhs) noexcept -> double
 {
-  if (!(eps > 0.0) || !std::isfinite(rhs) || !std::isfinite(separation)) {
+  if (!(eps > 0.0) || !std::isfinite(rhs)) {
     return 0.0;
   }
   const double k = static_cast<double>(std::max(0, repeat));
-  return (k * eps * std::max(1.0, std::abs(rhs))) + std::abs(separation);
+  return k * eps * std::max(1.0, std::abs(rhs));
 }
 
 /// Feasibility cuts allowed per (scene, phase, aperture) under
@@ -905,12 +1090,21 @@ struct ApertureCutResult
   /// Lets the failure log tell a real time-limit hit apart from other
   /// non-optimal outcomes that share a status code.
   double solve_s {0.0};
+  /// Time limit of the first solve (failed apertures): `aperture_timeout`
+  /// or the adaptive warm limit (`aperture_timeout_barrier_factor`);
+  /// 0 = not recorded (the caller's `aperture_timeout` applies).
+  double effective_limit_s {0.0};
   /// The first solve was abandoned / non-optimal (not proven infeasible,
   /// not timed out) and was retried once cold (basis cleared, barrier +
   /// crossover).  `feasible` is the retry's outcome.
   bool retried_cold {false};
   /// `aperture_rescue = numerics`: the rescue solve reached an optimum.
   bool rescued {false};
+  /// `aperture_timeout_retry = elastic`: the solve timed out and its
+  /// elastic retry decided the aperture (`cut` is the elastic value cut:
+  /// exact with zero slack, an under-estimate with positive slack; on
+  /// the staged feasibility-cut route a positive slack takes that path).
+  bool timeout_rescued {false};
   /// Failure kind decided in the chunk task (`ApertureFailureEvent::kind`);
   /// empty for a feasible aperture, `feasible_elastic` for one valued by
   /// its null-fcut value cut (`sddp_aperture_null_fcut_as_feasible`).
@@ -933,9 +1127,22 @@ struct ApertureCutResult
   /// caller as the triple's next `previous`.
   std::optional<SparseRow> fcut_base {};
   int fcut_streak {0};
-  /// `aperture_failure_value = elastic`: the elastic value cut of a
-  /// proven-infeasible aperture left without a feasibility cut.
+  /// The real-cost elastic value cut (`build_aperture_elastic_value_cut`)
+  /// of a failed aperture left without a feasibility cut: built under
+  /// `aperture_failure_value = elastic`, and always for an
+  /// `unrecoverable` aperture.
   std::optional<SparseRow> elastic_value_cut {};
+  /// No feasibility cut can recover this failed aperture (feasibility
+  /// cuts active, none built, and not in the soft window
+  /// `aperture_fcut_after_drops`: repeat cap, unbuildable / null cut,
+  /// timed out, abandoned, non-optimal).  It is valued by
+  /// `elastic_value_cut` whatever `aperture_failure_value` says; the
+  /// `wettest` / drop rules apply only while fcuts are in progress.
+  bool unrecoverable {false};
+  /// NUMERICAL_ACCEPT: the aperture was declared infeasible but its
+  /// elastic repair is within the tolerance floor; `cut` is its
+  /// real-cost elastic value cut (counted per aperture).
+  bool numerical_accept {false};
 };
 
 /// `failure_kind` of a proven-infeasible aperture whose feasibility cut
@@ -1037,6 +1244,13 @@ struct ApertureFeasibilityCuts
   /// In: second solve of the elastic clone
   /// (`sddp_options.elastic_second_pass`; nullopt = single solve).
   std::optional<LPAlgo> elastic_second_pass {};
+  /// In: the tolerance floor factors (`forward_roundoff_factor` /
+  /// `forward_tolerance_factor`, which govern the apertures too): a
+  /// Phase-1 repair within that floor is a NUMERICAL_ACCEPT — no
+  /// feasibility cut, the aperture is valued by its real-cost elastic
+  /// cut.
+  double tolerance_roundoff_factor {0.0};
+  double tolerance_factor {0.0};
   /// In: (aperture, k) snapshot of the repetition counters of this
   /// (scene, phase) (`ApertureDropTracker::infeasible_repeats`, filled
   /// by `solve_apertures_for_phase` when `relax_eps > 0`).
@@ -1058,6 +1272,10 @@ struct ApertureFeasibilityCuts
   /// Out: proven-infeasible apertures whose cut could not be built; they
   /// fall back to drop-and-renormalise (one WARNING each, with reason).
   int n_unusable {0};
+  /// Out: apertures of this (scene, phase) accepted as numerically
+  /// feasible (NUMERICAL_ACCEPT: repair within the tolerance floor,
+  /// valued by the real-cost elastic cut, no feasibility cut).
+  int numerical_accepts {0};
 };
 
 /// In/out record of `aperture_drop_weighting`: how the expected
@@ -1096,6 +1314,10 @@ struct ApertureDropCutPolicy
   /// default, solves the driest first).  Empty = the order of the
   /// aperture definitions (the implicit "every definition" list).
   std::span<const Uid> wetness_order {};
+  /// In (`wettest`): the phase's wetness index over @ref wetness_order
+  /// (`PhaseLP::aperture_wet_order`); the rank of entry
+  /// `wetness_order[wet_order[r]]` is r.  Empty = the list order.
+  std::span<const std::size_t> wet_order {};
   /// In (`elastic`): slack price of the elastic value solve, in the
   /// `elastic_value_solve` / `relax_fixed_state_variable` convention.
   double elastic_value_penalty {1.0};
@@ -1107,6 +1329,11 @@ struct ApertureDropCutPolicy
   /// In (`elastic`): second solve of the elastic clone
   /// (`sddp_options.elastic_second_pass`; nullopt = single solve).
   std::optional<LPAlgo> elastic_second_pass {};
+  /// In: the target cell's future cost is still at the bootstrap pin
+  /// without a non-negativity proof (`target_future_cost_pinned`): its
+  /// per-aperture cuts are not valid, so none is remembered as the
+  /// `stale` value of a later failure (the caller installs no cut).
+  bool target_alpha_pinned {false};
   /// In (`elastic`, `stale`): (aperture, last optimality cut) of the
   /// cell (`ApertureDropTracker::last_value_cuts`).
   std::vector<std::pair<Uid, SparseRow>> stale_cuts {};
@@ -1180,14 +1407,25 @@ struct ApertureDropCutPolicy
 /// `aperture_solve_order` (default `reverse`) reorders that list for the
 /// warm chain, and a rank read from it would fill a failure with the
 /// cut of a DRIER aperture (invalid: c_d ≤ Q_k does not follow).
+///
+/// With a wetness index @p wet_order (`aperture_order = auto`, a full
+/// index over @p wetness_order) the rank is the position of the entry's
+/// list position inside the index.
 [[nodiscard]] constexpr auto aperture_wetness_position(
     std::span<const Uid> wetness_order,
     std::span<const Aperture> aperture_defs,
-    Uid uid) noexcept -> std::size_t
+    Uid uid,
+    std::span<const std::size_t> wet_order = {}) noexcept -> std::size_t
 {
   if (!wetness_order.empty()) {
-    return static_cast<std::size_t>(std::ranges::distance(
+    const auto pos = static_cast<std::size_t>(std::ranges::distance(
         wetness_order.begin(), std::ranges::find(wetness_order, uid)));
+    if (pos < wetness_order.size() && wet_order.size() == wetness_order.size())
+    {
+      return static_cast<std::size_t>(std::ranges::distance(
+          wet_order.begin(), std::ranges::find(wet_order, pos)));
+    }
+    return pos;
   }
   return static_cast<std::size_t>(std::ranges::distance(
       aperture_defs.begin(),
@@ -1247,6 +1485,20 @@ struct ApertureDropCutPolicy
 /// abandoned or non-optimal): the only failure `wettest` transfers
 /// probability mass from.  Same rule as the `aperture_failure_value`
 /// logging of a valued failure.
+/// Owner rule: a failed aperture no feasibility cut can recover — fcuts
+/// active (@p fcuts_active), none built (@p fcut_built false), and not a
+/// proven infeasibility still in the soft window (@p proven_infeasible
+/// and not @p is_hard) — takes the real-cost elastic value cut whatever
+/// `aperture_failure_value` says.  Timed-out / abandoned / non-optimal
+/// solves (never proven infeasible) are unrecoverable at once.
+[[nodiscard]] constexpr bool sddp_aperture_unrecoverable(bool fcuts_active,
+                                                         bool fcut_built,
+                                                         bool proven_infeasible,
+                                                         bool is_hard) noexcept
+{
+  return fcuts_active && !fcut_built && !(proven_infeasible && !is_hard);
+}
+
 [[nodiscard]] inline bool sddp_aperture_proven_infeasible(
     const ApertureCutResult& result) noexcept
 {
@@ -1296,7 +1548,8 @@ void sddp_aperture_fill_wettest(std::vector<ApertureCutResult>& deferred,
                                 IterationIndex iteration_index,
                                 SceneUid scene_uid_val,
                                 PhaseUid phase_uid_val,
-                                const HandleFailed& handle_failed_aperture)
+                                const HandleFailed& handle_failed_aperture,
+                                std::span<const std::size_t> wet_order = {})
 {
   // One log entry per transfer target: the failed uids that collapsed
   // onto it, in first-transfer order.
@@ -1322,7 +1575,8 @@ void sddp_aperture_fill_wettest(std::vector<ApertureCutResult>& deferred,
     }
     const auto target = next_wetter_feasible_aperture_target(
         feasible_positions,
-        aperture_wetness_position(wetness_order, aperture_defs, result.ap_uid));
+        aperture_wetness_position(
+            wetness_order, aperture_defs, result.ap_uid, wet_order));
     if (target.has_value()
         && std::ranges::contains(transferred_uids, result.ap_uid))
     {
@@ -1517,6 +1771,51 @@ void sddp_aperture_fill_wettest(std::vector<ApertureCutResult>& deferred,
     std::optional<double> base_cost = {},
     std::optional<LPAlgo> second_pass = {}) -> std::optional<SparseRow>;
 
+/// The value cut of an already solved real-cost elastic clone @p sol
+/// (`elastic_accept_solve`), same row as `build_aperture_elastic_value_cut`
+/// builds from its own solve.  nullopt when a dual / the value is not
+/// finite.
+[[nodiscard]] auto aperture_elastic_value_cut_from(
+    ElasticAcceptSolution& sol,
+    std::span<const StateVarLink> links,
+    ColIndex alpha_col,
+    double cut_coeff_eps) -> std::optional<SparseRow>;
+
+/// Largest slack activation (LP-raw sup + sdn) over the relaxed links of
+/// a solved real-cost elastic clone: 0 means the elastic optimum is a
+/// solution of the un-relaxed aperture LP.
+[[nodiscard]] auto elastic_accept_max_slack_raw(
+    const ElasticAcceptSolution& sol) -> double;
+
+/// Solver options of the `aperture_timeout_retry = elastic` solve: a cold
+/// barrier + primal crossover (forced over a `.prm` LPMethod), presolve
+/// on, no advanced basis, within a fresh @p aperture_timeout window
+/// (unchanged when it is not positive).
+[[nodiscard]] constexpr auto aperture_timeout_elastic_options(
+    SolverOptions opts, double aperture_timeout) noexcept -> SolverOptions
+{
+  opts.algorithm = LPAlgo::barrier;
+  opts.crossover = CrossoverMode::primal;
+  opts.force_barrier_crossover = true;
+  opts.presolve = true;
+  opts.advanced_basis = false;
+  if (aperture_timeout > 0.0) {
+    opts.time_limit = aperture_timeout;
+  }
+  return opts;
+}
+
+/// Test hook: the next @p n backward aperture FIRST solves (process-
+/// wide, any thread) are treated as a time-out at `aperture_timeout`
+/// whatever the solver returned, so the `aperture_timeout_retry` paths
+/// can be exercised on small LPs.  0 (the default) = off.  Never set
+/// outside tests.
+void set_aperture_forced_timeouts_for_testing(int n) noexcept;
+
+/// Consume one forced time-out of `set_aperture_forced_timeouts_for_testing`
+/// (false when none is left).
+[[nodiscard]] bool consume_aperture_forced_timeout() noexcept;
+
 /// Why a non-feasible aperture solve failed, derived from the
 /// `LinearInterface::get_status()` code (0 optimal, 1 abandoned,
 /// 2 proven infeasible/unbounded, 3 any other non-optimal outcome) and
@@ -1537,10 +1836,14 @@ enum class ApertureFailureKind : std::uint8_t
 struct ApertureFailureEvent
 {
   Uid aperture_uid {unknown_uid};
-  /// `timed_out`, `abandoned`, `non_optimal`, `abandoned_after_rescue`,
-  /// `non_optimal_after_rescue`, `infeasible_no_fcut` (proven infeasible,
-  /// its feasibility cut could not be built) or `infeasible` (proven
-  /// infeasible, with a feasibility cut or dropped by the soft phase).
+  /// `timed_out`, `timed_out_after_elastic` (the elastic retry of
+  /// `aperture_timeout_retry` failed too), `timed_out_after_rescue` (the
+  /// rescue solve hit its own time limit), `abandoned`, `non_optimal`,
+  /// `abandoned_after_rescue`, `non_optimal_after_rescue`,
+  /// `infeasible_no_fcut` (proven infeasible — status 2, or a time-out
+  /// whose elastic retry needed a positive slack — its feasibility cut
+  /// could not be built) or `infeasible` (proven infeasible, with a
+  /// feasibility cut or dropped by the soft phase).
   std::string_view kind {};
   /// The aperture left the cell without a valid optimality or
   /// feasibility cut (every kind but `infeasible`).
@@ -1548,9 +1851,24 @@ struct ApertureFailureEvent
   int status {0};
   double solve_s {0.0};  ///< incl. the rescue solve
   double limit_s {0.0};  ///< `aperture_timeout` (0 = none)
+  /// Time limit of the FIRST solve: `limit_s`, or the adaptive warm
+  /// limit (`aperture_timeout_barrier_factor`).
+  double effective_limit_s {0.0};
   std::optional<ApertureFcutFailure> fcut_failure {};
   /// The solver options of the (last) solve.
   const SolverOptions* solver_options {nullptr};
+  /// The FIRST solve of this aperture hit `aperture_timeout` (a dump of
+  /// it, per `aperture_failure_dump`, is recorded as kind `timed_out`
+  /// whatever the elastic retry gave).
+  bool timed_out {false};
+  /// `aperture_timeout_retry = elastic`: outcome of the elastic retry
+  /// (`value_cut`, `feasibility_cut`, `infeasible_no_fcut`, `failed`);
+  /// empty when none ran.
+  std::string_view elastic_retry {};
+  double elastic_retry_s {0.0};  ///< wall seconds of the elastic retry
+  /// LP solves of the elastic retry (one barrier + crossover; 0 when it
+  /// failed or none ran).
+  int elastic_retry_solves {0};
 };
 
 /// Rescue mode and failure callback of `solve_apertures_for_phase`.
@@ -1558,8 +1876,34 @@ struct ApertureFailureEvent
 struct ApertureFailureHooks
 {
   ApertureRescueMode rescue {ApertureRescueMode::none};
+  /// Handling of a timed-out aperture (`aperture_timeout_retry`).  Null
+  /// hooks = `none` (dropped).
+  ApertureTimeoutRetry timeout_retry {ApertureTimeoutRetry::none};
   /// Rescued / dropped counters (may be null).
   ApertureFailureStats* stats {nullptr};
+  /// `aperture_timeout_barrier_factor` k (<= 0 = off): a warm aperture
+  /// solve gets `aperture_adaptive_timeout_s(aperture_timeout, k,
+  /// T_ref)`.
+  double barrier_factor {0.0};
+  /// `aperture_timeout_floor`: shortest adaptive limit [s].
+  double timeout_floor {default_sddp_aperture_timeout_floor};
+  /// The cell's persistent barrier reference T_ref (wall seconds of a
+  /// cold barrier + crossover aperture solve, <= 0 = none yet), or null.
+  /// Read once on entry and written once after every chunk joined, by
+  /// the thread that runs the cell; the chunk tasks share a local atomic
+  /// copy (`ApertureBarrierRef`).
+  double* barrier_ref_s {nullptr};
+  /// `aperture_barrier_after_timeouts` N (<= 0 = off): once the cell has
+  /// N warm time-outs, its apertures are solved cold with barrier +
+  /// crossover, without trying the dual simplex.
+  int barrier_after_timeouts {0};
+  /// `aperture_barrier_reset`: a cell past that count tries one warm dual
+  /// solve per call; an optimal one clears the count.
+  bool barrier_reset {default_sddp_aperture_barrier_reset};
+  /// The cell's persistent count of warm time-outs, or null.  Same
+  /// protocol as `barrier_ref_s` (read on entry, written after the join;
+  /// the chunks share an atomic copy).
+  int* warm_timeouts {nullptr};
   /// Called inside the chunk task right after a failed aperture, with
   /// the clone exactly as solved and the state links of the cut.  Runs
   /// concurrently for the chunks of one (scene, phase) and across scenes:
@@ -1570,14 +1914,31 @@ struct ApertureFailureHooks
       on_failure {};
 };
 
+/// Slack below a positive @p timeout_s within which a non-optimal stop
+/// counts as the time-out: 5 % of the window, but at least two
+/// `min_retry_time_slice_s` (and at most half the window).  The fallback
+/// cycle of `LinearInterface::resolve` stops once less than
+/// `min_retry_time_slice_s` is left, so a solve whose budget ran out can
+/// end up to that much short of the limit, with the status of its last
+/// attempt (CPLEX status 1, ABORT_TIME_LIM or an aborted fallback):
+/// with a fixed 95 % rule a 30 s window gave 28.5 s, and production
+/// stops at 28–29 s were reported as `abandoned` ("not the 30.0s
+/// timeout").
+[[nodiscard]] constexpr double aperture_timeout_slack_s(
+    double timeout_s) noexcept
+{
+  return time_limit_slack_s(timeout_s);
+}
+
 /// Classify an aperture failure.  The status code alone cannot tell a
 /// time-limit stop apart: CPLEX reports CPX_STAT_ABORT_TIME_LIM through
 /// `is_abandoned()` (status 1) while HiGHS' kTimeLimit and CLP's time-limit
 /// stop land in the catch-all status 3, and both codes also cover stops
 /// that have nothing to do with time (iteration/objective limits,
-/// infeasible-or-unbounded, unscaled infeasibilities).  So a status-1/3 stop
-/// counts as a timeout only when the measured solve time reached (95 % of)
-/// a positive @p timeout_s.
+/// infeasible-or-unbounded, unscaled infeasibilities).  So a status-1/3
+/// stop counts as a timeout when the measured solve time reached the
+/// positive @p timeout_s less `aperture_timeout_slack_s`, whatever the
+/// backend's status code.
 [[nodiscard]] constexpr auto classify_aperture_failure(
     int status, double solve_s, double timeout_s) noexcept
     -> ApertureFailureKind
@@ -1585,12 +1946,107 @@ struct ApertureFailureHooks
   if (status == 2) {
     return ApertureFailureKind::infeasible;
   }
-  if (timeout_s > 0.0 && solve_s >= 0.95 * timeout_s) {
+  if (timeout_s > 0.0
+      && solve_s >= timeout_s - aperture_timeout_slack_s(timeout_s))
+  {
     return ApertureFailureKind::timed_out;
   }
   return status == 1 ? ApertureFailureKind::abandoned
                      : ApertureFailureKind::non_optimal;
 }
+
+/// A failed rescue / cold retry of an `abandoned` / `non_optimal`
+/// aperture is a time-out (and goes to the elastic retry) when it ran
+/// out of its own window (@p rescue_s against @p rescue_limit_s) or the
+/// whole aperture used up its window (@p total_s, first solve + retry,
+/// against @p timeout_s), whatever the status code; a proof of
+/// infeasibility (status 2) never is.  The production case: a CPLEX
+/// warm dual stop at 27 s (status 1, abandoned) plus a 3 s rescue that
+/// stops at its limit = 30.0 s, logged "abandoned after 30.0s ... not
+/// the 30.0s timeout" before this rule.
+[[nodiscard]] constexpr bool aperture_retry_timed_out(int retry_status,
+                                                      double rescue_s,
+                                                      double rescue_limit_s,
+                                                      double total_s,
+                                                      double timeout_s) noexcept
+{
+  return retry_status != 2
+      && (classify_aperture_failure(retry_status, rescue_s, rescue_limit_s)
+              == ApertureFailureKind::timed_out
+          || classify_aperture_failure(retry_status, total_s, timeout_s)
+              == ApertureFailureKind::timed_out);
+}
+
+// ─── Adaptive warm time-out (`aperture_timeout_barrier_factor`) ──────────
+
+/// Time limit of a warm aperture solve: @p aperture_timeout when the
+/// adaptive limit is off (@p factor <= 0) or the cell has no barrier
+/// reference yet (@p ref_s <= 0); else
+/// `max(floor_s, factor * ref_s)`, capped by a
+/// positive @p aperture_timeout.
+[[nodiscard]] constexpr double aperture_adaptive_timeout_s(
+    double aperture_timeout,
+    double factor,
+    double ref_s,
+    double floor_s) noexcept
+{
+  if (factor <= 0.0 || ref_s <= 0.0) {
+    return aperture_timeout;
+  }
+  const double adaptive = std::max(floor_s, factor * ref_s);
+  return aperture_timeout > 0.0 ? std::min(aperture_timeout, adaptive)
+                                : adaptive;
+}
+
+/// New barrier reference after a cold barrier + crossover solve of
+/// @p solve_s seconds: the first measurement sets it, later ones move it
+/// halfway (`(old + new) / 2`, an exponential mean of weight 1/2).  The
+/// barrier time drifts up as cut rows accumulate, so a plain mean over
+/// the run lags; one measurement alone is noisy, because the solve
+/// shares the cores with the other cells' warm chains.  Weight 1/2
+/// follows a step within two to three measurements and halves a single
+/// outlier.  A non-positive @p solve_s leaves @p old_s.
+[[nodiscard]] constexpr double aperture_barrier_ref_update(
+    double old_s, double solve_s) noexcept
+{
+  if (solve_s <= 0.0) {
+    return old_s;
+  }
+  return old_s > 0.0 ? 0.5 * (old_s + solve_s) : solve_s;
+}
+
+/// The barrier reference of one (scene, phase) cell while its chunks
+/// run: every chunk task reads it and notes its barrier solves into it
+/// concurrently (lock-free CAS on an atomic double).
+class ApertureBarrierRef
+{
+public:
+  explicit ApertureBarrierRef(double initial_s) noexcept
+      : m_ref_s_(initial_s)
+  {
+  }
+
+  [[nodiscard]] double load() const noexcept
+  {
+    return m_ref_s_.load(std::memory_order_acquire);
+  }
+
+  /// Fold one cold barrier + crossover solve time in
+  /// (`aperture_barrier_ref_update`).
+  void note(double solve_s) noexcept
+  {
+    double old_s = m_ref_s_.load(std::memory_order_relaxed);
+    while (!m_ref_s_.compare_exchange_weak(
+        old_s,
+        aperture_barrier_ref_update(old_s, solve_s),
+        std::memory_order_acq_rel,
+        std::memory_order_relaxed))
+    {}
+  }
+
+private:
+  std::atomic<double> m_ref_s_;
+};
 
 /// Result of a chunked task (one task can hold N aperture solves under
 /// the chunked aperture pass).  At chunk_size=1 each chunk is a 1-element
@@ -1794,6 +2250,20 @@ using ApertureChunkSubmitFunc = std::function<std::future<ApertureChunkResult>(
 ///                         @p phase_apertures (`Phase::aperture_probabilities`
 ///                         after `ordered_phase_aperture_list`).  Empty
 ///                         (default) = `probability_factor × multiplicity`.
+/// @param nested_cvar      `risk_measure = cvar` (experimental): when
+///                         non-null, a cell whose apertures all solved
+///                         combines their cuts with the nested mean-CVaR
+///                         weights at the trial point
+///                         (`nested_cvar_aperture_cut`) instead of the
+///                         probabilities.  Cells with failed apertures
+///                         (drop / floor / feasibility-cut paths) keep the
+///                         risk-neutral cut, valid for ρ too (E ≤ ρ).
+///                         `nullptr` (default) = expected cut, unchanged.
+/// @param chain_start_out  When non-null, the first solve of the cell's
+///                         first chain (seeded or cold, wall seconds) is
+///                         written here after an optimal solve — the input
+///                         of the backward warm guard
+///                         (`backward_warm_fallback_ratio`).
 [[nodiscard]] auto solve_apertures_for_phase(
     SceneIndex scene_index,
     PhaseIndex phase_index,
@@ -1834,7 +2304,9 @@ using ApertureChunkSubmitFunc = std::function<std::future<ApertureChunkResult>(
     const ApertureFailureHooks* failure_hooks = nullptr,
     bool dependent_hydrology = false,
     ApertureDedupStats* dedup_stats = nullptr,
-    std::span<const double> phase_aperture_probabilities = {})
+    std::span<const double> phase_aperture_probabilities = {},
+    const NestedCvarSpec* nested_cvar = nullptr,
+    ApertureChainStartTiming* chain_start_out = nullptr)
     -> std::optional<SparseRow>;
 
 /// How the SDDP warm starts actually went: per chain
@@ -1851,10 +2323,17 @@ struct SddpWarmStartStats
   std::uint64_t chain_first_barrier {0};  ///< first solve ran barrier
   std::uint64_t chain_first_simplex {0};  ///< first solve ran a simplex
   std::uint64_t chain_first_other {0};  ///< first solve left to the solver
+  /// Wall seconds of the seeded chain starts (retries included).
+  double chain_first_seeded_s {0.0};
+  /// Wall seconds of the unseeded (cold) chain starts.
+  double chain_first_cold_s {0.0};
   std::uint64_t warm_solves {0};  ///< aperture solves with advanced_basis
   std::uint64_t cold_solves {0};  ///< aperture solves without it
   std::uint64_t forward_solves {0};  ///< forward solves (training)
-  std::uint64_t forward_seeded {0};  ///< seed basis installed
+  std::uint64_t forward_seeded {0};  ///< seed installed and read
+  /// Seed installed, but the forward method (barrier) never reads a basis
+  /// (internal #1108).
+  std::uint64_t forward_seed_unused {0};
   std::uint64_t forward_seed_rejected {0};  ///< seed given, refused
 };
 
@@ -1862,10 +2341,15 @@ struct SddpWarmStartStats
 void note_aperture_chain_start(bool seed_given,
                                bool seeded,
                                const SolverOptions& first_opts) noexcept;
+/// Record the wall seconds of one aperture chain's first solve
+/// (@p seeded: it started from an installed seed basis).
+void note_aperture_chain_start_time(bool seeded, double solve_s) noexcept;
 /// Record one aperture solve (warm = advanced_basis request).
 void note_aperture_solve(bool warm) noexcept;
-/// Record one forward solve and its seed outcome.
-void note_forward_seed(bool seed_given, bool seeded) noexcept;
+/// Record one forward solve and its seed outcome: @p seeded = the seed
+/// basis was installed, @p usable = the forward method reads it
+/// (`forward_seed_usable`).
+void note_forward_seed(bool seed_given, bool seeded, bool usable) noexcept;
 /// Snapshot and reset the counters.
 [[nodiscard]] SddpWarmStartStats take_sddp_warm_start_stats() noexcept;
 

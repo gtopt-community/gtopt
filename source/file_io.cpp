@@ -11,6 +11,7 @@
  * producer) into a `FileError`.
  */
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cerrno>
@@ -23,20 +24,25 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
 
-#include <arrow/io/file.h>
-#include <arrow/io/interfaces.h>
-#include <arrow/result.h>
-#include <arrow/status.h>
-#include <arrow/table.h>
+#if GTOPT_USE_ARROW
+#  include <arrow/io/file.h>
+#  include <arrow/io/interfaces.h>
+#  include <arrow/result.h>
+#  include <arrow/status.h>
+#  include <arrow/table.h>
+#endif
 #include <gtopt/atomic_file.hpp>
 #include <gtopt/file_io.hpp>
 #include <gtopt/logging.hpp>
@@ -48,8 +54,10 @@
 #include <gtopt/sha256.hpp>
 #include <gtopt/staged_output.hpp>
 #include <gtopt/temp_registry.hpp>
-#include <parquet/arrow/writer.h>
-#include <parquet/properties.h>
+#if GTOPT_USE_ARROW
+#  include <parquet/arrow/writer.h>
+#  include <parquet/properties.h>
+#endif
 #include <sys/stat.h>
 #if GTOPT_PLATFORM_POSIX
 #  include <sys/statvfs.h>
@@ -98,6 +106,7 @@ struct FioStreamFault
 }
 
 /// An OutputStream that fails its Nth Write (or its Close) with an
+#if GTOPT_USE_ARROW
 /// IOError carrying errno @p err -- the seam of `write_output_atomic`.
 class FioFaultyStream final : public arrow::io::OutputStream
 {
@@ -142,6 +151,53 @@ private:
   int m_err_;
   int m_writes_ {0};
 };
+#else  // GTOPT_USE_ARROW
+/// The same seam over the native sink (issue #1053).
+class FioFaultySink final : public OutputSink
+{
+public:
+  FioFaultySink(OutputStreamPtr inner, int nth, int err)
+      : m_inner_(std::move(inner))
+      , m_nth_(nth)
+      , m_err_(err)
+  {
+  }
+
+  auto write(std::string_view bytes)
+      -> std::expected<void, std::string> override
+  {
+    ++m_writes_;
+    if (m_nth_ > 0 && m_writes_ >= m_nth_) {
+      return std::unexpected(
+          std::format("injected write failure: {}", fio_errno_text(m_err_)));
+    }
+    return m_inner_->write(bytes);
+  }
+
+  auto close() -> std::expected<void, std::string> override
+  {
+    auto done = m_inner_->close();
+    if (m_nth_ == 0) {
+      return std::unexpected(
+          std::format("injected close failure: {}", fio_errno_text(m_err_)));
+    }
+    return done;
+  }
+
+  void abort() noexcept override { m_inner_->abort(); }
+
+  [[nodiscard]] auto closed() const noexcept -> bool override
+  {
+    return m_inner_->closed();
+  }
+
+private:
+  OutputStreamPtr m_inner_;
+  int m_nth_;
+  int m_err_;
+  int m_writes_ {0};
+};
+#endif  // GTOPT_USE_ARROW
 
 /// fsync(2) of @p path by name (a read-only descriptor is enough on
 /// Linux).  Returns 0 or the errno.
@@ -248,6 +304,8 @@ std::string_view op_name(FileOp op) noexcept
       return "write-probe";
     case FileOp::remove:
       return "remove";
+    case FileOp::read:
+      return "read";
   }
   return "access";
 }
@@ -472,6 +530,7 @@ Result<> commit_staged(const StagedOutputStream& out, FileClass cls) noexcept
       });
 }
 
+#if GTOPT_USE_ARROW
 Result<fs::path> write_output_atomic(const fs::path& path,
                                      const ArrowProducer& produce,
                                      const OutputWriteOptions& options) noexcept
@@ -581,6 +640,7 @@ Result<> write_parquet_atomic(
         return {};
       });
 }
+#endif  // GTOPT_USE_ARROW
 
 // ── directories, free space, pre-flight, temp ───────────────────────────
 
@@ -1040,6 +1100,130 @@ constexpr std::size_t kFioChunk = std::size_t {1} << 20U;
   return {};
 }
 
+/// Decode the zstd frames of @p bytes.
+/// The error of a decoded text that grew past @p max_bytes.
+[[nodiscard]] std::string fio_cap_error(std::string_view codec,
+                                        std::uint64_t max_bytes)
+{
+  return std::format(
+      "{}: decompressed content exceeds the {} byte input cap "
+      "(resource_limits.max_input_file_size; a decompression bomb?)",
+      codec,
+      max_bytes);
+}
+
+/// The cap error of @p codec when appending @p n bytes to @p text would
+/// pass @p max_bytes, else nullopt.
+[[nodiscard]] std::optional<std::string> fio_cap_violation(
+    const std::string& text,
+    std::size_t n,
+    std::optional<std::uint64_t> max_bytes,
+    std::string_view codec)
+{
+  if (max_bytes.has_value()
+      && static_cast<std::uint64_t>(text.size()) + n > *max_bytes)
+  {
+    return fio_cap_error(codec, *max_bytes);
+  }
+  return std::nullopt;
+}
+
+[[nodiscard]] std::expected<std::string, std::string> fio_decode_zstd(
+    std::string_view bytes, std::optional<std::uint64_t> max_bytes)
+{
+  const std::unique_ptr<ZSTD_DStream, decltype(&ZSTD_freeDStream)> stream {
+      ZSTD_createDStream(), &ZSTD_freeDStream};
+  if (!stream) {
+    return std::unexpected(std::string {"zstd: ZSTD_createDStream failed"});
+  }
+  std::string text;
+  std::vector<char> out(ZSTD_DStreamOutSize());
+  ZSTD_inBuffer ib {.src = bytes.data(), .size = bytes.size(), .pos = 0};
+  std::size_t rem = 0;
+  while (ib.pos < ib.size) {
+    ZSTD_outBuffer ob {.dst = out.data(), .size = out.size(), .pos = 0};
+    rem = ZSTD_decompressStream(stream.get(), &ob, &ib);
+    if (ZSTD_isError(rem) != 0U) {
+      return std::unexpected(std::format("zstd: {}", ZSTD_getErrorName(rem)));
+    }
+    if (auto cap_error = fio_cap_violation(text, ob.pos, max_bytes, "zstd")) {
+      return std::unexpected(std::move(*cap_error));
+    }
+    text.append(out.data(), ob.pos);
+  }
+  // A frame that ends mid-block leaves rem > 0; flush what is buffered.
+  while (rem != 0) {
+    ZSTD_outBuffer ob {.dst = out.data(), .size = out.size(), .pos = 0};
+    rem = ZSTD_decompressStream(stream.get(), &ob, &ib);
+    if (ZSTD_isError(rem) != 0U) {
+      return std::unexpected(std::format("zstd: {}", ZSTD_getErrorName(rem)));
+    }
+    if (ob.pos == 0) {
+      return std::unexpected(std::string {"zstd: truncated frame"});
+    }
+    if (auto cap_error = fio_cap_violation(text, ob.pos, max_bytes, "zstd")) {
+      return std::unexpected(std::move(*cap_error));
+    }
+    text.append(out.data(), ob.pos);
+  }
+  return text;
+}
+
+/// Decode the gzip members of @p bytes (zlib streams are accepted too).
+[[nodiscard]] std::expected<std::string, std::string> fio_decode_gzip(
+    std::string& bytes, std::optional<std::uint64_t> max_bytes)
+{
+  z_stream zs {};
+  // windowBits 15 + 32 = detect the gzip or zlib wrapper.
+  constexpr int kAutoWindow = 15 + 32;
+  if (inflateInit2(&zs, kAutoWindow) != Z_OK) {
+    return std::unexpected(std::string {"gzip: inflateInit2 failed"});
+  }
+  const std::unique_ptr<z_stream, decltype(&inflateEnd)> guard {&zs,
+                                                                &inflateEnd};
+  std::string text;
+  std::vector<char> out(kFioChunk);
+  const std::span<char> input {bytes};
+  std::size_t pos = 0;
+  while (true) {
+    if (zs.avail_in == 0 && pos < input.size()) {
+      const auto n = std::min(input.size() - pos, kFioChunk);
+      // zlib's API takes a non-const input pointer.
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+      zs.next_in = reinterpret_cast<Bytef*>(input.subspan(pos).data());
+      zs.avail_in = static_cast<uInt>(n);
+      pos += n;
+    }
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+    zs.next_out = reinterpret_cast<Bytef*>(out.data());
+    zs.avail_out = static_cast<uInt>(out.size());
+    const int rc = inflate(&zs, Z_NO_FLUSH);
+    const auto produced = out.size() - zs.avail_out;
+    if (auto cap_error = fio_cap_violation(text, produced, max_bytes, "gzip")) {
+      return std::unexpected(std::move(*cap_error));
+    }
+    text.append(out.data(), produced);
+    const bool input_done = zs.avail_in == 0 && pos == input.size();
+    if (rc == Z_STREAM_END) {
+      if (input_done) {
+        return text;
+      }
+      // Another gzip member follows.
+      if (inflateReset(&zs) != Z_OK) {
+        return std::unexpected(std::string {"gzip: inflateReset failed"});
+      }
+      continue;
+    }
+    if (rc == Z_BUF_ERROR && input_done) {
+      return std::unexpected(std::string {"gzip: truncated stream"});
+    }
+    if (rc != Z_OK && rc != Z_BUF_ERROR) {
+      return std::unexpected(std::format(
+          "gzip: {}", zs.msg != nullptr ? zs.msg : "inflate failed"));
+    }
+  }
+}
+
 [[nodiscard]] std::atomic<std::uint64_t>& fio_native_counter() noexcept
 {
   static std::atomic<std::uint64_t> counter {0};
@@ -1126,6 +1310,75 @@ Result<> compress_file_atomic(const fs::path& src,
           return std::unexpected(std::move(e));
         }
         return {};
+      });
+}
+
+Result<std::string> read_file_decompressed(
+    const fs::path& path,
+    FileCodec codec,
+    std::optional<std::uint64_t> max_bytes) noexcept
+{
+  return fio_guarded(
+      path,
+      FileOp::read,
+      [&] -> Result<std::string>
+      {
+        std::ifstream in(path, std::ios::binary);
+        if (!in.is_open()) {
+          const int err = errno != 0 ? errno : ENOENT;
+          return std::unexpected(FileError {
+              .path = path.string(),
+              .op = FileOp::open,
+              .errnum = err,
+              .detail = fio_errno_text(err),
+          });
+        }
+        // The stored size is capped too (a plain file,
+        // or compressed data larger than the cap).
+        std::error_code size_ec;
+        const auto stored = fs::file_size(path, size_ec);
+        if (!size_ec && max_bytes.has_value() && stored > *max_bytes) {
+          return std::unexpected(FileError {
+              .path = path.string(),
+              .op = FileOp::read,
+              .errnum = EFBIG,
+              .detail =
+                  std::format("file size {} exceeds the {} byte input cap",
+                              stored,
+                              *max_bytes),
+          });
+        }
+        std::string bytes {std::istreambuf_iterator<char>(in),
+                           std::istreambuf_iterator<char>()};
+        if (in.bad()) {
+          const int err = errno != 0 ? errno : EIO;
+          return std::unexpected(FileError {
+              .path = path.string(),
+              .op = FileOp::read,
+              .errnum = err,
+              .detail = fio_errno_text(err),
+          });
+        }
+        std::expected<std::string, std::string> text {};
+        switch (codec) {
+          case FileCodec::zstd:
+            text = fio_decode_zstd(bytes, max_bytes);
+            break;
+          case FileCodec::gzip:
+            text = fio_decode_gzip(bytes, max_bytes);
+            break;
+          case FileCodec::none:
+            return bytes;
+        }
+        if (!text) {
+          return std::unexpected(FileError {
+              .path = path.string(),
+              .op = FileOp::read,
+              .errnum = 0,
+              .detail = std::move(text.error()),
+          });
+        }
+        return std::move(*text);
       });
 }
 
@@ -1256,6 +1509,19 @@ void fio_detail::set_stream_fault(int nth, int err) noexcept
   fault.err.store(err, std::memory_order_release);
   fault.nth.store(nth, std::memory_order_release);
 }
+
+#if !GTOPT_USE_ARROW
+OutputStreamPtr fio_detail::with_stream_fault(OutputStreamPtr stream)
+{
+  const auto& fault = fio_stream_fault();
+  const int nth = fault.nth.load(std::memory_order_acquire);
+  if (nth < 0) {
+    return stream;
+  }
+  return std::make_shared<FioFaultySink>(
+      std::move(stream), nth, fault.err.load(std::memory_order_acquire));
+}
+#endif
 
 void fio_detail::set_compress_fault(int err) noexcept
 {

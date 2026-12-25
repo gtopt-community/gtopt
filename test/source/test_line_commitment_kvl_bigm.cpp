@@ -226,6 +226,8 @@ TEST_CASE(
 // flow redistribution but the case is feasible without it; with the
 // loss-free / cost-free baseline the obj equals the no-OTS solve).
 
+namespace
+{
 [[nodiscard]] std::string make_ieee9b_with_ots_json(bool with_lc,
                                                     bool must_run = false)
 {
@@ -295,6 +297,7 @@ TEST_CASE(
   })";
   return base;
 }
+}  // namespace
 
 TEST_CASE(
     "LineCommitmentLP KVL big-M: IEEE 9b + LP-relax OTS on l4_6 matches "
@@ -347,8 +350,8 @@ TEST_CASE("LineCommitmentLP KVL big-M: IEEE 9b + must_run reproduces baseline")
                                 .get_obj_value();
 
   Planning ots;
-  ots.merge(parse_planning_json(make_ieee9b_with_ots_json(
-      /*with_lc=*/true, /*must_run=*/true)));
+  ots.merge(parse_planning_json(
+      make_ieee9b_with_ots_json(/*with_lc=*/true, /*must_run=*/true)));
   PlanningLP planning_ots(std::move(ots));
   REQUIRE(planning_ots.resolve().has_value());
   const auto obj_ots =
@@ -369,6 +372,8 @@ TEST_CASE("LineCommitmentLP KVL big-M: IEEE 9b + must_run reproduces baseline")
 // cycle.  Generator at b1, demand at b2.  Without OTS the LP picks
 // an Δθ pattern that pushes some flow around the triangle.
 
+namespace
+{
 [[nodiscard]] std::string make_3bus_triangle_cycle_json(bool with_lc,
                                                         bool relax = true)
 {
@@ -424,6 +429,7 @@ TEST_CASE("LineCommitmentLP KVL big-M: IEEE 9b + must_run reproduces baseline")
   })";
   return out;
 }
+}  // namespace
 
 TEST_CASE(
     "LineCommitmentLP cycle_basis: kvl_minus row added when switchable line "
@@ -493,8 +499,8 @@ TEST_CASE(
                                 .get_obj_value();
 
   Planning ots;
-  ots.merge(parse_planning_json(make_3bus_triangle_cycle_json(
-      /*with_lc=*/true, /*relax=*/true)));
+  ots.merge(parse_planning_json(
+      make_3bus_triangle_cycle_json(/*with_lc=*/true, /*relax=*/true)));
   PlanningLP planning_ots(std::move(ots));
   REQUIRE(planning_ots.resolve().has_value());
   const auto obj_ots =
@@ -520,6 +526,8 @@ TEST_CASE(
 // cycle_basis ignores the per-line value (cycle big-M is a sum-of-edges
 // bound), so this test is node_angle-only.
 
+namespace
+{
 [[nodiscard]] std::string make_2bus_kirchhoff_bigm_json(double kvl_big_m)
 {
   std::string out = R"({
@@ -569,6 +577,7 @@ TEST_CASE(
   })";
   return out;
 }
+}  // namespace
 
 TEST_CASE(
     "LineCommitmentLP node_angle: per-line kvl_big_m override changes the "
@@ -767,8 +776,8 @@ TEST_CASE(
 
   // cycle_basis + must_run OTS.
   Planning ots;
-  ots.merge(parse_planning_json(swap_mode(make_ieee9b_with_ots_json(
-      /*with_lc=*/true, /*must_run=*/true))));
+  ots.merge(parse_planning_json(swap_mode(
+      make_ieee9b_with_ots_json(/*with_lc=*/true, /*must_run=*/true))));
   PlanningLP planning_ots(std::move(ots));
   REQUIRE(planning_ots.resolve().has_value());
   const auto obj_ots =

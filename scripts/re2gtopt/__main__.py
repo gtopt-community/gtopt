@@ -34,6 +34,7 @@ from dlr2gtopt import _tz as dtz
 from dlr2gtopt import _weather as dwx
 from dlr2gtopt._towers import PoliteCache
 from gtopt_shared import weather_source as ws
+from gtopt_shared.check_options import parse_args_checked
 from re2gtopt import _blocks as bl
 from re2gtopt import _calib as cb
 from re2gtopt import _cen as cen
@@ -1109,7 +1110,7 @@ def make_parser() -> argparse.ArgumentParser:  # pylint: disable=too-many-statem
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Console entry point."""
-    args = make_parser().parse_args(argv)
+    args = parse_args_checked(make_parser(), argv)
     logging.basicConfig(
         level=logging.INFO if args.verbose else logging.WARNING,
         format="%(levelname)s %(message)s",

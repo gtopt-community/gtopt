@@ -117,7 +117,13 @@ def drop_uncommitted_offline(planning: dict[str, Any]) -> list[str]:
     provs = system.get("reserve_provision_array")
     if not provs:
         return []
-    committed = {str(c.get("generator")) for c in system.get("commitment_array", [])}
+    # A configuration commitment (merged fuel variants) gates its members.
+    committed = {
+        str(gate["generator"])
+        for c in system.get("commitment_array", [])
+        for gate in (c, *(c.get("members") or ()))
+        if gate.get("generator") is not None
+    }
     gens = system.get("generator_array", [])
     by_uid = {str(g.get("uid")): str(g.get("name")) for g in gens}
     kept: list[dict[str, Any]] = []

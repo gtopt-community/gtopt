@@ -197,7 +197,7 @@ def _build_ieee14_with_losses(
     base_case: dict,
     L: int,
     use_sos2: bool,
-    loss_cost_eps: float,
+    loss_thermal_cost: float,
     loss_segments: int,
 ) -> dict:
     """Construct the IEEE 14-bus case with loss parameters injected.
@@ -210,13 +210,13 @@ def _build_ieee14_with_losses(
       * per-line ``loss_use_sos2 = use_sos2``
       * top-level ``model_options.line_losses_mode = 'tangent_signed_flow'``
       * top-level ``model_options.loss_segments = K``
-      * top-level ``model_options.loss_cost_eps``
+      * top-level ``model_options.loss_thermal_cost``
     """
     case = copy.deepcopy(base_case)
     opts = case.setdefault("options", {}).setdefault("model_options", {})
     opts["line_losses_mode"] = "tangent_signed_flow"
     opts["loss_segments"] = loss_segments
-    opts["loss_cost_eps"] = loss_cost_eps
+    opts["loss_thermal_cost"] = loss_thermal_cost
     # Keep Kirchhoff KVL active — Coffrin's approximation always
     # combines L-secant losses with linearised power flow.
     opts.setdefault("use_kirchhoff", True)
@@ -346,7 +346,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help=(
             "Run L sweep in pure-LP ε-rely regime (regime B): "
-            "use_sos2 = false on every line, loss_cost_eps > 0 forces "
+            "use_sos2 = false on every line, loss_thermal_cost > 0 forces "
             "Σ v_l = |f| at LP optimum (chord stays bounded by the "
             "piecewise secant).  Equivalent to regime C in objective "
             "but pure LP (no MIP), so much faster."
@@ -359,7 +359,7 @@ def main(argv: list[str] | None = None) -> int:
         help="K tangent segments (forms the LOWER bound on loss).",
     )
     p.add_argument(
-        "--loss-cost-eps",
+        "--loss-thermal-cost",
         type=float,
         default=1e-4,
         help=(
@@ -407,7 +407,7 @@ def main(argv: list[str] | None = None) -> int:
         f"# MATPOWER DC-OPF (lossless reference): {MATPOWER_DCOPF_OBJ_USD_PER_H:.2f} $/h"
     )
     print(f"# K tangent segments: {args.loss_segments}")
-    print(f"# loss_cost_eps:      {args.loss_cost_eps}")
+    print(f"# loss_thermal_cost:      {args.loss_thermal_cost}")
 
     L_values = [int(s) for s in args.L_values.split(",") if s.strip()]
     # Pick the regime per --epsilon-rely flag.  Default = (C)
@@ -435,7 +435,7 @@ def main(argv: list[str] | None = None) -> int:
             base_case,
             L=L,
             use_sos2=use_sos2,
-            loss_cost_eps=args.loss_cost_eps,
+            loss_thermal_cost=args.loss_thermal_cost,
             loss_segments=args.loss_segments,
         )
         json_path = workspace / f"ieee14_L{L}_{'sos2' if use_sos2 else 'eps'}.json"
@@ -473,7 +473,7 @@ def main(argv: list[str] | None = None) -> int:
             base_case,
             L=4,
             use_sos2=True,
-            loss_cost_eps=args.loss_cost_eps,
+            loss_thermal_cost=args.loss_thermal_cost,
             loss_segments=args.loss_segments,
         )
         json_path = workspace / "ieee14_L4_sos2_verify.json"
@@ -562,7 +562,7 @@ def main(argv: list[str] | None = None) -> int:
 # cap — ``|f|``  reaches ``|b_0|`` = ``|b_{2L}|`` = ``envelope``.
 #
 # The ε-rely path (regime B) is also supported as a pure-LP
-# alternative (``loss_use_sos2 = false`` + ``loss_cost_eps > 0``):
+# alternative (``loss_use_sos2 = false`` + ``loss_thermal_cost > 0``):
 # segment cols + ε in the objective force ``Σ v_l = |f|``  at LP
 # optimum.  The v_l distribution is then LP-indifferent — the chord
 # row is INACTIVE at LP optimum (the K-tangent lower bound on ℓ

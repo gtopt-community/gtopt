@@ -64,6 +64,8 @@ public:
   static constexpr std::string_view ThroughputName {"throughput"};
   static constexpr std::string_view ThroughputPosName {"throughput_pos"};
   static constexpr std::string_view ThroughputNegName {"throughput_neg"};
+  /// `Battery.charge_source` row ``charge[b] − generation[b] ≤ 0``.
+  static constexpr std::string_view ChargeSourceName {"charge_source"};
 
   using CapacityBase = CapacityObjectLP<Battery>;
   using StorageBase = StorageLP<CapacityObjectLP<Battery>>;
@@ -252,6 +254,13 @@ public:
     return rep;
   }
 
+  /// Per-(scenario, stage) per-block `charge_source` rows; empty when
+  /// `Battery.charge_source` is unset.
+  [[nodiscard]] const auto& charge_source_rows() const noexcept
+  {
+    return m_charge_source_rows_;
+  }
+
   /// @name Parameter accessors for user constraint resolution
   /// @{
   [[nodiscard]] auto param_input_efficiency(StageUid s, BlockUid b) const
@@ -266,6 +275,9 @@ public:
 
 private:
   bool m_single_flow_ {false};  ///< `flow_mode = single` (first member)
+  /// `model_options.lossless`: efficiencies of 1 (read before the schedules
+  /// below are built).
+  bool m_lossless_ {false};
   OptTBRealSched input_efficiency;
   OptTBRealSched output_efficiency;
   /// `pmax_charge`, resolved only under
@@ -285,6 +297,16 @@ private:
   [[nodiscard]] std::vector<std::uint8_t> no_charge_blocks(
       SystemContext& sc, const StageLP& stage);
   OptTBRealSched offtake;  ///< `Battery.offtake` [MW]
+
+  /// `Battery.charge_source`: ``charge[b] ≤ generation[b]`` of the
+  /// co-located generator, one row per block of @p stage.
+  void add_charge_source_rows(const SystemContext& sc,
+                              const ScenarioLP& scenario,
+                              const StageLP& stage,
+                              LinearProblem& lp,
+                              const SingleId& src_id,
+                              const BIndexHolder<ColIndex>& finps);
+  STBIndexHolder<RowIndex> m_charge_source_rows_;
 
   STBIndexHolder<ColIndex> finp_cols;
   STBIndexHolder<ColIndex> fout_cols;

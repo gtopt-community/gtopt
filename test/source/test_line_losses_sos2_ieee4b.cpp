@@ -68,7 +68,7 @@ constexpr std::string_view ieee4b_sos2_json = R"(
         "loss_segments": 5,
         "loss_secant_segments": 4,
         "loss_use_sos2": true,
-        "loss_cost_eps": 1e-6
+        "loss_thermal_cost": 1e-6
       }
     },
     "simulation": {
@@ -210,7 +210,7 @@ TEST_CASE("IEEE 4-bus + tangent_signed_flow L=1 baseline: 0 SOS2 sets")
           "demand_fail_cost": 1000,
           "line_losses_mode": "tangent_signed_flow",
           "loss_segments": 5,
-          "loss_cost_eps": 1e-6
+          "loss_thermal_cost": 1e-6
         }
       },
       "simulation": {
@@ -292,7 +292,7 @@ TEST_CASE(
           "demand_fail_cost": 1000,
           "line_losses_mode": "tangent_signed_flow",
           "loss_segments": 5,
-          "loss_cost_eps": 1e-6
+          "loss_thermal_cost": 1e-6
         }
       },
       "simulation": {
@@ -365,7 +365,7 @@ TEST_CASE(
   // The L-secant chord upper bound on ``ℓ`` is tighter than the L=1
   // single secant (it lies AT or BELOW the L=1 chord everywhere).
   // Therefore the LP minimising loss-related cost (via the tiny
-  // ``loss_cost_eps = 1e-6``) under SOS2 should land at an objective
+  // ``loss_thermal_cost = 1e-6``) under SOS2 should land at an objective
   // ``obj_sos2 ≤ obj_l1``, with the gap proportional to the chord
   // tightening.
   //
@@ -389,7 +389,7 @@ TEST_CASE(
           "demand_fail_cost": 1000,
           "line_losses_mode": "tangent_signed_flow",
           "loss_segments": 5,
-          "loss_cost_eps": 1e-6
+          "loss_thermal_cost": 1e-6
         }
       },
       "simulation": {
@@ -456,7 +456,7 @@ TEST_CASE(
   CHECK(obj_l4 == doctest::Approx(5000.0).epsilon(1e-2));
 
   // The SOS2 path's objective is ≤ the L=1 path within rounding noise.
-  // The loss-cost-eps term is microscopic ($10⁻⁶ × ℓ_chord <
+  // The loss-thermal-cost term is microscopic ($10⁻⁶ × ℓ_chord <
   // 10⁻⁶ × c·envelope² ≪ 10⁻³ in this fixture), so the inequality is
   // effectively obj_l4 ≤ obj_l1 + epsilon.
   CHECK(obj_l4 <= obj_l1 + 1e-3);

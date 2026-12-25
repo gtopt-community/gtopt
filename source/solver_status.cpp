@@ -246,6 +246,22 @@ namespace
 
 }  // namespace
 
+std::optional<StatusRiskMeasure> sddp_status_risk_measure(
+    const SDDPOptions& opts)
+{
+  if (!opts.risk_averse()) {
+    return std::nullopt;
+  }
+  return StatusRiskMeasure {
+      .measure = std::string {enum_name(opts.risk_measure)},
+      .alpha = opts.cvar_alpha,
+      .weight = opts.cvar_weight,
+      .lower_bound = "risk_adjusted",
+      .upper_bound = "expected_cost",
+      .stop_rule = "stationary_or_max_iterations",
+  };
+}
+
 SolverStatusDocument build_iteration_status(
     const std::vector<SDDPIterationResult>& results,
     double elapsed_seconds,
@@ -347,6 +363,7 @@ SolverStatusDocument build_iteration_status(
         .infeasible = snapshot.aperture_infeasible,
         .failed = snapshot.aperture_failed,
         .dropped_last_iteration = snapshot.aperture_dropped_last_iteration,
+        .fcuts_last_iteration = snapshot.aperture_fcuts_last_iteration,
         .fcuts = snapshot.aperture_fcuts,
         .fcut_fallbacks = snapshot.aperture_fcut_fallbacks,
         .fcut_switched = snapshot.aperture_fcut_switched,
@@ -356,11 +373,22 @@ SolverStatusDocument build_iteration_status(
     };
   }
 
+  // Nested mean-CVaR run: LB risk-adjusted, UB an expected cost — the
+  // gap compares two objectives, so it is written as null.
+  const bool risk_averse = snapshot.risk_measure.has_value();
+  if (risk_averse) {
+    doc.risk_measure = snapshot.risk_measure;
+    doc.gap = std::nullopt;
+  }
+
   // Iteration history
   std::vector<StatusHistoryEntry> history;
   history.reserve(results.size());
   for (const auto& r : results) {
     history.push_back(history_entry(r));
+    if (risk_averse) {
+      history.back().gap = std::nullopt;
+    }
   }
   doc.history = std::move(history);
 

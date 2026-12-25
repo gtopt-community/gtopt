@@ -314,6 +314,34 @@ TEST_CASE("SolverParamPolicy")  // NOLINT
     REQUIRE(kept.size() == 1);
     CHECK(kept[0].first == "method");
   }
+  SUBCASE("spellings and names that used to pass the deny list")
+  {
+    // GRBsetparam ignores underscores (Gurobi 12.0.3 accepts
+    // `Nodefile_Dir`); the CPLEX names resolve with CPXgetparamnum 22.1.1;
+    // mip_improving_solution_file is a HiGHS 1.16.1 option.
+    const SolverParamPolicy pol;
+    for (const auto* const name : {"Log_File",
+                                   "Nodefile_Dir",
+                                   "_resultfile_",
+                                   "Record",
+                                   "WLSProxy",
+                                   "CSRouter",
+                                   "CPXPARAM_Record",
+                                   "CPX_PARAM_RECORD",
+                                   "CPXPARAM_Output_IntSolFilePrefix",
+                                   "CPX_PARAM_INTSOLFILEPREFIX",
+                                   "mip_improving_solution_file"})
+    {
+      CAPTURE(name);
+      CHECK_FALSE(pol.refusal(name, /*case_supplied=*/true).empty());
+    }
+    for (const auto* const name :
+         {"NodefileStart", "LogToConsole", "log_to_console", "", "_"})
+    {
+      CAPTURE(name);
+      CHECK(pol.refusal(name, /*case_supplied=*/true).empty());
+    }
+  }
   SUBCASE("allow-list keeps only the listed names, also under strict")
   {
     const SolverParamPolicy pol {
@@ -416,6 +444,19 @@ TEST_CASE("case-supplied solver parameter files")  // NOLINT
       pol);
   REQUIRE(kept.size() == 1);
   CHECK(kept.front().first == "simplex_strategy");
+
+  // `*` (path sandbox): every directory is case data except `!<dir>`; a
+  // plain entry of the same directory wins.
+  set_env(k_case_solver_param_dirs_env, "*");
+  CHECK(is_case_supplied_solver_param_file(dir / "tune.opts"));
+  CHECK(is_case_supplied_solver_param_file("highs_warmstart.opts"));
+  const auto exempt = "!" + dir.lexically_normal().string();
+  set_env(k_case_solver_param_dirs_env, ("*:" + exempt).c_str());
+  CHECK_FALSE(is_case_supplied_solver_param_file(dir / "tune.opts"));
+  CHECK(is_case_supplied_solver_param_file(spaced / "tune.opts"));
+  set_env(k_case_solver_param_dirs_env,
+          (exempt + ":*:" + dir.lexically_normal().string()).c_str());
+  CHECK(is_case_supplied_solver_param_file(dir / "tune.opts"));
 
   fs::remove_all(dir, ec);
 }

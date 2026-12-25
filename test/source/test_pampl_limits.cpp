@@ -608,9 +608,70 @@ TEST_CASE("PAMPL penalty must be a finite cost >= 0")  // NOLINT
       (void)PamplParser::parse(
           "constraint c penalty 1/0: generator('g').generation <= 1;"),
       PamplParseError);
-  const auto r = PamplParser::parse(
-      "constraint c penalty 0: generator('g').generation <= 1;");
-  CHECK(r.constraints.front().penalty.value_or(-1.0) == doctest::Approx(0.0));
+  // A bare `penalty 0` used to make the row HARD; 0 now always means 0,
+  // so the mode must be spelled out (#1104).
+  const auto e0 =
+      pampl_error_of("constraint c penalty 0: generator('g').generation <= 1;");
+  CHECK(std::string {e0.what()}.find("penalty soft") != std::string::npos);
+  CHECK(e0.column() == 22);
+}
+
+TEST_CASE("PAMPL penalty hard | soft words (#1104)")  // NOLINT
+{
+  SUBCASE("penalty soft 0 is a free slack")
+  {
+    const auto r = PamplParser::parse(
+        "constraint c penalty soft 0: generator('g').generation <= 1;");
+    const auto& uc = r.constraints.front();
+    CHECK(uc.penalty_mode.value_or("") == "soft");
+    CHECK(uc.penalty.value_or(-1.0) == doctest::Approx(0.0));
+  }
+  SUBCASE("penalty soft with an expression")
+  {
+    const auto r = PamplParser::parse(
+        "param p = 10;\n"
+        "constraint c penalty soft p * 2: generator('g').generation <= 1;");
+    const auto& uc = r.constraints.front();
+    CHECK(uc.penalty_mode.value_or("") == "soft");
+    CHECK(uc.penalty.value_or(-1.0) == doctest::Approx(20.0));
+  }
+  SUBCASE("penalty hard has no cost")
+  {
+    const auto r = PamplParser::parse(
+        "constraint c penalty hard: generator('g').generation <= 1;");
+    const auto& uc = r.constraints.front();
+    CHECK(uc.penalty_mode.value_or("") == "hard");
+    CHECK_FALSE(uc.penalty.has_value());
+  }
+  SUBCASE("penalty hard followed by a cost is rejected")
+  {
+    CHECK_THROWS_AS(
+        (void)PamplParser::parse(
+            "constraint c penalty hard 5: generator('g').generation <= 1;"),
+        PamplParseError);
+  }
+  SUBCASE("penalty soft without a cost is rejected")
+  {
+    CHECK_THROWS_AS(
+        (void)PamplParser::parse(
+            "constraint c penalty soft: generator('g').generation <= 1;"),
+        PamplParseError);
+  }
+  SUBCASE("a plain positive penalty keeps its meaning (mode unset)")
+  {
+    const auto r = PamplParser::parse(
+        "constraint c penalty 500: generator('g').generation <= 1;");
+    const auto& uc = r.constraints.front();
+    CHECK_FALSE(uc.penalty_mode.has_value());
+    CHECK(uc.penalty.value_or(-1.0) == doctest::Approx(500.0));
+  }
+  SUBCASE("a param reference still works as the cost")
+  {
+    const auto r = PamplParser::parse(
+        "param soft_floor = 7;\n"
+        "constraint c penalty soft_floor: generator('g').generation <= 1;");
+    CHECK(r.constraints.front().penalty.value_or(-1.0) == doctest::Approx(7.0));
+  }
 }
 
 TEST_CASE("PAMPL value lists need commas")  // NOLINT

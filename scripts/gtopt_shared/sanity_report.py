@@ -91,6 +91,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from gtopt_shared.bound_check import check_bounds
 from gtopt_shared.field_sched import StageSchedResolver
+from gtopt_shared.case_files import load_case_planning
 from gtopt_shared.json_input import is_json_name, load_json, resolve_json_path
 
 logger = logging.getLogger(__name__)
@@ -1076,7 +1077,8 @@ def run_sanity_report(
     try:
         if isinstance(planning_or_path, (str, Path)):
             path = Path(planning_or_path)
-            planning = load_json(path)
+            # the case as gtopt reads it: system_files fragments merged
+            planning = load_case_planning(path)
             case_dir = path.parent if case_dir is None else case_dir
             case = path.stem
         else:

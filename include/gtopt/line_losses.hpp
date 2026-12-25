@@ -23,9 +23,10 @@
  *   - `piecewise` (tangent layout, legacy shared) — K rows, 3 cols
  *   - `bidirectional`        — 4 rows, 2K+4 cols (per-dir segs)
  *   - `piecewise_direct`     — 0 rows, 2K cols (per-dir segs only)
- *   - `tangent_signed_flow`  — K+3 rows (K tangents, one dropped when K
- *     is odd — prefer EVEN K — + 2 abs rows + 1 chord), 2+L cols
- *     (signed flow, loss, L abs-flow `v` cols)
+ *   - `tangent_signed_flow`  — K rows (K tangents, one dropped when K
+ *     is odd — prefer EVEN K — or ±f secant pairs), 2 cols (signed flow,
+ *     loss); an explicit L > 1 adds L abs-flow `v` cols, 2 abs rows and
+ *     1 chord
  *   - `tangent_signed_flow` + SOS2 λ-form — K+3 rows + 1 SOS2 set,
  *     2L+3 cols
  *   - `adaptive` / `dynamic` — resolved at config time (piecewise /
@@ -33,13 +34,13 @@
  *
  * `tangent_signed_flow` (Coffrin outer-approximation; `LinePwlLayout::tangent`)
  * is the plexos2gtopt DEFAULT (eps=0.1, K=6) and is BOTH the most compact
- * (2+L cols) AND the most accurate: its K tangent inequalities form a LOWER
+ * (2 cols) AND the most accurate: its K tangent inequalities form a LOWER
  * outer envelope of `(R/V²)·f²`, exact at every tangent point.  CAVEAT — it
  * never over-states loss ONLY while the bus-dual pair-sum stays
- * non-negative: under a negative pair-sum the LP inflates the abs-flow
- * proxy `v` past `|f|` and rides the loss up the chord (see
+ * non-negative: under a negative pair-sum the LP raises the loss column
+ * up to its bound `c·F²` (see
  * `test_line_losses_negative_lmp_kvl.cpp` and the ε-threshold notes in
- * `line.hpp::loss_cost_eps`); the exact fix is the SOS2 λ-form
+ * `line.hpp::loss_thermal_cost`); the exact fix is the SOS2 λ-form
  * (`loss_use_sos2` + `loss_secant_segments ≥ 2`).  Example footprint
  * (10-05, 278 lossy lines × 168 blocks): `tangent K=6` → 93,408 cols /
  * 326,928 rows, vs the regressed `piecewise uniform/midpoint K=2–5` mix
@@ -67,9 +68,9 @@
  *     tangent points, never over-states.  Preferred (and the intended default).
  *
  * References:
- * - [1] Macedo, Vallejos, Fernández, "A Dynamic Piecewise Linear Model
+ * - [1] dos Santos & Diniz, "A Dynamic Piecewise Linear Model
  *       for DC Transmission Losses in Optimal Scheduling Problems",
- *       IEEE Trans. Power Syst., vol. 26, no. 1, pp. 508–516, 2011.
+ *       IEEE Trans. Power Syst., vol. 26, no. 2, pp. 508–519, 2011.
  * - [2] Wood & Wollenberg, "Power Generation, Operation and Control",
  *       3rd ed., Wiley, Ch. 13 (incremental transmission losses).
  * - [3] FERC Staff Paper, "Optimal Power Flow Paper 2: Linearization",
@@ -160,6 +161,44 @@ inline constexpr double kLossRangeDemandMargin = 1.2;
   return ok(demand_mw) ? demand_mw : 0.0;
 }
 
+/// Coefficient k [1/MW] of the quadratic line loss `P_loss = k · f²`:
+/// `R/V²` with R [Ω] and V² [kV²] (`LineLP::impedance_v2`); 0 without a
+/// voltage base.  R is the line's own (its parallel circuits already in
+/// one equivalent); the tap ratio does not enter.
+[[nodiscard]] constexpr double quadratic_loss_coeff(double resistance,
+                                                    double V2) noexcept
+{
+  return V2 > 0.0 ? resistance / V2 : 0.0;
+}
+
+/// Loss of a flow outside any LP: `quadratic·f² + linear·|f|` [MW].
+struct AnalyticLoss
+{
+  double quadratic {0.0};  ///< [1/MW]
+  double linear {0.0};  ///< [p.u.]
+
+  [[nodiscard]] constexpr double operator()(double flow) const noexcept
+  {
+    return (quadratic * flow * flow) + (linear * (flow < 0.0 ? -flow : flow));
+  }
+  [[nodiscard]] constexpr bool operator==(const AnalyticLoss&) const noexcept =
+      default;
+};
+
+/// `R/V²·f²` when the line has a resistance, else `lossfactor·|f|` (a DC
+/// link or a converter station given by its lumped factor).  The same
+/// precedence as `make_config`: a PWL mode uses R, and falls back to
+/// `lossfactor`.
+[[nodiscard]] constexpr AnalyticLoss analytic_loss(double resistance,
+                                                   double V2,
+                                                   double lossfactor) noexcept
+{
+  if (resistance > 0.0 && V2 > 0.0) {
+    return {.quadratic = quadratic_loss_coeff(resistance, V2)};
+  }
+  return {.linear = lossfactor > 0.0 ? lossfactor : 0.0};
+}
+
 struct LossConfig
 {
   LineLossesMode mode {};  ///< Fully resolved (no `adaptive`)
@@ -203,29 +242,29 @@ struct LossConfig
   /// primal-feasible solutions sharing the same net dispatch the LP
   /// picks the one with single-direction flow.  ``0.0`` here means no
   /// ε; ``LineLP`` passes the resolved value (per-line override, else
-  /// ``model_options.loss_cost_eps``, else 0.1 $/MWh; an explicit 0
+  /// ``model_options.loss_thermal_cost``, else 0.1 $/MWh; an explicit 0
   /// disables it).  The $/MWh value is block-duration weighted
   /// (``CostHelper::block_ecost``) like any energy cost.  Inert for
   /// ``none``, ``linear``,
   /// ``piecewise_direct``, and ``tangent`` layouts.
-  double loss_cost_eps {0.0};
-  /// Per-MWh pin [$/MWh] on the ``tangent_signed_flow`` abs-flow proxy
-  /// columns ``v_l``; stamped (via ``CostHelper::block_ecost``) only
-  /// when ``loss_cost_eps > 0``.  ``LineLP`` passes the resolved value
-  /// (per-line ``Line.loss_flow_abs_cost``, else
-  /// ``model_options.loss_flow_abs_cost``, else 0.001 $/MWh).  ``0``
-  /// here (the struct default, used by direct ``make_config`` callers)
-  /// means no pin.  Inert outside ``tangent_signed_flow``.
-  double loss_flow_abs_cost {0.0};
-  /// Number of L-secant segment columns ``v_l`` emitted per (line,
-  /// block) by ``add_tangent_signed_flow`` when the L-secant chord
-  /// upper bound is active (issue #504).  ``1`` (default) preserves
-  /// the pre-#504 single-secant chord ``ℓ ≤ (R·envelope/V²)·v``.
-  /// ``L > 1`` replaces the single ``v`` column with ``L`` columns
-  /// bounded ``v_l ∈ [0, envelope/L]`` and the chord upper bound
-  /// becomes the piecewise ``ℓ ≤ Σ chord_slope_l · v_l`` with
-  /// ``chord_slope_l = (R/V²)·(envelope/L)·(2l − 1)``.
-  /// Inert outside ``tangent_signed_flow`` mode.
+  double loss_thermal_cost {0.0};
+  /// Opt-in gate + cost [$/MWh] of the ``tangent_signed_flow`` abs-flow
+  /// proxy ``v_l`` (segment form, no SOS2).  Unset (default, and the
+  /// struct default) = no ``v`` column, abs row or ``v`` chord.  Set
+  /// (any value ≥ 0) builds them, with this cost on every ``v_l`` (via
+  /// ``CostHelper::block_ecost``; ``0`` = zero cost).  ``LineLP`` passes
+  /// the resolved value (per-line ``Line.loss_flow_abs_cost``, else
+  /// ``model_options.loss_flow_abs_cost``, else unset).  Inert outside
+  /// ``tangent_signed_flow``, under SOS2 and under ``mean_value``.
+  std::optional<double> loss_flow_abs_cost {};
+  /// L-secant pieces of the ``tangent_signed_flow`` chord upper bound
+  /// (issue #504).  ``1`` (default): no |f| proxy, ``ℓ`` capped by its
+  /// column bound.  ``L > 1`` matters only with ``use_sos2`` (λ-form) or
+  /// an explicitly set ``loss_flow_abs_cost`` (``L`` columns
+  /// ``v_l ∈ [0, envelope/L]``, chord ``ℓ ≤ Σ chord_slope_l · v_l``,
+  /// ``chord_slope_l = (R/V²)·(envelope/L)·(2l − 1)``); otherwise it
+  /// gives the same LP as ``L = 1``.  Inert outside
+  /// ``tangent_signed_flow`` mode.
   int nseg_secant {1};
   /// Toggle SOS2 enforcement on the ``L`` secant-segment columns
   /// emitted when ``nseg_secant > 1`` (issue #504).  Without SOS2 the
@@ -284,6 +323,10 @@ struct LossConfig
   /// ``pwl = tangent`` (``LineLossTangentPoints``): ``midpoint``
   /// (default, historical), ``rating`` or ``minimax``.
   LineLossTangentPoints tangent_points {LineLossTangentPoints::midpoint};
+  /// Breakpoints of the secant-family pieces under ``pwl = secant /
+  /// centered / mean_value`` (``LineLossSecantNodes``): ``uniform``
+  /// (default, historical) or ``quadratic`` (``x_j = F·(j/m)²``).
+  LineLossSecantNodes secant_nodes {LineLossSecantNodes::uniform};
   /// Ordered-fill cap on the PWL segment columns
   /// (`model_options.loss_segment_bound`, default `true`).
   bool segment_flow_cap {true};
@@ -401,11 +444,17 @@ struct TangentGeom
 [[nodiscard]] std::vector<double> tsf_tangent_points(
     double envelope, int nseg, LineLossTangentPoints placement);
 
-/// Nodes ``0 = x_0 < x_1 < … < x_m = envelope`` (``x_j = j·F/m``) of the
-/// secant lower bound of one direction.  Each consecutive pair
+/// Nodes ``0 = x_0 < x_1 < … < x_m = envelope`` of the secant lower
+/// bound of one direction: ``x_j = j·F/m`` (``uniform``, default) or
+/// ``x_j = F·(j/m)²`` (``quadratic``).  Each consecutive pair
 /// ``(x_{j−1}, x_j)`` gives the row
-/// ``ℓ ≥ c·(x_{j−1} + x_j)·|f| − c·x_{j−1}·x_j``.
-[[nodiscard]] std::vector<double> tsf_secant_nodes(double envelope, int m);
+/// ``ℓ ≥ c·(x_{j−1} + x_j)·|f| − c·x_{j−1}·x_j − δ·c·(x_j − x_{j−1})²``
+/// (``δ = tsf_secant_shift(pwl)``).  The last node is ``envelope``
+/// exactly.
+[[nodiscard]] std::vector<double> tsf_secant_nodes(
+    double envelope,
+    int m,
+    LineLossSecantNodes spacing = LineLossSecantNodes::uniform);
 
 // ─── Adaptive per-line K allocation (cube-root rule) ───────────────
 
@@ -604,6 +653,9 @@ struct BlockResult
   /// tighten the loss upper bound from the loose constant `R·fmax²/V²`
   /// to the linear-in-`|f|` chord `(R·fmax/V²) · v` (with `v ≥ |f|`).
   /// Internal to the loss model — KVL / bus balance do NOT stamp it.
+  /// Set only with an explicit ``nseg_secant > 1`` without SOS2; every
+  /// other line has no ``v`` (the loss rows sit on ``flow_col`` and the
+  /// guard is ``loss_thermal_cost`` on the loss column).
   std::optional<ColIndex> f_abs_col;
   /// Thermal-limit rows ``f_dir + a·ℓ_dir ≤ T_dir`` added under
   /// ``LineThermalLimitMode::sending`` / ``full`` (A→B / B→A).  Empty
@@ -714,21 +766,22 @@ LossPrecedence check_precedence(std::span<const Line> lines,
  * For PWL modes, validates that R > 0 and V > 0 and nseg > 1;
  * falls back to `linear` or `none` if insufficient.
  */
-[[nodiscard]] LossConfig make_config(LineLossesMode mode,
-                                     const Line& line,
-                                     LossAllocationMode allocation,
-                                     double lossfactor,
-                                     double resistance,
-                                     double voltage,
-                                     int loss_segments,
-                                     double fmax,
-                                     double loss_row_scale = 1.0,
-                                     double loss_envelope = 0.0,
-                                     double loss_cost_eps = 0.0,
-                                     int nseg_secant = 1,
-                                     bool use_sos2 = false,
-                                     double loss_overflow_cost = 0.0,
-                                     double loss_flow_abs_cost = 0.0);
+[[nodiscard]] LossConfig make_config(
+    LineLossesMode mode,
+    const Line& line,
+    LossAllocationMode allocation,
+    double lossfactor,
+    double resistance,
+    double voltage,
+    int loss_segments,
+    double fmax,
+    double loss_row_scale = 1.0,
+    double loss_envelope = 0.0,
+    double loss_thermal_cost = 0.0,
+    int nseg_secant = 1,
+    bool use_sos2 = false,
+    double loss_overflow_cost = 0.0,
+    std::optional<double> loss_flow_abs_cost = std::nullopt);
 
 // ─── LP construction ────────────────────────────────────────────────
 

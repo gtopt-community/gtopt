@@ -12,6 +12,7 @@
 #include <format>
 
 #include <gtopt/ampl_variable.hpp>
+#include <gtopt/carrier_generator_link_lp.hpp>
 #include <gtopt/coupler_fail_closed.hpp>
 #include <gtopt/gas_node_lp.hpp>
 #include <gtopt/gas_physics.hpp>
@@ -109,7 +110,15 @@ bool GasTurbineLP::add_to_lp(SystemContext& sc,
     hrs[buid] = hr;
     if (hr != 0.0) {
       fuel_terms[buid] = {{*gcol, hr}};
-      lp.row_at(bal.at(buid))[*gcol] = -hr;
+      auto& brow = lp.row_at(bal.at(buid));
+      brow[*gcol] = -hr;
+      // Expected deployment of SRMC-priced up reserve burns gas from the
+      // node too: the unit's SRMC holds no fuel (#1214).
+      for (const auto& [rcol, coef] :
+           reserve_activation_burn_legs(sc, gen, scenario, stage, buid, hr))
+      {
+        brow[rcol] -= coef;
+      }
     }
     if (!p_min) {
       continue;

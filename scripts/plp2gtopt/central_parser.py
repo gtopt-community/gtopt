@@ -12,7 +12,7 @@ Handles:
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Tuple, Optional
-from .base_parser import BaseParser
+from .base_parser import BaseParser, fortran_logical
 
 
 class CentralParser(BaseParser):
@@ -175,7 +175,7 @@ class CentralParser(BaseParser):
 
             # Extract Hid_Indep flag (position 7 after split) when available
             if len(parts) > 7:
-                result["hid_indep"] = parts[7].strip().upper() == "T"
+                result["hid_indep"] = fortran_logical(parts[7])
 
             return result
         except (ValueError, IndexError) as e:
@@ -252,9 +252,9 @@ class CentralParser(BaseParser):
                 # last-stage volume is pinned by a hard vol_end>=EmbVFin
                 # bound instead (VolFinEmb / volfinem.f).  Default True
                 # (matches the big regulating reservoirs) when absent.
-                current_gen["cfue"] = len(parts) <= 12 or str(
-                    parts[12]
-                ).strip().upper().startswith("T")
+                current_gen["cfue"] = len(parts) <= 12 or fortran_logical(
+                    str(parts[12])
+                )
 
         except (ValueError, IndexError) as e:
             raise ValueError(

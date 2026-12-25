@@ -126,6 +126,7 @@ Options:
   --data-dir PATH      Directory for job data storage (default: ./data)
   --log-dir PATH       Directory for log files (default: console only)
   --dev                Run in development mode with hot reload
+  --check-api          Check that the API responds on the given port and exit
   --help               Show help message
 ```
 

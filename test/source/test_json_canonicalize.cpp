@@ -228,3 +228,35 @@ TEST_CASE("decanonicalize_json_keys — canonical -> alias rewrite")  // NOLINT
     CHECK(back == canonical);
   }
 }
+
+TEST_CASE("canonicalize_json_keys — ampl maps keep their keys")  // NOLINT
+{
+  const NamesRegistry r {kDict};
+
+  SUBCASE("module and param names inside options.ampl are not aliases")
+  {
+    const auto out = canonicalize_json_keys(
+        R"({"options": {"ampl": {"max_power": {"max_demand": 1}}, "max_power": 2}})",
+        r);
+    CHECK(
+        out
+        == R"({"options": {"ampl": {"max_power": {"max_demand": 1}}, "pmax": 2}})");
+  }
+
+  SUBCASE("a cascade level's ampl map, then a sibling key")
+  {
+    const auto out = canonicalize_json_keys(
+        R"({"level_array": [{"ampl": {"m": {"marginal_cost": 3}}, "marginal_cost": 4}]})",
+        r);
+    CHECK(
+        out
+        == R"({"level_array": [{"ampl": {"m": {"marginal_cost": 3}}, "gcost": 4}]})");
+  }
+
+  SUBCASE("decanonicalize leaves the ampl map alone too")
+  {
+    const auto out = decanonicalize_json_keys(
+        R"({"ampl": {"m": {"pmax": 1}}, "pmax": 2})", r, "gtopt");
+    CHECK(out == R"({"ampl": {"m": {"pmax": 1}}, "max_power": 2})");
+  }
+}

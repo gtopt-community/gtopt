@@ -1,0 +1,21 @@
+# Technology of the CEN thermal units that size, minimum load and the unit
+# name cannot tell apart (engine banks >= 40 MW with a high minimum load,
+# open-cycle turbines < 40 MW without a TG marker).  unit: PLEXOS name
+# without the fuel suffix.  Source: CEN Infotecnica, tipo_tecnologia_nombre,
+# https://api-infotecnica.coordinador.cl/v1/unidades-generadoras/ (2026-12)
+unit,tech
+EL_PENON,engine
+ESPINOS_BL1,engine
+MAITENCILLO,engine
+OLIVOS_BL1,engine
+TERMOPACIFICO,engine
+DIEGO_DE_ALMAGRO,ocgt
+EL_SALVADOR,ocgt
+EMELDA_U1,ocgt
+EMELDA_U2,ocgt
+HORCONES,ocgt
+NEWEN,ocgt
+NEWEN_PRO,ocgt
+NUEVA_ALDEA_2,ocgt
+SAN_LORENZO_U1,ocgt
+SAN_LORENZO_U2,ocgt

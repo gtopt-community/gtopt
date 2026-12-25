@@ -745,8 +745,11 @@ SolverTestResult test_initial_solve_optimal(std::string_view solver)
   TestContext ctx;
   const double kEps = 1e-6;
 
-  for (const auto algo :
-       {LPAlgo::default_algo, LPAlgo::primal, LPAlgo::dual, LPAlgo::barrier})
+  for (const auto algo : {LPAlgo::default_algo,
+                          LPAlgo::primal,
+                          LPAlgo::dual,
+                          LPAlgo::barrier,
+                          LPAlgo::automatic})
   {
     try {
       // min x + y,  x+y >= 4,  x,y >= 0  →  obj = 4

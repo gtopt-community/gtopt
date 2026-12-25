@@ -11,7 +11,8 @@ lock row means the bump skipped its audit::
 
 Lock rows whose repository carries a source prefix are checked against
 the version installed on this host instead (a dependency that is not
-installed here is skipped, with a note on stdout)::
+installed here is skipped, with a note on stdout; one OLDER than its row
+is reported as "upgrade this host", the lock having moved past it)::
 
     pkg-config:arrow     pkg-config --modversion arrow
     pypi:pyarrow         importlib.metadata.version("pyarrow")
@@ -242,6 +243,18 @@ def installed_version(source: str, runner: Runner = run_version_query) -> str | 
     return match.group(0) if match else None
 
 
+def _release(version: str) -> tuple[int, ...] | None:
+    """Leading dotted integers of ``version`` (None when it has none)."""
+    match = re.match(r"\d+(?:\.\d+)*", version)
+    return tuple(int(p) for p in match.group(0).split(".")) if match else None
+
+
+def is_older(installed: str, audited: str) -> bool:
+    """True when ``installed`` is a strictly older release than ``audited``."""
+    a, b = _release(installed), _release(audited)
+    return a is not None and b is not None and a < b
+
+
 def check_installed(
     entries: list[LockEntry],
     runner: Runner = run_version_query,
@@ -274,7 +287,17 @@ def check_installed(
             elif notes is not None:
                 notes.append(f"{message}, skipped")
             continue
-        if version != entry.version:
+        if version != entry.version and is_older(version, entry.version):
+            # The lock moved on (a newer release was audited) and this host
+            # kept the old one: nothing to audit, the host must upgrade
+            # (nightly 2026-12-18: ~/.local pyarrow 24.0.0, lock 26.0.1).
+            problems.append(
+                f"{entry.name} {entry.version} → {version} (installed) is older "
+                f"than the audited release: upgrade this host to "
+                f"{entry.version} ({entry.repository}; audit log "
+                f"{entry.audit_log})"
+            )
+        elif version != entry.version:
             problems.append(
                 f"{entry.name} {entry.version} → {version} (installed) not "
                 f"audited: run the {entry.agent} agent "

@@ -42,13 +42,18 @@
 #include <vector>
 
 #include <gtopt/basis.hpp>
+#include <gtopt/basis_slot.hpp>
 #include <gtopt/benders_cut.hpp>
 #include <gtopt/iteration.hpp>
 #include <gtopt/lp_class_name.hpp>
+#include <gtopt/lp_matrix_enums.hpp>
 #include <gtopt/option_defaults.hpp>
 #include <gtopt/planning_enums.hpp>
+#include <gtopt/risk_measure.hpp>
+#include <gtopt/sddp_aperture_drops.hpp>
 #include <gtopt/sddp_cut_store_enums.hpp>
 #include <gtopt/sddp_enums.hpp>
+#include <gtopt/sddp_forward_crossover.hpp>
 #include <gtopt/solver_options.hpp>
 #include <gtopt/state_variable.hpp>
 
@@ -634,10 +639,12 @@ struct SDDPOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// `test/source/test_sddp_cut_oracle.cpp` for the extensive-form
   /// certification harness.
   CutSharingMode cut_sharing {CutSharingMode::none};
-  /// `cut_sharing = one_phi` only: run even when the scenes do NOT share
-  /// the same future (the start-up check then warns instead of refusing).
-  /// The shared cuts are then invalid in general; for experiments and for
-  /// the tests that measure by how much.  Not a JSON option.
+  /// `cut_sharing = one_phi` only: run even WITHOUT backward apertures
+  /// (each scene's cuts then describe its own sample path; the start-up
+  /// check warns instead of refusing).  For experiments and for the tests
+  /// that measure by how much the cuts are off.  Not a JSON option.  A
+  /// failed exchangeability check never refuses one_phi (a warning only:
+  /// the shared cuts are then an approximation, PLP-like).
   bool one_phi_allow_unexchangeable {false};
   /// Exchangeability check of `one_phi` / `exchangeable`: `input`
   /// (default; groups from the input data, `Scene.exchange_group`),
@@ -651,6 +658,10 @@ struct SDDPOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// When shared cuts reach the other scenes (`one_phi` / `exchangeable`).
   /// See `CutSharingSync`.
   CutSharingSync cut_sharing_sync {CutSharingSync::barrier};
+  /// Solve phase 0 once for all scenes in the training forward passes
+  /// (`auto`, after a start-up identity check) or not (`off`).  See
+  /// `SharedRootPhase`.
+  SharedRootPhase shared_root_phase {SharedRootPhase::off};
 
   /// Markov-chain configuration for `cut_sharing = markov` (scene →
   /// state assignment + row-stochastic transition matrix).  Ignored by
@@ -950,6 +961,17 @@ struct SDDPOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// false = the legacy behaviour.
   bool fcut_skip_implied {true};
 
+  /// Cheap cut sign check after each backward pass (this member and the
+  /// JSON-resolved `PlanningOptionsLP::sddp_cut_sign_check` default to
+  /// true; owner decision 2026-12-22).  Reads the coefficients of the
+  /// optimality cuts just stored (O(nnz) per cut, no solve) and warns
+  /// when one has a positive slope d(alpha)/d(state) on a volume-like
+  /// state (more stored volume -> higher future cost), aggregated per
+  /// state with count, max slope and units; one summary line when all
+  /// slopes are <= 0, and the totals at the end of the solve.
+  /// false = no check, no log line.
+  bool cut_sign_check {true};
+
   /// Box limit of new feasibility-cut rows (this member and
   /// `PlanningOptionsLP::sddp_fcut_box_check` default to `clip`,
   ///; `fcut_box_clip` in `benders_cut.hpp`). Before a set
@@ -1115,6 +1137,11 @@ struct SDDPOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// large-case scale this saves the ~9 s/cell × 816 cells / 16-way
   /// parallel ≈ 7 min per intermediate level.
   bool skip_simulation_pass {false};
+
+  /// Keep, per cell, the analytic line losses and served demand of the last
+  /// forward solve (`SystemLP::capture_demand_losses`).  Set by the cascade
+  /// on the level before one with `transition.demand_loss_estimate`.
+  bool capture_demand_losses {false};
 
   /// Global solve timeout in seconds (0 = no timeout).
   /// When non-zero, each forward-pass LP solve is given this time limit;
@@ -1318,12 +1345,23 @@ struct SDDPOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// Selection rule used by `num_apertures` to pick a subset from
   /// each phase's `Phase::apertures` list.
   ///
-  /// - `head` (default): first N entries = N wettest per phase.
-  /// - `stride`: N entries evenly spaced across the full list.
+  /// - `strata` (default since 1.5.0): N quantile ranges of the wetness
+  ///   order with their own probabilities, median representatives moved
+  ///   wetter only as needed, never drier than the whole list (`stride`
+  ///   when the phase has no energies).
+  /// - `head`: first N entries = N wettest per phase.
+  /// - `stride`: N entries spread over the wetness order, wettest and
+  ///   driest included.
   ///
   /// See `ApertureSelectionMode` for details.  Ignored when
   /// `num_apertures` is `nullopt` or ≥ the per-phase list length.
-  ApertureSelectionMode aperture_selection_mode {ApertureSelectionMode::head};
+  ApertureSelectionMode aperture_selection_mode {ApertureSelectionMode::strata};
+
+  /// Quantile selection (`sddp_options.aperture_quantile`): when set
+  /// (with `num_apertures`), the N entries nearest this exceedance
+  /// probability of the wettest → driest per-phase list are kept and
+  /// `aperture_selection_mode` is ignored (0.10 = the P10 hydrology).
+  std::optional<double> aperture_quantile {};
 
   /// Order in which the selected apertures of a (scene, phase) are
   /// solved (the warm chain): `reverse` (default, `Phase::apertures`
@@ -1345,6 +1383,26 @@ struct SDDPOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// infeasible (skipped), a WARNING is logged, and the solver continues
   /// with the remaining apertures.  0 = no timeout (default).
   double aperture_timeout {0.0};
+
+  /// Adaptive warm aperture time-out: k x the cell's cold barrier +
+  /// crossover time, capped by `aperture_timeout` (0 = off).  See
+  /// `sddp_options.hpp::aperture_timeout_barrier_factor`.
+  double aperture_timeout_barrier_factor {
+      default_sddp_aperture_timeout_barrier_factor};
+
+  /// Warm aperture time-outs of a (scene, phase) cell after which its
+  /// apertures go straight to barrier + crossover (0 = off).  See
+  /// `sddp_options.hpp::aperture_barrier_after_timeouts`.
+  int aperture_barrier_after_timeouts {
+      default_sddp_aperture_barrier_after_timeouts};
+
+  /// Shortest adaptive warm aperture time-out [s].  See
+  /// `sddp_options.hpp::aperture_timeout_floor`.
+  double aperture_timeout_floor {default_sddp_aperture_timeout_floor};
+
+  /// One warm dual try per backward pass for a cell on barrier.  See
+  /// `sddp_options.hpp::aperture_barrier_reset`.
+  bool aperture_barrier_reset {default_sddp_aperture_barrier_reset};
 
   /// Save LP files for infeasible apertures to log_directory (default:
   /// false).
@@ -1460,6 +1518,12 @@ struct SDDPOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// `sddp_options.hpp::aperture_fcut_sharing`.
   bool aperture_fcut_sharing {false};
 
+  /// `aperture_fcut_sharing`: group of each scene, filled at start-up by
+  /// the exchangeability check.  A feasibility cut is copied only to the
+  /// scenes of its source scene's group.  Empty = every scene in one
+  /// group.
+  std::vector<int> aperture_fcut_share_groups {};
+
   /// Proven-infeasible drops per (scene, phase, aperture) before that
   /// aperture switches to feasibility cuts (0 → immediately).  See
   /// `sddp_options.hpp::aperture_fcut_after_drops`.
@@ -1467,8 +1531,8 @@ struct SDDPOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
 
   /// Margin step of repeated aperture feasibility cuts: the k-th
   /// repetition of a (scene, phase, aperture) raises the cut rhs by
-  /// k·eps·max(1, |rhs|) + |repair distance|.  0 = off.  See
-  /// `sddp_options.hpp::aperture_fcut_eps`.
+  /// k·eps·max(1, |rhs|) (the rhs already holds the repair).  0 = off.
+  /// See `sddp_options.hpp::aperture_fcut_eps`.
   double aperture_fcut_eps {default_aperture_fcut_eps};
 
   /// Feasibility cuts per (scene, phase, aperture) under
@@ -1520,6 +1584,11 @@ struct SDDPOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// `sddp_options.hpp::aperture_rescue`.
   ApertureRescueMode aperture_rescue {default_aperture_rescue_mode};
 
+  /// Handling of a timed-out aperture solve (`elastic` = elastic filter
+  /// with barrier + crossover, `none` = drop).  See
+  /// `sddp_options.hpp::aperture_timeout_retry`.
+  ApertureTimeoutRetry aperture_timeout_retry {default_aperture_timeout_retry};
+
   /// Infeasibility-loop dump threshold (-1 = auto ceil(factor·M), 0 =
   /// off, N > 0 = explicit).  See
   /// `sddp_options.hpp::infeasibility_dump_after`.
@@ -1559,9 +1628,31 @@ struct SDDPOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// and `BasisCrossMode` for the full rationale.
   BasisCrossMode basis_cross_mode {BasisCrossMode::off};
 
-  /// Solver parameter profile of a seeded forward solve.  Default `main`.
-  /// See `sddp_options.hpp::forward_param_profile` / `ForwardParamProfile`.
-  ForwardParamProfile forward_param_profile {ForwardParamProfile::main};
+  /// Solver parameter profile of a seeded forward solve.  Default `warm`
+  /// (dual simplex off the seed basis).  See
+  /// `sddp_options.hpp::forward_param_profile` / `ForwardParamProfile`.
+  ForwardParamProfile forward_param_profile {ForwardParamProfile::warm};
+
+  /// Warm forward guard: a cell whose warm forward solves are slower than
+  /// this factor times its last cold forward solve, twice in a row, solves
+  /// its next forward cold (no seed).  <= 0 = off.  See
+  /// `sddp_options.hpp::forward_warm_fallback_ratio` and
+  /// `sddp_forward_crossover.hpp::forward_warm_guard_note`.
+  double forward_warm_fallback_ratio {default_sddp_forward_warm_fallback_ratio};
+
+  /// Seed basis of the first solve of each backward aperture chain.
+  /// Default `auto` (the previous first-aperture basis under
+  /// aperture_seed_basis, else the forward basis).  See
+  /// `sddp_options.hpp::backward_seed_source` / `BackwardSeedSource` and
+  /// `sddp_backward_seed.hpp`.
+  BackwardSeedSource backward_seed_source {BackwardSeedSource::automatic};
+
+  /// Backward warm guard: a cell whose seeded backward chain starts are
+  /// slower than this factor times its last cold start (or its cold
+  /// forward solve), twice in a row, starts its next chain cold.  <= 0 =
+  /// off (default).  See `sddp_backward_seed.hpp::backward_warm_guard_note`.
+  double backward_warm_fallback_ratio {
+      default_sddp_backward_warm_fallback_ratio};
 
   /// Training forward pass crosses over because a (vertex) simulation
   /// pass follows.  Default true (the 2026-12-06 coupling); false =
@@ -1579,12 +1670,6 @@ struct SDDPOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
 
   /// LP algorithm after the switch.  Default `dual`.
   LPAlgo algorithm_after_switch {LPAlgo::dual};
-
-  /// State trajectory of the final simulation pass.  Default `training`:
-  /// re-run a departing simulation of a converged training on the last
-  /// training forward states (fixed where the free solve departs).  See
-  /// `sddp_options.hpp::simulation_state_mode` / `SimulationStateMode`.
-  SimulationStateMode simulation_state_mode {SimulationStateMode::training};
 
   /// Simulation-vs-training upper bound check.  Default
   /// `warn_and_unconverge`.  See `SimulationUbCheck`.
@@ -1677,6 +1762,30 @@ struct SDDPOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// (`sddp_options.memory_checksum`).
   bool memory_checksum {true};
 
+  /// Where the saved warm-start bases of each cell wait
+  /// (`lp_matrix_options.basis_storage`): `memory` = plain `Basis`,
+  /// `compressed` / `disk` = packed in RAM (`BasisSlot`; bases are small,
+  /// `disk` packs them like `compressed`).  Unset = `compressed` under
+  /// `low_memory_mode = compress` (with a compressed snapshot), `memory`
+  /// otherwise.
+  std::optional<ResidentStorage> basis_storage {};
+
+  /// The `BasisSlot::store` options this run resolves to.
+  [[nodiscard]] BasisPackOptions basis_pack_options() const noexcept
+  {
+    // `off` + `release_backends` resolves to `compress` with an
+    // uncompressed snapshot: still `off` for the user, plain bases.
+    const bool compress = low_memory_mode == LowMemoryMode::compress
+        && memory_codec != CompressionCodec::uncompressed;
+    const auto storage = basis_storage.value_or(
+        compress ? ResidentStorage::compressed : ResidentStorage::memory);
+    return BasisPackOptions {
+        .pack = storage != ResidentStorage::memory,
+        .codec = memory_codec,
+        .checksum = memory_checksum,
+    };
+  }
+
   // ── Resolved FutureCost (boundary-cut) settings ──────────────────────
   // The `boundary_*` / `missing_cut_var_mode` fields below are the RESOLVED
   // form of the active `FutureCost` element (see `apply_future_cost_config`
@@ -1713,6 +1822,9 @@ struct SDDPOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   ///                 `boundary_cut_sharing != multicut`; forces
   ///                 `boundary_cuts_mean_shift` off at load.  See
   ///                 `BoundaryCutsMode::phi_expectation`.
+  /// - "average"   -- per source iteration, the equal-weight average of
+  ///                 the N plane cuts (NEWAVE/DECOMP single cut),
+  ///                 installed on the single α like "combined".
   /// Default: "separated".
   BoundaryCutsMode boundary_cuts_mode {BoundaryCutsMode::separated};
 
@@ -1720,6 +1832,11 @@ struct SDDPOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// distinct iterations of the source run (by the `iteration` column /
   /// PLP IPDNumIte).  0 = load all.
   int boundary_max_iterations {0};
+
+  /// `FutureCost::cut_filter`: reduction of the boundary cut set before
+  /// install (`none` = keep every cut; `dominated` = drop the cuts
+  /// dominated over the terminal state box).
+  BoundaryCutFilter boundary_cut_filter {BoundaryCutFilter::none};
 
   /// How to handle cut rows referencing state variables not in the model.
   MissingCutVarMode missing_cut_var_mode {MissingCutVarMode::skip_coeff};
@@ -1762,11 +1879,17 @@ struct SDDPOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   ///    itself never stops the run, because under multi-cut / aperture
   ///    overshoot the signed gap zero-crosses before the policy has
   ///    stabilised:
-  ///      gap_change = |UB[i] - UB[i - window]| / max(1e-10, |UB[i - window]|)
-  ///      converged  <- gap_change < stationary_tol
-  ///                    AND >= window own iterations with cuts
-  ///                    AND signed gap < stationary_gap_ceiling
-  ///                    AND signed gap > stationary_gap_floor
+  ///      ΔUB        = |UB[i] - UB[i - window]| / max(1e-10, |UB[i - window]|)
+  ///      ΔLB        = |LB[i] - LB[i - window]| / max(1e-10, |LB[i - window]|)
+  ///      converged  <- ΔUB < stationary_tol                 (current UB
+  ///                                                         stopped moving)
+  ///                    AND ΔLB < stationary_lb_tol          (LB moderately
+  ///                                                         stationary)
+  ///                    AND >= window iterations with cuts
+  ///                    AND signed gap > stationary_gap_floor (opt-in,
+  ///                                                         off by default)
+  ///    The UB-LB gap (either sign) is NOT a convergence criterion: the
+  ///    goal is to minimise the UB.
   ///  * stationarity DISABLED — the primary gap test
   ///    ``sddp_gap_converged(gap, convergence_tol)`` (band
   ///    ``(-kSddpGapFpEpsilon, convergence_tol)``) is the stop signal.
@@ -1795,14 +1918,19 @@ struct SDDPOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// longer runs to ``max_iterations``; it ignores the LB and the gap
   /// sign.  ``ub`` is the pre-2026-12 ``|ΔUB|`` rule; ``lb`` /
   /// ``either`` / ``both`` watch the LB alone / UB or LB / both;
-  /// ``ub_best_lb`` (default since 2026-12-07, owner decision on
-  ///) needs the best UB not improving AND the LB stalled
-  /// (stricter than ``ub_best``: keeps going while the LB rises); ``off``
+  /// ``ub_best_lb`` (default 2026-12-07 .. 2026-12-18, internal #975)
+  /// needs the best UB not improving AND the LB stalled; ``ub_lb``
+  /// (default since 2026-12-18, owner rule) needs the CURRENT UB stalled
+  /// (``|ΔUB| < stationary_tol``: the last iteration's UB is the one the
+  /// run saves, so a UB drifting away from an earlier best does not stop
+  /// the run) AND the LB moderately stationary (``stationary_lb_tol``,
+  /// looser than ``stationary_tol``: keeps going while the LB still
+  /// rises fast, not while it only creeps); ``off``
   /// disables the stationary stop (the gap test decides, like
   /// ``stationary_tol = 0``).  Motivation: a cascade level whose LB froze
   /// (LB above UB from foreign boundary cuts) while the UB kept drifting
   /// ~0.4 % per window never tripped the ``|ΔUB|`` rule.
-  StationaryBound stationary_bound {StationaryBound::ub_best_lb};
+  StationaryBound stationary_bound {StationaryBound::ub_lb};
 
   /// Which iterations the best-UB signal ranks (``UbBestFilter``, #975):
   /// ``clean`` skips outlier iterations (lost scene, gap above
@@ -1811,6 +1939,15 @@ struct SDDPOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// the raw minimum over every iteration (pre-#975 behaviour).  Feeds
   /// ``ub_best`` and the best-UB half of ``ub_best_lb``.
   UbBestFilter stationary_ub_best_filter {k_default_ub_best_filter};
+
+  /// True when the user set ``stationary_ub_best_filter`` (JSON / ``--set``
+  /// ``sddp_options.stationary_ub_best_filter``, or a cascade's global or
+  /// per-level value).  When false and the training forward pass is
+  /// sampled (``SDDPMethod::forward_pass_sampled()``) the solve uses
+  /// ``clean`` instead of the default: a sampled UB below the LB is a
+  /// lucky draw, not a best UB (gtopt 1.5.0).  A value from a
+  /// ``gtopt-defaults.conf`` file counts as a default.
+  bool stationary_ub_best_filter_user_set {false};
 
   /// Largest ``effective_gap()`` of an iteration eligible for the best UB
   /// under ``stationary_ub_best_filter = clean``.  Default 0.10; ``<= 0``
@@ -1835,6 +1972,30 @@ struct SDDPOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// two extreme corners of the state box.
   int cut_audit_oracle_samples {4};
 
+  // ── Nested risk measure (experimental) ────────────────────────────────
+  //
+  // `model_options.risk_measure = "cvar"` under SDDP / cascade: every
+  // backward cell's aperture cuts are combined with the risk-adjusted
+  // weights of ρ = (1 − λ)·E + λ·CVaR_α instead of the probabilities
+  // (`include/gtopt/sddp_nested_cvar.hpp`).  The LB is then the
+  // risk-adjusted value; the forward UB stays an expected cost, so the
+  // gap stops nothing (`evaluate_convergence_check`).  Wired from the
+  // model options by `build_sddp_options`; `expected` (default) or
+  // λ = 0 leave every cut byte-identical.
+
+  /// `model_options.risk_measure` (only `expected` and `cvar` reach SDDP;
+  /// validation rejects `trim` and index ranking there).
+  RiskMeasure risk_measure {RiskMeasure::expected};
+  double cvar_alpha {default_cvar_alpha};  ///< `model_options.cvar_alpha`
+  double cvar_weight {default_cvar_weight};  ///< `model_options.cvar_weight`
+
+  /// True when the backward pass applies the nested mean-CVaR (cvar with
+  /// λ > 0).
+  [[nodiscard]] constexpr bool risk_averse() const noexcept
+  {
+    return risk_measure == RiskMeasure::cvar && cvar_weight > 0.0;
+  }
+
   /// True when bound stationarity is the active convergence signal.
   /// When false the primary gap test (``convergence_tol``) is used
   /// instead.
@@ -1844,23 +2005,23 @@ struct SDDPOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
         && stationary_window > 0 && stationary_bound != StationaryBound::off;
   }
 
-  /// Signed relative-gap ceiling for the ΔUB-stationary (and
-  /// statistical + stationary) stop: such a stop is accepted only while
-  /// ``effective_gap() < stationary_gap_ceiling``.  One-sided — a
-  /// negative gap (multi-cut / aperture overshoot) always passes; only a
-  /// large POSITIVE gap keeps the run iterating (up to
-  /// ``max_iterations``).  The stationary stop additionally needs
-  /// ``stationary_window`` iterations of the solve's OWN with cuts (seeded
-  /// cascade bounds do not count).
+  /// Tolerance of the LB stall test of ``stationary_bound = ub_lb``
+  /// (the default): the LB only has to be MODERATELY stationary
+  /// (``lb_change < max(stationary_tol, stationary_lb_tol)``) while the
+  /// current UB must have stopped moving (``gap_change`` = ``|ΔUB| <
+  /// stationary_tol``).  The goal is to minimise the UB, so a flat best
+  /// UB with an LB still creeping up slowly stops the run.  The other
+  /// ``stationary_bound`` modes test the LB against ``stationary_tol``.
+  /// The UB-LB gap is not a stop criterion (owner rule, 2026-12-18).
   ///
-  /// Defends against premature stops: a cold cascade level seeded with
-  /// the previous level's bounds that declared "stationary" at its first
-  /// iteration with a 40 % gap, large-case cascade levels that stopped
-  /// with a gap of several percent, and frozen-LB states (gap = 1 flat,
-  /// ΔUB = 0).
-  ///
-  /// Default: 0.02 (2 %).  Set to 1.0 (or more) to disable the ceiling.
-  double stationary_gap_ceiling {0.02};
+  /// Default: 0.02 (2 %, four times the default ``stationary_tol``).
+  double stationary_lb_tol {0.02};
+
+  /// Aperture feasibility cuts of the iteration do not refuse a
+  /// stationary stop (default, owner rule 2026-12-21); false = they
+  /// block it like dropped apertures.  See
+  /// `sddp_options.hpp::stationary_stop_with_fcuts`.
+  bool stationary_stop_with_fcuts {true};
 
   /// Signed relative-gap floor for the ΔUB-stationary (and statistical +
   /// stationary) stop: such a stop is accepted only while
@@ -1872,13 +2033,11 @@ struct SDDPOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// instead of being reported as converged.  With boundary cuts the
   /// effective gap is the corrected gap (terminal FCF accounted).
   ///
-  /// Default: -1e30 (off: the one-sided signed test of the ceiling
-  /// alone).  A negative gap is expected whenever the loaded cuts are not
-  /// coherent with the solved system (foreign boundary cuts, hot-start
-  /// base cuts), so refusing the stop is opt-in: -0.05 refuses LB more
-  /// than 5 % above UB.  Independent of
-  /// the floor, a stationary stop with ``effective_gap() <=
-  /// kSddpLbAboveUbWarnGap`` logs an INFO note.
+  /// Default: -1e30 (off: no gap test at all).  A negative gap is expected
+  /// whenever the loaded cuts are not coherent with the solved system (foreign
+  /// boundary cuts, hot-start base cuts), so refusing the stop is opt-in: -0.05
+  /// refuses LB more than 5 % above UB.  Independent of the floor, a stationary
+  /// stop with ``effective_gap() <= kSddpLbAboveUbWarnGap`` logs an INFO note.
   double stationary_gap_floor {-1e30};
 
   /// Confidence level for statistical convergence criterion (0-1).
@@ -1947,7 +2106,8 @@ struct SDDPOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// its own forward/backward iteration loop, and the pool's priority
   /// queue (SDDPTaskKey) naturally gives higher priority to scenes at
   /// earlier iterations, self-regulating the spread.
-  /// 0 = synchronous (current behavior, default).
+  /// EXPERIMENTAL: a graceful stop loses output and runs are not
+  /// reproducible.  0 = synchronous (default).
   int max_async_spread {0};
 };
 
@@ -2115,6 +2275,11 @@ struct SDDPIterationResult
   /// This iteration's master value (phase 0 obj including α), summed
   /// over the feasible scenes — the LB before the `best` running max.
   double lower_bound_raw {};
+  /// The master value was solved with the first phase's α still pinned
+  /// at the bootstrap 0 and the future cost is not proven >= 0, and no
+  /// earlier iteration of the solve gave a valid bound: `lower_bound` is
+  /// that value, reported as before, but it is NOT a lower bound.
+  bool lower_bound_pinned {false};
   double upper_bound {};  ///< Upper bound (sum of actual phase costs)
   /// Objective contribution of the water-rights reward terms (positive
   /// `uvalue`, e.g. irrigation-agreement delivery values) folded into
@@ -2175,19 +2340,51 @@ struct SDDPIterationResult
   /// True when convergence was declared by the stationary-gap criterion
   /// (gap_change < stationary_tol) rather than the primary criterion.
   bool stationary_converged {};
+  /// The stationary stop was accepted although the iteration's aperture
+  /// feasibility cuts exceed `aperture_drop_tolerance`
+  /// (`stationary_stop_with_fcuts`).
+  bool stationary_with_fcuts {};
+  /// The stationary criterion is met and only dropped apertures (beyond
+  /// `aperture_drop_tolerance`) refuse the stop.
+  bool stationary_drop_blocked {};
+  /// The training ended here because `stationary_drop_blocked` held in
+  /// `stationary_window` consecutive iterations: the same cells lose their
+  /// cut every time, so more iterations change nothing.  NOT a
+  /// convergence: `converged` stays false.
+  bool stalled {};
   /// True when convergence was declared by the statistical CI criterion
   /// (|UB - LB| <= z_{a/2} * s / sqrt(N)) rather than the primary
   /// criterion.
   bool statistical_converged {};
+  /// A stop request cut this iteration's backward pass short.  Its cuts
+  /// are valid, but the iteration is never judged for convergence: the
+  /// cells it did not reach may be the ones that block it.
+  bool backward_cancelled {};
   int cuts_added {};  ///< Number of Benders cuts added this iteration
   bool feasibility_issue {};  ///< True if elastic filter was activated
   /// Backward-pass aperture solves dropped this iteration (infeasible,
   /// timed out or abandoned), summed over every (scene, phase) cell.
-  /// The expected cut of each affected cell was renormalised over the
-  /// remaining apertures, so the LB describes a rescaled distribution:
-  /// an iteration with `apertures_dropped > 0` never sets `converged`
-  /// (issue #551).  0 without apertures.
+  /// The expected cut of each affected cell is skipped, completed with a
+  /// lower bound or renormalised (`aperture_drop_cuts`), so the bounds say
+  /// nothing about those apertures: an iteration with drops beyond
+  /// `aperture_drop_tolerance` never sets `converged` (issue #551).  0
+  /// without apertures.
   int apertures_dropped {};
+  /// How the expected cuts of the cells with dropped apertures were built.
+  ApertureDropCuts aperture_drop_cuts {};
+  /// Backward cuts not installed because the cell's forward solution sits
+  /// at a drawn realization (`forward_sampling_mode = resampled` /
+  /// `apertures`) and no successful backward re-solve at the cut's own
+  /// data replaced it: a cut from the drawn data would be a cut of
+  /// another value function (#1113).  Large with
+  /// `backward_resolve_target = false` (about (N-1)/N of the cells).
+  int foreign_cuts_dropped {};
+  /// Optimality cuts not built this iteration because the target cell's
+  /// future-cost column was still at its bootstrap pin `[0, 0]` while the
+  /// future cost after it is not proven non-negative: the target's value
+  /// then over-estimates its true cost-to-go and a cut built from it is
+  /// invalid (it stays for the rest of the run).
+  int pinned_alpha_cuts_skipped {};
   /// Cut-validity oracle (`cut_audit_oracle`, diagnostic): rows and
   /// future-cost floors checked this iteration, how many overestimate
   /// the true cost-to-go, and the largest overestimate [USD].  All 0
@@ -2198,15 +2395,20 @@ struct SDDPIterationResult
   /// exactly (a cut installed twice).  `full` mode only.
   int cut_oracle_duplicates {};
   double cut_oracle_max_violation {};
+  /// Cut sign check (`cut_sign_check`): optimality cuts of this
+  /// iteration's backward pass checked, and how many have a positive
+  /// future-cost slope on a volume-like state.  0 when off.
+  int cut_sign_checked {};
+  int cut_sign_flagged {};
   /// `cut_audit_oracle = full`: optimum [USD] of the deterministic
   /// equivalent of this iteration's LPs — no lower bound may exceed it.
   /// NaN when not computed.
   double cut_oracle_optimum {std::numeric_limits<double>::quiet_NaN()};
   /// Infeasible backward apertures replaced by a feasibility cut this
   /// iteration (`aperture_infeasibility = feasibility_cut`).
-  /// The cuts change the forward policy of the next iteration, so an
-  /// iteration with `aperture_fcuts > 0` never sets `converged` either
-  /// (unless `aperture_drop_tolerance` accepts it).
+  /// They block the gap, statistical and stateless stops like a drop
+  /// (unless `aperture_drop_tolerance` accepts them), and the stationary
+  /// stop only with `stationary_stop_with_fcuts = false`.
   int aperture_fcuts {};
   /// Backward aperture LPs solved this iteration (feasible + dropped +
   /// cut), the denominator of `aperture_drop_tolerance`.  0 without
@@ -2216,6 +2418,12 @@ struct SDDPIterationResult
   /// (`aperture_infeasibility = feasibility_cut_reforward`, PLP's
   /// "Se resuelven infactibilidades" count).  0 in the other modes.
   int aperture_reforwards {};
+  /// NUMERICAL_ACCEPT events of this iteration: forward (scene, phase)
+  /// solves and backward aperture solves declared infeasible by the
+  /// solver whose elastic repair was within the tolerance floor, taken
+  /// at the real-cost elastic solution / value cut (no feasibility cut).
+  int forward_numerical_accepts {};
+  int aperture_numerical_accepts {};
 
   /// Wall-clock time in seconds for the forward pass (all scenes).
   double forward_pass_s {};
@@ -2441,8 +2649,11 @@ struct SDDPPriorIterBounds
 ///    certified lower bound for that process for ANY probability
 ///    vector.  Under uniform probabilities `p_s = 1/N` this reproduces
 ///    the historical `1/N` pricing exactly.  Masses come from
-///    `scene_probability_masses`; a zero-mass OWNING scene (folded
-///    objective 0 anyway) falls back to the uniform `1/n_alpha`.
+///    `scene_probability_masses`; a zero-mass OWNING scene prices its
+///    columns 0 (as the MK1 weight does): priced `1/n_alpha` they would
+///    carry the other scenes' cuts into the LB of a scene without
+///    probability.  The uniform `1/n_alpha` is kept for a degenerate
+///    total mass ≤ 0 only.
 ///  * TERMINAL phase under `BoundaryCutsMode::phi_expectation`
 ///    (`terminal_phi_count > 0`): the PLP-literal weight
 ///    `w_j = p_s / NVarPhi` replicated across the NVarPhi φ_j columns.
@@ -2527,6 +2738,43 @@ struct SDDPPriorIterBounds
     IterationIndex iteration_index,
     SceneIndex scene_index,
     PhaseIndex phase_index) noexcept;
+
+/// Data and α column of one pure-Benders backward cut under
+/// `ForwardSamplingMode::resampled` (internal #1113).
+struct ResampledCutRoute
+{
+  /// Scene whose stochastic data the backward target re-solve carries.
+  SceneIndex realization {};
+  /// Multicut column the cut bounds (`varphi_{alpha_source}`); the
+  /// driver scene itself for every other mode.
+  SceneIndex alpha_source {};
+  /// Factor on the cut's intercept and state coefficients (never on α):
+  /// `p_{alpha_source} / p_{driver}`.  The driver's LP folds its own
+  /// probability into the objective, `varphi_r` carries `p_r`.
+  double scale {1.0};
+};
+
+/// Route of a pure-Benders backward cut of scene-driver @p scene_index
+/// whose forward pass drew realization @p sampled (internal #1113).
+///
+/// A cut built at the sampled realization r is a cut of the value
+/// function of r, not of the driver's own:
+///  * `multicut`: the cut bounds `varphi_r` (the column of "next phase
+///    data = r"), rescaled by `p_r / p_s`.  Every `varphi_r` then gets
+///    cuts at the trial states of every driver, which is what the
+///    multicut bound of the resampled process needs to converge.
+///  * every other mode (one α per scene-LP, or `markov`): the cut is
+///    built from the driver's OWN data at the trial state, so it bounds
+///    the driver's own future cost; the draw only moves the trial state.
+///
+/// No draw, a draw of the driver itself, or a non-positive mass (driver
+/// or drawn scene) → the driver's own data and column, scale 1.
+/// @p masses: `scene_probability_masses` of the simulation.
+[[nodiscard]] ResampledCutRoute resampled_cut_route(
+    CutSharingMode mode,
+    SceneIndex scene_index,
+    std::optional<SceneIndex> sampled,
+    std::span<const double> masses) noexcept;
 
 /// Release α's bootstrap pin (`lowb = uppb = 0`) at the given
 /// `(scene, phase)` cell.  Sets `lowb = -DblMax`, `uppb = +DblMax`
@@ -2867,6 +3115,19 @@ struct ObjectiveBoxMinimum
 /// `fail_cost·lmax` objective constant) passes; a negative generation
 /// cost, a reward or a priced column with a negative bound fails.  The
 /// proof behind `alpha_floor_mode = auto`.
+/// True when one of @p alpha_cols with a non-zero objective coefficient
+/// is pinned at `lowb = uppb = 0` (the SDDP bootstrap pin, still in place
+/// because no optimality cut released it).  Inert columns (cost 0, e.g.
+/// the built-in α under a user-authored future cost) are ignored.  The
+/// spans are the cell's raw bounds and objective; columns out of range
+/// are skipped.  `SDDPMethod::target_future_cost_pinned` adds the
+/// last-phase and non-negativity-proof exemptions.
+[[nodiscard]] bool future_cost_columns_pinned(
+    std::span<const double> col_low,
+    std::span<const double> col_upp,
+    std::span<const double> obj,
+    std::span<const std::pair<ColIndex, Uid>> alpha_cols) noexcept;
+
 [[nodiscard]] bool objective_terms_nonnegative(
     std::span<const double> obj,
     std::span<const double> col_low,
@@ -2909,36 +3170,66 @@ struct PhaseStateInfo
   /// crossover): cuts built from them get the interior intercept guard
   /// (`guarded_cut_intercept`).
   bool forward_interior {false};
+  /// First phase only: the forward solve ran with a future-cost column
+  /// still at the bootstrap pin `[0, 0]` and no proof that the future
+  /// cost is >= 0 (`SDDPMethod::target_future_cost_pinned`), so its value
+  /// is not a lower bound and must not enter the running maximum.
+  bool forward_alpha_pinned {false};
   /// Cross-iteration warm-start seed: the simplex basis captured from this
   /// cell's FIRST backward aperture last iteration.  Empty until first
   /// captured; only populated/consumed when `aperture_seed_basis` is on.
   /// One per `(scene, phase)` cell — `O(cells)` memory, not per-aperture.
-  Basis aperture_warm_basis {};
+  /// Packed under `basis_storage = compressed` (see `BasisSlot`); shares
+  /// the forward basis' payload when it is the same basis.
+  BasisSlot aperture_warm_basis {};
   /// Cross-pass warm-start seed: the simplex basis captured from this cell's
   /// FORWARD-pass solve last iteration, reused to warm-start the backward
   /// dual/aperture solve (`BasisCrossMode::forward_to_backward`/`full_cross`).
   /// Empty until first captured; only populated/consumed when
   /// `basis_cross_mode` requests forward→backward reuse.  `O(cells)` memory.
-  Basis forward_basis {};
+  BasisSlot forward_basis {};
   /// Cross-pass warm-start seed: the simplex basis captured from this cell's
   /// BACKWARD-pass solve last iteration, reused to warm-start the next
   /// forward solve (`BasisCrossMode::backward_to_forward`/`full_cross`).
-  Basis backward_basis {};
+  BasisSlot backward_basis {};
+  /// Warm forward guard of this cell (`forward_warm_fallback_ratio`):
+  /// cold reference time and the slow-warm streak.  Like the bases it
+  /// lives here, not on the LP, so it survives a low_memory release.
+  ForwardWarmGuard forward_warm_guard {};
+  /// Backward warm guard of this cell (`backward_warm_fallback_ratio`):
+  /// the same state for the first solve of the cell's backward aperture
+  /// chain.  Lives here for the same reason (low_memory release).
+  ForwardWarmGuard backward_warm_guard {};
+  /// Barrier reference of this cell's aperture LP
+  /// (`aperture_timeout_barrier_factor`): wall seconds of a cold barrier
+  /// + crossover aperture solve, refreshed by every later one
+  /// (`aperture_barrier_ref_update`); <= 0 = none yet.  Lives here for
+  /// the same reason as the guards (low_memory release).
+  double aperture_barrier_ref_s {-1.0};
+  /// Warm aperture solves of this cell stopped by their time limit so far
+  /// (`aperture_barrier_after_timeouts`).
+  int aperture_warm_timeouts {0};
   /// Forward-sampling realization cache (`ForwardSamplingMode::resampled`):
-  /// the scene whose scenario data is currently pinned onto this cell's
-  /// forward-LP stochastic bounds — drawn by `sample_forward_realization`
-  /// in the forward pass and re-applied by the backward pass's target
-  /// re-solve so the cut is provably built from the SAME realization the
-  /// forward pass simulated.  `nullopt` under `persistent` (never
+  /// the scene whose scenario data the forward pass pinned onto this
+  /// cell's forward-LP stochastic bounds — drawn by
+  /// `sample_forward_realization`.  The pure-Benders backward re-solve
+  /// reads it through `resampled_cut_route` (internal #1113): multicut
+  /// re-applies it and cuts `varphi_r`, every other mode re-solves at the
+  /// scene's own data.  `nullopt` under `persistent` (never
   /// written — byte-identical default path) and after the simulation
   /// pass restores the scene's own data.
   std::optional<SceneIndex> sampled_scene {};
+  /// Forward-sampling aperture cache (`ForwardSamplingMode::apertures`,
+  /// internal #1112): the source scenario of the aperture the forward
+  /// pass drew and pinned onto this cell.  The aperture backward pass
+  /// ignores it; a pure-Benders re-solve of the cell (fallback) restores
+  /// the scene's own data, and the simulation pass restores it too.
+  /// `nullopt` under `persistent` / `resampled`.
+  std::optional<ScenarioUid> sampled_aperture_scenario {};
   /// Physical values of this cell's outgoing state columns (aligned with
   /// `outgoing_links`, i.e. `link.source_col`) from the cell's last
-  /// optimal TRAINING forward solve.  The simulation pass checks its free
-  /// solve against them, and fixes them where it departs, under
-  /// `simulation_state_mode = training` so it follows the trajectory the
-  /// training bounds certify.
+  /// optimal TRAINING forward solve: the last training trajectory, for
+  /// diagnostics and tests.  Never written by the simulation pass.
   std::vector<double> training_state_values {};
   /// Training iteration that wrote `training_state_values` (nullopt until
   /// a training forward solve of this cell was optimal).
@@ -2979,6 +3270,9 @@ struct BackwardPassOutcome
 {
   int total_cuts {0};
   bool has_feasibility_issue {false};
+  /// A stop request cut the pass short: some (scene, phase) cells were not
+  /// visited, so the pass says nothing about convergence.
+  bool cancelled {false};
   double elapsed_s {0.0};
 };
 

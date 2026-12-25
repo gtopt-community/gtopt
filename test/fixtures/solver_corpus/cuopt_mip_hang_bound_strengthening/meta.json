@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "id": "cuopt_mip_hang_bound_strengthening",
+  "class": "MIP",
+  "kind": "mps",
+  "external": {
+    "path": "misc/solver_corpus/cuopt_mip_hang_bound_strengthening/hang_q2.mps.xz",
+    "sha256": "0c792113c53ac8d72b99fd25246075e2a8f2c9805ff244a7366fe25e1ec9baa9",
+    "bytes": 1010280
+  },
+  "origin": "CEN PCP 1-day unit commitment, 12-hour slice (hang_q2), names anonymized; reduced.",
+  "symptom": "cuOpt 26.10.1 MIP never terminates after 'Bound strengthening detected infeasibility' at the root (after 'Updated N integer bounds using reduced cost strengthening'); two threads spin, no more log lines. About 30 s in, 2 of 2 runs. --mip-reduced-cost-strengthening 0 avoids it.",
+  "issues": [
+    "cuopt-mip-defects"
+  ],
+  "reference": {
+    "status": "optimal",
+    "objective": 1430.722772,
+    "rel_tol": 0.0002,
+    "abs_tol": 0.001,
+    "source": "CPLEX 22.1.1 1430.7227720 and HiGHS 1.16.1 1430.72277196, native CLIs, 2026-12-14"
+  },
+  "stall_seconds": 120,
+  "known_failures": [
+    {
+      "solver": "cuopt",
+      "versions": [
+        "26.10"
+      ],
+      "outcome": "stall",
+      "hang": true,
+      "issue": "cuopt-mip-defects",
+      "note": "cuopt_cli defaults; hangs about 30 s in. Reproduced 2026-12-14 on an NVIDIA A40 (cuOpt 26.10.1): last lines 'Updated 704 integer bounds using reduced cost strengthening' / 'Bound strengthening detected infeasibility', killed by --kill-after 400. Run with --kill-after to include it. Through the gtopt plugin (--solve-mps) not run yet: recorded for both paths, so a plugin run that ends shows as XPASS."
+    }
+  ]
+}

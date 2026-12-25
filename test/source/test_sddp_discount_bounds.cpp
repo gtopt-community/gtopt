@@ -214,7 +214,7 @@ namespace
   return total;
 }
 
-struct SddpRun
+struct DiscountSddpRun
 {
   double lb {};
   double ub {};
@@ -222,7 +222,8 @@ struct SddpRun
   std::vector<double> iter_ub {};
 };
 
-[[nodiscard]] SddpRun run_sddp(Planning planning, int max_iterations)
+[[nodiscard]] DiscountSddpRun run_discount_sddp(Planning planning,
+                                                int max_iterations)
 {
   PlanningLP plp(std::move(planning));
   SDDPOptions opts;
@@ -230,7 +231,7 @@ struct SddpRun
   opts.convergence_tol = 1e-9;  // iterate the full budget
   opts.enable_api = false;
   SDDPMethod sddp(plp, opts);
-  SddpRun run;
+  DiscountSddpRun run;
   sddp.set_iteration_callback(
       [&run](const SDDPIterationResult& r)
       {
@@ -261,8 +262,8 @@ TEST_CASE(
     const double mono = monolithic_objective(
         discount_planning(discount_json, /*with_state=*/true));
     REQUIRE(mono > 0.0);
-    auto sddp_run =
-        run_sddp(discount_planning(discount_json, /*with_state=*/true), 3);
+    auto sddp_run = run_discount_sddp(
+        discount_planning(discount_json, /*with_state=*/true), 3);
 
     // LB ≤ UB at every reported iteration.
     REQUIRE(sddp_run.iter_lb.size() == sddp_run.iter_ub.size());
@@ -299,11 +300,11 @@ TEST_CASE("A2: annual_discount_rate = 0.0 equals the field absent")  // NOLINT
   CHECK(mono_zero == doctest::Approx(mono_absent).epsilon(1e-12));
 
   const auto sddp_absent =
-      run_sddp(discount_planning("", /*with_state=*/true), 3);
+      run_discount_sddp(discount_planning("", /*with_state=*/true), 3);
   const auto sddp_zero =
-      run_sddp(discount_planning("\"annual_discount_rate\": 0.0",
-                                 /*with_state=*/true),
-               3);
+      run_discount_sddp(discount_planning("\"annual_discount_rate\": 0.0",
+                                          /*with_state=*/true),
+                        3);
   CAPTURE(sddp_absent.ub);
   CAPTURE(sddp_zero.ub);
   CAPTURE(sddp_absent.lb);
@@ -337,7 +338,7 @@ TEST_CASE(
     CAPTURE(mono);
     CHECK(mono == doctest::Approx(pv).epsilon(1e-6));
 
-    const auto sddp_run = run_sddp(analytic_pv_case(d), 3);
+    const auto sddp_run = run_discount_sddp(analytic_pv_case(d), 3);
     CAPTURE(sddp_run.lb);
     CAPTURE(sddp_run.ub);
     CHECK(sddp_run.ub == doctest::Approx(pv).epsilon(1e-6));

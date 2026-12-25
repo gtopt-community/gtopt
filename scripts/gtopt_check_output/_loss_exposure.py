@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
-"""Residual loss-arbitrage exposure of the ``loss_cost_eps`` guard.
+"""Residual loss-arbitrage exposure of the ``loss_thermal_cost`` guard.
 
 The default loss model keeps ``tangent_signed_flow`` with a per-MWh loss
-price ``ε = loss_cost_eps`` (0.1 $/MWh).  Dumping energy into the loss
+price ``ε = loss_thermal_cost`` (0.1 $/MWh).  Dumping energy into the loss
 column of line ``l`` (ends ``a``, ``b``) earns ``−(λ_a + λ_b)/2`` per MWh,
 so the guard only holds while ``ε ≥ ½·|λ_a + λ_b|``.  This check counts
 the (line, block) cells where it does not:
@@ -50,11 +50,11 @@ from ._reader import (
     open_dataset,
 )
 
-CHECK_ID = "loss_eps_exposure"
-STATUS_PREFIX = "loss eps exposure: "
+CHECK_ID = "loss_thermal_cost_exposure"
+STATUS_PREFIX = "loss thermal cost exposure: "
 
-#: gtopt's built-in ``model_options.loss_cost_eps`` [$/MWh].
-DEFAULT_LOSS_COST_EPS = 0.1
+#: gtopt's built-in ``model_options.loss_thermal_cost`` [$/MWh].
+DEFAULT_LOSS_THERMAL_COST = 0.1
 #: ``λ < −tol`` threshold for a negative LMP [$/MWh].
 DEFAULT_DUAL_TOL = 1e-6
 #: Absolute flow / loss tolerance [MW].
@@ -97,7 +97,7 @@ class LineSpec:
     bus_a: int | None
     bus_b: int | None
     mode: str
-    eps: float
+    thermal_cost: float
     coef: float
     allowance: float
 
@@ -177,7 +177,9 @@ def resolve_line_specs(planning: dict) -> dict[int, LineSpec]:
     ``R ≤ 0`` or ``K < 2`` → linear).  Lossless lines are omitted."""
     opts = planning.get("options", {}) or {}
     mopts = opts.get("model_options", {}) or {}
-    eps_default = _num(mopts.get("loss_cost_eps"), DEFAULT_LOSS_COST_EPS)
+    thermal_cost_default = _num(
+        mopts.get("loss_thermal_cost"), DEFAULT_LOSS_THERMAL_COST
+    )
     nseg_default = int(_num(mopts.get("loss_segments"), 1.0))
     sos2_default = bool(mopts.get("loss_use_sos2", False))
     secant_default = int(_num(mopts.get("loss_secant_segments"), 1.0))
@@ -202,10 +204,12 @@ def resolve_line_specs(planning: dict) -> dict[int, LineSpec]:
         secant = int(_num(line.get("loss_secant_segments"), secant_default))
         if mode == "tangent_signed_flow" and sos2 and secant >= 2:
             mode = SOS2_LABEL
-        own_eps = line.get("loss_cost_eps")
-        eps = eps_default if own_eps is None else _num(own_eps)
+        own_thermal_cost = line.get("loss_thermal_cost")
+        thermal_cost = (
+            thermal_cost_default if own_thermal_cost is None else _num(own_thermal_cost)
+        )
         if mode in UNGUARDED_MODES:
-            eps = 0.0
+            thermal_cost = 0.0
         allowance = 0.0
         if mode in SECANT_MODES and nseg >= 1:
             env = _num(line.get("loss_envelope")) or max(
@@ -220,7 +224,7 @@ def resolve_line_specs(planning: dict) -> dict[int, LineSpec]:
             bus_a=_resolve_bus(line.get("bus_a"), names),
             bus_b=_resolve_bus(line.get("bus_b"), names),
             mode=mode,
-            eps=max(eps, 0.0),
+            thermal_cost=max(thermal_cost, 0.0),
             coef=coef,
             allowance=allowance,
         )
@@ -323,7 +327,7 @@ def _partition_agg(
             "uid": list(specs),
             "bus_a": [np.nan if s.bus_a is None else s.bus_a for s in specs.values()],
             "bus_b": [np.nan if s.bus_b is None else s.bus_b for s in specs.values()],
-            "eps": [s.eps for s in specs.values()],
+            "thermal_cost": [s.thermal_cost for s in specs.values()],
             "coef": [s.coef for s in specs.values()],
             "allow": [s.allowance for s in specs.values()],
             "realisable": [s.mode != "linear" for s in specs.values()],
@@ -354,7 +358,7 @@ def _partition_agg(
     negative = (
         (grid["lam_a"] < -dual_tol) | (grid["lam_b"] < -dual_tol) | (pair < -dual_tol)
     )
-    exposed = negative & (grid["eps"] < 0.5 * pair.abs()) & ~grid["closed"]
+    exposed = negative & (grid["thermal_cost"] < 0.5 * pair.abs()) & ~grid["closed"]
     weight = grid["block"].map(durations).fillna(1.0)
     physical = grid["coef"] * grid["flow"] ** 2
     excess = grid["loss"] - physical
@@ -419,7 +423,7 @@ def _not_available(message: str) -> dict:
     return {"status": "N/A", "message": f"{STATUS_PREFIX}not available ({message})"}
 
 
-def compute_loss_eps_exposure(  # pylint: disable=too-many-locals
+def compute_loss_thermal_cost_exposure(  # pylint: disable=too-many-locals
     results_dir: Path,
     planning: dict,
     *,
@@ -462,7 +466,7 @@ def compute_loss_eps_exposure(  # pylint: disable=too-many-locals
     if workers > 1 and len(flow_groups) > 1:
         shared = (flow_ds, dual_ds, loss_ds, flown_ds) if uses_threads() else None
         for aggs in map_chunks(
-            "loss eps exposure",
+            "loss thermal cost exposure",
             _exposure_aggs,
             list(flow_groups),
             workers,
@@ -608,11 +612,11 @@ def _summarise(
             "uid": uid,
             "name": specs[uid].name,
             "mode": specs[uid].mode,
-            "eps": specs[uid].eps,
+            "thermal_cost": specs[uid].thermal_cost,
             "exposed_cells": acc.exp_cells,
             "pct_hours": _pct(acc.exp_hours, acc.hours),
             "worst_pair_sum": acc.worst_sum,
-            "eps_needed": 0.5 * abs(acc.worst_sum),
+            "thermal_cost_needed": 0.5 * abs(acc.worst_sum),
             "realised_cells": acc.real_cells,
             "excess_mwh": acc.excess_mwh,
             "idle_cells": acc.idle_cells,
@@ -625,7 +629,10 @@ def _summarise(
     basis = "line-hours" if weighted else "line-blocks (unweighted)"
     pct = _pct(exp_hours, hours)
     if exp_cells == 0:
-        status, message = "OK", f"OK (eps >= 1/2|lambda_a+lambda_b| on all {basis})"
+        status, message = (
+            "OK",
+            f"OK (thermal_cost >= 1/2|lambda_a+lambda_b| on all {basis})",
+        )
     elif real_cells or phantom_cells:
         status = "WARN"
         message = (
@@ -698,10 +705,11 @@ def format_exposure_lines(stats: dict) -> list[str]:
     lines.append(f"worst {len(stats['top_lines'])} line(s):")
     for row in stats["top_lines"]:
         lines.append(
-            f"  {row['name']} (uid {row['uid']}, {row['mode']}, eps={row['eps']:g}): "
+            f"  {row['name']} (uid {row['uid']}, {row['mode']}, "
+            f"thermal_cost={row['thermal_cost']:g}): "
             f"{row['exposed_cells']} cell(s), {row['pct_hours']:.2f}% of hours, "
             f"worst lambda_a+lambda_b={row['worst_pair_sum']:.4g} "
-            f"(eps needed {row['eps_needed']:.4g}), "
+            f"(thermal cost needed {row['thermal_cost_needed']:.4g}), "
             f"excess {row['excess_mwh']:.3f} MWh, phantom {row['phantom_cells']}"
         )
     return lines

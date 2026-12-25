@@ -980,8 +980,8 @@ TEST_CASE("LinearInterface - get_status and status checks")
   CHECK_FALSE(interface.is_dual_infeasible());
   CHECK_FALSE(interface.is_prim_infeasible());
   CHECK(interface.get_status() == 0);
-  // CLP's largestDualError() may return 0 for clean solves.
-  // Backends without kappa support return std::nullopt (e.g. MindOpt).
+  // Backends without kappa support return std::nullopt (MindOpt,
+  // CLP / CBC).
   if (const auto kappa0 = interface.get_kappa(); kappa0.has_value()) {
     CHECK(*kappa0 >= 0.0);
   }
@@ -1041,8 +1041,8 @@ TEST_CASE("LinearInterface - get_kappa returns meaningful condition number")
   CHECK(interface.is_optimal());
 
   const auto kappa = interface.get_kappa();
-  // CLP uses largestDualError() which may be 0 for clean solves.
-  // Backends without kappa support return std::nullopt (e.g. MindOpt).
+  // Backends without kappa support return std::nullopt (MindOpt,
+  // CLP / CBC).
   if (kappa.has_value()) {
     CHECK(*kappa >= 0.0);
   }
@@ -1057,8 +1057,8 @@ TEST_CASE("LinearInterface - get_kappa with explicit solver")
 
   // Test kappa with each available solver backend.
   // HiGHS uses Highs::getKappa(exact=true) which computes the actual
-  // condition number. CLP/CBC uses largestDualError() as a proxy
-  // (conditionNumber() is unavailable in multi-factorization builds).
+  // condition number. CLP/CBC report none (their largestDualError() is
+  // a dual error, not a condition number).
   auto& reg = SolverRegistry::instance();
   reg.load_all_plugins();
   for (const auto& solver : reg.available_solvers()) {

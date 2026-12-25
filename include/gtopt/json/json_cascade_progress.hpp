@@ -39,7 +39,8 @@ struct ProgressLevelOptionsFile
   std::optional<double> convergence_tol {};
   std::optional<double> stationary_tol {};
   std::optional<int> stationary_window {};
-  std::optional<double> stationary_gap_ceiling {};
+  std::optional<double> stationary_lb_tol {};
+  std::optional<bool> stationary_stop_with_fcuts {};
   std::optional<bool> simulation_mode {};
 };
 
@@ -79,7 +80,8 @@ struct json_data_contract<
       json_number_null<"convergence_tol", std::optional<double>>,
       json_number_null<"stationary_tol", std::optional<double>>,
       json_checked_number_null<"stationary_window", std::optional<int>>,
-      json_number_null<"stationary_gap_ceiling", std::optional<double>>,
+      json_number_null<"stationary_lb_tol", std::optional<double>>,
+      json_bool_null<"stationary_stop_with_fcuts", std::optional<bool>>,
       json_bool_null<"simulation_mode", std::optional<bool>>>;
 
   [[nodiscard]] static auto to_json_data(
@@ -90,7 +92,8 @@ struct json_data_contract<
                                  v.convergence_tol,
                                  v.stationary_tol,
                                  v.stationary_window,
-                                 v.stationary_gap_ceiling,
+                                 v.stationary_lb_tol,
+                                 v.stationary_stop_with_fcuts,
                                  v.simulation_mode);
   }
 };

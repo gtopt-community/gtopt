@@ -22,6 +22,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <iostream>
 #include <iterator>
 #include <optional>
 #include <span>
@@ -909,6 +910,35 @@ TEST_CASE("confidential mode: options that would leak are refused")  // NOLINT
     const auto r = conf_run(o);
     REQUIRE_FALSE(r.result.has_value());
   }
+  ConfidentialMode::instance().reset();
+}
+
+TEST_CASE("confidential mode: --check-options does not echo sealed data")
+{
+  // `--check-options` prints the merged options on stdout; the operator
+  // delta of the sealed planning file must not be among them (it is in
+  // the clear for the plaintext case, so the check is not vacuous).
+  const ConfCase c("conf_check_options");
+  const auto out = c.dir / "out";
+  const auto echo = [&](std::string_view sub)
+  {
+    auto o = c.opts(sub, out);
+    o.check_options = true;
+    std::ostringstream captured;
+    auto* const old = std::cout.rdbuf(captured.rdbuf());
+    const auto r = conf_run(o);
+    std::cout.rdbuf(old);
+    REQUIRE(r.result.has_value());
+    CHECK(r.result.value_or(-1) == 0);
+    return captured.str();
+  };
+  const auto plain = echo("plain");
+  CHECK(conf_holds_digit_prefix(plain, "123456789"));
+  ConfidentialMode::instance().reset();
+  const auto sealed = echo("sealed");
+  CHECK_FALSE(sealed.empty());
+  CHECK_FALSE(sealed.contains(conf_delta_sentinel));
+  CHECK_FALSE(conf_holds_digit_prefix(sealed, "123456"));
   ConfidentialMode::instance().reset();
 }
 

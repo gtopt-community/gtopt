@@ -17,7 +17,8 @@ set -uo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 script="$here/install.sh"
-work=$(mktemp -d)
+# Physical path: the installed env scripts resolve symlinks of $TMPDIR.
+work=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$work"' EXIT
 pass=0 fail=0
 
@@ -275,6 +276,77 @@ check "dry-run: no cuopt_cli link without cuopt" "$out" 'bin/cuopt_cli' !
 out=$(bash "$script" --prefix 2>&1)
 check "missing option value" "$out" 'needs a value'
 
+# ---- --all: every repository, from source, in order ------------------------
+allrun() {
+  env HOME="$home" PATH="$bin:/usr/bin:/bin" GTOPT_INSTALL_ROOT="$root" \
+    bash "$script" --dry-run --prefix "$work/pfxall" "$@" 2>&1
+}
+# order_of TEXT REGEX...: "ok" when the first match of each comes after the last
+order_of() {
+  local text=$1 last=0 n re
+  shift
+  for re in "$@"; do
+    n=$(grep -nE -m1 -- "$re" <<<"$text" | cut -d: -f1)
+    [[ -n $n ]] || { echo "missing: $re"; return; }
+    ((n > last)) || { echo "out of order: $re"; return; }
+    last=$n
+  done
+  echo ok
+}
+if [[ -r /etc/os-release ]] && grep -qE '^ID(_LIKE)?=.*(ubuntu|debian)' /etc/os-release; then
+  out=$(allrun --all --solvers highs)
+  check "--all builds the repositories in order" "$(order_of "$out" \
+    'git clone .*gtopt-lu\.git' 'git clone .*HiGHS-dse\.git' \
+    'git clone .*/gtopt\.git' 'cmake -S .*/src/standalone' \
+    'git clone .*gtopt-dynamics\.git' 'cmake -S .*gtopt-dynamics.*/all' \
+    'git clone .*gtopt-cases')" '^ok$'
+  check "--all: HiGHS compiles the gtopt-lu checkout" "$out" '-DGTLU_SOURCE_DIR=[^ ]*/gtopt-lu'
+  check "--all: gtopt compiles the gtopt-lu checkout" "$out" '-DGTOPT_LU_SOURCE_DIR=[^ ]*/gtopt-lu'
+  check "--all: dynamics compiles against the gtopt checkout" "$out" '-DGTOPT_SOURCE_DIR=[^ ]*/gtopt/src '
+  check "--all installs the Python tools" "$out" 'Installing the Python tools'
+  check "--all does not install gtopt twice" "$out" 'cmake --install [^ ]*gtopt-dynamics[^ ]*/build-install$' !
+fi
+out=$(allrun --with-dynamics --dynamics-ref v1.2.3 --no-deps --solvers highs)
+check "--with-dynamics builds from source" "$out" 'Building from source: |Configuring'
+check "--dynamics-ref is used" "$out" 'gtopt-dynamics[^ ]* checkout -q v1.2.3'
+check "--with-dynamics alone: no cases" "$out" 'gtopt-cases' !
+out=$(allrun --all --no-deps --solvers highs)
+check "--all --no-deps still builds HiGHS" "$out" 'git clone .*HiGHS-dse\.git'
+out=$(allrun --with-cases --no-deps --solvers highs)
+check "--with-cases: no dynamics" "$out" 'gtopt-dynamics' !
+check "--with-cases downloads the cases" "$out" 'Downloading the cases'
+out=$(allrun --no-deps --solvers highs --from-source)
+check "a plain source build leaves the other repositories out" "$out" 'gtopt-dynamics|gtopt-cases|gtopt-lu' !
+out=$(allrun --all --ai)
+check "--all refuses --ai" "$out" 'do not combine with --ai'
+
+# install_dynamics: gtopt.lock against the gtopt just built.
+gd="$work/dyn"
+dynrun() {  # dynrun LOCK_SHA|same
+  rm -rf "$gd"; mkdir -p "$gd/gtopt" "$gd/dyn/library/models"
+  (cd "$gd/gtopt" && git init -q && git -c user.name=t -c user.email=t@example.org \
+    commit -q --allow-empty -m g)
+  local sha=$1
+  [[ $sha == same ]] && sha=$(git -C "$gd/gtopt" rev-parse HEAD)
+  printf 'sha %s\nurl x\n' "$sha" >"$gd/dyn/gtopt.lock"
+  GTOPT_INSTALL_NO_MAIN=1 bash -c '
+    source "$0"
+    gd=$1 prefix=$1/p solver_env=() solver_args=() CC=cc CXX=c++ DRY=0
+    source_cache_dir() { echo "$gd/dyn"; }
+    fetch_source() { :; }
+    run() { echo "RUN $*"; }
+    install_dynamics cmake "$gd/gtopt" 2' "$script" "$gd" 2>&1
+}
+out=$(dynrun same)
+check "dynamics: the locked gtopt is shared" "$out" "-DGTOPT_SOURCE_DIR=$gd/gtopt"
+check "dynamics: the programs find the libraries of PREFIX" "$out" \
+  '-DCMAKE_INSTALL_RPATH=[$]ORIGIN;[$]ORIGIN/../lib'
+check "dynamics: with the locked gtopt the plugin is installed" "$out" 'install -D .*libgtopt_oracle_stability.so$'
+out=$(dynrun 0123456789012345678901234567890123456789)
+check "dynamics: another gtopt keeps the locked source" "$out" '-DGTOPT_SOURCE_DIR' !
+check "dynamics: another gtopt leaves the plugin out" "$out" 'install -D .*libgtopt_oracle' !
+check "dynamics: another gtopt warns" "$out" 'tested with gtopt 0123456789'
+
 # ---- prebuilt release (fast path) vs source build -------------------------
 # Fake Ubuntu 24.04 x86_64; GTOPT_RELEASE_TAG avoids asking GitHub.
 mk "$root/etc/os-release"
@@ -313,6 +385,11 @@ rm -f "$root/etc/os-release"
 out=$(GTOPT_INSTALL_NO_MAIN=1 bash -c 'source "$0"; default_jobs' "$script")
 check "default_jobs is a positive number" "$out" '^[1-9][0-9]*$'
 check "default_jobs <= nproc" "$(( out <= $(nproc) ))" '^1$'
+echo "9999.00 1 1 1/1 1" >"$work/loadavg"
+out=$(GTOPT_LOADAVG_FILE="$work/loadavg" GTOPT_INSTALL_NO_MAIN=1 \
+  bash -c 'source "$0"; default_jobs' "$script")
+check "default_jobs on a busy machine is at most a quarter" \
+  "$(( out >= 1 && out <= ($(nproc) + 3) / 4 ))" '^1$'
 out=$(env HOME="$home" PATH="$bin:/usr/bin:/bin" GTOPT_INSTALL_ROOT="$root" \
   bash "$script" --dry-run --prefix "$work/pfx4" --solvers highs,cbc 2>&1)
 check "install_deps installs lld" "$out" 'apt-get install .* lld( |$)'
@@ -424,10 +501,13 @@ check "--check: open launchers -> exit 1" "$rc" '^1$'
 check "--help documents --check" "$(bash "$script" --help 2>&1)" '--check'
 
 # ---- HiGHS precedence: a stray HiGHS in the prefix never wins (#804) ------
-mkhighs() {  # mkhighs ROOT MAJOR MINOR PATCH [HIPO]
+mkhighs() {  # mkhighs ROOT MAJOR MINOR PATCH [HIPO [GITHASH]]
   mkdir -p "$1/include/highs" "$1/lib/cmake/highs"
   printf '#define HIGHS_VERSION_MAJOR %s\n#define HIGHS_VERSION_MINOR %s\n#define HIGHS_VERSION_PATCH %s\n' \
     "$2" "$3" "$4" >"$1/include/highs/HConfig.h"
+  if [[ -n ${6:-} ]]; then
+    printf '#define HIGHS_GITHASH "%s"\n' "$6" >>"$1/include/highs/HConfig.h"
+  fi
   if [[ -n ${5:-} ]]; then
     printf '#define HIPO\n' >>"$1/include/highs/HConfig.h"
   else
@@ -440,7 +520,8 @@ mkhighs() {  # mkhighs ROOT MAJOR MINOR PATCH [HIPO]
 }
 hpfx="$work/hpfx" hgood="$work/highs-1.16.1"
 mkhighs "$hpfx" 1 13 1
-mkhighs "$hgood" 1 16 1 hipo
+# The pinned gtopt fork (dse.8: githash b82917cea).
+mkhighs "$hgood" 1 16 1 hipo b82917cea
 hdry() {  # hdry [VAR=value ...] -- <installer options>  (source build, no deps)
   local -a envs=()
   while [[ $1 != -- ]]; do envs+=("$1"); shift; done
@@ -498,24 +579,50 @@ out=$(ih 1 "$hpfx" HIGHS_ROOT_DIR="$hgood")
 check "install_highs: explicit root used" "$out" "Using HiGHS 1\.16\.1 from $hgood"
 check "install_highs: explicit root is the wanted one" "$out" "^WANT=$hgood$"
 check "install_highs: explicit root, no source build" "$out" 'git clone' !
+check "install_highs: explicit fork root, no warning" "$out" 'not the gtopt HiGHS fork' !
+hup="$work/highs-upstream"
+mkhighs "$hup" 1 16 1 hipo ae2dc9e
+out=$(ih 1 "$hpfx" HIGHS_ROOT_DIR="$hup")
+check "install_highs: explicit upstream root used as asked" "$out" "^WANT=$hup$"
+check "install_highs: explicit upstream root warns" "$out" \
+  'not the gtopt HiGHS fork gtopt-1\.16\.1-dse\.8 \(githash ae2dc9e\)'
 out=$(ih 0 "$hpfx" HIGHS_ROOT_DIR="$work/no-highs-here")
 check "install_highs: explicit root without HiGHS fails" "$out" 'holds no HiGHS'
 out=$(ih 1 "$hgood")
 check "install_highs: pinned HiGHS in the prefix kept" "$out" 'already installed in'
 check "install_highs: prefix HiGHS is the wanted one" "$out" "^WANT=$hgood$"
 out=$(ih 1 "$hpfx")
-check "install_highs: stale prefix HiGHS rebuilt" "$out" 'Building HiGHS v1\.16\.1 with HiPO from source'
+check "install_highs: stale prefix HiGHS rebuilt" "$out" \
+  'Building HiGHS gtopt-1\.16\.1-dse\.8 \(gtopt fork dse\.8 of HiGHS 1\.16\.1\) with HiPO from source'
+check "install_highs: clones the fork tag, not upstream" "$out" \
+  'git clone .*--branch gtopt-1\.16\.1-dse\.8 https://github\.com/gtopt-community/HiGHS-dse\.git'
+check "install_highs: never clones upstream HiGHS" "$out" 'ERGO-Code' !
 check "install_highs: rebuilt into the prefix is the wanted one" "$out" "^WANT=$hpfx$"
+# A fork build that kept the annotated tag reports it as its githash.
+htag="$work/highs-fork-tag"
+mkhighs "$htag" 1 16 1 hipo gtopt-1.16.1-dse.8
+out=$(ih 1 "$htag")
+check "install_highs: fork prefix with the tag as githash kept" "$out" 'already installed in'
+# A too-short or non-hex githash is never taken for the pinned commit.
+hshort="$work/highs-short"
+mkhighs "$hshort" 1 16 1 hipo e74a
+out=$(ih 1 "$hshort")
+check "install_highs: 4-char githash is not the fork" "$out" 'Building HiGHS gtopt-1\.16\.1-dse\.8'
+# Upstream 1.16.1 with HiPO in the prefix: not the fork, rebuilt.
+out=$(ih 1 "$hup")
+check "install_highs: upstream HiGHS in the prefix rebuilt as the fork" "$out" \
+  'Building HiGHS gtopt-1\.16\.1-dse\.8'
+check "install_highs: upstream prefix -> prefix wanted" "$out" "^WANT=$hup$"
 # HiPO is required (1.4.0): a pinned HiGHS without it is never accepted.
 hnohipo="$work/highs-nohipo"
 mkhighs "$hnohipo" 1 16 1
 out=$(ih 1 "$hnohipo")
 check "install_highs: pinned prefix HiGHS without HiPO rebuilt" "$out" \
-  'Building HiGHS v1\.16\.1 with HiPO from source'
+  'Building HiGHS gtopt-1\.16\.1-dse\.8 .*with HiPO from source'
 out=$(ih 0 "$hpfx" HIGHS_ROOT_DIR="$hnohipo")
 check "install_highs: explicit root without HiPO fails" "$out" 'without HiPO'
 check "install_highs: explicit root without HiPO, no build" "$out" 'git clone' !
-# Distro libhighs-dev >= the pin: used only when it has HiPO.
+# A distro libhighs-dev is never used: no distribution ships the fork.
 hapt="$work/hbin-apt" hsys="$work/hsysroot"
 mkdir -p "$hapt"
 printf '#!/bin/sh\necho "  Installed: 1.16.1+ds-1"\necho "  Candidate: 1.16.1+ds-1"\n' >"$hapt/apt-cache"
@@ -531,15 +638,14 @@ iha() {  # iha PREFIX [VAR=value ...]  (dry run, distro HiGHS in $hsys/usr)
 }
 rm -rf "$hsys" && mkhighs "$hsys/usr" 1 16 1
 out=$(iha "$hpfx")
-check "install_highs: distro HiGHS without HiPO rejected" "$out" \
-  'libhighs-dev 1\.16\.1\+ds-1 has no HiPO'
 check "install_highs: distro without HiPO -> source build" "$out" 'git clone'
 check "install_highs: distro without HiPO -> prefix wanted" "$out" "^WANT=$hpfx$"
-rm -rf "$hsys" && mkhighs "$hsys/usr" 1 16 1 hipo
+rm -rf "$hsys" && mkhighs "$hsys/usr" 1 16 1 hipo ae2dc9e
 out=$(iha "$hpfx")
-check "install_highs: distro HiGHS with HiPO used" "$out" 'apt, with HiPO'
-check "install_highs: distro with HiPO -> /usr wanted" "$out" '^WANT=/usr$'
-check "install_highs: distro with HiPO, no build" "$out" 'git clone' !
+check "install_highs: distro upstream HiGHS with HiPO not used" "$out" 'apt, with HiPO' !
+check "install_highs: distro with HiPO -> fork source build" "$out" \
+  'git clone .*gtopt-community/HiGHS-dse'
+check "install_highs: distro with HiPO -> prefix wanted" "$out" "^WANT=$hpfx$"
 
 # Post-install report: the libhighs the installed plugin resolves to.
 lbin="$work/lddbin"
@@ -667,10 +773,38 @@ out=""
 while [ \$# -gt 0 ]; do
   case \$1 in -o) out=\$2; shift 2 ;; -*) shift ;; *) url=\$1; shift ;; esac
 done
-cp "$rel/\${url##*/}" "\$out"
+cp "$rel/\${url##*/}" "\$out" 2>/dev/null || exit 22
 EOF
+# A fake minisign: the "signature" is the key, the SHA-256 of the signed
+# file and the trusted comment, one per line.
+cat >"$ebin/minisign" <<'EOF'
+#!/bin/sh
+while [ $# -gt 0 ]; do
+  case $1 in
+    -P) key=$2; shift 2 ;; -m) msg=$2; shift 2 ;; -x) sig=$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+[ "$(sed -n 1p "$sig")" = "$key" ] || exit 1
+[ "$(sed -n 2p "$sig")" = "$(sha256sum <"$msg" | cut -d' ' -f1)" ] || exit 1
+sed -n 3p "$sig"
+EOF
+chmod +x "$ebin/minisign"
+relkey=$(tail -1 "$here/.github/release-signing/minisign.pub") && [[ -n $relkey ]] ||
+  { echo "FAIL: no release key in $here/.github/release-signing"; exit 1; }
+fake_sign() {  # fake_sign <key> <tag>
+  printf '%s\n%s\ngtopt %s commit:abc run:1 file:SHA256SUMS\n' "$1" \
+    "$(sha256sum <"$rel/SHA256SUMS" | cut -d' ' -f1)" "$2" >"$rel/SHA256SUMS.minisig"
+}
+fake_sign "$relkey" v9.9.9
 printf '#!/bin/sh\necho "sudo $*" >>"%s"\nexit 1\n' "$work/sudo.calls" >"$ebin/sudo"
 chmod +x "$ebin/curl" "$ebin/sudo"
+# These installs are real, so a fallback to a source build must fail here
+# instead of compiling gtopt on every core.
+for t in git cmake ninja make gcc g++ clang clang++; do
+  printf '#!/bin/sh\necho "test: $0 must not run here" >&2\nexit 97\n' >"$ebin/$t"
+  chmod +x "$ebin/$t"
+done
 e2e() {  # e2e [VAR=value ...] -- <installer options>
   local -a envs=()
   while [[ $1 != -- ]]; do envs+=("$1"); shift; done
@@ -686,6 +820,7 @@ gh="$sb/opt/gtopt"
 out=$(e2e --); rc=$?
 check "e2e: exit 0" "$rc" '^0$'
 check "e2e: installed" "$out" 'Installed: gtopt 9\.9\.9 \(fake\)'
+check "e2e: signature verified with the published key" "$out" 'Release signature verified'
 check "e2e: gtopt link inside GTOPT_HOME" "$(readlink "$gh/bin/gtopt")" \
   "^$gh/opt/gtopt-9\.9\.9-linux-x86_64/bin/gtopt$"
 for f in env env.csh env.fish bin/gtopt-env share/modulefiles/gtopt .gtopt-install; do
@@ -749,6 +884,93 @@ check "uninstall: unmarked prefix refused" "$out" 'not a dedicated gtopt prefix'
 ok "uninstall: unmarked prefix kept" test -d "$sb/opt/foreign/bin"
 out=$(e2e -- --uninstall -y --prefix "$sb/opt")
 check "uninstall: shared dir refused" "$out" 'shared directory, not removed'
+# Release signature.  Each case installs into a prefix of its own; a refused
+# release must leave no gtopt there (the source build that follows cannot
+# work here: sudo and git fail).
+printf '#!/bin/sh\nexit 1\n' >"$ebin/git"
+chmod +x "$ebin/git"
+sig_case() {  # sig_case NAME [VAR=value ...]: install into $sb/opt/sig-NAME
+  local name=$1
+  shift
+  out=$(e2e "$@" -- --prefix "$sb/opt/sig-$name" --shell-setup none)
+}
+refused() {  # refused NAME PATTERN: message shown and nothing installed
+  check "signature: $1 refused" "$out" "$2"
+  ok "signature: $1: nothing installed" test ! -e "$sb/opt/sig-$1/bin/gtopt"
+}
+# Assets and SHA256SUMS replaced together: the checksum alone would pass.
+cp "$rel/SHA256SUMS" "$work/sums.good"
+cp "$rel/gtopt-9.9.9-linux-x86_64.tar.gz" "$work/asset.good"
+echo '# changed' >>"$rel/gtopt-9.9.9-linux-x86_64/bin/gtopt"
+tar -C "$rel" -czf "$rel/gtopt-9.9.9-linux-x86_64.tar.gz" gtopt-9.9.9-linux-x86_64
+(cd "$rel" && sha256sum gtopt-9.9.9-linux-x86_64.tar.gz >SHA256SUMS)
+sig_case changed-sums
+refused changed-sums 'signature of SHA256SUMS is not valid'
+fake_sign RWQother v9.9.9
+sig_case other-key
+refused other-key 'signature of SHA256SUMS is not valid'
+fake_sign "$relkey" v9.9.8
+sig_case other-release
+refused other-release 'signed for another release'
+rm "$rel/SHA256SUMS.minisig"
+sig_case unsigned
+refused unsigned 'has no signature'
+fake_sign RWQfork v9.9.9
+sig_case fork GTOPT_RELEASE_PUBKEY=RWQfork
+check "signature: GTOPT_RELEASE_PUBKEY" "$out" 'Release signature verified \(minisign key RWQfork'
+# Without minisign: installed, and the message says it was not verified.
+cp "$work/sums.good" "$rel/SHA256SUMS"
+cp "$work/asset.good" "$rel/gtopt-9.9.9-linux-x86_64.tar.gz"
+nomini="$work/nomini"
+mkdir -p "$nomini"
+for d in /usr/bin /bin; do
+  for f in "$d"/*; do
+    [[ ${f##*/} == minisign || -e $nomini/${f##*/} ]] || ln -sf "$f" "$nomini/${f##*/}"
+  done
+done
+for f in curl sudo git; do ln -sf "$ebin/$f" "$nomini/$f"; done
+sig_case no-tool PATH="$nomini"
+check "signature: no minisign -> says NOT verified" "$out" 'was NOT verified \(minisign is not installed\)'
+ok "signature: no minisign -> installed" test -x "$sb/opt/sig-no-tool/bin/gtopt"
+rm "$ebin/git"
+check "signature: embedded key is the published one" \
+  "$(env -i PATH=/usr/bin:/bin GTOPT_INSTALL_NO_MAIN=1 bash -c 'source "$0"; echo "$RELEASE_PUBKEY"' "$script")" \
+  "^$(sed 's/[+]/[+]/g' <<<"$relkey")$"
+
+# ---- SCIP .deb: pinned hash ------------------------------------------------
+scipbin="$work/scipbin"
+mkdir -p "$scipbin"
+printf '#!/bin/sh\nexit 1\n' >"$scipbin/dpkg"
+cat >"$scipbin/wget" <<'EOF'
+#!/bin/sh
+while [ $# -gt 0 ]; do case $1 in -O) out=$2; shift 2 ;; *) shift ;; esac; done
+printf 'fake deb' >"$out"
+EOF
+printf '#!/bin/sh\necho "apt-get $*"\n' >"$scipbin/apt-get"
+printf '#!/bin/sh\necho x86_64\n' >"$scipbin/uname"
+chmod +x "$scipbin"/*
+scip() {  # scip <pinned sha256>
+  env -i HOME="$home" PATH="$scipbin:/usr/bin:/bin" GTOPT_INSTALL_NO_MAIN=1 bash -c '
+    source "$0"
+    compgen() { return 1; }
+    scip_deb_sha256() { echo "$FAKE_SHA"; }
+    FAKE_SHA=$1 DRY=0 SOLVER_MODE=auto SELECTED=" highs scip "
+    install_scip ""
+    echo "SELECTED=[$SELECTED]"' "$script" "$1" 2>&1
+}
+out=$(scip "$(printf 'fake deb' | sha256sum | cut -d' ' -f1)")
+check "SCIP: pinned hash matches -> installed" "$out" '^apt-get install -y -q .*/scipoptsuite_'
+out=$(scip "$(printf 'other' | sha256sum | cut -d' ' -f1)")
+check "SCIP: other hash -> not installed" "$out" '^apt-get' !
+check "SCIP: other hash -> says why" "$out" 'does not have the pinned SHA-256'
+check "SCIP: other hash -> deselected" "$out" '^SELECTED=\[ highs \]$'
+out=$(scip "")
+check "SCIP: no pinned hash -> not installed" "$out" '^apt-get' !
+check "SCIP: every pinned hash is a SHA-256" \
+  "$(env -i PATH=/usr/bin:/bin GTOPT_INSTALL_NO_MAIN=1 bash -c 'source "$0"
+     for t in jammy_amd64 noble_amd64 resolute_amd64 bookworm_amd64 trixie_amd64; do scip_deb_sha256 $t; done' \
+    "$script" | grep -cE '^[0-9a-f]{64}$')" '^5$'
+
 check "e2e: sudo never called (all runs)" "$(cat "$work/sudo.calls" 2>/dev/null)" '.' !
 
 # ---- rc file and block per shell ----------------------------------------------
@@ -924,6 +1146,45 @@ check "--check: also looks at ~/.local/bin" "$out" "Open Python launchers in $nh
 check "--check: reports old-layout files" "$out" "Old-layout gtopt files"
 check "--check: names ~/.local/bin/gtopt" "$out" "$nh/\.local/bin/gtopt"
 check "--check: open launcher -> exit 1" "$rc" '^1$'
+
+# ---- source cache: recreated tags, another repo URL (#1119) ------------------
+gw="$work/gitsrc"
+mkdir -p "$gw"
+g() { git -c user.name=t -c user.email=t@t -c init.defaultBranch=master -c tag.gpgSign=false -c commit.gpgSign=false "$@"; }
+mkrepo() {  # mkrepo DIR MSG: one commit tagged v1.0
+  g init -q "$1" && g -C "$1" commit -q --allow-empty -m "$2" && g -C "$1" tag v1.0
+}
+fs() {  # fs REPO REF SRC -> the checked-out subject (set -e: a failed git step stops it)
+  # fetch_source must not run inside && / || : that would disable set -e.
+  GTOPT_INSTALL_NO_MAIN=1 bash -c 'source "$0"; DRY=0; fetch_source "$1" "$2" "$3" >/dev/null
+    git -C "$3" log -1 --format=%s' "$script" "$@" 2>&1
+}
+mkrepo "$gw/up" up-1
+cache="$gw/cache"
+check "fetch_source: first clone at the tag" "$(fs "file://$gw/up" v1.0 "$cache")" '^up-1$'
+g -C "$gw/up" commit -q --allow-empty -m up-2
+g -C "$gw/up" tag -f v1.0 >/dev/null
+check "fetch_source: recreated tag is followed, no clobber error" \
+  "$(fs "file://$gw/up" v1.0 "$cache")" '^up-2$'
+mkrepo "$gw/fork" fork-1
+out=$(fs "file://$gw/fork" v1.0 "$cache")
+check "fetch_source: cache from another URL is fetched from the given URL" "$out" '^fork-1$'
+check "fetch_source: warns about the other origin" "$out" 'was cloned from'
+check "fetch_source: no clobber error" "$out" 'clobber' !
+scd() {  # scd REPO [BASE] -> source_cache_dir with XDG_CACHE_HOME=/c
+  XDG_CACHE_HOME=/c GTOPT_INSTALL_NO_MAIN=1 bash -c 'source "$0"; source_cache_dir "$@"' "$script" "$@"
+}
+check "source_cache_dir: default repo keeps ~/.cache/gtopt/src" \
+  "$(scd https://github.com/gtopt-community/gtopt.git)" '^/c/gtopt/src$'
+check "source_cache_dir: another URL gets its own dir" \
+  "$(scd https://github.com/example-org/gtopt-fork.git)" '^/c/gtopt/src-github\.com_example-org_gtopt-fork$'
+check "source_cache_dir: ssh URL" \
+  "$(scd git@github.com:example-org/gtopt-fork.git)" '^/c/gtopt/src-github\.com_example-org_gtopt-fork$'
+check "source_cache_dir: ai-src base" \
+  "$(scd https://example.org/x/gtopt ai-src)" '^/c/gtopt/ai-src-example\.org_x_gtopt$'
+out=$(XDG_CACHE_HOME="$gw/xdg" SHELL=/bin/bash bash "$script" --dry-run --no-deps --from-source \
+  --repo https://example.org/fork/gtopt.git --prefix "$gw/p" 2>&1)
+check "--repo: dry run clones into the per-URL cache" "$out" "into $gw/xdg/gtopt/src-example\.org_fork_gtopt"
 
 printf '%d passed, %d failed\n' "$pass" "$fail"
 ((fail == 0))

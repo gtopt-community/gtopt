@@ -12,16 +12,26 @@
  * charge / discharge columns and the carrier-node coupling.
  */
 
+#include <array>
+
 #include <gtopt/active_ref.hpp>
 #include <gtopt/ammonia_node_lp.hpp>
 #include <gtopt/ammonia_storage_lp.hpp>
 #include <gtopt/carrier_storage_lp.hpp>
+#include <gtopt/coal_node_lp.hpp>
+#include <gtopt/coal_stockpile_lp.hpp>
 #include <gtopt/commodity_node_lp.hpp>
 #include <gtopt/commodity_storage_lp.hpp>
+#include <gtopt/diesel_node_lp.hpp>
+#include <gtopt/diesel_tank_lp.hpp>
+#include <gtopt/fuel_oil_node_lp.hpp>
+#include <gtopt/fuel_oil_tank_lp.hpp>
 #include <gtopt/hydrogen_node_lp.hpp>
 #include <gtopt/hydrogen_storage_lp.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/lossless_mode.hpp>
 #include <gtopt/output_context.hpp>
+#include <gtopt/system_lp.hpp>
 #include <gtopt/thermal_node_lp.hpp>
 #include <gtopt/thermal_storage_lp.hpp>
 
@@ -41,14 +51,18 @@ template<typename Storage,
 CarrierStorageLP<Storage, NodeLP, NodeRef, Defaults>::CarrierStorageLP(
     const Storage& pstorage, const InputContext& ic)
     : StorageBase(pstorage, ic, Element::class_name)
+    , m_lossless_(ic.system_context().options().lossless())
     , input_efficiency(ic,
                        Element::class_name,
                        this->id(),
-                       std::move(this->object().input_efficiency))
+                       m_lossless_ ? OptTBRealFieldSched {}
+                                   : std::move(this->object().input_efficiency))
     , output_efficiency(ic,
                         Element::class_name,
                         this->id(),
-                        std::move(this->object().output_efficiency))
+                        m_lossless_
+                            ? OptTBRealFieldSched {}
+                            : std::move(this->object().output_efficiency))
 {
 }
 
@@ -78,13 +92,7 @@ bool CarrierStorageLP<Storage, NodeLP, NodeRef, Defaults>::add_to_lp(
   // Registered BEFORE the activity check, like Battery / Bus / Generator:
   // a filtered `sum(...(all : type=...))` must see an inactive storage and
   // count its term as an inactive drop, not silently filter it out.
-  if (const auto& t = data.type;
-      t && sc.need_ampl_element_metadata(ampl_name, uid))
-  {
-    AmplElementMetadata metadata;
-    metadata.emplace_back(TypeKey, *t);
-    sc.register_ampl_element_metadata(ampl_name, uid, std::move(metadata));
-  }
+  sc.register_ampl_type_metadata(ampl_name, uid, data.type);
 
   // Out of service: no flow columns and nothing stamped into the node balance.
   // Before this gate the flow columns were created and `fout` injected
@@ -132,23 +140,43 @@ bool CarrierStorageLP<Storage, NodeLP, NodeRef, Defaults>::add_to_lp(
   const bool flows_closed = node_ref.has_value() && node_lp == nullptr;
   const double flow_uppb = flows_closed ? 0.0 : LinearProblem::DblMax;
 
+  // Lossless mode: one signed flow (`fout`, negative = charging); a user
+  // constraint on a side is rewritten on it (`resolve_signed_flows`).
+  const bool signed_flow = m_lossless_ && !flows_closed;
+  const double finp_uppb = signed_flow ? 0.0 : flow_uppb;
+  const double fout_lowb = signed_flow ? -flow_uppb : 0.0;
+
   double fs = 1.0;
   for (auto&& block : blocks) {
     const auto buid = block.uid();
     finps[buid] = lp.add_col(SparseCol {
-        .uppb = flow_uppb,
+        .uppb = finp_uppb,
         .class_name = Element::class_name.full_name(),
         .variable_name = FinpName,
         .variable_uid = uid,
         .context = make_block_context(scenario.uid(), stage.uid(), block.uid()),
     });
     fouts[buid] = lp.add_col(SparseCol {
+        .lowb = fout_lowb,
         .uppb = flow_uppb,
         .class_name = Element::class_name.full_name(),
         .variable_name = FoutName,
         .variable_uid = uid,
         .context = make_block_context(scenario.uid(), stage.uid(), block.uid()),
     });
+    if (signed_flow) {
+      lp.add_signed_flow({
+          .flow = fouts.at(buid),
+          .closed = finps.at(buid),
+          .labels =
+              {
+                  .class_name = Element::class_name.full_name(),
+                  .uid = uid,
+                  .context =
+                      make_block_context(scenario.uid(), stage.uid(), buid),
+              },
+      });
+    }
     fs = lp.get_col_scale(finps[buid]);
   }
   const StorageOptions opts {
@@ -162,6 +190,7 @@ bool CarrierStorageLP<Storage, NodeLP, NodeRef, Defaults>::add_to_lp(
       .energy_equivalent_factor = data.energy_equivalent_factor.value_or(1.0),
       .integration =
           sc.options().storage_integration(std::nullopt, /*reservoir=*/false),
+      .lossless = m_lossless_,
   };
   if (!StorageBase::add_to_lp(cname,
                               ampl_name,
@@ -223,9 +252,16 @@ bool CarrierStorageLP<Storage, NodeLP, NodeRef, Defaults>::add_to_output(
   static constexpr const auto& cname = Element::class_name;
   const auto pid = this->id();
 
-  out.add_col_sol(cname, FinpName, pid, finp_cols);
+  if (m_lossless_) {
+    const auto [charge, discharge] = split_signed_flow(
+        [&](ColIndex c) { return out.primal(c); }, finp_cols, fout_cols);
+    out.add_col_sol_values(cname.full_name(), FinpName, pid, charge);
+    out.add_col_sol_values(cname.full_name(), FoutName, pid, discharge);
+  } else {
+    out.add_col_sol(cname, FinpName, pid, finp_cols);
+    out.add_col_sol(cname, FoutName, pid, fout_cols);
+  }
   out.add_col_cost(cname, FinpName, pid, finp_cols);
-  out.add_col_sol(cname, FoutName, pid, fout_cols);
   out.add_col_cost(cname, FoutName, pid, fout_cols);
 
   return StorageBase::add_to_output(out, cname)
@@ -244,6 +280,18 @@ template class CarrierStorageLP<AmmoniaStorage,
                                 AmmoniaNodeLP,
                                 &AmmoniaStorage::ammonia_node,
                                 storage_state_defaults::ammonia_storage>;
+template class CarrierStorageLP<DieselTank,
+                                DieselNodeLP,
+                                &DieselTank::diesel_node,
+                                storage_state_defaults::diesel_tank>;
+template class CarrierStorageLP<FuelOilTank,
+                                FuelOilNodeLP,
+                                &FuelOilTank::fuel_oil_node,
+                                storage_state_defaults::fuel_oil_tank>;
+template class CarrierStorageLP<CoalStockpile,
+                                CoalNodeLP,
+                                &CoalStockpile::coal_node,
+                                storage_state_defaults::coal_stockpile>;
 template class CarrierStorageLP<CommodityStorage,
                                 CommodityNodeLP,
                                 &CommodityStorage::commodity_node,

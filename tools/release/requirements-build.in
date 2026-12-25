@@ -1,0 +1,10 @@
+# Tools of the release workflow's Python job (.github/workflows/release.yml,
+# job `python`): the sdist/wheel builder, the build backend of
+# scripts/pyproject.toml (the build runs with --no-isolation, so the backend
+# comes from this lock instead of an unpinned isolated download) and twine.
+# Locked with hashes in requirements-build-lock.txt by
+# tools/update_python_locks.sh.
+build
+setuptools>=42
+wheel
+twine

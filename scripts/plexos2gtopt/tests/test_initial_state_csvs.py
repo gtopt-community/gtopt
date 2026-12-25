@@ -212,19 +212,20 @@ def test_commitment_ini_hours_explicit_zeroes_round_trip(tmp_path: Path) -> None
 # ─── initial_hours sign collapse (bug C1) ───────────────────────────────
 
 
-def test_initial_hours_off_unit_picks_negative_when_both_csvs_set(
+def test_initial_hours_off_unit_picks_down_hours_when_both_csvs_set(
     tmp_path: Path,
 ) -> None:
-    """OFF unit + IniHoursUp=168 + IniHoursDown=168 → −168 (not +168).
+    """OFF unit + IniHoursUp=168 + IniHoursDown=168 → the 168 h DOWN.
 
     PLEXOS publishes BOTH IniHoursUp and IniHoursDown simultaneously for
     the same generator (verified for ANGOSTURA_U1..U3, COLBUN_U1..U2 on
     the reference case).  The old heuristic favoured ``ih_up`` whenever it was > 0,
     so an OFF unit (``IniUnits = 0``) with both scalars set collapsed
-    to a POSITIVE ``initial_hours`` — telling the LP the unit had been
-    online for 168 h when it was actually offline for 168 h.  The sign
-    must come from ``initial_status`` (= ``IniUnits``), not from a
-    tie-break between the two raw scalars.
+    to the up hours — telling the LP the unit had been online for 168 h
+    when it was actually offline for 168 h.  The scalar must come from
+    ``initial_status`` (= ``IniUnits``), not from a tie-break between the
+    two raw scalars; ``initial_hours`` is the non-negative hours already
+    spent in ``initial_status``.
     """
     bundle, xml_path = _write_xml(tmp_path)
     _write_ini_units(tmp_path / "Gen_IniUnits.csv", ("GEN_A", 0))  # OFF
@@ -236,15 +237,15 @@ def test_initial_hours_off_unit_picks_negative_when_both_csvs_set(
     commits = extract_commitments(db, bundle, gens)
     assert len(commits) == 1
     cmt = commits[0]
-    # Raw pair is preserved unchanged — only the collapsed sign is fixed.
+    # Raw pair is preserved unchanged.
     assert cmt.ini_hours_up == 168.0
     assert cmt.ini_hours_down == 168.0
     assert cmt.initial_status == 0.0
-    assert cmt.initial_hours == -168.0
+    assert cmt.initial_hours == 168.0
 
 
-def test_initial_hours_on_unit_picks_positive_from_ih_up(tmp_path: Path) -> None:
-    """ON unit (IniUnits=1) + IniHoursUp=24 + IniHoursDown=0 → +24."""
+def test_initial_hours_on_unit_picks_ih_up(tmp_path: Path) -> None:
+    """ON unit (IniUnits=1) + IniHoursUp=24 + IniHoursDown=0 → 24."""
     bundle, xml_path = _write_xml(tmp_path)
     _write_ini_units(tmp_path / "Gen_IniUnits.csv", ("GEN_A", 1))
     _write_ini_units(tmp_path / "Gen_IniHoursUp.csv", ("GEN_A", 24))
@@ -275,10 +276,10 @@ def test_initial_hours_on_unit_with_zero_hours_collapses_to_zero(
     assert cmt.initial_hours == 0.0
 
 
-def test_initial_hours_off_unit_picks_negative_from_ih_down(
+def test_initial_hours_off_unit_picks_ih_down(
     tmp_path: Path,
 ) -> None:
-    """OFF unit (IniUnits=0) + IniHoursUp=0 + IniHoursDown=72 → −72."""
+    """OFF unit (IniUnits=0) + IniHoursUp=0 + IniHoursDown=72 → 72."""
     bundle, xml_path = _write_xml(tmp_path)
     _write_ini_units(tmp_path / "Gen_IniUnits.csv", ("GEN_A", 0))
     _write_ini_units(tmp_path / "Gen_IniHoursUp.csv", ("GEN_A", 0))
@@ -289,17 +290,16 @@ def test_initial_hours_off_unit_picks_negative_from_ih_down(
     commits = extract_commitments(db, bundle, gens)
     cmt = commits[0]
     assert cmt.initial_status == 0.0
-    assert cmt.initial_hours == -72.0
+    assert cmt.initial_hours == 72.0
 
 
-def test_initial_hours_ambiguous_falls_back_to_max_magnitude(
+def test_initial_hours_ambiguous_falls_back_to_larger_scalar(
     tmp_path: Path,
 ) -> None:
-    """No Gen_IniUnits.csv + ih_up=24 + ih_down=72 → max-magnitude → −72.
+    """No Gen_IniUnits.csv + ih_up=24 + ih_down=72 → OFF for 72 h.
 
     When ``initial_units`` is ambiguous (CSV missing or no row for this
-    gen) we can't derive the sign from status, so the fallback picks
-    the larger of the two raw scalars and signs it accordingly.
+    gen) the larger of the two raw scalars decides the status too.
     """
     bundle, xml_path = _write_xml(tmp_path)
     # No Gen_IniUnits.csv → initial_status defaults to 0.0 AND units==[].
@@ -310,8 +310,22 @@ def test_initial_hours_ambiguous_falls_back_to_max_magnitude(
     gens = extract_generators(db, bundle)
     commits = extract_commitments(db, bundle, gens)
     cmt = commits[0]
-    # max-magnitude tie-break: |72| > |24| → −72.
-    assert cmt.initial_hours == -72.0
+    assert cmt.initial_status == 0.0
+    assert cmt.initial_hours == 72.0
+
+
+def test_initial_hours_ambiguous_up_larger_reads_online(tmp_path: Path) -> None:
+    """No Gen_IniUnits.csv + ih_up=48 + ih_down=6 → ON for 48 h."""
+    bundle, xml_path = _write_xml(tmp_path)
+    _write_ini_units(tmp_path / "Gen_IniHoursUp.csv", ("GEN_A", 48))
+    _write_ini_units(tmp_path / "Gen_IniHoursDown.csv", ("GEN_A", 6))
+    _write_ini_units(tmp_path / "Gen_StartCost.csv", ("GEN_A", 5000))
+    db = load_xml(xml_path)
+    gens = extract_generators(db, bundle)
+    commits = extract_commitments(db, bundle, gens)
+    cmt = commits[0]
+    assert cmt.initial_status == 1.0
+    assert cmt.initial_hours == 48.0
 
 
 # ─── Direct writer tests (no XML / DB round-trip) ────────────────────────

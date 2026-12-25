@@ -240,8 +240,10 @@ against a nearly dependent set of rows.
   usually close to the true value [1].  HiGHS prints it only when asked
   and it is unavailable after a barrier solve (no basis) [6].
 - **Gurobi** exposes `Kappa` and `KappaExact` [3].  Other backends
-  (MindOpt, SCIP, cuOpt) have no kappa query, and for CLP/OSI only a
-  dual-error proxy is available.
+  (MindOpt, SCIP, cuOpt, CLP/CBC) report no kappa: CLP's
+  `conditionNumber()` is absent from multi-factorization builds and its
+  `largestDualError()` is a dual error, not a condition number, so
+  gtopt does not report it as one (1.5.0).
 
 How gtopt asks for, logs and reports kappa is in
 [section 4.5](#45-kappa-tracking-of-every-lp-solved).
@@ -673,18 +675,19 @@ injects the largest matrix entry for a negligible loss.
 - The uniform-secant layout bounds the largest slope at
   $`\frac{f_{max}}{K}(2K-1)\frac{R}{V^2}`$; the per-line row scale is its
   reciprocal so the largest segment coefficient is about 1.
-- `loss_cost_eps` (default 0.1 \$/MWh,
-  `PlanningOptionsLP::default_loss_cost_eps`) and `loss_flow_abs_cost`
-  (default 0.001 \$/MWh, which is $`10^{-6}`$ in the LP at
-  `scale_objective = 1000`) give the otherwise free loss and $`|f|`$
-  columns a cost above the solver dual tolerance, which removes
-  degenerate ties.  The former internal value ($`10^{-9}`$ in the LP)
-  stretched the objective range of the `line_loss_envelope` case to 9.0
-  decades; with
-  the option it is 6.0 ([monitor](../numerical-stability.md)).
-- A tangent mode with `loss_secant_segments > 1` and no SOS2 and no
-  `loss_cost_eps` logs a one-time warning, since the chord degenerates
-  (`make_config`).
+- `loss_thermal_cost` (default 0.1 \$/MWh,
+  `PlanningOptionsLP::default_loss_thermal_cost`) gives the otherwise
+  free loss column a cost above the solver dual tolerance, which removes
+  degenerate ties.  No line has an $`|f|`$ column by default: the
+  `tangent_signed_flow` abs-flow proxy is opt-in (`loss_flow_abs_cost`,
+  unset by default; set to a value ≥ 0 it builds the proxy with that cost,
+  $`10^{-6}`$ in the LP for 0.001 \$/MWh at `scale_objective = 1000`).
+  The former internal value ($`10^{-9}`$ in the LP) stretched the
+  objective range of the `line_loss_envelope` case to 9.0 decades
+  ([monitor](../numerical-stability.md)).
+- A tangent mode with `loss_secant_segments > 1`, no SOS2 and no
+  `loss_flow_abs_cost` logs a one-time note: no proxy is built, the LP is
+  the single-piece one (`make_config`).
 
 **Zero-size inputs** are clamped so the LP builder drops the dead
 column or row: generator `pmax`/`pmin` and line `tmax` below
@@ -776,7 +779,7 @@ values are visible as `LP_QUALITY` bound warnings.
 | Tiny power bounds | generator `pmax`/`pmin`, line `tmax` below $`10^{-4}`$ MW become 0 | `PlanningLP::validate_power_bounds` |
 | Angle bound | `theta_max` from the network, never the $`\pm2\pi`$ default that capped flows, never above $`10^{5}`$ rad | `auto_scale_theta` |
 | Tiny reactance / resistance | ties and lossless lines, section 4.6 | `validate_line_reactance`, `validate_line_resistance` |
-| Cost epsilons | `loss_cost_eps`, `loss_flow_abs_cost` keep loss-related costs above the dual tolerance | `planning_options_lp.hpp` defaults |
+| Cost epsilons | `loss_thermal_cost` keeps the loss cost above the dual tolerance (the opt-in `loss_flow_abs_cost` prices the \|f\| proxy when set) | `planning_options_lp.hpp` defaults |
 | Objective scale | `scale_objective`, section 4.2 | `LinearProblem::flatten` |
 | Matrix eps | coefficients with $`|v|\le`$ `lp_matrix_options.eps` are not stored (default 0, i.e. only exact zeros); the sparse-row builder reports non-trivial drops | `SparseRow::to_flat`; `LinearInterface::add_row` (`note_filtered`) |
 | Stats floor | `stats_eps` (default $`10^{-10}`$) keeps noise out of the min/max statistics | `LinearProblem::flatten` (`eff_stats_eps`) |
@@ -848,12 +851,12 @@ prices.
   (`PlanningLP::validate_line_resistance`; 4.6).
 - *Phantom losses.*  In an LP the loss variable is only bounded below by
   the curve.  Whenever burning energy lowers the cost the solver can
-  raise it: the secant chord of `tangent_signed_flow` with several
-  segments collapses to a loose ceiling, a `linear` line can circulate
+  raise it: `tangent_signed_flow` caps it only by its column bound
+  $`c\,F^2`$ (no $`|f|`$ proxy by default), a `linear` line can circulate
   $`f_p=f_n`$, and a flow cap above the loss envelope opens an overflow
-  tier.  `loss_cost_eps > 0` (default 0.1 \$/MWh) prices the loss column
-  and activates the $`|f|`$ pin (`loss_flow_abs_cost`), which blocks the
-  chord arbitrage; `loss_use_sos2` blocks it exactly as a MIP;
+  tier.  `loss_thermal_cost > 0` (default 0.1 \$/MWh) prices the loss
+  column, which blocks the sink while the pair-sum stays above
+  $`-2\varepsilon`$; `loss_use_sos2` blocks it exactly as a MIP;
   `Line.loss_overflow_cost` prices the overflow tier.  `make_config` warns
   once when a configuration leaves one of these sinks open.
 
@@ -863,7 +866,7 @@ subsidised generation, or a congestion pattern on a meshed network).
 Then a loss model that allows losses above the physical curve will use
 them: the phantom loss absorbs the surplus and pins the price at about
 zero, hiding the negative price.  With phantom losses blocked
-(`loss_cost_eps > 0`) the negative LMPs that remain are real outcomes of
+(`loss_thermal_cost > 0`) the negative LMPs that remain are real outcomes of
 the model, not an artifact of the epsilon; to study them, compare with a
 run that has the line losses switched off per line, not with a smaller
 epsilon.
@@ -929,7 +932,7 @@ shunts in the reactive balance then set the minimum, so it stays opt-in
 | `--lp-file`, `--lp-only`, `--lp-scales [summary\|full]` | off | write one model and its scale sidecar |
 | `sddp_options.cut_coeff_eps` | $`10^{-8}`$ | tiny cut coefficient filter |
 | `lp_matrix_options.validation.aggregate_warnings` | true | one LP_QUALITY / LP_VALIDATION summary line per kind and run |
-| `model_options.loss_cost_eps`, `loss_flow_abs_cost`, `loss_segments` | 0.1, 0.001, 1 | loss model |
+| `model_options.loss_thermal_cost`, `loss_flow_abs_cost`, `loss_segments` | 0.1, unset (no \|f\| proxy), 4 | loss model |
 | `sanity_options.*` | on | data-quality warnings |
 
 `lp_debug` writes `logs/gtopt_lp_<scene>_<phase>.lp.zst` (monolithic) or
@@ -1158,7 +1161,7 @@ references and what gtopt does about it.
 ### 6.1 Wide cost ranges
 
 The value of lost load (`demand_fail_cost`, default 1000 \$/MWh), fuel
-costs of tens of \$/MWh, small regularisation costs (`loss_cost_eps`,
+costs of tens of \$/MWh, small regularisation costs (`loss_thermal_cost`,
 0.1 \$/MWh) and the reserve or spill penalties sit in one cost vector.
 Klotz and Newman [12] and Klotz [13] explain how round-off is
 magnified when data of very different magnitude meet in one LP, and
@@ -1210,7 +1213,7 @@ resistance widen the matrix range, and the LP relaxation does not force
 the loss variable down to the curve: when an extra MWh of loss is
 cheaper than spilling it, the solver can burn energy in fictitious
 losses.  gtopt rescales each loss row (4.1), drops lines below the
-resistance floor (4.6), and prices the loss columns with `loss_cost_eps`
+resistance floor (4.6), and prices the loss columns with `loss_thermal_cost`
 (default 0.1 \$/MWh), which also blocks these phantom losses (4.6).
 
 ### 6.5 Long horizons and discounting
@@ -1401,11 +1404,11 @@ magnitudes differ by $`2\times10^{7}`$.
   converged on the reservoir row is larger than anything the battery
   can do, so the battery's dispatch is decided by round-off.
 - *Dual side.*  The battery's own economics are small numbers.  Its
-  default standing loss of 0.48 p.u. per year (8.5) costs
-  $`0.48/8760\approx5.5\times10^{-5}`$ of the stored energy per hour; at
-  50 \$/MWh that is $`2.7\times10^{-3}`$ \$/MWh per hour, and
-  $`2.7\times10^{-6}`$ in the LP at `scale_objective = 1000`.  That is
-  above the HiGHS dual tolerance ($`10^{-7}`$) but only 2.7 times the
+  default standing loss of 0.24 p.u. per year (8.5) costs
+  $`0.24/8760\approx2.7\times10^{-5}`$ of the stored energy per hour; at
+  50 \$/MWh that is $`1.4\times10^{-3}`$ \$/MWh per hour, and
+  $`1.4\times10^{-6}`$ in the LP at `scale_objective = 1000`.  That is
+  above the HiGHS dual tolerance ($`10^{-7}`$) but only 1.4 times the
   CPLEX and Gurobi default ($`10^{-6}`$): a reduced cost that small can
   be accepted with the wrong sign.  The water value of the reservoir,
   in contrast, is of the order of the thermal cost the water displaces.
@@ -1614,13 +1617,13 @@ because these terms are correct on their own and do not distort prices.
 
 | Element | Tie it breaks | gtopt code / option | Default |
 |---------|---------------|---------------------|---------|
-| Battery standing loss (self-discharge) | holding energy costs a fraction per hour, so charging earlier than needed is strictly worse; equal-price blocks are no longer equivalent for storage | `Battery.annual_standing_loss`, planning default `model_options.battery_annual_standing_loss`; balance in `include/gtopt/storage_lp.hpp` | on: 0.48 p.u./year (`PlanningOptionsLP::default_battery_annual_standing_loss`) |
+| Battery standing loss (self-discharge) | holding energy costs a fraction per hour, so charging earlier than needed is strictly worse; equal-price blocks are no longer equivalent for storage | `Battery.annual_standing_loss`, planning default `model_options.battery_annual_standing_loss`; balance in `include/gtopt/storage_lp.hpp` | on: 0.24 p.u./year (`PlanningOptionsLP::default_battery_annual_standing_loss`) |
 | Battery round-trip efficiency | a charge-discharge cycle loses energy, so a cycle at equal prices is never optimal | `Battery.input_efficiency`, `output_efficiency` (`source/battery_lp.cpp`) | off: 1.0 when unset |
 | Discount rate | the same cost in two stages has different present values, so shifting cost or water between stages is no longer neutral; blocks of one stage share the stage factor, so ties inside a stage remain | `annual_discount_rate`, `Stage.discount_factor`; `include/gtopt/cost_helper.hpp` (`cost_factor`) | off: 0 (`default_annual_discount_rate`); `plp2gtopt` writes the source's rate |
-| Line losses | in 8.2 with $`g_2`$ behind a lossy line, $`g_1`$ (local) is strictly cheaper; parallel paths with different resistance carry determined flows | `model_options.line_losses_mode` (adaptive), `loss_segments`, `loss_cost_eps`; `source/line_losses.cpp` | on for lines with $`R>0`$ (`default_use_line_losses`) |
+| Line losses | in 8.2 with $`g_2`$ behind a lossy line, $`g_1`$ (local) is strictly cheaper; parallel paths with different resistance carry determined flows | `model_options.line_losses_mode` (adaptive), `loss_segments`, `loss_thermal_cost`; `source/line_losses.cpp` | on for lines with $`R>0`$ (`default_use_line_losses`) |
 | Reservoir losses | stored water decays, so a reservoir is not indifferent between storing and releasing | `Reservoir.annual_standing_loss` (evaporation / seepage fraction), `ReservoirSeepage` (piecewise-linear in volume, from `plpfilemb.dat` via `plp2gtopt`; `include/gtopt/reservoir_seepage.hpp`), `Waterway.lossfactor` | off unless the case has the data |
 
-`loss_cost_eps` (0.1 \$/MWh) is not a tie-break cost in this sense: it
+`loss_thermal_cost` (0.1 \$/MWh) is not a tie-break cost in this sense: it
 prices the loss columns so that the LP cannot create losses above the
 physical curve (6.4), and it only shifts LMP differences by a fraction
 of a \$/MWh.
@@ -1717,10 +1720,10 @@ at that bus lowers the total cost.  It has two kinds of cause:
 **Phantom losses are a consequence, not a cause.**  Wherever a bus price
 is negative the LP gains by dissipating energy, so a loss model that
 allows it inflates the losses or runs flow in both directions (4.10,
-6.4).  `loss_cost_eps > 0` blocks this while every bus price stays at or
+6.4).  `loss_thermal_cost > 0` blocks this while every bus price stays at or
 above $`-\varepsilon`$, and by blocking it reveals the negative LMPs,
 which are real.  Every block with negative LMPs is therefore a place to
-check for phantom losses (the `check_loss_eps` report below), and a
+check for phantom losses (the `check_loss_thermal_cost` report below), and a
 block where they appear means the guard was exceeded.
 
 **How to tell the causes apart.**  For the blocks with negative LMPs,
@@ -1742,7 +1745,7 @@ LMPs (`compute_lmp_statistics`; its message says "possible
 over-generation", which should also name Kirchhoff coupling and active
 penalties) and, for the loss guard, every
 bus-hour priced below $`-\varepsilon`$ with the excess loss on the
-bus's lines (`check_loss_eps`,
+bus's lines (`check_loss_thermal_cost`,
 `scripts/gtopt_check_output/_checks.py`).  Missing: the share and the
 per-scene / stage / phase breakdown, the worst-bus and worst-hour list
 for all negative LMPs, and the cross-check against active slacks and
@@ -1767,11 +1770,11 @@ binding loop lines.
 - `check_loss_arbitrage` (`_loss_arbitrage.py`) flags per line the
   phantom-loss channels: circulation in both directions, loss inflation
   and losses on idle lines, with the worst bus-dual pair-sum that sizes
-  `loss_cost_eps`.
-- `check_loss_eps` lists every bus-hour priced below
-  $`-\varepsilon`$, where the `loss_cost_eps` guard no longer holds,
+  `loss_thermal_cost`.
+- `check_loss_thermal_cost` lists every bus-hour priced below
+  $`-\varepsilon`$, where the `loss_thermal_cost` guard no longer holds,
   with the excess loss booked on the bus's lines.
-- `check_loss_eps_exposure` (`_loss_exposure.py`) counts
+- `check_loss_thermal_cost_exposure` (`_loss_exposure.py`) counts
   per line, block and loss mode the cells with a negative LMP at
   either end (or a negative dual sum) where
   $`\varepsilon<\tfrac12\lvert\lambda_a+\lambda_b\rvert`$, the

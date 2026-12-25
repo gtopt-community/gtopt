@@ -40,7 +40,7 @@ struct json_data_contract<LngTerminal>
   /// Folds the trailing deprecated `mean_production_factor` key into
   /// `energy_equivalent_factor` (member 35 of the list below).
   using constructor_t = gtopt::
-      TrailingAliasConstructor<LngTerminal, 35, canonical_key, alias_key>;
+      TrailingAliasConstructor<LngTerminal, 36, canonical_key, alias_key>;
   static constexpr gtopt::OptReal no_alias {};
   using type = json_member_list<
       json_number<"uid", Uid>,
@@ -52,6 +52,7 @@ struct json_data_contract<LngTerminal>
       json_number_null<"eini", OptReal>,
       json_number_null<"efin", OptReal>,
       json_number_null<"efin_cost", OptReal>,
+      json_string_null<"efin_mode", OptName>,
       json_variant_null<"annual_standing_loss",
                         OptTRealFieldSched,
                         jvtl_TRealFieldSched>,
@@ -83,8 +84,8 @@ struct json_data_contract<LngTerminal>
       json_variant_null<"spot_cost", OptTRealFieldSched, jvtl_TRealFieldSched>,
       json_bool_null<"spot_integer", OptBool>,
       json_number_null<"spot_annual_max", OptReal>,
-      json_number_null<"spillway_cost", OptReal>,
-      json_number_null<"spillway_capacity", OptReal>,
+      json_number_null<"flare_cost", OptReal>,
+      json_number_null<"flare_capacity", OptReal>,
       json_number_null<"flare_co2_factor", OptReal>,
       json_number_null<"flare_ch4_factor", OptReal>,
       json_bool_null<"use_state_variable", OptBool>,
@@ -100,6 +101,11 @@ struct json_data_contract<LngTerminal>
       json_variant_null<"gas_node", OptSingleId, jvtl_SingleId>,
       json_number_null<"regas_factor", OptReal>,
       json_number_null<"combustion_co2_factor", OptReal>,
+      json_number_null<"regas_fuel_share", OptReal>,
+      json_number_null<"regas_co2_factor", OptReal>,
+      json_number_null<"regas_ch4_factor", OptReal>,
+      json_number_null<"regas_fugitive_factor", OptReal>,
+      json_number_null<"boil_off_handling_cost", OptReal>,
       // Deprecated alias of `energy_equivalent_factor` (folded by the
       // constructor; never emitted).
       json_number_null<"mean_production_factor", OptReal>>;
@@ -115,6 +121,7 @@ struct json_data_contract<LngTerminal>
                                  t.eini,
                                  t.efin,
                                  t.efin_cost,
+                                 t.efin_mode,
                                  t.annual_standing_loss,
                                  t.sendout_max,
                                  t.sendout_min,
@@ -136,8 +143,8 @@ struct json_data_contract<LngTerminal>
                                  t.spot_cost,
                                  t.spot_integer,
                                  t.spot_annual_max,
-                                 t.spillway_cost,
-                                 t.spillway_capacity,
+                                 t.flare_cost,
+                                 t.flare_capacity,
                                  t.flare_co2_factor,
                                  t.flare_ch4_factor,
                                  t.use_state_variable,
@@ -149,6 +156,11 @@ struct json_data_contract<LngTerminal>
                                  t.gas_node,
                                  t.regas_factor,
                                  t.combustion_co2_factor,
+                                 t.regas_fuel_share,
+                                 t.regas_co2_factor,
+                                 t.regas_ch4_factor,
+                                 t.regas_fugitive_factor,
+                                 t.boil_off_handling_cost,
                                  no_alias);
   }
 };

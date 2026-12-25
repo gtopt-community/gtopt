@@ -10,7 +10,7 @@
       "auto_scale": true,
       "battery_cost_eps": 0.1,
       "demand_fail_cost": 9999.0,
-      "loss_cost_eps": 0.1,
+      "loss_thermal_cost": 0.1,
       "lp_reduction": true,
       "spill_om_cost": 0.1,
       "strict_storage_emin": true,

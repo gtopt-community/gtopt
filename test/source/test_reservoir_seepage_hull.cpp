@@ -21,6 +21,8 @@
  */
 
 #include <algorithm>
+#include <cmath>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -406,6 +408,99 @@ TEST_CASE("seepage hull geometry")  // NOLINT
     REQUIRE(hull.lower.size() == 1);
     CHECK(hull.lower[0].constant
           == doctest::Approx(seep_hull_plp_q(seep_hull_cipreses(), 80.0)));
+  }
+}
+
+TEST_CASE("seepage rows without roundoff residuals")  // NOLINT
+{
+  // CEN PET 2027 Colbún: 0.0118 · 660.7033898305084 − 7.7963 cancels to
+  // ~1e-15 instead of 0, and the hull edge (381.6, 0)–(660.7, 1e-15) had a
+  // slope of 3e-18.
+  const std::vector<ReservoirSeepageSegment> colbun {
+      {.volume = 0.0, .slope = 0.0, .constant = 0.0},
+      {.volume = 381.6, .slope = 0.0, .constant = 0.0},
+      {.volume = 660.7033898305084, .slope = 0.0118, .constant = -7.7963},
+  };
+  // Zero, or a real coefficient: nothing in between.
+  const auto clean = [](Real x) { return x == 0.0 || std::abs(x) > 1e-9; };
+
+  SUBCASE("hull of the Colbún curve")
+  {
+    const auto pieces = seepage_curve_pieces(colbun, 0.0, 381.6243, 1553.2459);
+    const auto hull = seepage_convex_hull(pieces);
+    for (const auto* lines : {&hull.lower, &hull.upper}) {
+      for (const auto& line : *lines) {
+        CAPTURE(line.slope);
+        CAPTURE(line.constant);
+        CHECK(clean(line.slope));
+        CHECK(clean(line.constant));
+      }
+    }
+    // The flat part once, then the sloped line, on the curve.
+    REQUIRE(hull.lower.size() == 2);
+    CHECK(hull.lower[0].slope == 0.0);
+    CHECK(hull.lower[0].constant == 0.0);
+    CHECK(hull.lower[1].slope == doctest::Approx(0.0118));
+    CHECK(hull.lower[1].constant == doctest::Approx(-7.7963));
+    CHECK(hull.below_gap == doctest::Approx(0.0));
+    for (std::size_t p = 0; p < pieces.size(); ++p) {
+      const auto [above, below] = seepage_piece_big_m(pieces, p);
+      CHECK(clean(above));
+      CHECK(clean(below));
+    }
+  }
+
+  SUBCASE("the rows of every mode")
+  {
+    for (const auto* mode : {"convex_hull", "max_of_lines", "exact_mip"}) {
+      CAPTURE(mode);
+      const auto system = seep_hull_system(
+          "colbun", colbun, 381.6243, 1553.2459, 700.0, /*bypass=*/false);
+      const auto simulation = seep_hull_month();
+      const auto options = seep_hull_options(OptName {mode});
+      SimulationLP simulation_lp(simulation, options);
+      SystemLP system_lp(system, simulation_lp);
+      auto&& lp = system_lp.linear_interface();
+      const auto& scenario = simulation_lp.scenarios().front();
+      const auto& stage = simulation_lp.stages().front();
+      const auto efin = system_lp.elements<ReservoirLP>().front().efin_col_at(
+          scenario, stage);
+      const auto& seep = system_lp.elements<ReservoirSeepageLP>().front();
+      std::size_t nrows = 0;
+      for (const auto& [buid, rows] :
+           seep.seepage_segment_rows_at_or_empty(scenario, stage))
+      {
+        for (const auto& row : rows) {
+          CHECK(clean(lp.get_coeff(row, efin)));
+          ++nrows;
+        }
+      }
+      CHECK(nrows > 0);
+    }
+  }
+
+  SUBCASE("residuals in the input data are dropped, small values are kept")
+  {
+    const auto residual =
+        seepage_drop_residual({.slope = 2e-19, .constant = -1.2e-15}, colbun);
+    CHECK(residual.slope == 0.0);
+    CHECK(residual.constant == 0.0);
+    // Per-stage slope / constant, no segments.
+    const auto stage_line =
+        seepage_drop_residual({.slope = 2e-19, .constant = 5.0},
+                              std::span<const ReservoirSeepageSegment> {});
+    CHECK(stage_line.slope == 0.0);
+    CHECK(stage_line.constant == 5.0);
+    // 1e-9 m³/s per hm³ is 1e-6 m³/s over 1000 hm³: data, not roundoff.
+    const auto small =
+        seepage_drop_residual({.slope = 1e-9, .constant = 1e-6}, colbun);
+    CHECK(small.slope == 1e-9);
+    CHECK(small.constant == 1e-6);
+    // The lines of the curve itself pass unchanged.
+    const auto kept =
+        seepage_drop_residual({.slope = 0.0118, .constant = -7.7963}, colbun);
+    CHECK(kept.slope == 0.0118);
+    CHECK(kept.constant == -7.7963);
   }
 }
 

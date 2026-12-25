@@ -78,8 +78,9 @@ namespace gtopt
  *   evaluated as DATA (a column-bound / RHS delta) per scenario, per
  *   SDDP aperture and per sampled forward realization — any function of
  *   it, capped or not, keeps every LP convex and non-anticipative.
- *   Only valid on the `fmin_rule` fields (`Waterway.fmin_rule`,
- *   `FlowRight.fmin_rule`); see `inflow_bound_rule.hpp`.
+ *   Only valid on the inflow-rule fields (`Waterway.fmin_rule`,
+ *   `FlowRight.fmin_rule`, `FlowRight.fmax_rule`); see
+ *   `inflow_bound_rule.hpp`.
  */
 enum class BoundRuleAxis : uint8_t
 {
@@ -273,6 +274,15 @@ struct RightBoundRule
   return rule_value;
 }
 
+/// Cap of an `fmax_rule`: the rule value @p rule_value, never above the
+/// element's own cap @p own (unset = no own cap).
+[[nodiscard]] constexpr auto combine_rule_cap(Real rule_value,
+                                              std::optional<Real> own) noexcept
+    -> Real
+{
+  return own.has_value() ? std::min(rule_value, *own) : rule_value;
+}
+
 /// The reservoirs whose volumes drive a `reservoir_volume` rule: the
 /// `reservoirs` list when set, else the single `reservoir`.
 [[nodiscard]] inline auto rule_reservoirs(const RightBoundRule& rule) noexcept
@@ -431,7 +441,7 @@ template<typename VolumeGetter>
       // through this scalar per-stage dispatch.
       throw std::runtime_error(
           "RightBoundRule with axis=inflow is only supported on "
-          "`fmin_rule` (Waterway.fmin_rule, FlowRight.fmin_rule); "
+          "inflow rules (Waterway.fmin_rule, FlowRight.fmin_rule / fmax_rule); "
           "`bound_rule` accepts axis=reservoir_volume or stage_month.");
     case BoundRuleAxis::reservoir_volume:
       return std::forward<VolumeGetter>(volume_getter)();

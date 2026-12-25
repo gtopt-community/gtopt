@@ -14,7 +14,9 @@
 // so every MW of DOWN reserve injects α MWh of energy from a fictitious
 // tank at the BESS bus.  When that injection cannot be disposed of, the
 // bus price is pinned at (c_dn − π_dn)/α < 0 — the negative-CMg
-// mechanism.  The native rows put no reserve term in any bus balance.
+// mechanism.  The native rows put a reserve term in a bus balance only for
+// the expected deployment energy, with the physical sign: down = the
+// battery takes that energy from its bus, up = it gives it back.
 //
 // Every expected value below is hand-computed (block = 1 h, probability
 // 1, no discounting, scale_objective = 1, self-discharge off unless
@@ -537,7 +539,8 @@ TEST_CASE("BESS reserve: per-side response caps (PLEXOS Max Response)")
 TEST_CASE("BESS reserve: expected deployment energy in the SoC")  // NOLINT
 {
   // Replaces the CEN AUX compensation (CF_GEN/LOAD_COMP, α = 0.3–0.5)
-  // by a SoC term: no bus injection.  Idle BESS, no load, SoC 100/200.
+  // by a SoC term mirrored in the bus balance (energy conserved).  No
+  // load, SoC 100/200, g1 the only other unit.
   BessCase c;
   c.pc_max = 100.0;
   c.pd_max = 100.0;
@@ -557,7 +560,10 @@ TEST_CASE("BESS reserve: expected deployment energy in the SoC")  // NOLINT
         R"("reserve_sustain_hours": 0.0, "reserve_energy_usage_up": 0.5,)";
     const auto r = solve(c);
     CHECK(r.r_up == doctest::Approx(60.0));
-    CHECK(r.soc == doctest::Approx(100.0 - (0.5 * 60.0 / 0.8)));
+    CHECK(r.soc
+          == doctest::Approx(100.0 + r.pc - (r.pd / 0.8) - (0.5 * 60.0 / 0.8)));
+    // The deployed 30 MW reach the bus (no load): someone absorbs them.
+    CHECK(r.g1 + r.pd - r.pc + (0.5 * 60.0) == doctest::Approx(0.0));
   }
   SUBCASE("down: e = 100 + 0.5·ηc·40")
   {
@@ -568,8 +574,11 @@ TEST_CASE("BESS reserve: expected deployment energy in the SoC")  // NOLINT
         R"("reserve_sustain_hours": 0.0, "reserve_energy_usage_down": 0.5,)";
     const auto r = solve(c);
     CHECK(r.r_dn == doctest::Approx(40.0));
-    CHECK(r.soc == doctest::Approx(100.0 + (0.5 * 0.9 * 40.0)));
-    CHECK(r.lambda >= -1e-6);  // no forced injection
+    CHECK(r.soc
+          == doctest::Approx(100.0 + (0.9 * r.pc) - r.pd + (0.5 * 0.9 * 40.0)));
+    // The 20 MW the deployment stores come from the bus.
+    CHECK(r.g1 + r.pd - r.pc - (0.5 * 40.0) == doctest::Approx(0.0));
+    CHECK(r.lambda >= -1e-6);  // a withdrawal: no forced injection
   }
   SUBCASE("unset: SoC untouched")
   {
@@ -636,19 +645,25 @@ TEST_CASE("BESS reserve: per-provision deployment energy overrides")
     c.rp_extra = R"(, "urcost": 2, "ur_energy_usage": 0)";
     const auto r = solve(c);
     CHECK(r.r_up == doctest::Approx(40.0));
-    CHECK(r.soc == doctest::Approx(100.0 - (0.5 * 20.0)));
+    CHECK(r.soc == doctest::Approx(100.0 + r.pc - r.pd - (0.5 * 20.0)));
+    CHECK(r.g1 + r.pd - r.pc + (0.5 * 20.0) == doctest::Approx(0.0));
   }
   SUBCASE("no override: both use the battery default")
   {
     c.rp_extra = R"(, "urcost": 2)";
     const auto r = solve(c);
-    CHECK(r.soc == doctest::Approx(100.0 - (0.5 * 60.0)));
+    CHECK(r.soc == doctest::Approx(100.0 + r.pc - r.pd - (0.5 * 60.0)));
+    CHECK(r.g1 + r.pd - r.pc + (0.5 * 60.0) == doctest::Approx(0.0));
   }
   SUBCASE("override 0.3 on rp_bess (PLEXOS CSF)")
   {
     c.rp_extra = R"(, "urcost": 2, "ur_energy_usage": 0.3)";
     const auto r = solve(c);
-    CHECK(r.soc == doctest::Approx(100.0 - (0.5 * 20.0) - (0.3 * 40.0)));
+    CHECK(
+        r.soc
+        == doctest::Approx(100.0 + r.pc - r.pd - (0.5 * 20.0) - (0.3 * 40.0)));
+    CHECK(r.g1 + r.pd - r.pc + (0.5 * 20.0) + (0.3 * 40.0)
+          == doctest::Approx(0.0));
   }
 }
 
@@ -725,4 +740,37 @@ TEST_CASE("BESS reserve: charge-side deployment energy uses eta_c")
   CHECK(r.soc
         == doctest::Approx(100.0 + (0.9 * r.pc) - (r.pd / 0.8)
                            - (0.5 * 0.9 * 30.0)));
+  // Charging 0.5·30 MW less puts that power back on the bus.
+  CHECK(r.g1 + r.pd - r.pc + (0.5 * 30.0) == doctest::Approx(0.0));
+}
+
+TEST_CASE("BESS reserve: down deployment energy is paid by the bus")
+// NOLINT
+{
+  // Regression (daily PCP week): a down provision with dr_energy_usage
+  // filled the SoC with no bus term, and the battery later discharged
+  // that energy: ~14 GWh/week created.  Now the stored deployment energy
+  // a·ηc·Δ·r_dn is matched by a bus withdrawal a·r_dn, served by g1.
+  BessCase c;
+  c.pc_max = 100.0;
+  c.pd_max = 100.0;
+  c.emax = 200.0;
+  c.eini = 100.0;
+  c.eta_c = 1.0;
+  c.eta_d = 1.0;
+  c.mustrun = 0.0;
+  c.demand = 50.0;
+  c.g1_down = false;
+  c.urreq = 0.0;
+  c.drreq = 40.0;
+  c.native =
+      R"("reserve_sustain_hours": 0.0, "reserve_energy_usage_down": 0.5,)";
+  c.rp_extra = R"(, "drcost": 1)";
+  const auto r = solve(c);
+  CHECK(r.r_dn == doctest::Approx(40.0));
+  const double deployed = 0.5 * 40.0;  // MWh in one 1 h block
+  // Stored by the deployment ...
+  CHECK(r.soc - (100.0 + r.pc - r.pd) == doctest::Approx(deployed));
+  // ... and taken from the bus: supply = demand + deployment.
+  CHECK(r.g1 + r.pd - r.pc == doctest::Approx(50.0 + deployed));
 }

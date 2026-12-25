@@ -47,6 +47,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -54,6 +55,11 @@
 #include <gtopt/atomic_file.hpp>
 #include <gtopt/planning_enums.hpp>
 
+#if !GTOPT_USE_ARROW
+#  include <gtopt/output_sink.hpp>
+#endif
+
+#if GTOPT_USE_ARROW
 namespace arrow
 {
 class Status;
@@ -69,6 +75,7 @@ namespace parquet
 class WriterProperties;
 class ArrowWriterProperties;
 }  // namespace parquet
+#endif
 
 namespace gtopt
 {
@@ -90,6 +97,7 @@ enum class FileOp : std::uint8_t
   stat,
   probe,  ///< pre-flight probe write
   remove,
+  read,
 };
 
 /// Name of @p op ("open", "write", ...).
@@ -167,8 +175,10 @@ void set_keep_partial_outputs(bool keep) noexcept;
     std::string_view bytes,
     FileClass cls = FileClass::bulk) noexcept;
 
+#if GTOPT_USE_ARROW
 /// Produces the bytes of an Arrow output into @p out (do not close it).
 using ArrowProducer = std::function<arrow::Status(arrow::io::OutputStream&)>;
+#endif
 
 struct OutputWriteOptions
 {
@@ -178,6 +188,7 @@ struct OutputWriteOptions
   FileClass file_class {FileClass::bulk};
 };
 
+#if GTOPT_USE_ARROW
 /// Write a case output through its staging name `.<name>.tmp`, the
 /// confidential policy and the certificate's hashing stream; renamed to
 /// the final name only after @p produce and the close succeeded.  Returns
@@ -187,6 +198,7 @@ struct OutputWriteOptions
     const std::filesystem::path& path,
     const ArrowProducer& produce,
     const OutputWriteOptions& options = {}) noexcept;
+#endif
 
 /// Commit a staged output whose stream closed successfully: fsync it when
 /// @p cls asks for it, rename it over the final name, fsync the directory
@@ -194,9 +206,11 @@ struct OutputWriteOptions
 [[nodiscard]] Result<> commit_staged(const StagedOutputStream& out,
                                      FileClass cls) noexcept;
 
+#if GTOPT_USE_ARROW
 /// Write @p table as Parquet to @p path atomically (the atomic writer's
 /// temporary, handed to Arrow by descriptor).  Unconfined outputs only
 /// (cut files, LP sidecars, spill files): no certificate, no sealing.
+/// Arrow ON only; with Arrow OFF there is no Parquet (issue #1053).
 [[nodiscard]] Result<> write_parquet_atomic(
     const std::filesystem::path& path,
     const arrow::Table& table,
@@ -204,6 +218,7 @@ struct OutputWriteOptions
     const std::shared_ptr<parquet::ArrowWriterProperties>& arrow_props,
     FileClass cls = FileClass::bulk,
     AtomicFileOptions base = {}) noexcept;
+#endif
 
 // ── directories, free space, pre-flight, temp ───────────────────────────
 
@@ -276,6 +291,28 @@ void set_lp_file_codec(FileCodec codec) noexcept;
     FileCodec codec,
     FileClass cls = FileClass::bulk,
     AtomicFileOptions base = {}) noexcept;
+
+/// Read the whole file @p path and decode it with @p codec: the read side
+/// of `compress_file_atomic`.  Concatenated gzip members and zstd frames
+/// are decoded in sequence; a truncated or corrupt stream is an error
+/// (`FileOp::read`), never a short text.  `FileCodec::none` returns the
+/// bytes as they are.  A file that cannot be opened is `FileOp::open`.
+///
+/// @p max_bytes caps the DECOMPRESSED size (and the stored size of a
+/// plain file): past it the read fails with `FileOp::read` naming the
+/// cap, before more memory is taken, so a ~1 KB `.zst` that expands to
+/// terabytes cannot exhaust memory.  The default is the gtopt input cap,
+/// `k_default_max_decompressed_bytes` (8 GiB, the value of
+/// `ResourceLimits::default_max_input_file_size`); `std::nullopt` = no
+/// cap.
+inline constexpr std::uint64_t k_default_max_decompressed_bytes =
+    std::uint64_t {8} << 30U;
+
+[[nodiscard]] Result<std::string> read_file_decompressed(
+    const std::filesystem::path& path,
+    FileCodec codec,
+    std::optional<std::uint64_t> max_bytes =
+        k_default_max_decompressed_bytes) noexcept;
 
 /// Remove the file @p path; a missing file is not an error.
 [[nodiscard]] Result<> remove_file(const std::filesystem::path& path) noexcept;
@@ -360,6 +397,12 @@ namespace fio_detail
 /// next streams returns IOError with @p err; @p nth = 0 fails the Close
 /// instead; @p nth < 0 disables the seam.  Process-wide, unit tests only.
 void set_stream_fault(int nth, int err) noexcept;
+
+#if !GTOPT_USE_ARROW
+/// @p stream, wrapped to fail as `set_stream_fault` asks; @p stream itself
+/// with the seam off (always outside the unit tests).
+[[nodiscard]] OutputStreamPtr with_stream_fault(OutputStreamPtr stream);
+#endif
 
 /// Make the next `compress_file_atomic` calls fail with @p err (e.g.
 /// ENOSPC) after the temporary was opened; 0 disables the seam.

@@ -688,6 +688,9 @@ auto solve_investment_master(const Planning& planning,
 
     SDDPOptions sddp_opts = opts.sddp_options;
     sddp_opts.enable_api = false;
+    // The capacity subgradients read every scene's phase-0 duals from the
+    // live LPs: each scene must solve its own phase 0.
+    sddp_opts.shared_root_phase = SharedRootPhase::off;
     SDDPMethod sddp(plp, sddp_opts);
     auto sddp_res = sddp.solve(opts.solver_options);
     if (!sddp_res.has_value()) {

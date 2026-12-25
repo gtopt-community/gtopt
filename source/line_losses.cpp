@@ -19,6 +19,7 @@
 #include <gtopt/line_losses.hpp>
 #include <gtopt/line_lp.hpp>
 #include <gtopt/logging.hpp>
+#include <gtopt/lossless_mode.hpp>
 #include <gtopt/model_options.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/std_compat.hpp>
@@ -93,7 +94,9 @@ constexpr LineLossesMode resolve_adaptive_dynamic(
 
 std::optional<LineLossesMode> explicit_global_mode(const ModelOptions& mo)
 {
-  if (!mo.use_line_losses.has_value() && !mo.line_losses_mode.has_value()) {
+  if (!mo.use_line_losses.has_value() && !mo.line_losses_mode.has_value()
+      && !mo.lossless.value_or(false))
+  {
     return std::nullopt;
   }
   return PlanningOptionsLP::line_losses_mode_of(mo);
@@ -122,8 +125,9 @@ LossPrecedence check_precedence(std::span<const Line> lines,
 {
   LossPrecedence out {};
   const auto forced = explicit_global_mode(mo);
-  const bool override_on = mo.line_losses_override.value_or(
-      PlanningOptionsLP::default_line_losses_override);
+  const bool override_on = mo.lossless.value_or(false)
+      || mo.line_losses_override.value_or(
+          PlanningOptionsLP::default_line_losses_override);
   const auto global = PlanningOptionsLP::line_losses_mode_of(mo);
   const auto own_values = [](const Line& line)
   {
@@ -243,11 +247,11 @@ LossConfig make_config(LineLossesMode mode,
                        double fmax,
                        double loss_row_scale,
                        double loss_envelope,
-                       double loss_cost_eps,
+                       double loss_thermal_cost,
                        int nseg_secant,
                        bool use_sos2,
                        double loss_overflow_cost,
-                       double loss_flow_abs_cost)
+                       std::optional<double> loss_flow_abs_cost)
 {
   const double V2 = voltage * voltage;
   // Honour the caller's ``loss_segments`` verbatim (no ``max(1, …)``
@@ -377,42 +381,25 @@ LossConfig make_config(LineLossesMode mode,
   const int nseg_secant_eff = std::max(1, nseg_secant);
   const bool use_sos2_eff = use_sos2 && nseg_secant_eff > 1;
 
-  // Foot-gun warning (issue #504 review P2-3): the LP-arbitrage that
-  // inflates ``Σ v_l`` past ``|f|`` — collapsing the L-secant chord to
-  // a loose constant ceiling — is killed by EITHER ``loss_use_sos2 =
-  // true``  (lambda-form MIP, full envelope, no ε needed) OR
-  // ``loss_cost_eps > 0``  (which activates the
-  // ``loss_flow_abs_cost`` pin on ``Σ v_l``, making ``Σ v_l = |f|`` at
-  // the LP optimum; the v distribution is then LP-indifferent because
-  // the chord row is INACTIVE at optimum — the K-tangent lower bound
-  // on ℓ binds first — but ``Σ v_l = |f|``  alone is enough to keep
-  // the chord ≤ ``c · fmax²``  rather than ``c · fmax² · (2L−1)``
-  // under the unbounded-Σ arbitrage).  The "ε-rely" generalisation
-  // of the Coffrin L=1 single-secant recipe to L>1 segments.  Both
-  // achieve a piecewise-linear chord ≥ true loss; lambda-form's is
-  // exactly the secant at every distribution, ε-rely's is the secant
-  // when bottom-up filled and looser otherwise (the LP can pick any
-  // feasible distribution with no obj impact).  The USER ε itself
-  // lands on the LOSS column (arbitrage guard, sized against
-  // ½·|worst pair-sum|); the pin is what keeps the chord anchored.
-  // The warning fires only when BOTH are off (the genuinely-broken
-  // config).  One-shot so the misconfig surfaces during the first
-  // ``make_config`` call without flooding the log on every
-  // (line, stage) pass.
+  // The |f| proxy ``v`` (segment form, no SOS2) is NOT built by default:
+  // only an explicitly set ``loss_flow_abs_cost`` (any value ≥ 0, the
+  // cost on ``Σ v_l``) builds it.  Projected on ``(f, ℓ)`` the proxy never
+  // cut anything (``v`` can always sit at its upper bounds, where the
+  // chord equals ``ℓ``'s column bound ``c·F²``); only a positive cost made
+  // the ``Σ v_l = |f|`` corner cost-preferred, at a toll of that cost per
+  // MWh of |f|.  Without it, an L > 1 request without SOS2 gives the
+  // single-piece LP (one signed flow, ``ℓ`` capped by ``c·F²``): say so
+  // once.
   if (mode == LineLossesMode::tangent_signed_flow && nseg_secant_eff > 1
-      && !use_sos2 && loss_cost_eps <= 0.0)
+      && !use_sos2 && !loss_flow_abs_cost.has_value())
   {
-    static WarnOnceFlag warned_l_no_sos2;
-    warn_once(warned_l_no_sos2,
+    static WarnOnceFlag warned_l_no_proxy;
+    warn_once(warned_l_no_proxy,
               "line_losses: tangent_signed_flow with "
-              "loss_secant_segments={} requires EITHER loss_use_sos2=true "
-              "(lambda-form MIP, full envelope) OR loss_cost_eps > 0 "
-              "(activates the internal v-pin forcing Σv_l=|f| at LP "
-              "optimum, keeps the chord bounded; the ε itself prices the "
-              "loss column; pure LP).  With both off the LP inflates "
-              "Σ v_l and the chord collapses to a constant ceiling — "
-              "STRICTLY WORSE than loss_secant_segments=1.  "
-              "See issue #504.",
+              "loss_secant_segments={} without loss_use_sos2 and without "
+              "loss_flow_abs_cost: no |f| proxy is built (default), the "
+              "line keeps one signed flow and the loss is capped by its "
+              "column bound c·F² (same LP as loss_secant_segments=1).",
               nseg_secant_eff);
   }
 
@@ -440,16 +427,17 @@ LossConfig make_config(LineLossesMode mode,
   };
   if (has_overflow_tier && mode == LineLossesMode::linear) {
     static WarnOnceFlag warned_linear_overflow;
-    warn_once(warned_linear_overflow,
-              "line_losses: line '{}' uses 'linear' losses with tmax {} "
-              "> loss_envelope {:.6g}.  Linear losses have no loss column, "
-              "so neither loss_cost_eps nor loss_overflow_cost applies: under "
-              "negative bus prices the LP can circulate fp = fn up to tmax "
-              "and burn lossfactor·(fp + fn) MW of fictitious loss.  Use "
-              "tangent_signed_flow / bidirectional, or tmax ≤ loss_envelope.",
-              line.name,
-              tmax_text(),
-              loss_envelope);
+    warn_once(
+        warned_linear_overflow,
+        "line_losses: line '{}' uses 'linear' losses with tmax {} "
+        "> loss_envelope {:.6g}.  Linear losses have no loss column, "
+        "so neither loss_thermal_cost nor loss_overflow_cost applies: under "
+        "negative bus prices the LP can circulate fp = fn up to tmax "
+        "and burn lossfactor·(fp + fn) MW of fictitious loss.  Use "
+        "tangent_signed_flow / bidirectional, or tmax ≤ loss_envelope.",
+        line.name,
+        tmax_text(),
+        loss_envelope);
   }
   if (has_overflow_tier && loss_overflow_cost <= 0.0
       && mode != LineLossesMode::none && mode != LineLossesMode::linear)
@@ -474,9 +462,9 @@ LossConfig make_config(LineLossesMode mode,
       .loss_row_scale = effective_scale,
       .pwl_layout = requested,
       .loss_envelope = (loss_envelope > 0.0) ? loss_envelope : 0.0,
-      .loss_cost_eps = (loss_cost_eps > 0.0) ? loss_cost_eps : 0.0,
-      .loss_flow_abs_cost =
-          (loss_flow_abs_cost > 0.0) ? loss_flow_abs_cost : 0.0,
+      .loss_thermal_cost = (loss_thermal_cost > 0.0) ? loss_thermal_cost : 0.0,
+      .loss_flow_abs_cost = loss_flow_abs_cost.transform(
+          [](double c) { return std::max(c, 0.0); }),
       .nseg_secant = nseg_secant_eff,
       .use_sos2 = use_sos2_eff,
       .loss_overflow_cost =
@@ -646,8 +634,8 @@ constexpr int kMaxOverflowBreakpoints = 16;
 /// ladder on; with no cap at all (``tmax`` / capacity unset) it is empty
 /// and, before this tier existed, the flow past the envelope was carried
 /// by an unbounded inner segment / an unbounded loss column priced only
-/// at ``loss_cost_eps``: a fictitious-loss sink under bus prices below
-/// ``−loss_cost_eps``.  Every PWL / tangent emitter now adds ONE
+/// at ``loss_thermal_cost``: a fictitious-loss sink under bus prices below
+/// ``−loss_thermal_cost``.  Every PWL / tangent emitter now adds ONE
 /// unbounded overflow column past the envelope, priced at
 /// ``loss_overflow_cost`` per MWh of loss it carries (the same price as
 /// the finite ladder).  True only for a decoupled envelope, an enforced
@@ -903,7 +891,7 @@ constexpr int kMaxOverflowBreakpoints = 16;
 ///     and loss cols.  Slightly fewer variables, similar row count
 ///     for moderate K, gives an **underestimate** of losses (LP picks
 ///     marginally too much flow on lossy lines) vs the secant
-///     **overestimate**.  Reference: Aigner & Van Hentenryck,
+///     **overestimate**.  Reference: Zhao, Tanneau & Van Hentenryck,
 ///     *Line Loss Outer Approximation*, arXiv:2112.10975.
 ///
 /// Reuses the existing `loss_col` already stamped by the caller into
@@ -926,7 +914,7 @@ void add_tangents(LinearProblem& lp,
                   std::span<const double> overflow_points = {},
                   bool envelope_tangent = false)
 {
-  const double k_loss = resistance / V2;
+  const double k_loss = quadratic_loss_coeff(resistance, V2);
   if (k_loss < kLossCoeffTolerance / std::max(envelope, 1.0)) {
     // Same dropout policy as add_segments: a tangent stamp at this
     // scale just pollutes coefficient statistics without contributing
@@ -1149,6 +1137,49 @@ inline constexpr DirLabels negative_labels {
 
 // ─── Per-mode implementations ───────────────────────────────────────
 
+/// `tcost · |f|` of a line with ONE signed flow column.  The plain column
+/// cost `tcost · f` would PAY for the reverse flow (f < 0).
+void add_line_flow_cost(LinearProblem& lp,
+                        ColIndex flow,
+                        double block_tcost,
+                        const ScenarioLP& scenario,
+                        const StageLP& stage,
+                        const BlockLP& block,
+                        Uid uid)
+{
+  if (block_tcost <= 0.0) {
+    // The envelope of a negative cost would grow for free.
+    if (block_tcost < 0.0
+        && first_time_key(std::format("line:negative_tcost:{}", uid)))
+    {
+      SPDLOG_WARN(
+          "Line uid={}: negative tcost ignored on a signed flow (it would "
+          "pay for the flow in one direction or both)",
+          uid);
+    }
+    return;
+  }
+  auto& col = lp.col_at(flow);
+  if (col.lowb >= 0.0) {
+    col.cost = block_tcost;
+    return;
+  }
+  if (col.uppb <= 0.0) {
+    col.cost = -block_tcost;
+    return;
+  }
+  add_signed_flow_cost(lp,
+                       flow,
+                       block_tcost,
+                       block_tcost,
+                       {
+                           .class_name = Line::class_name.full_name(),
+                           .uid = uid,
+                           .context = make_block_context(
+                               scenario.uid(), stage.uid(), block.uid()),
+                       });
+}
+
 /// No losses: single bidirectional flow variable.
 /// Flow balance: P_send = P_recv (no dissipation).
 BlockResult add_none(const ScenarioLP& scenario,
@@ -1174,12 +1205,12 @@ BlockResult add_none(const ScenarioLP& scenario,
   const auto fpc = lp.add_col({
       .lowb = lowb,
       .uppb = uppb,
-      .cost = block_tcost,
       .class_name = Line::class_name.full_name(),
       .variable_name = LineLP::FlowpName,
       .variable_uid = uid,
       .context = make_block_context(scenario.uid(), stage.uid(), block.uid()),
   });
+  add_line_flow_cost(lp, fpc, block_tcost, scenario, stage, block, uid);
   brow_a[fpc] = -1.0;
   brow_b[fpc] = +1.0;
 
@@ -1371,7 +1402,7 @@ BlockResult add_linear(const LossConfig& config,
 /// explicit per-direction loss accounting (separate `loss_p` /
 /// `loss_n` columns at each receiver) is required.
 ///
-/// Ref: Macedo et al. [1], single-direction formulation (historical);
+/// Ref: dos Santos & Diniz [1], single-direction formulation (historical);
 ///      FERC [3], bidirectional decomposition (fallback);
 ///      Coffrin & Van Hentenryck [4], tangent_signed_flow (default).
 BlockResult add_piecewise(const LossConfig& config,
@@ -1536,7 +1567,7 @@ BlockResult add_piecewise_shared(const LossConfig& config,
 
   // Loss variable: tracks total power dissipated.
   //
-  // ``loss_cost_eps`` (resolved by ``LineLP``, 0.1 $/MWh unless
+  // ``loss_thermal_cost`` (resolved by ``LineLP``, 0.1 $/MWh unless
   // overridden) stamps a small per-MWh cost on the
   // loss column so the LP strictly prefers single-direction dispatch
   // among otherwise-degenerate solutions.  ``add_piecewise_shared`` has
@@ -1544,8 +1575,9 @@ BlockResult add_piecewise_shared(const LossConfig& config,
   // post-2026-05-31), so the cost still applies — the LP minimises
   // ``loss`` which equals ``ε·(loss)`` here vs ``ε·(loss_p + loss_n)``
   // in the bidirectional path; either way it picks the smallest loss.
-  const double loss_block_cost = config.loss_cost_eps > 0.0
-      ? CostHelper::block_ecost(scenario, stage, block, config.loss_cost_eps)
+  const double loss_block_cost = config.loss_thermal_cost > 0.0
+      ? CostHelper::block_ecost(
+            scenario, stage, block, config.loss_thermal_cost)
       : 0.0;
   // Cap the loss variable at the physical maximum: R × fmax² / V².
   // Without this, the LP relaxation can push loss beyond the quadratic
@@ -1617,8 +1649,7 @@ BlockResult add_piecewise_shared(const LossConfig& config,
     // ``c·env²`` — the same price as the other modes' overflow tier.
     // An unlimited line (``unbounded_tier``) has the same split with an
     // unbounded ``loss_ov``: its ``loss`` column is unbounded too.
-    const double k_loss =
-        (config.V2 > 0.0) ? config.resistance / config.V2 : 0.0;
+    const double k_loss = quadratic_loss_coeff(config.resistance, config.V2);
     if (((!overflow_bp.empty() && loss_ub < LinearProblem::DblMax)
          || unbounded_tier)
         && config.loss_overflow_cost > 0.0 && k_loss > 0.0)
@@ -1861,7 +1892,7 @@ DirResult add_direction(const LossConfig& config,
       .context = block_ctx,
   });
 
-  // ``loss_cost_eps`` (resolved by ``LineLP``, 0.1 $/MWh unless
+  // ``loss_thermal_cost`` (resolved by ``LineLP``, 0.1 $/MWh unless
   // overridden) stamps a small per-MWh cost on each
   // per-direction loss column so the LP strictly prefers single-
   // direction dispatch.  The per-direction loss curve is convex; with
@@ -1869,8 +1900,9 @@ DirResult add_direction(const LossConfig& config,
   // ``fn = 0`` (or ``fp = 0``) solution for any required net flow
   // ``f = fp − fn ≥ 0``, eliminating the LP-degeneracy phantom
   // bidirectional flow without SOS1, MIP, or binaries.
-  const double loss_block_cost = config.loss_cost_eps > 0.0
-      ? CostHelper::block_ecost(scenario, stage, block, config.loss_cost_eps)
+  const double loss_block_cost = config.loss_thermal_cost > 0.0
+      ? CostHelper::block_ecost(
+            scenario, stage, block, config.loss_thermal_cost)
       : 0.0;
   // Cap loss at the loss this direction's model gives at its rated flow
   // ``block_tmax`` (``rated_loss_cap``): ``R·tmax²/V²`` when the secant
@@ -1964,7 +1996,7 @@ DirResult add_direction(const LossConfig& config,
   // circulation ``fp = fn`` past the envelope is a free sink of up to
   // ``2·R·tmax²/V²`` MW under a negative bus price.
   {
-    const double k_loss = config.resistance / config.V2;
+    const double k_loss = quadratic_loss_coeff(config.resistance, config.V2);
     double lo = effective_envelope;
     int j = 0;
     for (const double hi : overflow_bp) {
@@ -2094,6 +2126,49 @@ BlockResult add_bidirectional(const LossConfig& config,
   };
 }
 
+/// Price of the loss ``ℓ`` above ``loss_env = c·envelope²`` on an
+/// UNLIMITED signed flow, whose loss column has no finite bound: one column ``o
+/// ≥ ℓ − loss_env``, ``o ≥ 0``, charged ``loss_overflow_cost`` per MWh.  ``o``
+/// is free above, so the row prices ``ℓ`` and never limits it.  Same cost as
+/// the former overflow |f| columns, for a genuine overload and for a fictitious
+/// loss under a negative bus price.  Nothing is emitted at price 0.
+void add_loss_overflow_cost(LinearProblem& lp,
+                            const LossConfig& config,
+                            const ScenarioLP& scenario,
+                            const StageLP& stage,
+                            const BlockLP& block,
+                            Uid uid,
+                            ColIndex loss_col,
+                            double loss_env)
+{
+  const double cost = overflow_unit_cost(config, scenario, stage, block, 1.0);
+  if (cost <= 0.0) {
+    return;
+  }
+  const auto ctx = make_block_context(scenario.uid(), stage.uid(), block.uid());
+  const auto over_col = lp.add_col({
+      .lowb = 0.0,
+      .uppb = LinearProblem::DblMax,
+      .cost = cost,
+      .pin_scale = true,
+      .class_name = Line::class_name.full_name(),
+      .variable_name = loss_overflow_name,
+      .variable_uid = uid,
+      .context = ctx,
+  });
+  auto row =
+      SparseRow {
+          .class_name = Line::class_name.full_name(),
+          .constraint_name = loss_overflow_name,
+          .variable_uid = uid,
+          .context = ctx,
+      }
+          .greater_equal(-loss_env);
+  row[over_col] = +1.0;
+  row[loss_col] = -1.0;
+  [[maybe_unused]] const auto idx = lp.add_row(std::move(row));
+}
+
 /// Secant lower bound of ``tangent_signed_flow``
 /// (``line_losses_pwl = secant``).
 ///
@@ -2111,9 +2186,12 @@ BlockResult add_bidirectional(const LossConfig& config,
 /// ``F`` included), above the curve in between by at most
 /// ``c·(hi − lo)²/4`` (``c·F²/(4m²)`` on the inner pieces).  ``X`` is
 ///   * ``Σ abs_cols`` (the |f| proxy ``v ≥ |f|``) when the segment-form
-///     chord exists — one row per piece;
+///     chord exists (explicit L > 1) — one row
+///     per piece;
 ///   * ``s·f`` on a one-way line without |f| columns — one row per piece;
-///   * ``±f`` otherwise (λ-form chord) — a row pair per piece.
+///   * ``±f`` otherwise (λ-form chord, and the two-sided single piece,
+///     which has no |f| proxy — ``signed_footprint``) — a row pair per
+///     piece.
 /// The rows take the tangent rows' context indices (``1..``, skipping the
 /// chord's ``K + 1``) and the same per-row slope dropout.
 void add_tsf_secant_rows(LinearProblem& lp,
@@ -2229,11 +2307,11 @@ void add_tsf_secant_rows(LinearProblem& lp,
 /// coefficient — no `fp/fn` decomposition needed.
 ///
 /// Phantom BIDIRECTIONAL flow is impossible by construction (one signed
-/// variable per (line, block)), but FICTITIOUS LOSS is not: the chord
-/// anchors ``ℓ`` to the |f| proxy ``v``, which is only lower-bounded by
-/// ``±f``.  Under a negative bus price the LP inflates ``v`` past ``|f|``
-/// and burns energy in ``ℓ`` — up to ``c·env²`` in the in-envelope tier
-/// (closed only by ``loss_cost_eps`` above the incentive or by SOS2) and
+/// variable per (line, block)), but FICTITIOUS LOSS is not: ``ℓ`` is only
+/// upper-bounded by its column bound / the chord on the |f| proxy ``v``
+/// (``v`` only lower-bounded by ``±f``).  Under a negative bus price the
+/// LP burns energy in ``ℓ`` — up to ``c·env²`` in the in-envelope tier
+/// (closed only by ``loss_thermal_cost`` above the incentive or by SOS2) and
 /// up to ``c·fmax²`` through the overflow tier unless that tier is priced
 /// (``loss_overflow_cost``, default the case's ``demand_fail_cost``; see
 /// ``overflow_unit_cost``).  No pure-LP chord can do better: the hull of
@@ -2245,7 +2323,7 @@ void add_tsf_secant_rows(LinearProblem& lp,
 ///
 /// Refs: Coffrin & Van Hentenryck, *A Linear-Programming
 ///       Approximation of AC Power Flows*, INFORMS J. Computing
-///       (2014); Aigner & Van Hentenryck, arXiv:2112.10975 (2022).
+///       (2014); Zhao, Tanneau & Van Hentenryck, arXiv:2112.10975 (2022).
 BlockResult add_tangent_signed_flow(const LossConfig& config,
                                     const ScenarioLP& scenario,
                                     const StageLP& stage,
@@ -2290,7 +2368,7 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
   const int nseg = config.nseg;
   assert(nseg > 0 && "line_losses: nseg must be positive");
 
-  const double k_loss = config.resistance / config.V2;
+  const double k_loss = quadratic_loss_coeff(config.resistance, config.V2);
   // One-way line (``LossConfig::one_way_sign``): the flow keeps the sign
   // ``s`` (the reverse cap is 0), so ``|f| = s·f`` is linear — no abs
   // rows, no tangents on the dead side, and no SOS2 breakpoints there.
@@ -2329,7 +2407,6 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
   const auto flow_col = lp.add_col({
       .lowb = flow_lowb,
       .uppb = flow_uppb,
-      .cost = block_tcost,
       // Pin the Ruiz column scale: the loss apparatus (the |f| abs rows +
       // chord/tangent rows carrying ``R/V²`` / ``1/x`` coefficients) otherwise
       // drives this signed-flow column's Ruiz scale down to ≈ reactance, so
@@ -2344,6 +2421,7 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
       .context = block_ctx,
   });
   result.flow_col = flow_col;
+  add_line_flow_cost(lp, flow_col, block_tcost, scenario, stage, block, uid);
 
   // Bus balance: sender contributes -f, receiver contributes +f.  The
   // loss column (created below) absorbs the dissipated power via
@@ -2354,6 +2432,17 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
   brow_b[flow_col] = +1.0;
 
   // ── Loss column ─────────────────────────────────────────────────────
+  // NOTE (2026-12): no line builds an |f| proxy by default.  Only an
+  // explicitly set ``loss_flow_abs_cost`` (opt-in, any value ≥ 0) still
+  // builds ``v``; SOS2 uses λ weights, not ``v``.  By default
+  // (``signed_footprint``) no line has ``v``, its abs rows or
+  // the ``v`` chord -- two-sided, one-way, overflow ladder or unlimited:
+  // the loss rows sit on ``f``, ``ℓ``'s column bound is its upper limit
+  // and the fictitious-loss guard is the loss cost ε on ``ℓ``
+  // (``loss_thermal_cost``).  Projected on ``(f, ℓ)`` the ``v`` chord only
+  // re-stated that bound (``v`` can always sit at its upper bound).  The
+  // history below describes the ``v`` form (regime B).
+  //
   // Upper bound: a LINEAR-IN-|f| chord rather than the loose constant
   // ``(R/V²) · fmax²``.  Concretely we introduce an auxiliary
   // ``v ≥ |f|`` column (``f_abs_col`` below, bounded ``[0, fmax]``) tied
@@ -2381,7 +2470,9 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
   // The chord anchors ``ℓ`` to ``v``, NOT to ``|f|`` — and ``v`` is
   // only LOWER-bounded by ``±f``, so under a negative bus-dual
   // pair-sum the LP inflates ``v`` past ``|f|`` and rides ``ℓ`` up the
-  // chord: an idle line becomes a sink of up to ``c·env²`` MW.  The
+  // chord: an idle line becomes a sink of up to ``c·env²`` MW (on a
+  // single piece the chord at ``v = fmax`` equals ``ℓ``'s column bound,
+  // so the chord adds nothing — hence ``signed_footprint``).  The
   // ONLY monetization of this channel is ``ℓ`` itself (``v`` never
   // touches a bus balance), so the guard is the user ε on the LOSS
   // column below: ``ℓ``-dumping earns |π_a + π_b|/2 per MWh, hence
@@ -2412,8 +2503,9 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
   // envelope and ε only adds the loss-scaled overhead ε·ℓ; under a
   // negative pair-sum it blocks ℓ-dumping once
   // ε > ½·|worst credible pair-sum|.
-  const double loss_block_cost = config.loss_cost_eps > 0.0
-      ? CostHelper::block_ecost(scenario, stage, block, config.loss_cost_eps)
+  const double loss_block_cost = config.loss_thermal_cost > 0.0
+      ? CostHelper::block_ecost(
+            scenario, stage, block, config.loss_thermal_cost)
       : 0.0;
 
   // Physical upper bound on ℓ instead of an unbounded (``DblMax``) column.
@@ -2437,10 +2529,31 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
   //
   // ``centered`` lowers every secant row by ``c·w²/8`` (``w`` its own
   // piece width); the bound at the cap uses the shifted value.
+  //
+  // ``mean_value`` (``tsf_signed_flow_only``) lowers them by ``c·w²/6``
+  // and always takes the signed-flow footprint below, whatever
+  // ``loss_secant_segments`` / ``loss_use_sos2`` say.
   const bool secant_lower = tsf_uses_secant_rows(config.pwl);
   const double secant_shift = tsf_secant_shift(config.pwl);
+  const bool strict_signed = tsf_signed_flow_only(config.pwl);
+  if (strict_signed && (config.use_sos2 || config.nseg_secant > 1)) {
+    static WarnOnceFlag warned_strict_chord;
+    warn_once(warned_strict_chord,
+              "tangent_signed_flow: line_losses_pwl = {} ignores "
+              "loss_secant_segments = {} / loss_use_sos2 = {}: no chord and "
+              "no lambda ladder, the pieces sit on the signed flow.",
+              enum_name(config.pwl),
+              config.nseg_secant,
+              config.use_sos2);
+  }
+  // An L-piece chord exists only under the λ-form (SOS2) or the opt-in
+  // |f| proxy (``loss_flow_abs_cost`` set); otherwise the secant pieces
+  // need not be a multiple of any chord pieces.
+  const bool pieced_chord = !strict_signed && config.nseg_secant > 1
+      && (config.use_sos2 || config.loss_flow_abs_cost.has_value());
   const int m_secant = secant_lower
-      ? tsf_pieces_per_direction(nseg, config.pwl, config.nseg_secant)
+      ? tsf_pieces_per_direction(
+            nseg, config.pwl, pieced_chord ? config.nseg_secant : 1)
       : 0;
   if (secant_lower && m_secant != (nseg + 1) / 2) {
     static WarnOnceFlag warned_secant_l;
@@ -2454,8 +2567,27 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
               (nseg + 1) / 2,
               m_secant);
   }
+  // Quadratic nodes do not contain the uniform chord nodes ``l·F/L`` of an
+  // L > 1 chord (segment form or λ ladder), so the secant pieces could
+  // rise above that chord (an infeasible LP): there the nodes stay
+  // uniform.  The strict footprint has no chord, and a single chord
+  // (``L = 1``, from 0 to F) is above every secant PWL on [0, F].
+  LineLossSecantNodes node_spacing = config.secant_nodes;
+  if (secant_lower && node_spacing != LineLossSecantNodes::uniform
+      && pieced_chord)
+  {
+    static WarnOnceFlag warned_quadratic_chord;
+    warn_once(warned_quadratic_chord,
+              "tangent_signed_flow: line_losses_secant_nodes = {} with "
+              "loss_secant_segments = {} under line_losses_pwl = {}: the "
+              "nodes stay uniform (the chord nodes must be secant nodes).",
+              enum_name(node_spacing),
+              config.nseg_secant,
+              enum_name(config.pwl));
+    node_spacing = LineLossSecantNodes::uniform;
+  }
   const std::vector<double> secant_nodes = secant_lower
-      ? tsf_secant_nodes(effective_fmax, m_secant)
+      ? tsf_secant_nodes(effective_fmax, m_secant, node_spacing)
       : std::vector<double> {};
   double loss_uppb =
       unbounded_tier ? LinearProblem::DblMax : k_loss * fmax_phys * fmax_phys;
@@ -2518,17 +2650,19 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
   // Three regimes, all converging to a tight piecewise-linear over-
   // approximation of the quadratic loss ``c·f²`` (``c = R/V²``):
   //
-  //   (A) **Coffrin classic, L = 1 (default)**.  Single segment col
-  //       ``v ∈ [0, fmax]`` with ``v ≥ |f|`` (two abs rows) and
-  //       chord ``ℓ ≤ c·fmax · v`` (origin-to-fmax secant).  Worst-
-  //       case overstatement ``c·fmax²/4``.
+  //   (A) **Coffrin classic (default, any L)**.  No |f| proxy: the
+  //       lower rows (tangents or secant row pairs) sit on ``f``, the
+  //       overflow pieces past a decoupled envelope included, and the
+  //       upper limit is ``ℓ``'s column bound (a one-way line without
+  //       overflow keeps the chord ``ℓ ≤ c·fmax·s·f`` on ``f``).
   //
-  //   (B) **ε-rely L-secant, L > 1, !use_sos2 (issue #504 / this
-  //       commit)**.  Natural extension of (A) to ``L`` segment cols
+  //   (B) **|f|-proxy L-secant, !use_sos2, OPT-IN via an explicitly
+  //       set ``loss_flow_abs_cost`` (unset = default: same LP as (A))**.
+  //       Natural extension of (A) to ``L`` segment cols
   //       ``v_l ∈ [0, w]``,  ``w = fmax/L``, tied to ``|f|`` via the
   //       same two abs rows ``Σ v_l ≥ ±f``.  Chord becomes the
   //       piecewise secant ``ℓ ≤ Σ chord_slope_l · v_l``  with
-  //       ``chord_slope_l = c·w·(2l−1)``.  With ``loss_cost_eps > 0``
+  //       ``chord_slope_l = c·w·(2l−1)``.  With ``loss_thermal_cost > 0``
   //       on Σ v_l, the LP picks ``Σ v_l = |f|`` at LP optimum (the
   //       cheapest feasible Σ).  The v distribution is then **LP-
   //       indifferent**: the chord row is INACTIVE at LP optimum
@@ -2560,12 +2694,11 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
   //       ε needed and no flow cap.  Same O(1/L²) chord tightness as
   //       (B).
   //
-  // STRUCTURAL CAVEAT — regime (B) without ε.  ``Σ v_l ≥ |f|`` is
-  // LP-equivalent to ``fp + fn ≥ |fp − fn|`` so without ε > 0 the LP
-  // inflates ``Σ v_l`` to ``fmax`` and the chord collapses to a loose
-  // constant ceiling ``c·fmax · L·w·(2L-1) ≈ c·envelope²·(2L-1)`` —
-  // STRICTLY WORSE than L=1.  ``make_config`` warns one-shot when
-  // ``L > 1 && !use_sos2 && loss_cost_eps <= 0``.
+  // STRUCTURAL CAVEAT — opt-in regime (B) at zero cost.  ``Σ v_l ≥ |f|``
+  // is only a lower bound, so without the pin the LP inflates every
+  // ``v_l`` to ``w`` and the chord reaches ``Σ c·w²·(2l−1) = c·F²`` —
+  // ``ℓ``'s own column bound, i.e. no tighter than (A).  ``make_config``
+  // warns one-shot when ``L > 1 && !use_sos2`` with the proxy off.
   const int L = std::max(1, config.nseg_secant);
   const double seg_width = effective_fmax / static_cast<double>(L);
 
@@ -2604,6 +2737,13 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
   const double over_cost = unbounded_tier
       ? overflow_unit_cost(config, scenario, stage, block, over_slope)
       : 0.0;
+  // No |f| proxy at all — the DEFAULT for every line and L — unless the
+  // user opts in by setting ``loss_flow_abs_cost`` (regime B, any L, cost
+  // ≥ 0 on ``Σ v``).  ``mean_value`` never has one.
+  // (The λ-form keeps its own priced overflow ladder, so it is never a
+  // signed footprint.)
+  const bool signed_footprint = strict_signed
+      || (!config.use_sos2 && !config.loss_flow_abs_cost.has_value());
 
   // |f| proxy columns of the segment form (regimes A/B: the inner
   // ``v_l`` plus the overflow ``u_j``); empty under the λ-form (C) and
@@ -2612,12 +2752,18 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
   std::vector<ColIndex> abs_cols;
 
   // Regime dispatch — see the doc block above for (A)/(B)/(C):
-  //   * L = 1                  → segment-form, single secant (regime A)
-  //   * L > 1 && !use_sos2     → segment-form, ε-rely (regime B)
+  //   * default (option unset) → signed footprint, no |f| proxy (A)
+  //   * loss_flow_abs_cost set → segment-form |f| proxy, any L (B)
   //   * L > 1 &&  use_sos2     → lambda-form SOS2 (regime C)
   // ``make_config`` already sanitises ``use_sos2 && L<=1`` → false
   // so ``config.use_sos2`` here implies L > 1.
-  if (config.use_sos2) {
+  if (strict_signed) {
+    // ``mean_value``: no |f| proxy, no chord, no λ ladder (see
+    // ``strict_signed`` above).  ``abs_cols`` stays empty, so
+    // ``add_tsf_secant_rows`` stamps the pieces (inner and overflow) on
+    // ``±f`` (``s·f`` one-way) and ``ℓ``'s column bound is its only upper
+    // limit.
+  } else if (config.use_sos2) {
     // ── Regime (C): Lambda-form SOS2 L-secant ────────────────────────
     //
     // ``2L+1`` breakpoint weight cols ``λ_l ∈ [0, 1]`` placed at
@@ -2866,18 +3012,25 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
     // the two abs rows ``Σ v_l ≥ ±f``.  Chord ``ℓ ≤ Σ chord_slope_l ·
     // v_l`` with ``chord_slope_l = c·w·(2l−1)``.
     //
+    // Regime B is OPT-IN: built only when ``loss_flow_abs_cost`` is set
+    // (unset = default = no proxy, ``signed_footprint`` above).  The notes
+    // below describe the opt-in form.
+    //
     // A tiny cost on Σ v_l is REQUIRED for L > 1 to pin
     // ``Σ v_l = |f|`` at the LP optimum (the v distribution is then
     // LP-indifferent — the chord row is INACTIVE at the optimum, the
     // K-tangent lower bound binds first — but ``Σ v_l = |f|`` alone
     // keeps the chord bounded by the piecewise secant rather than
-    // the loose constant ceiling).  L=1 also benefits but works
-    // (loosely) without it.
+    // the loose constant ceiling).  On a two-sided single piece the
+    // pin buys nothing but a toll of ``loss_flow_abs_cost`` per MWh
+    // of |f| (sitting at the solvers' optimality tolerance, it made
+    // CPLEX crossover push ``v`` onto |f| in thousands of line-blocks);
+    // that is why the proxy is off unless the option is set.
     //
-    // The pin is ``loss_flow_abs_cost`` (``Line`` /
-    // ``model_options``, default 0.001 $/MWh in real cost units, i.e.
+    // The pin is ``loss_flow_abs_cost`` (``Line`` / ``model_options``,
+    // unset by default = no proxy; 0.001 $/MWh in real cost units is
     // 1e-6 in the LP after ``scale_objective = 1000``), NOT the user ε
-    // — the user ``loss_cost_eps`` lands on the LOSS column only (the
+    // — the user ``loss_thermal_cost`` lands on the LOSS column only (the
     // arbitrage guard; see the chord comment).  The pin value is a
     // KNOWN toll: at an optimum with ``Σ v_l = |f|`` its marginal is
     // the pin itself, so the LMP difference across the lossy line
@@ -2887,51 +3040,56 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
     // constant 1e-6 $/MWh became 1e-9 in the LP (below every
     // solver's optimality tolerance, and it stretched the objective
     // range to 9 decades).  ``loss_flow_abs_cost = 1e-6`` reproduces
-    // that legacy LP exactly; ``0`` disables the pin.
+    // that legacy LP exactly; ``0`` keeps the proxy at zero cost; unset
+    // (default) drops the proxy entirely.
     // Charging the user ε here (pre-2026-07 behaviour) turned it
     // into a transport toll of ε $/MWh per lossy line on ALL
     // legitimate flow — measured ≈0.8ε per lossy line crossed on
     // ieee_14b LMPs, +33% physical OPEX at ε=20 — while STILL not
     // closing the chord residual (that needs the loss-side
     // ε ≥ ½|π_sum|, cheap precisely because its incidence is
-    // loss-scaled).  Gated on ε > 0 so unset-ε cases stay
-    // byte-identical to legacy; the L>1 foot-gun warning in
-    // ``make_config`` keeps firing on ``L > 1 && ε == 0``.
-    const double v_cost =
-        (config.loss_cost_eps > 0.0 && config.loss_flow_abs_cost > 0.0)
-        ? CostHelper::block_ecost(
-              scenario, stage, block, config.loss_flow_abs_cost)
+    // loss-scaled).  The cost is the set value as is (no longer gated
+    // on ε > 0: setting the option is the explicit request).
+    const auto& pin = config.loss_flow_abs_cost;
+    const double v_cost = (pin.has_value() && *pin > 0.0)
+        ? CostHelper::block_ecost(scenario, stage, block, *pin)
         : 0.0;
 
-    // Helper: build the context for v_col[l].  L = 1 uses the legacy
-    // 3-tuple ``block_ctx`` so write_lp keeps emitting
-    // ``…flow_abs_<scen>_<stage>_<block>`` unchanged; L > 1 appends
-    // the 1-based segment index so cols distinguish as
-    // ``…flow_abs_l1`` / ``…flow_abs_l2`` / ….
+    // The 1-based segment index distinguishes the L columns
+    // (``…flow_abs_l1`` / ``…flow_abs_l2`` / ….).
     const auto v_ctx_for = [&](int l) -> LpContext
-    {
-      if (L == 1) {
-        return block_ctx;
-      }
-      return make_block_context(scenario.uid(), stage.uid(), block.uid(), l);
-    };
+    { return make_block_context(scenario.uid(), stage.uid(), block.uid(), l); };
 
-    // One-way with a single secant and no overflow tier: ``v = s·f``
-    // exactly, so the |f| column is substituted out and the chord
-    // ``ℓ ≤ c·fmax·s·f`` sits on the flow column (1 col + 2 rows saved).
-    if (one_sided && L == 1 && n_over == 0 && !unbounded_tier) {
-      auto ubrow =
-          SparseRow {
-              .class_name = Line::class_name.full_name(),
-              .constraint_name = loss_link_constraint_name,
-              .variable_uid = uid,
-              .context = make_block_context(
-                  scenario.uid(), stage.uid(), block.uid(), nseg + 1),
-          }
-              .greater_equal(0.0);
-      ubrow[flow_col] = s_dir * k_loss * seg_width * config.loss_row_scale;
-      ubrow[loss_col] = -config.loss_row_scale;
-      [[maybe_unused]] const auto idx = lp.add_row(std::move(ubrow));
+    // Signed footprint (the default, any L): no ``v``, abs rows or ``v``
+    // chord on any line.  Projected on ``(f, ℓ)`` the
+    // proxy never cut anything, for ANY L: a feasible ``v`` exists iff
+    // ``ℓ`` is above its lower envelope and below the chord at ``v_l = w``
+    // for every ``l``, i.e. ``Σ_l c·w²·(2l−1) = c·w²·L² = c·F²`` (plus the
+    // overflow secants, which telescope to ``c·fmax_phys²``) — exactly
+    // ``ℓ``'s column bound.  Only a positive pin (opt-in
+    // ``loss_flow_abs_cost``) made the ``Σ v_l = |f|`` corner
+    // cost-preferred.
+    // The secant rows go on ``±f`` as a row pair per piece; tangent rows
+    // already sit on ``f``.  Past a decoupled envelope the same rows
+    // continue on the overflow ladder up to the flow cap.  One-way without
+    // overflow: ``|f| = s·f``, so the chord ``ℓ ≤ c·fmax·s·f`` sits on the flow
+    // column.
+    if (signed_footprint) {
+      if (one_sided && n_over == 0 && !unbounded_tier) {
+        auto ubrow =
+            SparseRow {
+                .class_name = Line::class_name.full_name(),
+                .constraint_name = loss_link_constraint_name,
+                .variable_uid = uid,
+                .context = make_block_context(
+                    scenario.uid(), stage.uid(), block.uid(), nseg + 1),
+            }
+                .greater_equal(0.0);
+        ubrow[flow_col] =
+            s_dir * k_loss * effective_fmax * config.loss_row_scale;
+        ubrow[loss_col] = -config.loss_row_scale;
+        [[maybe_unused]] const auto idx = lp.add_row(std::move(ubrow));
+      }
     } else {
       std::vector<ColIndex> v_cols;
       v_cols.reserve(static_cast<std::size_t>(L));
@@ -3088,7 +3246,22 @@ BlockResult add_tangent_signed_flow(const LossConfig& config,
         ubrow[loss_col] = -config.loss_row_scale;
         [[maybe_unused]] const auto idx = lp.add_row(std::move(ubrow));
       }
-    }  // !(one_sided && L == 1 && n_over == 0)
+    }  // regime B (opt-in |f| proxy)
+  }
+
+  // Finite cap past a decoupled envelope: the loss rows simply continue on
+  // ``±f`` up to the cap and ``ℓ ≤ c·fmax_phys²``; no overflow tier, so no
+  // ``loss_overflow_cost`` (ε on ``ℓ`` is the guard).  Unlimited line:
+  // ``ℓ`` has no finite bound, so the loss above ``c·env²`` stays priced.
+  if (signed_footprint && unbounded_tier) {
+    add_loss_overflow_cost(lp,
+                           config,
+                           scenario,
+                           stage,
+                           block,
+                           uid,
+                           loss_col,
+                           k_loss * effective_fmax * effective_fmax);
   }
 
   // ── K tangent inequalities ──────────────────────────────────────────
@@ -3417,7 +3590,7 @@ BlockResult add_piecewise(const LossConfig& config,
   }
 
   {
-    const double k_loss = config.resistance / config.V2;
+    const double k_loss = quadratic_loss_coeff(config.resistance, config.V2);
     double lo = inner_envelope;
     int j = 0;
     for (const double hi : overflow_bp) {
@@ -3633,7 +3806,9 @@ std::vector<double> tsf_tangent_points(double envelope,
   return pts;
 }
 
-std::vector<double> tsf_secant_nodes(double envelope, int m)
+std::vector<double> tsf_secant_nodes(double envelope,
+                                     int m,
+                                     LineLossSecantNodes spacing)
 {
   std::vector<double> nodes;
   if (m < 1 || !(envelope > 0.0)) {
@@ -3641,7 +3816,14 @@ std::vector<double> tsf_secant_nodes(double envelope, int m)
   }
   nodes.reserve(static_cast<std::size_t>(m) + 1);
   for (int j = 0; j < m; ++j) {
-    nodes.push_back(envelope * static_cast<double>(j) / static_cast<double>(m));
+    if (spacing == LineLossSecantNodes::quadratic) {
+      const double frac = static_cast<double>(j) / static_cast<double>(m);
+      nodes.push_back(envelope * frac * frac);
+    } else {
+      // Historical expression (``envelope·j/m``), kept bit-for-bit.
+      nodes.push_back(envelope * static_cast<double>(j)
+                      / static_cast<double>(m));
+    }
   }
   nodes.push_back(envelope);  // exact last node
   return nodes;

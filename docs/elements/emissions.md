@@ -230,6 +230,10 @@ input reference: [input data §3.25](../input-data.md#325-emissions).
 | `upstream_rate` | number \| array \| filename | t/MWh | — | Upstream / well-to-tank (WTT) emission rate [t/MWh], stage-schedulable. |
 | `fuel_rate` | number \| array \| filename | t per fuel-unit | — | Combustion emission factor on a fuel basis [t per fuel-unit], applied to the generator's fuel burn (per-block or piecewise heat rate). Additive with `rate`. |
 | `upstream_fuel_rate` | number \| array \| filename | t per fuel-unit | — | Upstream (WTT) emission factor on a fuel basis [t per fuel-unit]. |
+| `diesel_generator_link` | integer or string (uid or name) | — | — | FK into diesel_generator_link_array: legs = the link's diesel draw at its fuel's factors (synthesized). |
+| `fuel_oil_generator_link` | integer or string (uid or name) | — | — | FK into fuel_oil_generator_link_array: legs = the link's fuel-oil draw at its fuel's factors (synthesized). |
+| `coal_generator_link` | integer or string (uid or name) | — | — | FK into coal_generator_link_array: legs = tonnes per grade at the grade factors (synthesized). |
+| `firewood_generator_link` | integer or string (uid or name) | — | — | FK into firewood_generator_link_array: legs = the link's firewood draw at its fuel's factors (synthesized). |
 
 <!-- END generated-fields emission_source_array -->
 
@@ -335,6 +339,7 @@ input reference: [input data §3.25](../input-data.md#325-emissions).
 | `eini` | number | tCO₂ | — | Initial banked allowances [tCO₂] |
 | `efin` | number | tCO₂ | — | Minimum terminal banked allowances [tCO₂] |
 | `efin_cost` | number | \$/tCO₂ | — | Per-unit penalty on efin shortfall [\$/tCO₂] |
+| `efin_mode` | string | — | — | 'hard' or 'soft' end target. Unset: soft when efin_cost > 0, else hard; a bare efin_cost 0 is an error. |
 | `soft_emin` | number \| array \| filename | tCO₂ | — | Soft minimum banked level [tCO₂] |
 | `soft_emin_cost` | number \| array \| filename | \$/tCO₂ | — | Soft-emin penalty [\$/tCO₂] |
 | `delivery` | number \| array \| filename | tCO₂/stage | — | Free-allocation per stage [tCO₂/stage] (grandfathering / benchmarking) |

@@ -357,7 +357,7 @@ def test_battery_clamps_and_cycle_anchor(caplog: pytest.LogCaptureFixture) -> No
         ),
     )
     with caplog.at_level(logging.WARNING):
-        out = gw.build_battery_array(bats, LAYOUT2, apply_default_loss=True)
+        out = gw.build_battery_array(bats, LAYOUT2)
     assert out[0]["eini"] == 10.0
     assert out[1]["eini"] == 5.0
     assert "clamping" in caplog.text
@@ -366,7 +366,7 @@ def test_battery_clamps_and_cycle_anchor(caplog: pytest.LogCaptureFixture) -> No
     assert b3["daily_cycle"] is False
     assert b3["use_state_variable"] is True
     assert b3["reserve_sustain_hours"] == 2.0
-    assert b3["annual_standing_loss"] == 0.215
+    assert "annual_standing_loss" not in b3
 
 
 def test_fuel_subtype() -> None:
@@ -846,7 +846,7 @@ def test_misc_fallthrough_branches() -> None:
     # Reservoir with neither emax nor zero eini keeps emax unset.
     out = gw.build_reservoir_array((ReservoirSpec(object_id=1, name="R", eini=5.0),))
     assert "emax" not in out[0]
-    # Battery with explicit annual_standing_loss keeps it under the default-loss path.
+    # Battery with explicit annual_standing_loss keeps it in every mode.
     bat = BatterySpec(
         object_id=1,
         name="B",
@@ -855,7 +855,7 @@ def test_misc_fallthrough_branches() -> None:
         max_cycles_day=1.0,
         annual_standing_loss=0.1,
     )
-    assert gw.build_battery_array((bat,), apply_default_loss=True)[0][
+    assert gw.build_battery_array((bat,), self_discharge="plexos")[0][
         "annual_standing_loss"
     ] == pytest.approx(0.1)
     # Waterway with no bounds at all.

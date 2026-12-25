@@ -92,6 +92,21 @@ def _eq(eq_uid: int, absorbed: list[int], **kwargs: Any) -> AggregatedLine:
     )
 
 
+def _simulation(n_stages: int, blocks_per_stage: int = 1) -> dict[str, Any]:
+    n = n_stages * blocks_per_stage
+    return {
+        "block_array": [{"uid": b, "duration": 1} for b in range(1, n + 1)],
+        "stage_array": [
+            {
+                "uid": s + 1,
+                "first_block": s * blocks_per_stage,
+                "count_block": blocks_per_stage,
+            }
+            for s in range(n_stages)
+        ],
+    }
+
+
 # ─── Rule: active OR ────────────────────────────────────────────────────
 
 
@@ -137,6 +152,7 @@ def test_active_or_zero_when_all_inactive(tmp_path: Path) -> None:
         reduced_tag="t",
         aggregated_lines=[_eq(99, absorbed=[1, 2])],
         original_line_array=[_line(1), _line(2)],
+        simulation=_simulation(3),
     )
     df = _read_parquet(line_dir / "active_t.parquet")
     assert df["uid:99"].tolist() == [1, 0, 1]
@@ -292,6 +308,7 @@ def test_parallel_x_handles_maintenance(tmp_path: Path) -> None:
             _line(2, reactance=6.0),
             _line(3, reactance=6.0),
         ],
+        simulation=_simulation(3),
     )
     df = _read_parquet(line_dir / "reactance_t.parquet")
     # X/V² — stage 1, 3: 3 parallels of 6 → 2.0; stage 2: 2 parallels → 3.0

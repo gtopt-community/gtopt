@@ -8,7 +8,7 @@ lossy line (`line_losses_pwl`, formerly `line_losses_lower_bound`):
 The network is `cases/ieee9b_line_limit/flow` (MATPOWER / pandapower
 `case9`, linear costs, line 5–6 limited to 120 MW and binding;
 `loss_segments` K = 8 (4 per direction),
-`loss_cost_eps = 0`; see that README for the source and the AC-OPF
+`loss_thermal_cost = 0`; see that README for the source and the AC-OPF
 reference).  Only the two options change:
 
 | Directory | Option | Lower bound of `ℓ` on line 5–6 |

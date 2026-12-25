@@ -1,0 +1,14 @@
+uid;valor;central
+1;3,14;Colbún
+2;-2,5e-3;Ñuble
+3;1,7976931348623157e308;Peñuelas
+4;4,9406564584124654e-324;Charrúa
+5;2,4703282292062327e-324;Río Malleco
+6;1e999;Güemes
+7;1.5;Punto_decimal_con_coma_dialecto
+8;1.234,56;Miles_y_decimal
+9;1,2,3;Doble_coma
+10;"1,5";Coma_entre_comillas
+11;;Vacío
+12;NaN;Nulo_Cv
+13;nan;Real_NaN

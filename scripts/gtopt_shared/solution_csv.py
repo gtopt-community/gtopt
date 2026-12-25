@@ -12,6 +12,8 @@ The C++ writer (``include/gtopt/solution_csv.hpp``) emits one row per
 **physical cost units** (LP-raw objective × ``scale_objective``) for every
 planning method, and the trailing ``scale_objective`` column records the
 factor.  Consumers must therefore **never** multiply ``obj_value`` again.
+The total cost of a run is :func:`total_objective`, not the sum of the rows
+nor the first one.
 
 Older outputs are classified by their header (see :func:`resolve_objective`):
 
@@ -35,9 +37,11 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 OBJ_VALUE = "obj_value"
@@ -62,7 +66,7 @@ class ScaleObjectiveMismatchError(ValueError):
 
 @dataclass(frozen=True)
 class SolutionObjective:
-    """The objective of one ``solution.csv`` row.
+    """The objective of a flattened ``solution.csv``.
 
     Attributes:
         value: Objective in physical cost units.
@@ -97,11 +101,86 @@ def format_gtopt_build(version: str | None, revision: str | None) -> str | None:
     return f"{version} ({revision})"
 
 
-def parse_solution_rows(rows: list[list[str]]) -> dict[str, str]:
+def method_of(planning: Mapping[str, Any] | None) -> str | None:
+    """``options.method`` of a planning (gtopt's default: ``monolithic``).
+
+    ``None`` when *planning* is unknown or has no ``options``.
+    """
+    options = (planning or {}).get("options")
+    if options is None:
+        return None
+    return str(options.get("method") or "monolithic")
+
+
+def run_planning(raw: bytes) -> dict[str, Any]:
+    """``options`` and ``simulation`` of a ``planning.json`` document.
+
+    Empty when *raw* is not a JSON object: the consumers report without
+    the planning then.
+    """
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        return {}
+    if not isinstance(doc, dict):
+        return {}
+    return {
+        k: doc[k] for k in ("options", "simulation") if isinstance(doc.get(k), dict)
+    }
+
+
+def read_run_planning(out_dir: Path) -> dict[str, Any]:
+    """:func:`run_planning` of the ``planning.json`` gtopt wrote in *out_dir*."""
+    try:
+        return run_planning((out_dir / "planning.json").read_bytes())
+    except OSError:
+        return {}
+
+
+def planning_method(out_dir: Path) -> str | None:
+    """:func:`method_of` the ``planning.json`` gtopt wrote in *out_dir*."""
+    return method_of(read_run_planning(out_dir))
+
+
+def cost_cells(
+    cells: Sequence[Mapping[str, Any]], method: str | None = None
+) -> list[Mapping[str, Any]]:
+    """The ``solution.csv`` cells whose objectives add up to the total cost.
+
+    The scenes add up (each carries its probability).  In a SDDP / cascade
+    run the objective of a phase already holds the cost of the later
+    phases (the future cost), so only the first cell of each scene counts;
+    the phases of a monolithic run hold their own cost only and all count.
+    With *method* unknown several phases are read as a SDDP run.
+    """
+    if method == "monolithic" or not all("phase" in cell for cell in cells):
+        return list(cells)
+    first: dict[Any, Mapping[str, Any]] = {}
+    for cell in cells:
+        first.setdefault(cell.get("scene"), cell)
+    return list(first.values())
+
+
+def total_objective(
+    cells: Sequence[Mapping[str, Any]], method: str | None = None
+) -> float | None:
+    """Sum of ``obj_value`` over :func:`cost_cells`.
+
+    ``None`` when there is no cell or one of them has no finite objective.
+    """
+    values = [_to_float(c.get(OBJ_VALUE)) for c in cost_cells(cells, method)]
+    known = [v for v in values if v is not None]
+    return sum(known) if known and len(known) == len(values) else None
+
+
+def parse_solution_rows(
+    rows: list[list[str]], method: str | None = None
+) -> dict[str, str]:
     """Flatten parsed ``solution.csv`` records into ``{column: value}``.
 
-    Supports the current columnar layout (header + one row per cell; the
-    first data row — scene/phase order — is returned) and the legacy
+    Supports the current columnar layout (header + one row per cell: the
+    first data row, with ``obj_value`` replaced by the total of
+    :func:`total_objective`, empty when a cell has none) and the legacy
     two-column ``key,value`` layout.
     """
     rows = [r for r in rows if r and any(f.strip() for f in r)]
@@ -111,17 +190,20 @@ def parse_solution_rows(rows: list[list[str]]) -> dict[str, str]:
     if OBJ_VALUE in header and len(header) > 2:
         if len(rows) < 2:
             return {}
-        return {
-            name: value.strip()
-            for name, value in zip(header, rows[1], strict=False)
-            if name
-        }
+        cells = [
+            {n: v.strip() for n, v in zip(header, row, strict=False) if n}
+            for row in rows[1:]
+        ]
+        if len(cells) > 1:
+            total = total_objective(cells, method)
+            return {**cells[0], OBJ_VALUE: "" if total is None else repr(total)}
+        return cells[0]
     return {r[0].strip(): r[1].strip() for r in rows if len(r) >= 2}
 
 
-def parse_solution_csv(text: str) -> dict[str, str]:
+def parse_solution_csv(text: str, method: str | None = None) -> dict[str, str]:
     """Parse ``solution.csv`` text; see :func:`parse_solution_rows`."""
-    return parse_solution_rows(list(csv.reader(io.StringIO(text))))
+    return parse_solution_rows(list(csv.reader(io.StringIO(text))), method)
 
 
 def default_scale_objective(options: Mapping[str, Any] | None) -> float | None:

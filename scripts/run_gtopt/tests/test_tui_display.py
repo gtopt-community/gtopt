@@ -796,6 +796,7 @@ def test_keys_disabled_hint(tmp_path: Path) -> None:
         ({"status": "converged"}, "[converged]"),
         ({"status": "running", "converged": True}, "[converged]"),
         ({"status": "max_iterations"}, "[iteration limit]"),
+        ({"status": "stalled"}, "[stalled, not converged]"),
         ({"status": "stopped"}, "[stopped]"),
     ],
 )

@@ -10,9 +10,11 @@
 {# Key design difference PLP vs gtopt:                               #}
 {#   PLP: monolithic Fortran module with procedural bound setting    #}
 {#        (FijaLajaMBloA) that modifies LP column bounds each stage  #}
-{#   gtopt: declarative bound_rule segments on VolumeRight entities  #}
-{#          evaluated during update_lp() — mathematically equivalent #}
-{#          but data-driven rather than procedural                   #}
+{#   gtopt: the same calculation as data.  With                      #}
+{#          operation_tables = tables the converter replaces the     #}
+{#          bound rules and resets below by the operation table      #}
+{#          laja_eltoro (operation_table_lp.py), written to the same #}
+{#          JSON; with rules it keeps the bound_rule segments        #}
 {# ================================================================= #}
 
 {# ================================================================= #}
@@ -176,6 +178,17 @@
       "fmax": {{ turbinado_fmax }},
       "use_average": true
     },
+    {% if toro_forced is not none %}
+    {# PLP CaudalToro (genpdlajam.f:761-780): the stage average IQGTH is
+       fixed in the first NumCaudalToro stages; the blocks stay free. #}
+    {
+      "name": "laja_toro_forzado",
+      "purpose": "carrier",
+      "direction": -1,
+      "fmin": {{ toro_forced }},
+      "fmax": {{ toro_forced }}
+    },
+    {% endif %}
 
     {# ============================================================= #}
     {# FlowRight: laja_der_riego (PLP: IQDR)                        #}
@@ -316,6 +329,16 @@
     {% for fr in district_flow_rights %}
     ,{{ fr }}
     {% endfor %}
+    {# laja_primary_target = hydrology: QPRiego = min(QP, QFiltHist +  #}
+    {# QHoya) of each scenario / aperture (GetQsLajaM); no fmax, so   #}
+    {# the carrier is pinned at the rule value (laja.tampl rows).     #}
+    {% for layer in primary_layers | default([]) %}
+    ,{
+      "name": {{ "laja_qpr" ~ layer.suffix }},
+      "purpose": "carrier",
+      "fmin_rule": {{ layer.rule }}
+    }
+    {% endfor %}
 
     {# ============================================================= #}
     {# FlowRight: laja_qdefm — qdefm netting carrier (PLP IQDEFM)   #}
@@ -329,7 +352,28 @@
     {# (genpdlajam.f:290-296).  Emitted only when plp2gtopt supplied #}
     {# the hoya-intermedia inflow means.                             #}
     {# ============================================================= #}
-    {% if qdefm_sched is not none %}
+    {% for layer in qdefm_layers | default([]) %}
+    ,{
+      "name": {{ "laja_qdefm" ~ layer.suffix }},
+      {# laja_qdefm_inflow = hydrology: the requirement follows the
+         hoya-intermedia inflow of each scenario / aperture (inflow
+         rule); no fmax, so the carrier is pinned at the rule value. #}
+      "purpose": "carrier",
+      "fmin_rule": {{ layer.rule }}
+    }
+    {% if filtration_segments %}
+    ,{
+      "name": {{ "laja_qfilt" ~ layer.suffix }},
+      "purpose": "carrier",
+      "fmin_rule": {{ layer.rule }},
+      "bound_rule": {
+        "reservoir": {{ central }},
+        "segments": {{ filtration_segments }}
+      }
+    }
+    {% endif %}
+    {% endfor %}
+    {% if qdefm_sched is not none and not (qdefm_layers | default([])) %}
     ,{
       "name": "laja_qdefm",
       "purpose": "carrier",
@@ -372,7 +416,7 @@
     }
     {% endif %}
 
-    {% if qdefm_sched is not none and filtration_segments %}
+    {% if qdefm_sched is not none and filtration_segments and not (qdefm_layers | default([])) %}
     ,{
       "name": "laja_qfilt",
       "purpose": "carrier",
@@ -402,6 +446,26 @@
     {# MUST appear BEFORE laja_vol_der_riego in this array — the     #}
     {# debit row references this bucket's eini column.               #}
     {# ============================================================= #}
+    {% if balance_cost %}
+    {# irrigation_sign_form = balance_cost: the REMAINING anticipado  #}
+    {# allowance a = A - g (A = max_anticipated), a depletion ledger  #}
+    {# with the reservoir sign.  Re-provisioned to A each september   #}
+    {# (INICIOANTIC), depleted by qga (extraction, laja.tampl), and   #}
+    {# debited in december as  eini_riego - a_in = P - A             #}
+    {# (laja_vol_der_riego.reset_debit_mode = remaining).  Free       #}
+    {# disposal is primal-neutral: dropping allowance only adds debit.#}
+    {
+      "name": "laja_vol_gasto_anticipado",
+      "purpose": "anticipated",
+      "eini": {{ ini_anticipated_remaining }},
+      "emax": {{ max_anticipated }},
+      "forfeit": true,
+      "use_state_variable": true,
+      "reset_month": {{ reset_month_antic }},
+      "reset_value": {{ max_anticipated }},
+      "fmax": {{ qmax_anticipated }}
+    },
+    {% else %}
     {
       "name": "laja_vol_gasto_anticipado",
       "purpose": "anticipated",
@@ -416,6 +480,7 @@
       "fmax": 0,
       "saving_rate": {{ qmax_anticipated }}
     },
+    {% endif %}
 
     {# ============================================================= #}
     {# VolumeRight: laja_vol_der_riego (PLP: IVDRF)                  #}
@@ -457,10 +522,13 @@
       "purpose": "irrigation",
       "eini": {{ ini_irr }},
       "emax": {{ max_irr }},
-      "forfeit": true,
+      "forfeit": {{ rights_forfeit }},
       "use_state_variable": true,
       "reset_month": {{ reset_month_rights }},
       "reset_debit_right": "laja_vol_gasto_anticipado",
+      {% if balance_cost %}
+      "reset_debit_mode": "remaining",
+      {% endif %}
       "bound_rule": {
         "reservoir": {{ central }},
         "segments": {{ irr_segments }},
@@ -486,7 +554,7 @@
       "purpose": "generation",
       "eini": {{ ini_elec }},
       "emax": {{ max_elec }},
-      "forfeit": true,
+      "forfeit": {{ rights_forfeit }},
       "use_state_variable": true,
       "reset_month": {{ reset_month_rights }},
       "bound_rule": {
@@ -513,7 +581,7 @@
       "purpose": "mixed",
       "eini": {{ ini_mixed }},
       "emax": {{ max_mixed }},
-      "forfeit": true,
+      "forfeit": {{ rights_forfeit }},
       "use_state_variable": true,
       "reset_month": {{ reset_month_rights }},
       "bound_rule": {

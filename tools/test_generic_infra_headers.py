@@ -25,6 +25,7 @@ GENERIC_HEADERS = (
     "gtopt/signal_handling.hpp",
     "gtopt/signal_manager.hpp",
     "gtopt/solver_status_document.hpp",
+    "gtopt/table_access.hpp",
     "gtopt/table_file_writer.hpp",
 )
 

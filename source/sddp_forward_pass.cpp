@@ -12,12 +12,15 @@
  */
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <filesystem>
 #include <format>
+#include <functional>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -26,9 +29,11 @@
 #include <thread>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <gtopt/as_label.hpp>
+#include <gtopt/basis.hpp>
 #include <gtopt/benders_cut.hpp>
 #include <gtopt/fcut_log.hpp>
 #include <gtopt/future_cost_lp.hpp>
@@ -39,7 +44,9 @@
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/pricing_mode.hpp>
 #include <gtopt/sddp_aperture.hpp>
+#include <gtopt/sddp_backward_seed.hpp>
 #include <gtopt/sddp_common.hpp>
+#include <gtopt/sddp_elastic_accept.hpp>
 #include <gtopt/sddp_forward_crossover.hpp>
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/system_lp.hpp>
@@ -48,93 +55,8 @@
 namespace gtopt
 {
 
-void SDDPMethod::apply_sampled_realization(SceneIndex scene_index,
-                                           PhaseIndex phase_index,
-                                           SceneIndex realization)
-{
-  const auto& sim = planning_lp().simulation();
-  const auto& scene_scenarios = sim.scenes()[scene_index].scenarios();
-  const auto& real_scenarios = sim.scenes()[realization].scenarios();
-  if (scene_scenarios.empty() || real_scenarios.empty()) {
-    return;  // no scenario data to read/write — leave the LP untouched
-  }
-  // v1 convention: ONE sampled path per scene-driver per iteration — the
-  // realization is the drawn scene's FIRST scenario, mirroring the
-  // aperture backward pass's `scene_scenarios.front()` base-scenario
-  // convention (`backward_pass_with_apertures`).
-  const auto& base_scenario = scene_scenarios.front();
-  const auto realization_uid = real_scenarios.front().uid();
-
-  auto& sys = planning_lp().system(scene_index, phase_index);
-  sys.ensure_lp_built();
-  auto& li = sys.linear_interface();
-  const auto& phase_lp = sim.phases()[phase_index];
-
-  // Same per-element visitor shape as the aperture backward pass
-  // (`solve_apertures_for_phase`): every HasUpdateAperture element
-  // (FlowLP + the profile elements) overwrites its (scenario, stage,
-  // block) entries with the realization's values — column-bound pins
-  // for plain flows/profiles, the AR equality-row RHS for an AR-mode
-  // FlowLP (`Flow.inflow_model`); `nullopt` lookups keep the current
-  // value.  Writes are DENSE per registered column/row, so successive
-  // draws fully overwrite each other — no snapshot/restore needed —
-  // and each write is replay-recorded (`set_col_bounds_raw`; equality
-  // RHS via the `pending_rhs` channel of `set_row_bounds_raw`), so a
-  // `LowMemoryMode::compress` release/reload cycle preserves the
-  // sampled data for the backward pass.  Both delta kinds (bounds and
-  // equality-row RHS) keep any resident simplex basis dual-repairable,
-  // so the forward warm-start chain (`basis_cross_mode`) stays
-  // effective under resampling.
-  const auto visitor = [&](auto& e) -> bool
-  {
-    using E = std::remove_cvref_t<decltype(e)>;
-    if constexpr (HasUpdateAperture<E>) {
-      for (const auto& stage : phase_lp.stages()) {
-        std::ignore = e.update_aperture(
-            li,
-            base_scenario,
-            [&e, realization_uid](StageUid st,
-                                  BlockUid bl) -> std::optional<double>
-            { return e.aperture_value(realization_uid, st, bl); },
-            stage);
-      }
-    }
-    return true;
-  };
-  // The aperture-updatable types (FlowLP, profiles) may have been dropped
-  // after the build: `aperture_resident_collections = false`, or an evicted
-  // cell.  Visiting the empty collections then applied nothing and the
-  // forward pass silently kept the scene's own data.
-  // Rehydrate as the aperture backward step does, and drop the transient
-  // copy afterwards so a forward visit does not leave one collection set
-  // resident per cell.
-  const bool rehydrate = !sys.aperture_collections_resident();
-  if (rehydrate) {
-    sys.rebuild_collections_if_needed();
-  }
-  // `aperture_resident_storage = compressed | disk`: the profile / flow
-  // index state is read back for the realization and freed again.
-  sys.restore_aperture_state();
-  visit_elements(sys.collections(), visitor);
-  // Inflow-driven bound rules (`fmin_rule`, axis = inflow) follow the
-  // realization's inflow just written to the Flow columns.
-  std::ignore =
-      apply_inflow_bound_rules(sys.collections(), li, base_scenario, phase_lp);
-  sys.release_aperture_state();
-  if (rehydrate) {
-    sys.clear_disposable_collections();
-  }
-}
-
 namespace
 {
-/// `simulation_state_mode = training`: a free simulation solve keeps its
-/// solution when each outgoing state value is within this relative
-/// tolerance (of `max(1, |trained|)`) of the last training forward value.
-/// The training values may come from barrier solves without crossover, so
-/// the tolerance sits well above the barrier gap (1e-8).
-constexpr double kSimStateMatchTol = 1e-6;
-
 /// The feasibility cuts already installed on phase @p prev_uid of one
 /// scene, as the `>=` rows `fcut_box_clip` checks new rows against.
 [[nodiscard]] std::vector<SparseRow> installed_fcut_rows(const auto& scene_cuts,
@@ -228,6 +150,83 @@ void log_fcut_box_clip(const FcutBoxClip& clip,
                     clip.joint_failed));
   }
 }
+
+/// Warm forward guard, before the seed is installed: true when the cell
+/// must solve cold this time (`forward_warm_fallback_ratio`).  A live
+/// backend keeps the basis of its last solve (HiGHS reuses it for a
+/// simplex run), so it is dropped to make the solve really cold.
+[[nodiscard]] bool forward_warm_guard_blocks_seed(const PhaseStateInfo& state,
+                                                  LinearInterface& li,
+                                                  std::string_view log_tag)
+{
+  if (forward_warm_guard_allows_seed(state.forward_warm_guard)) {
+    return false;
+  }
+  li.clear_basis();
+  SPDLOG_DEBUG("{}: warm forward guard — solving cold this iteration", log_tag);
+  return true;
+}
+
+/// Warm forward guard, after an optimal training forward solve of
+/// @p solve_s seconds: updates the cell's guard and counts a trip.
+void forward_warm_guard_after_solve(PhaseStateInfo& state,
+                                    bool warm,
+                                    double solve_s,
+                                    double ratio,
+                                    std::atomic<int>& trips,
+                                    std::string_view log_tag)
+{
+  if (!forward_warm_guard_note(state.forward_warm_guard, warm, solve_s, ratio))
+  {
+    return;
+  }
+  trips.fetch_add(1, std::memory_order_relaxed);
+  SPDLOG_DEBUG(
+      "{}: warm forward solve {:.3f}s > {} x cold {:.3f}s twice in a row; "
+      "next forward solve of this cell is cold",
+      log_tag,
+      solve_s,
+      ratio,
+      state.forward_warm_guard.cold_solve_s);
+}
+
+/// @p links with their box narrowed to what the solved elastic filter
+/// @p repair moved each state from its trial, plus @p margin LP units on
+/// both sides.  The real-cost clone of a NUMERICAL_ACCEPT is solved in
+/// that box: its slack price alone does not hold a state whose value in
+/// the objective (future cost included) is higher, which was moved by
+/// tens of hm3 for a repair of 1e-4 hm3 (internal #1252).  The repaired
+/// point of the filter is inside, so the clone stays feasible.
+[[nodiscard]] std::vector<StateVarLink> links_within_repair(
+    std::span<const StateVarLink> links,
+    const ElasticSolveResult& repair,
+    double margin)
+{
+  const auto x = repair.clone.get_col_sol_raw();
+  const auto slack = [&](ColIndex col)
+  { return col != ColIndex {unknown_index} ? std::max(x[col], 0.0) : 0.0; };
+  std::vector<StateVarLink> out(links.begin(), links.end());
+  for (auto&& [link, info] : std::views::zip(out, repair.link_infos)) {
+    if (!info.relaxed) {
+      continue;
+    }
+    const double scale = repair.clone.get_col_scale(link.dependent_col);
+    const double move =
+        info.trial_nudge + slack(info.sdn_col) - slack(info.sup_col);
+    const double low =
+        std::max(link.source_low,
+                 (link.trial_value + std::min(move, 0.0) - margin) * scale);
+    const double upp =
+        std::min(link.source_upp,
+                 (link.trial_value + std::max(move, 0.0) + margin) * scale);
+    if (low < upp) {
+      link.source_low = low;
+      link.source_upp = upp;
+    }
+  }
+  return out;
+}
+
 }  // namespace
 
 auto SDDPMethod::forward_error_lp_stem(SceneIndex scene_index,
@@ -335,14 +334,6 @@ auto SDDPMethod::forward_pass(SceneIndex scene_index,
   std::vector<std::vector<double>> snap_states(
       static_cast<std::size_t>(num_phases));
   std::vector<char> snap_spent(static_cast<std::size_t>(num_phases), 0);
-  // Forward tolerance accept (`forward_tolerance_factor`,
-  // `forward_roundoff_factor`): the incoming-state box a phase is
-  // re-solved in once, cold, when its elastic repair is below the
-  // roundoff / solver-tolerance floor; and whether it was spent since
-  // the phase last solved optimally.
-  std::vector<ToleranceAcceptState> tol_states(
-      static_cast<std::size_t>(num_phases));
-  std::vector<char> tol_spent(static_cast<std::size_t>(num_phases), 0);
   // `forward_accept_elastic`: the penalty of an accepted elastic repair
   // (physical $) for the solve at the repaired state, and whether the
   // acceptance was already spent since the phase last solved optimally.
@@ -477,12 +468,6 @@ auto SDDPMethod::forward_pass(SceneIndex scene_index,
           apply_snap_state(prev_st.outgoing_links,
                            snap_states[static_cast<std::size_t>(phase_idx)],
                            li);
-      if (apply_tolerance_state(prev_st.outgoing_links,
-                                tol_states[static_cast<std::size_t>(phase_idx)],
-                                li))
-      {
-        snapped = true;
-      }
 
       SPDLOG_TRACE(
           "SDDP Forward [i{} s{} p{}]: propagated {} state vars from phase {}",
@@ -672,87 +657,13 @@ auto SDDPMethod::forward_pass(SceneIndex scene_index,
       }
     }
 
-    // ── Forward sampling (`ForwardSamplingMode::resampled`) ───────────
-    //
-    // Stagewise re-draw: overwrite this phase's stochastic bounds with a
-    // probability-weighted scene realization drawn at the phase boundary.
-    // The draw is a pure function of (iteration, scene, phase)
-    // (`sample_forward_realization`), so a BACKTRACKING re-entry of the
-    // same phase re-draws the SAME realization and thread scheduling is
-    // irrelevant.  Phase 0 keeps the scene-driver's own data (the
-    // initial scene IS the draw — the multicut LB `Σ_s V_s(0)` sums over
-    // initial scenes s, theorem doc §8).  Training iterations cache the
-    // drawn id on the phase state so the backward target re-solve uses
-    // the SAME realization; the simulation pass restores the persistent
-    // per-scene data (and clears the cache) so final outputs keep
-    // per-scene semantics.  Fully gated: `persistent` (default) never
-    // enters this block — byte-identical legacy forward pass, including
-    // the basis capture below.
-    //
-    // Snowmelt rule (`Stage.dependent_hydrology`, PLP `FDesh = T`): a
-    // phase that keeps the scene's own hydrology
-    // (`phase_keeps_scene_hydrology`) is NOT re-drawn — its dependent
-    // apertures keep the forward inflow and the cut lands on the solving
-    // scene's own column, and under `persistent` the class carries over
-    // the identity transition out of a dependent phase.  It restores the
-    // scene's own data when an earlier draw left a foreign realization.
-    const bool keep_scene_hydrology =
-        m_options_.forward_sampling == ForwardSamplingMode::resampled
-        && phase_keeps_scene_hydrology(planning_lp().simulation(),
-                                       phase_index,
-                                       m_options_.dependent_hydrology_mode);
-    if (m_options_.forward_sampling == ForwardSamplingMode::resampled
-        && phase_index)
-    {
-      if (!in_simulation && !keep_scene_hydrology) {
-        const auto realization =
-            sample_forward_realization(planning_lp().simulation(),
-                                       iteration_index,
-                                       scene_index,
-                                       phase_index);
-        apply_sampled_realization(scene_index, phase_index, realization);
-        state.sampled_scene = realization;
-        SPDLOG_TRACE(
-            "SDDP Forward [i{} s{} p{}]: resampled realization -> scene {}",
-            gtopt::uid_of(iteration_index),
-            uid_of(scene_index),
-            uid_of(phase_index),
-            uid_of(realization));
-      } else if (state.sampled_scene.value_or(scene_index) != scene_index) {
-        // Simulation pass evaluates the PERSISTENT per-scene policy (and
-        // a snowmelt phase keeps the scene's own hydrology): restore the
-        // scene-driver's own data if a training iteration left a foreign
-        // realization pinned on this cell.
-        apply_sampled_realization(scene_index, phase_index, scene_index);
-        state.sampled_scene.reset();
-      }
+    // ── Forward sampling (`forward_sampling_mode`): re-draw this
+    // phase's stochastic data (`apply_forward_sampling`).  `persistent`
+    // (default) never enters it.
+    if (m_options_.forward_sampling != ForwardSamplingMode::persistent) {
+      apply_forward_sampling(
+          scene_index, phase_index, iteration_index, in_simulation, state);
     }
-
-    // ── Simulation on the training trajectory ─────────
-    //
-    // `simulation_state_mode = training`: when the free simulation's upper
-    // bound departed from the training one, the simulation is re-run on
-    // the trajectory the training bounds certify (`m_sim_pin_scenes_`, set
-    // by the sync simulation block).  In that re-run each phase is first
-    // solved free; when its OUTGOING state values match the last
-    // training forward values (`kSimStateMatchTol`) that solution is kept,
-    // so a phase with unique optimal states keeps its free vertex and its
-    // duals byte for byte.  When they depart — a face of equally optimal
-    // end states (a spilling reservoir) where the crossover vertex lands on
-    // an edge the cuts underestimate — the outgoing state columns are fixed
-    // (lo = hi) to the training values and the phase is re-solved (vertex
-    // duals of the state-fixed problem).  The incoming state follows by
-    // itself: `propagate_trial_values` above carried the previous phase's
-    // (matched or fixed) value.  Every other solve of the cell (training, a
-    // scene without a training trajectory, `free`) restores the original
-    // bounds first: the pins live on the cell because the LP can outlive
-    // this method (cascade levels).  `unpin_cols` is a no-op when nothing
-    // is pinned.
-    const bool sim_follow_training = in_simulation
-        && scene_index < std::ssize(m_sim_pin_scenes_)
-        && m_sim_pin_scenes_[scene_index] != 0U && !state.outgoing_links.empty()
-        && state.training_state_values.size() == state.outgoing_links.size();
-    system.unpin_cols();
 
     // If lp_debug is enabled, write LP file (pre-solve state) then optionally
     // submit gzip compression as a fire-and-forget async task.
@@ -832,27 +743,38 @@ auto SDDPMethod::forward_pass(SceneIndex scene_index,
     //     the forward→forward seed took several times more dual pivots per
     //     solve (worse than a cold presolved solve) than the backward basis.
     auto fwd_opts = effective_opts;
+    // This solve starts from an installed seed with a simplex method.
+    bool fwd_warm = false;
     {
       const auto bcm = m_options_.basis_cross_mode;
-      const Basis* seed = nullptr;
+      // The chosen slot's basis (unpacked under `basis_storage =
+      // compressed`; the resident one otherwise), alive for this solve.
+      std::shared_ptr<const Basis> seed_hold;
       if ((bcm == BasisCrossMode::backward_to_forward
            || bcm == BasisCrossMode::full_cross)
           && !state.backward_basis.empty())
       {
-        seed = &state.backward_basis;  // backward → forward (cross)
+        seed_hold = state.backward_basis.view();  // backward → forward
       }
-      if (seed == nullptr
+      if (seed_hold == nullptr
           && (bcm == BasisCrossMode::warm || bcm == BasisCrossMode::full_cross)
           && !state.forward_basis.empty())
       {
-        seed = &state.forward_basis;  // forward → forward
+        seed_hold = state.forward_basis.view();  // forward → forward
+      }
+      const Basis* seed = seed_hold.get();
+      // Warm forward guard (`forward_warm_fallback_ratio`): a cell whose
+      // warm solves were repeatedly slower than its cold one solves cold
+      // once (no seed), re-capturing a fresh basis and cold reference.
+      // Training only: the simulation pass neither reads nor updates it.
+      if (seed != nullptr && !in_simulation
+          && forward_warm_guard_blocks_seed(state, li, li.get_log_tag()))
+      {
+        seed = nullptr;
       }
       // Tolerance snap: a cold solve with presolve, no seeded basis — the
       // warm basis is the one that just reported infeasibility.
       const bool seeded = !snapped && seed != nullptr && li.set_basis(*seed);
-      if (!in_simulation) {
-        note_forward_seed(!snapped && seed != nullptr, seeded);
-      }
       if (snapped) {
         fwd_opts.advanced_basis = false;
         fwd_opts.presolve = true;
@@ -867,6 +789,27 @@ auto SDDPMethod::forward_pass(SceneIndex scene_index,
         fwd_opts =
             seeded_forward_options(fwd_opts, m_options_.forward_param_profile);
       }
+      // A seed counts as seeded only when the forward method reads it: a
+      // barrier forward (the `main` profile keeps the pass default) never
+      // does (internal #1108; the solve warns once at its start).
+      if (!in_simulation) {
+        note_forward_seed(
+            !snapped && seed != nullptr, seeded, forward_seed_usable(fwd_opts));
+      }
+      fwd_warm = seeded && forward_seed_usable(fwd_opts);
+    }
+
+    // A proof of infeasibility goes straight to the elastic filter, whose
+    // NUMERICAL_ACCEPT below treats a repair within the tolerance floor
+    // as feasible: a better check of a numerical verdict than a second
+    // algorithm.  Only where that accept can run (a phase with an
+    // incoming state, a tolerance factor on); elsewhere the solver still
+    // confirms the proof with another algorithm.
+    if (phase_index
+        && (m_options_.forward_tolerance_factor > 0.0
+            || m_options_.forward_roundoff_factor > 0.0))
+    {
+      fwd_opts.confirm_infeasibility = false;
     }
 
     // Solve directly — already running in a pool thread.
@@ -874,63 +817,32 @@ auto SDDPMethod::forward_pass(SceneIndex scene_index,
                  gtopt::uid_of(iteration_index),
                  uid_of(scene_index),
                  uid_of(phase_index));
-    auto result = li.resolve(fwd_opts);
+    const double fwd_solve_t0 = li.solver_stats().total_solve_time_s;
+    const auto result = li.resolve(fwd_opts);
+    if (!in_simulation && result.has_value() && li.get_status() == 0) {
+      forward_warm_guard_after_solve(
+          state,
+          fwd_warm,
+          li.solver_stats().total_solve_time_s - fwd_solve_t0,
+          m_options_.forward_warm_fallback_ratio,
+          m_forward_warm_guard_trips_,
+          li.get_log_tag());
+    }
     SPDLOG_TRACE("SDDP Forward [i{} s{} p{}]: resolve end status={}",
                  gtopt::uid_of(iteration_index),
                  uid_of(scene_index),
                  uid_of(phase_index),
                  li.get_status());
 
-    if (sim_follow_training && result.has_value() && li.get_status() == 0) {
-      const auto free_sol = li.get_col_sol();
-      const bool departs = std::ranges::any_of(
-          enumerate(state.outgoing_links),
-          [&](const auto& item)
-          {
-            const auto& [i, link] = item;
-            const double trained = state.training_state_values[i];
-            return std::abs(free_sol[link.source_col] - trained)
-                > kSimStateMatchTol * std::max(1.0, std::abs(trained));
-          });
-      if (departs) {
-        std::vector<ColIndex> pin_cols;
-        pin_cols.reserve(state.outgoing_links.size());
-        for (const auto& link : state.outgoing_links) {
-          pin_cols.push_back(link.source_col);
-        }
-        system.pin_cols(pin_cols, state.training_state_values);
-        m_sim_pinned_solves_.fetch_add(1, std::memory_order_relaxed);
-        SPDLOG_DEBUG(
-            "{}: free simulation states depart from the training "
-            "trajectory; re-solving with them fixed",
-            sddp_log("Forward",
-                     gtopt::uid_of(iteration_index),
-                     uid_of(scene_index),
-                     uid_of(phase_index)));
-        result = li.resolve(fwd_opts);
-        // Same LP and same cuts as the training solve that produced the
-        // fixed values, so this should always be optimal.  If it is not
-        // (e.g. a backtrack moved the incoming state), give up the pins
-        // for this cell and keep the free solve.
-        if (!result.has_value() || li.get_status() != 0) {
-          SPDLOG_WARN(
-              "{}: simulation solve with the outgoing states fixed to the "
-              "last training forward values is not optimal (status {}); "
-              "keeping the free solve of this phase",
-              sddp_log("Forward",
-                       gtopt::uid_of(iteration_index),
-                       uid_of(scene_index),
-                       uid_of(phase_index)),
-              li.get_status());
-          m_sim_pin_fallbacks_.fetch_add(1, std::memory_order_relaxed);
-          system.unpin_cols();
-          result = li.resolve(fwd_opts);
-        }
-      }
-    }
-
     // Capture status before any release — release loses specific codes.
-    const auto solve_status = li.get_status();
+    // Test hook (`set_forward_infeasibility_injector`): the solve is
+    // reported infeasible (status 2) whatever the solver said, as a
+    // solver that flags a feasible LP infeasible numerically would.
+    const bool injected_infeasible =
+        m_forward_infeasibility_injector_
+        && m_forward_infeasibility_injector_(
+            scene_index, phase_index, iteration_index);
+    const auto solve_status = injected_infeasible ? 2 : li.get_status();
 
     // ── Fix-integers dual-recovery pass (simulation pass only) ──────────
     //
@@ -1030,6 +942,369 @@ auto SDDPMethod::forward_pass(SceneIndex scene_index,
         }
       }
     }
+
+    // The solved phase: cache its solution for the backward pass and
+    // the next phase, then advance.  Runs on an optimal solve of the
+    // phase LP, and on a NUMERICAL_ACCEPT (@p numerical_accept: the
+    // solver declared the LP infeasible, its elastic repair V is within
+    // the tolerance floor and the real-cost elastic clone's solution was
+    // installed on the LP, `install_elastic_accept_solution`).  An error
+    // ends the scene.
+    const auto finish_solved_phase =
+        [&](bool numerical_accept,
+            std::optional<Basis> accept_basis = {}) -> std::optional<Error>
+    {
+      // Phase solved normally — counter is intentionally NOT reset.
+      // Persistent counter (PLP convention): a (scene, phase) that flaps
+      // between feasible and infeasible across iterations should still
+      // accumulate towards the multi_cut auto-switch threshold; the
+      // intermittent successes don't mean the elastic cut history is
+      // adequate.  See docs/methods/sddp.md §S5.4.
+      // A numerical accept was recorded as an elastic cell and its kappa
+      // taken from the real-cost clone (the LP's own solve failed).
+      // A scene that adopted the shared root phase 0 and then stepped
+      // back to solve it itself (elastic backtrack) reports its own LP.
+      if (!phase_index
+          && std::cmp_less(static_cast<Index>(scene_index),
+                           m_shared_root_lb_.size()))
+      {
+        m_shared_root_lb_[static_cast<std::size_t>(scene_index)].reset();
+      }
+      if (!numerical_accept) {
+        m_phase_grid_.record(gtopt::uid_of(iteration_index),
+                             uid_of(scene_index),
+                             uid_of(phase_index),
+                             GridCell::Forward);
+        // Track max kappa from forward solve
+        update_max_kappa(scene_index, phase_index, li, iteration_index);
+      }
+
+      // Cache solution data for the backward pass — must happen before
+      // release_backend() which may discard cached solution vectors.
+      // Store the objective in physical ($) space so the backward pass
+      // can call `build_benders_cut_physical` without re-applying
+      // `scale_objective`.  We also use the physical view for the
+      // ``forward_objective`` accumulation below: the alpha column's
+      // physical contribution is ``alpha_col_LP * scale_alpha``
+      // (= ``alpha_val``), so subtracting it from a physical ``obj``
+      // produces a unit-consistent ``opex`` regardless of
+      // ``scale_objective``.  The earlier code subtracted a LP-raw
+      // ``obj`` (= physical / scale_objective) from a physical
+      // ``alpha_val``, which silently broke ``upper_bound`` whenever
+      // ``scale_objective != 1`` after the second SDDP iteration once
+      // alpha started carrying inherited-cut weight.
+      const auto obj_physical = li.get_obj_value();
+      state.forward_full_obj_physical = obj_physical;
+      // The real-cost clone of a numerical accept is solved with
+      // crossover: vertex duals.
+      state.forward_interior = !numerical_accept && is_interior_solve(fwd_opts);
+      // The master value is a lower bound only when its future cost is
+      // not pinned at 0 without a non-negativity proof: read the pin as
+      // the solve saw it (cuts added by the coming backward pass do not
+      // change that value).
+      if (phase_index == first_phase_index()) {
+        state.forward_alpha_pinned = target_future_cost_pinned(
+            scene_index,
+            phase_index,
+            planning_lp().system(scene_index, phase_index),
+            SystemKind::forward);
+      }
+      if (state.forward_interior) {
+        // Cut validity rests on dual feasibility: log how far the interior
+        // duals are from it (the intercept guard only covers the gap).
+        const auto di = dual_infeasibility(li.get_col_low_raw(),
+                                           li.get_col_upp_raw(),
+                                           li.get_col_cost_raw(),
+                                           li.get_col_sol_raw(),
+                                           li.get_row_low_raw(),
+                                           li.get_row_upp_raw(),
+                                           li.get_row_dual_raw(),
+                                           0.5 * li.infinity());
+        SPDLOG_INFO(
+            "SDDP Forward [i{} s{} p{}]: interior duals — max dual "
+            "infeasibility col {:.3e} row {:.3e}, Σ viol·max(1,|x|) {:.3e} "
+            "(raw LP units; cut guard {:.3e})",
+            gtopt::uid_of(iteration_index),
+            uid_of(scene_index),
+            uid_of(phase_index),
+            di.max_col,
+            di.max_row,
+            di.weighted,
+            interior_cut_rel_gap * std::max(1.0, std::abs(obj_physical)));
+      }
+
+      // Physical-space, optimal-only bound-clamped view (see
+      // `LinearInterface::get_col_sol`) — scrubs at-bound solver noise
+      // so the next phase's `propagate_trial_values` pin stays inside
+      // the target column's physical bound box.
+      const auto sol_phys = li.get_col_sol();
+      const auto rc = li.get_col_cost_raw();
+
+      // Mirror per-state-variable runtime values onto the persistent
+      // StateVariable objects.  These replace the former per-PhaseState
+      // full-vector caches for both next-phase trial-value propagation
+      // and backward-pass cut construction.  Cuts always use reduced
+      // costs, so row duals are never needed here.
+      capture_state_variable_values(scene_index, phase_index, sol_phys, rc);
+      system.capture_operation_solution(sol_phys);
+      if (m_forward_solved_observer_) {
+        m_forward_solved_observer_(scene_index, phase_index);
+      }
+      cut_oracle_capture(scene_index, phase_index);
+
+      // Last training trajectory (diagnostics / tests): the outgoing state
+      // values of this optimal training solve (physical, bound-clamped —
+      // the same values `propagate_trial_values` hands to the next phase).
+      // Never written by the simulation pass.
+      if (!in_simulation) {
+        state.training_state_values.resize(state.outgoing_links.size());
+        for (auto&& [i, link] : enumerate(state.outgoing_links)) {
+          state.training_state_values[i] = sol_phys[link.source_col];
+        }
+        state.training_state_iteration = iteration_index;
+      }
+
+      // Strip the future-cost α from the realised opex so the UB sums only
+      // stage costs.  Default path: the objective's future term is
+      // `Σ_r w_r · varphi_r_phys` with the SAME per-column weights
+      // (`alpha_col_weights` — M4 `w_r = p_s` under multicut, MK1
+      // `w_{s,m'}` under markov) used to price the columns at
+      // registration (`register_alpha_variables`) — walk the cell's α
+      // registry (contiguous uids from `sddp_alpha_uid`, the
+      // `alpha_cols_on_cell` convention) and remove exactly that.
+      // Single-α layouts have one column and `w = 1.0`: byte-identical
+      // to the legacy `varphi_0 × scale_alpha` strip.  Under multicut
+      // the pre-fix varphi_0-only full-weight strip biased the UB by
+      // `(varphi_0 − w·Σ_r varphi_r)·scale_alpha` per cell (theorem doc
+      // §8 "UB strip", ledger §1.1 — FIXED 2026-07-08; regression gate:
+      // the UB-parity test in `test_sddp_bounds_sanity.cpp`).  Each
+      // `col_sol()` is the raw LP value (var_scale = scale_alpha), so
+      // `× scale_alpha` recovers physical $.  Under `use_user_alpha`
+      // (piece 5 step 2c) the built-in α is suppressed (never a state
+      // variable → the registry walk would find nothing, inflating the
+      // UB by the cost-to-go); instead read the USER α's col_sol()
+      // directly — its `var_scale = 1` so the raw LP value is already
+      // physical, with NO `× scale_alpha`.  Compress-safe element read.
+      double alpha_val = 0.0;
+      // Weighted future-cost term of this cell (physical $).  Equal to
+      // `alpha_val` except under `phi_expectation` on the last phase,
+      // where it is recorded for the boundary-cut gap diagnostics but
+      // NOT stripped from the UB.
+      double future_val = 0.0;
+      const bool phi_terminal =
+          m_options_.boundary_cuts_mode == BoundaryCutsMode::phi_expectation
+          && phase_index == planning_lp().simulation().last_phase_index();
+      if (const auto ua_uid = gtopt::active_user_alpha_uid(planning_lp())) {
+        const auto* ua_svar = find_user_alpha_state_var(
+            planning_lp().simulation(), scene_index, phase_index, *ua_uid);
+        alpha_val = (ua_svar != nullptr) ? ua_svar->col_sol() : 0.0;
+        future_val = alpha_val;
+      } else {
+        const auto sa = m_options_.scale_alpha;
+        const auto& sim = planning_lp().simulation();
+        // Registry walk: collect each varphi's raw LP value in uid
+        // order; the layout length then selects the pricing rule via
+        // the shared accessor (uniform M4 for none/multicut and for
+        // the terminal phase, MK1 per-state weights for non-terminal
+        // markov phases, `p_s/NVarPhi` for the φ-expectation terminal
+        // layout) — the strip and the registration pricing read the
+        // identical weights by construction.  The walk stops at the
+        // first uid gap and is NOT capped at `scene_count()` (the
+        // φ-expectation terminal layout has NVarPhi > scene_count
+        // columns; keep the walk shape identical to `alpha_cols_on_cell`).
+        std::vector<double> alpha_sols;
+        for (SceneIndex src {0};; ++src) {
+          const auto* alpha_svar =
+              find_alpha_state_var(sim, scene_index, phase_index, src);
+          if (alpha_svar == nullptr) {
+            break;  // α uids are contiguous — first gap ends the layout
+          }
+          alpha_sols.push_back(alpha_svar->col_sol());
+        }
+        const auto weights = alpha_col_weights(
+            sim,
+            m_options_.cut_sharing,
+            &m_options_.markov,
+            scene_index,
+            alpha_sols.size(),
+            phase_index == sim.last_phase_index(),
+            phi_terminal ? m_boundary_phi_count_ : 0,
+            m_options_.dependent_hydrology_mode
+                    == DependentHydrologyMode::persistent
+                && phase_has_dependent_hydrology(sim.phases()[phase_index]));
+        for (const auto& [r, w] : enumerate(weights)) {
+          future_val += w * alpha_sols[r] * sa;
+        }
+        // `BoundaryCutsMode::phi_expectation`: do NOT strip the terminal
+        // future term.  PLP's per-sim UB (`ZSPF`, `getprim.f`) keeps the
+        // full Z at the LAST stage (`ZSPFAdd`), i.e. the terminal
+        // Φ = (1/NVarPhi) Σ_j φ_j evaluated at the REALIZED terminal
+        // volumes rides in the UB.  Leaving `alpha_val = 0` here makes
+        // `forward_objective` = full terminal objective
+        // = p_s·(stage cost) + (p_s/NVarPhi)·Σ_j φ_j(V_end), so the
+        // scene UB — and the reported gap — carry the same terminal FCF
+        // the LB carries through α (theorem doc §9 "phi_expectation").
+        // Intermediate phases strip normally.
+        if (!phi_terminal) {
+          alpha_val = future_val;
+        }
+      }
+      state.forward_future_cost = future_val;
+      // An accepted elastic repair (`forward_accept_elastic`): the
+      // invented state energy is priced into the realised cost, so the
+      // UB carries it; the LB is untouched.
+      state.forward_accept_penalty = accepted_penalty;
+      state.forward_objective = obj_physical - alpha_val + accepted_penalty;
+
+      // Convergence indicators: read the (sparse) slack column values
+      // straight out of the just-solved LP and accumulate them into
+      // `linear_interface().solver_stats()`.  Single-writer on this
+      // task's thread — same regime as `update_max_kappa` two lines
+      // above — so no synchronisation is required.  Must run before
+      // `release_backend()` below because the accumulator reads
+      // `li.get_col_sol()` for ~O(reservoirs + flow-rights + demands)
+      // sparse lookups and the live backend serves them cheapest.
+      system.accumulate_convergence_indicators(scene_index, phase_index);
+      if (m_options_.capture_demand_losses) {
+        system.capture_demand_losses();
+      }
+      // Agreement reward terms of this solve (UB_net reporting); same
+      // live-backend precondition as the indicators above.
+      state.forward_agreement_rewards = system.agreement_rewards_objective();
+
+      // Capture this forward solve's simplex basis for reuse.  It seeds the
+      // NEXT iteration's forward solve of this cell (forward→forward, modes
+      // warm / full_cross) and/or the backward dual re-solve later THIS
+      // iteration (forward→backward, modes forward_to_backward / full_cross).
+      // Must run before `release_backend()` (get_basis reads the live
+      // backend).  Training pass only: the simulation pass has no backward
+      // pass, and its fix-integers re-solve would overwrite the basis anyway.
+      // get_basis() returns nullopt on backends without basis save/restore
+      // (only CPLEX/HiGHS support it) → capture is skipped.
+      // After a numerical accept the backend holds the basis of the solve
+      // that was declared infeasible: the basis captured is then
+      // @p accept_basis, the real-cost clone's vertex basis projected onto
+      // the LP (`elastic_accept_basis`), the basis of the installed
+      // solution; none when it does not project.  Also captured when the
+      // backward pass seeds from it whatever the mode
+      // (`backward_seed_source` forward, or auto when this solve is a
+      // vertex: sddp_backward_seed.hpp).  Under auto an interior solve
+      // drops a basis captured earlier: the chain start then stays cold
+      // rather than seeding from another iteration's vertex.
+      if (!in_simulation && (!numerical_accept || accept_basis.has_value())) {
+        if (forward_basis_captured(m_options_.basis_cross_mode,
+                                   m_options_.backward_seed_source,
+                                   m_options_.aperture_seed_basis,
+                                   /*forward_vertex=*/!state.forward_interior))
+        {
+          if (auto basis =
+                  numerical_accept ? std::move(accept_basis) : li.get_basis();
+              basis.has_value())
+          {
+            state.forward_basis.store(std::move(*basis),
+                                      m_options_.basis_pack_options());
+          }
+        } else if (forward_basis_captured(m_options_.basis_cross_mode,
+                                          m_options_.backward_seed_source,
+                                          m_options_.aperture_seed_basis))
+        {
+          state.forward_basis.clear();
+        }
+      }
+
+      // Release solver backend — no-op when low_memory is off.
+      //
+      // The flat-LP snapshot IS retained here even during simulation
+      // Pass 1, because a later phase's solve may hit the elastic
+      // branch and need to `ensure_lp_built()` an earlier phase to
+      // install an fcut on it (see the elastic → fcut path above).
+      // That reconstruct needs the earlier phase's snapshot intact.
+      //
+      // Aggressive snapshot drop runs AFTER Pass 1's retry loop has
+      // converged — at that point no further in-pass reconstruct is
+      // possible and only `PlanningLP::write_out` remains, which reads
+      // from the Phase-2a cache and re-flattens `System` element
+      // arrays (no snapshot needed).  See `drop_sim_snapshots()` on
+      // PlanningLP called by `SDDPMethod::simulation_pass`.
+      // Requirement rows relaxed by an accepted repair are hard again;
+      // this phase now carries its shortfall to the next one.
+      restore_accepted_rows();
+      accept_carry[cur_pidx] = accepted_short;
+      if (phase_idx > 0) {
+        accept_carry[cur_pidx - 1] = 0.0;
+      }
+      system.release_backend();
+      // `share_cell_scales`: a visit that left this cell with private
+      // copies of scale vectors equal to its siblings' (a reconstruct
+      // whose replay re-adds rows, a privatising write) shares them again
+      // NOW, so the resident scale metadata does not grow with the number
+      // of cells visited before the end-of-iteration sweep (and in the
+      // async and simulation passes, which have no such sweep).  Safe:
+      // during a forward pass a (scene, phase) cell is touched only by
+      // the task running its scene (cross-scene cut writes happen after
+      // the passes join), no view of its scales outlives the release (a
+      // pre-release view points into the backend just freed), and a clone
+      // holding the old vector keeps it alive through its own reference.
+      // No-op unless `share_cell_scales` and `compress`.
+      li.park_released_cell();
+      // `off` keeps the backend; drop only the plugin's getter scratch
+      // (CPLEX/Gurobi/MindOpt copy-out buffers, ~0.8 MiB per CEN cell).
+      // Every value above is already captured into `state`, and later
+      // readers refill on demand.  No-op once the backend is released.
+      if (m_options_.free_solver_scratch) {
+        li.release_backend_scratch();
+      }
+
+      // Guard against solver returning "optimal" with NaN values
+      // (can happen when inherited cuts cause ill-conditioning).
+      if (std::isnan(state.forward_objective)) {
+        SPDLOG_WARN(
+            "SDDP Forward [i{} s{} p{}]: solve returned optimal but"
+            " forward_objective is NaN (obj={}, alpha={})",
+            gtopt::uid_of(iteration_index),
+            uid_of(scene_index),
+            uid_of(phase_index),
+            obj_physical,
+            alpha_val);
+        return Error {
+            .code = ErrorCode::SolverError,
+            .message = std::format("{}: optimal status but NaN in solution",
+                                   sddp_log("Forward",
+                                            gtopt::uid_of(iteration_index),
+                                            uid_of(scene_index),
+                                            uid_of(phase_index))),
+        };
+      }
+
+      // Per-(scene, phase) progress at INFO so operators can `tail -f`
+      // the log and watch each scene advance through its phase grid.
+      // Compact format (`opex=12.3M`) keeps the line short enough for
+      // a wide terminal even with N=16 scenes posting concurrently.
+      // The aggregate scene-end "opex=…" line still emits below.
+      // Routes through `sddp_log()` so the key matches the backward /
+      // aperture / forward-elastic call sites — `[iN sM pK]`, no `/T`.
+      SPDLOG_INFO("{}: opex={} (obj={}, α={}{}{}){}",
+                  sddp_log("Forward",
+                           gtopt::uid_of(iteration_index),
+                           uid_of(scene_index),
+                           uid_of(phase_index)),
+                  format_si(state.forward_objective),
+                  format_si(obj_physical),
+                  format_si(alpha_val),
+                  accepted_penalty != 0.0 ? ", elastic-accepted penalty=" : "",
+                  accepted_penalty != 0.0 ? format_si(accepted_penalty)
+                                          : std::string {},
+                  numerical_accept ? " [NUMERICAL_ACCEPT]" : "");
+
+      // An optimal solve re-arms the tolerance snap of this phase.
+      snap_spent[static_cast<std::size_t>(phase_idx)] = 0;
+      accept_spent[static_cast<std::size_t>(phase_idx)] = 0;
+
+      // Advance: phase_idx moves forward to p+1.  Backtracking paths
+      // decrement phase_idx instead (see elastic branch above).
+      ++phase_idx;
+      return std::nullopt;
+    };
 
     if (!result.has_value() || solve_status != 0) {
       // The elastic clones see the requirement rows hard again.
@@ -1209,20 +1484,20 @@ auto SDDPMethod::forward_pass(SceneIndex scene_index,
         // Track max kappa from elastic solve (single use of clone).
         update_max_kappa(
             scene_index, phase_index, elastic_result->clone, iteration_index);
-        // Increment infeasibility counter for this (scene, phase)
-        ++m_infeasibility_counter_[scene_index][phase_index];
-
-        // Forward tolerance accept: a repair V, in the
-        // units of the cut it would emit, at most max(c·eps·|rhs|,
-        // k·feasible_eps) is roundoff of that cut or the solver's own
-        // feasibility tolerance (Colombia s3 p34, CPLEX: V = 2.6e-13 at
-        // |rhs| = 2569, the original phase infeasible, the clone not).
-        // Such a cut cannot separate its trial, so no fcut, no
-        // backtrack: re-solve p once, cold, at the clone's solution —
-        // incoming state within ±k·feasible_eps of the clone's (inside
-        // the source box), installed cut rows relaxed by the clone's z.
-        if (const auto tpidx = static_cast<std::size_t>(phase_idx); phase_index
-            && tol_spent[tpidx] == 0
+        // NUMERICAL_ACCEPT (internal #1029, owner design 2026-12-18): a
+        // repair V_unit, in the units of the cut it would emit, at most
+        // the tolerance floor max(c·eps·|rhs|, k·feasible_eps)
+        // (`elastic_tolerance_gap`; c = forward_roundoff_factor, k =
+        // forward_tolerance_factor) is roundoff of that cut or the
+        // solver's own feasibility tolerance (Colombia s3 p34, CPLEX:
+        // V = 2.6e-13 at |rhs| = 2569, the phase infeasible, the clone
+        // not).  The LP is feasible: no fcut, no backtrack, no re-solve.
+        // The real-cost elastic clone (`elastic_accept_solve`: the
+        // original objective plus the state slacks priced at the elastic
+        // energy value, the same solve that values an aperture) IS the
+        // phase's solution; it is installed on the LP and the phase
+        // finishes like an optimal solve.
+        if (phase_index
             && (m_options_.forward_tolerance_factor > 0.0
                 || m_options_.forward_roundoff_factor > 0.0))
         {
@@ -1236,84 +1511,119 @@ auto SDDPMethod::forward_pass(SceneIndex scene_index,
                                     m_options_.forward_roundoff_factor,
                                     m_options_.forward_tolerance_factor,
                                     feas_eps);
-          auto state = gap.within
-              ? tolerance_accept_state(
-                    *elastic_result,
-                    in_links,
-                    m_options_.forward_tolerance_factor * feas_eps)
-              : std::nullopt;
-          if (state.has_value()) {
-            std::vector<AcceptRowShort> shorts;
-            const auto sol_raw = elastic_result->clone.get_col_sol_raw();
-            for (const auto& fi : elastic_result->fcut_infos) {
-              if (fi.row == RowIndex {unknown_index}
-                  || fi.z_col == ColIndex {unknown_index}
-                  || !(sol_raw[fi.z_col] > 0.0))
-              {
-                continue;
+          if (gap.within) {
+            system.ensure_lp_built();
+            const auto accept_links = links_within_repair(
+                in_links,
+                *elastic_result,
+                tolerance_accept_floor(gap.rhs_abs,
+                                       m_options_.forward_roundoff_factor,
+                                       1.0,
+                                       feas_eps));
+            auto accepted = elastic_accept_solve(
+                li,
+                accept_links,
+                m_options_.elastic_penalty,
+                opts,
+                ElasticCostPolicy {
+                    .energy_alpha = m_options_.elastic_energy_alpha,
+                    .base_cost = m_options_.elastic_base_cost.value_or(
+                        mean_value_energy_weight(in_links)),
+                    .second_pass = elastic_second_pass_algorithm(
+                        m_options_.elastic_second_pass),
+                });
+            if (accepted.has_value()
+                && install_elastic_accept_solution(li, in_links, *accepted))
+            {
+              SPDLOG_INFO(
+                  "SDDP Forward [i{} s{} p{}]: declared infeasible "
+                  "(status {}), elastic repair V={:.3e} within the "
+                  "tolerance floor {:.3e} (|rhs|={:.6g}, roundoff c={:.3g}, "
+                  "tolerance k={:.3g}, feasible_eps={:.3g}) — "
+                  "NUMERICAL_ACCEPT, no fcut, no re-solve: the real-cost "
+                  "elastic solution is the phase's (state moved by "
+                  "{:.3g}, repair cost {:.6g})",
+                  gtopt::uid_of(iteration_index),
+                  uid_of(scene_index),
+                  uid_of(phase_index),
+                  solve_status,
+                  gap.v_unit,
+                  gap.floor,
+                  gap.rhs_abs,
+                  m_options_.forward_roundoff_factor,
+                  m_options_.forward_tolerance_factor,
+                  feas_eps,
+                  accepted->max_move,
+                  accepted->repair_cost);
+              if (m_fcut_log_.enabled()) {
+                m_fcut_log_.write(std::format(
+                    "NUMERICAL_ACCEPT iter={} scene={} phase={} "
+                    "V={:.17g} V_clone={:.17g} rhs_abs={:.17g} "
+                    "floor={:.17g} max_move={:.17g} repair_cost={:.17g} "
+                    "value={:.17g}",
+                    gtopt::uid_of(iteration_index),
+                    uid_of(scene_index),
+                    uid_of(phase_index),
+                    gap.v_unit,
+                    gap.v_clone,
+                    gap.rhs_abs,
+                    gap.floor,
+                    accepted->max_move,
+                    accepted->repair_cost,
+                    accepted->value));
               }
-              shorts.push_back(AcceptRowShort {
-                  .row = fi.row,
-                  .z_raw = sol_raw[fi.z_col],
-                  .name = "tolerance",
-              });
+              update_max_kappa(scene_index,
+                               phase_index,
+                               accepted->elastic.clone,
+                               iteration_index);
+              m_forward_numerical_accepts_.fetch_add(1,
+                                                     std::memory_order_relaxed);
+              if (auto err = finish_solved_phase(
+                      /*numerical_accept=*/true,
+                      elastic_accept_basis(li, in_links, *accepted));
+                  err)
+              {
+                return std::unexpected(std::move(*err));
+              }
+              continue;
             }
-            SPDLOG_INFO(
-                "SDDP Forward [i{} s{} p{}]: elastic repair V={:.3e} "
-                "within the tolerance floor {:.3e} (|rhs|={:.6g}, "
-                "roundoff c={:.3g}, tolerance k={:.3g}) — TOLERANCE_ACCEPT, "
-                "no fcut; re-solving p{} cold at the elastic solution "
-                "(state moved by {:.3g}, {} cut row(s) relaxed)",
+            SPDLOG_WARN(
+                "SDDP Forward [i{} s{} p{}]: elastic repair V={:.3e} within "
+                "the tolerance floor {:.3e} but the real-cost elastic "
+                "solve failed; handling the phase as infeasible",
                 gtopt::uid_of(iteration_index),
                 uid_of(scene_index),
                 uid_of(phase_index),
                 gap.v_unit,
-                gap.floor,
-                gap.rhs_abs,
-                m_options_.forward_roundoff_factor,
-                m_options_.forward_tolerance_factor,
-                uid_of(phase_index),
-                state->max_move,
-                shorts.size());
-            if (m_fcut_log_.enabled()) {
-              m_fcut_log_.write(std::format(
-                  "TOLERANCE_ACCEPT iter={} scene={} phase={} V={:.17g} "
-                  "V_clone={:.17g} rhs_abs={:.17g} floor={:.17g} "
-                  "max_move={:.17g} z_rows={}",
-                  gtopt::uid_of(iteration_index),
-                  uid_of(scene_index),
-                  uid_of(phase_index),
-                  gap.v_unit,
-                  gap.v_clone,
-                  gap.rhs_abs,
-                  gap.floor,
-                  state->max_move,
-                  shorts.size()));
-            }
-            tol_states[tpidx] = std::move(*state);
-            accept_rows[tpidx] = std::move(shorts);
-            tol_spent[tpidx] = 1;
-            m_forward_tolerance_accepts_.fetch_add(1,
-                                                   std::memory_order_relaxed);
-            if (backtrack_stop_requested()) {
-              return backtrack_cancelled(phase_index);
-            }
-            continue;  // phase_idx unchanged: re-solve p
+                gap.floor);
+            system.release_backend();
+            li.park_released_cell();
           }
         }
 
+        // Increment infeasibility counter for this (scene, phase)
+        ++m_infeasibility_counter_[scene_index][phase_index];
+
         // INVARIANT: state_var sol/rcost AND `state.forward_*` fields
         // are updated ONLY from an optimal solve of the ORIGINAL forward
-        // LP (see feasible branch below).  The elastic clone carries a
-        // Chinneck Phase-1 objective (all original coefficients zeroed
-        // + unit slack costs), so its primal/dual values represent the
-        // minimum feasibility gap, not the economic dispatch.  Writing
-        // them onto StateVariable or `state.forward_full_obj_physical`
-        // would contaminate downstream consumers — next phase's trial
-        // propagation and the backward-pass bcut fallback that reads
+        // LP (see `finish_solved_phase`) or from a NUMERICAL_ACCEPT,
+        // whose installed solution is one of the ORIGINAL LP too: the
+        // real-cost clone is the LP plus state slacks whose repair is
+        // within the tolerance floor, so its primal satisfies the LP to
+        // the solver's tolerance, its row duals are the LP's, its
+        // reduced costs are recomputed as c − Aᵀy of the LP (the fixing
+        // row's dual moves onto the fixed state column) and its
+        // objective is the LP's (the priced repair taken out).  The
+        // Phase-1 clone below carries a Chinneck objective (all original
+        // coefficients zeroed + unit slack costs), so its primal/dual
+        // values represent the minimum feasibility gap, not the economic
+        // dispatch.  Writing them onto StateVariable or
+        // `state.forward_full_obj_physical` would contaminate downstream
+        // consumers — next phase's trial propagation and the
+        // backward-pass bcut fallback that reads
         // `state_var.reduced_cost_physical()` and
-        // `target_state.forward_full_obj_physical`.  The clone is used
-        // only to build the fcut below, then destroyed when
+        // `target_state.forward_full_obj_physical`.  The Phase-1 clone is
+        // used only to build the fcut below, then destroyed when
         // `elastic_result` goes out of scope at the end of the branch.
 
         // PLP-style: install a Benders feasibility cut on phase p-1
@@ -1334,11 +1644,11 @@ auto SDDPMethod::forward_pass(SceneIndex scene_index,
         // installed fcut (survivors of cut_coeff_eps filtering).  Used as
         // the compact `state(N)` suffix on the per-fcut log line — the
         // full `Class:name:col` list is identical iteration after
-        // iteration once the cell topology is fixed (the large hydrothermal
-        // case shows the same 8 reservoirs for 100s of fcut events) so emitting
-        // the names on every line produced a wall of repeated text without
-        // diagnostic value.  Operators who want the names can read the
-        // iteration-init log line that prints them once.
+        // iteration once the cell topology is fixed (a large hydrothermal case
+        // shows the same 8 reservoirs for 100s of fcut events) so
+        // emitting the names on every line produced a wall of repeated
+        // text without diagnostic value.  Operators who want the names
+        // can read the iteration-init log line that prints them once.
         int state_elem_count = 0;
         if (phase_index) {
           const auto prev_phase_index = previous(phase_index);
@@ -1509,7 +1819,7 @@ auto SDDPMethod::forward_pass(SceneIndex scene_index,
                       && infeas_count >= m_options_.multi_cut_threshold));
           const bool use_aggregated_cut = !plp_family_mode && !use_multi_cut;
 
-          // `fcut_box_check = clip`: limit new rows to
+          // `fcut_box_check = clip` (internal #1029): limit new rows to
           // p-1's physical state box before installing them.  A row no
           // box state satisfies becomes its box maximum (the strongest
           // version satisfiable there); a set infeasible over the box
@@ -1631,9 +1941,11 @@ auto SDDPMethod::forward_pass(SceneIndex scene_index,
             // Aggregated frcut rows carry the prev-phase uid — same
             // invariant as the aggregated fcut (master #426): an
             // unknown_uid serialises as `sddp_frcut_-1_…`, rejected by
-            // CoinLpIO's row-name validator.
-            if (elastic_mode == ElasticFilterMode::elastic_recursive) {
-              for (auto& pc : plp_cuts.cuts) {
+            // CoinLpIO's row-name validator.  `state_repair` also returns
+            // an aggregated row when the clone optimum depends on a state
+            // it keeps fixed; its per-link rows carry their element uid.
+            for (auto& pc : plp_cuts.cuts) {
+              if (pc.variable_uid == unknown_uid) {
                 pc.variable_uid = uid_of(prev_phase_index);
               }
             }
@@ -1805,7 +2117,8 @@ auto SDDPMethod::forward_pass(SceneIndex scene_index,
             if (mc_added == 0) {
               SPDLOG_WARN(
                   "SDDP Forward [i{} s{} p{}]: multi_cut produced 0 cuts "
-                  "(all |π| < slack_tol, no state alone closes the gap, or "
+                  "(all |π| < slack_tol, no state alone closes the gap, the "
+                  "gap depends on a state the elastic clone keeps fixed, or "
                   "every row is implied by an installed fcut) — "
                   "falling back to aggregated "
                   "Benders fcut on p{} to avoid silent convergence loop",
@@ -2296,305 +2609,10 @@ auto SDDPMethod::forward_pass(SceneIndex scene_index,
       }
     } else {
       // Phase solved normally — counter is intentionally NOT reset.
-      // Persistent counter (PLP convention): a (scene, phase) that flaps
-      // between feasible and infeasible across iterations should still
-      // accumulate towards the multi_cut auto-switch threshold; the
-      // intermittent successes don't mean the elastic cut history is
-      // adequate.  See docs/methods/sddp.md §S5.4.
-      m_phase_grid_.record(gtopt::uid_of(iteration_index),
-                           uid_of(scene_index),
-                           uid_of(phase_index),
-                           GridCell::Forward);
-      // Track max kappa from forward solve
-      update_max_kappa(scene_index, phase_index, li, iteration_index);
-
-      // Cache solution data for the backward pass — must happen before
-      // release_backend() which may discard cached solution vectors.
-      // Store the objective in physical ($) space so the backward pass
-      // can call `build_benders_cut_physical` without re-applying
-      // `scale_objective`.  We also use the physical view for the
-      // ``forward_objective`` accumulation below: the alpha column's
-      // physical contribution is ``alpha_col_LP * scale_alpha``
-      // (= ``alpha_val``), so subtracting it from a physical ``obj``
-      // produces a unit-consistent ``opex`` regardless of
-      // ``scale_objective``.  The earlier code subtracted a LP-raw
-      // ``obj`` (= physical / scale_objective) from a physical
-      // ``alpha_val``, which silently broke ``upper_bound`` whenever
-      // ``scale_objective != 1`` after the second SDDP iteration once
-      // alpha started carrying inherited-cut weight.
-      const auto obj_physical = li.get_obj_value();
-      state.forward_full_obj_physical = obj_physical;
-      state.forward_interior = is_interior_solve(fwd_opts);
-      if (state.forward_interior) {
-        // Cut validity rests on dual feasibility: log how far the interior
-        // duals are from it (the intercept guard only covers the gap).
-        const auto di = dual_infeasibility(li.get_col_low_raw(),
-                                           li.get_col_upp_raw(),
-                                           li.get_col_cost_raw(),
-                                           li.get_col_sol_raw(),
-                                           li.get_row_low_raw(),
-                                           li.get_row_upp_raw(),
-                                           li.get_row_dual_raw(),
-                                           0.5 * li.infinity());
-        SPDLOG_INFO(
-            "SDDP Forward [i{} s{} p{}]: interior duals — max dual "
-            "infeasibility col {:.3e} row {:.3e}, Σ viol·max(1,|x|) {:.3e} "
-            "(raw LP units; cut guard {:.3e})",
-            gtopt::uid_of(iteration_index),
-            uid_of(scene_index),
-            uid_of(phase_index),
-            di.max_col,
-            di.max_row,
-            di.weighted,
-            interior_cut_rel_gap * std::max(1.0, std::abs(obj_physical)));
+      // Persistent counter (PLP convention): see `finish_solved_phase`.
+      if (auto err = finish_solved_phase(/*numerical_accept=*/false); err) {
+        return std::unexpected(std::move(*err));
       }
-
-      // Physical-space, optimal-only bound-clamped view (see
-      // `LinearInterface::get_col_sol`) — scrubs at-bound solver noise
-      // so the next phase's `propagate_trial_values` pin stays inside
-      // the target column's physical bound box.
-      const auto sol_phys = li.get_col_sol();
-      const auto rc = li.get_col_cost_raw();
-
-      // Mirror per-state-variable runtime values onto the persistent
-      // StateVariable objects.  These replace the former per-PhaseState
-      // full-vector caches for both next-phase trial-value propagation
-      // and backward-pass cut construction.  Cuts always use reduced
-      // costs, so row duals are never needed here.
-      capture_state_variable_values(scene_index, phase_index, sol_phys, rc);
-      if (m_forward_solved_observer_) {
-        m_forward_solved_observer_(scene_index, phase_index);
-      }
-      cut_oracle_capture(scene_index, phase_index);
-
-      // Training trajectory for `simulation_state_mode = training`: the
-      // outgoing state values of this optimal training solve (physical,
-      // bound-clamped — the same values `propagate_trial_values` hands to
-      // the next phase).  Never written by the simulation pass.
-      if (!in_simulation) {
-        state.training_state_values.resize(state.outgoing_links.size());
-        for (auto&& [i, link] : enumerate(state.outgoing_links)) {
-          state.training_state_values[i] = sol_phys[link.source_col];
-        }
-        state.training_state_iteration = iteration_index;
-      }
-
-      // Strip the future-cost α from the realised opex so the UB sums only
-      // stage costs.  Default path: the objective's future term is
-      // `Σ_r w_r · varphi_r_phys` with the SAME per-column weights
-      // (`alpha_col_weights` — M4 `w_r = p_s` under multicut, MK1
-      // `w_{s,m'}` under markov) used to price the columns at
-      // registration (`register_alpha_variables`) — walk the cell's α
-      // registry (contiguous uids from `sddp_alpha_uid`, the
-      // `alpha_cols_on_cell` convention) and remove exactly that.
-      // Single-α layouts have one column and `w = 1.0`: byte-identical
-      // to the legacy `varphi_0 × scale_alpha` strip.  Under multicut
-      // the pre-fix varphi_0-only full-weight strip biased the UB by
-      // `(varphi_0 − w·Σ_r varphi_r)·scale_alpha` per cell (theorem doc
-      // §8 "UB strip", ledger §1.1 — FIXED 2026-07-08; regression gate:
-      // the UB-parity test in `test_sddp_bounds_sanity.cpp`).  Each
-      // `col_sol()` is the raw LP value (var_scale = scale_alpha), so
-      // `× scale_alpha` recovers physical $.  Under `use_user_alpha`
-      // (piece 5 step 2c) the built-in α is suppressed (never a state
-      // variable → the registry walk would find nothing, inflating the
-      // UB by the cost-to-go); instead read the USER α's col_sol()
-      // directly — its `var_scale = 1` so the raw LP value is already
-      // physical, with NO `× scale_alpha`.  Compress-safe element read.
-      double alpha_val = 0.0;
-      // Weighted future-cost term of this cell (physical $).  Equal to
-      // `alpha_val` except under `phi_expectation` on the last phase,
-      // where it is recorded for the boundary-cut gap diagnostics but
-      // NOT stripped from the UB.
-      double future_val = 0.0;
-      const bool phi_terminal =
-          m_options_.boundary_cuts_mode == BoundaryCutsMode::phi_expectation
-          && phase_index == planning_lp().simulation().last_phase_index();
-      if (const auto ua_uid = gtopt::active_user_alpha_uid(planning_lp())) {
-        const auto* ua_svar = find_user_alpha_state_var(
-            planning_lp().simulation(), scene_index, phase_index, *ua_uid);
-        alpha_val = (ua_svar != nullptr) ? ua_svar->col_sol() : 0.0;
-        future_val = alpha_val;
-      } else {
-        const auto sa = m_options_.scale_alpha;
-        const auto& sim = planning_lp().simulation();
-        // Registry walk: collect each varphi's raw LP value in uid
-        // order; the layout length then selects the pricing rule via
-        // the shared accessor (uniform M4 for none/multicut and for
-        // the terminal phase, MK1 per-state weights for non-terminal
-        // markov phases, `p_s/NVarPhi` for the φ-expectation terminal
-        // layout) — the strip and the registration pricing read the
-        // identical weights by construction.  The walk stops at the
-        // first uid gap and is NOT capped at `scene_count()` (the
-        // φ-expectation terminal layout has NVarPhi > scene_count
-        // columns; keep the walk shape identical to `alpha_cols_on_cell`).
-        std::vector<double> alpha_sols;
-        for (SceneIndex src {0};; ++src) {
-          const auto* alpha_svar =
-              find_alpha_state_var(sim, scene_index, phase_index, src);
-          if (alpha_svar == nullptr) {
-            break;  // α uids are contiguous — first gap ends the layout
-          }
-          alpha_sols.push_back(alpha_svar->col_sol());
-        }
-        const auto weights = alpha_col_weights(
-            sim,
-            m_options_.cut_sharing,
-            &m_options_.markov,
-            scene_index,
-            alpha_sols.size(),
-            phase_index == sim.last_phase_index(),
-            phi_terminal ? m_boundary_phi_count_ : 0,
-            m_options_.dependent_hydrology_mode
-                    == DependentHydrologyMode::persistent
-                && phase_has_dependent_hydrology(sim.phases()[phase_index]));
-        for (const auto& [r, w] : enumerate(weights)) {
-          future_val += w * alpha_sols[r] * sa;
-        }
-        // `BoundaryCutsMode::phi_expectation`: do NOT strip the terminal
-        // future term.  PLP's per-sim UB (`ZSPF`, `getprim.f`) keeps the
-        // full Z at the LAST stage (`ZSPFAdd`), i.e. the terminal
-        // Φ = (1/NVarPhi) Σ_j φ_j evaluated at the REALIZED terminal
-        // volumes rides in the UB.  Leaving `alpha_val = 0` here makes
-        // `forward_objective` = full terminal objective
-        // = p_s·(stage cost) + (p_s/NVarPhi)·Σ_j φ_j(V_end), so the
-        // scene UB — and the reported gap — carry the same terminal FCF
-        // the LB carries through α (theorem doc §9 "phi_expectation").
-        // Intermediate phases strip normally.
-        if (!phi_terminal) {
-          alpha_val = future_val;
-        }
-      }
-      state.forward_future_cost = future_val;
-      // An accepted elastic repair (`forward_accept_elastic`): the
-      // invented state energy is priced into the realised cost, so the
-      // UB carries it; the LB is untouched.
-      state.forward_accept_penalty = accepted_penalty;
-      state.forward_objective = obj_physical - alpha_val + accepted_penalty;
-
-      // Convergence indicators: read the (sparse) slack column values
-      // straight out of the just-solved LP and accumulate them into
-      // `linear_interface().solver_stats()`.  Single-writer on this
-      // task's thread — same regime as `update_max_kappa` two lines
-      // above — so no synchronisation is required.  Must run before
-      // `release_backend()` below because the accumulator reads
-      // `li.get_col_sol()` for ~O(reservoirs + flow-rights + demands)
-      // sparse lookups and the live backend serves them cheapest.
-      system.accumulate_convergence_indicators(scene_index, phase_index);
-      // Agreement reward terms of this solve (UB_net reporting); same
-      // live-backend precondition as the indicators above.
-      state.forward_agreement_rewards = system.agreement_rewards_objective();
-
-      // Capture this forward solve's simplex basis for reuse.  It seeds the
-      // NEXT iteration's forward solve of this cell (forward→forward, modes
-      // warm / full_cross) and/or the backward dual re-solve later THIS
-      // iteration (forward→backward, modes forward_to_backward / full_cross).
-      // Must run before `release_backend()` (get_basis reads the live
-      // backend).  Training pass only: the simulation pass has no backward
-      // pass, and its fix-integers re-solve would overwrite the basis anyway.
-      // get_basis() returns nullopt on backends without basis save/restore
-      // (only CPLEX/HiGHS support it) → capture is skipped.
-      if (!in_simulation
-          && (m_options_.basis_cross_mode == BasisCrossMode::warm
-              || m_options_.basis_cross_mode
-                  == BasisCrossMode::forward_to_backward
-              || m_options_.basis_cross_mode == BasisCrossMode::full_cross))
-      {
-        if (auto basis = li.get_basis(); basis.has_value()) {
-          state.forward_basis = std::move(*basis);
-        }
-      }
-
-      // Release solver backend — no-op when low_memory is off.
-      //
-      // The flat-LP snapshot IS retained here even during simulation
-      // Pass 1, because a later phase's solve may hit the elastic
-      // branch and need to `ensure_lp_built()` an earlier phase to
-      // install an fcut on it (see the elastic → fcut path above).
-      // That reconstruct needs the earlier phase's snapshot intact.
-      //
-      // Aggressive snapshot drop runs AFTER Pass 1's retry loop has
-      // converged — at that point no further in-pass reconstruct is
-      // possible and only `PlanningLP::write_out` remains, which reads
-      // from the Phase-2a cache and re-flattens `System` element
-      // arrays (no snapshot needed).  See `drop_sim_snapshots()` on
-      // PlanningLP called by `SDDPMethod::simulation_pass`.
-      // Requirement rows relaxed by an accepted repair are hard again;
-      // this phase now carries its shortfall to the next one.
-      restore_accepted_rows();
-      accept_carry[cur_pidx] = accepted_short;
-      if (phase_idx > 0) {
-        accept_carry[cur_pidx - 1] = 0.0;
-      }
-      system.release_backend();
-      // `share_cell_scales`: a visit that left this cell with private
-      // copies of scale vectors equal to its siblings' (a reconstruct
-      // whose replay re-adds rows, a privatising write) shares them again
-      // NOW, so the resident scale metadata does not grow with the number
-      // of cells visited before the end-of-iteration sweep (and in the
-      // async and simulation passes, which have no such sweep).  Safe:
-      // during a forward pass a (scene, phase) cell is touched only by
-      // the task running its scene (cross-scene cut writes happen after
-      // the passes join), no view of its scales outlives the release (a
-      // pre-release view points into the backend just freed), and a clone
-      // holding the old vector keeps it alive through its own reference.
-      // No-op unless `share_cell_scales` and `compress`.
-      li.park_released_cell();
-      // `off` keeps the backend; drop only the plugin's getter scratch
-      // (CPLEX/Gurobi/MindOpt copy-out buffers, ~0.8 MiB per CEN cell).
-      // Every value above is already captured into `state`, and later
-      // readers refill on demand.  No-op once the backend is released.
-      if (m_options_.free_solver_scratch) {
-        li.release_backend_scratch();
-      }
-
-      // Guard against solver returning "optimal" with NaN values
-      // (can happen when inherited cuts cause ill-conditioning).
-      if (std::isnan(state.forward_objective)) {
-        SPDLOG_WARN(
-            "SDDP Forward [i{} s{} p{}]: solve returned optimal but"
-            " forward_objective is NaN (obj={}, alpha={})",
-            gtopt::uid_of(iteration_index),
-            uid_of(scene_index),
-            uid_of(phase_index),
-            obj_physical,
-            alpha_val);
-        return std::unexpected(Error {
-            .code = ErrorCode::SolverError,
-            .message = std::format("{}: optimal status but NaN in solution",
-                                   sddp_log("Forward",
-                                            gtopt::uid_of(iteration_index),
-                                            uid_of(scene_index),
-                                            uid_of(phase_index))),
-        });
-      }
-
-      // Per-(scene, phase) progress at INFO so operators can `tail -f`
-      // the log and watch each scene advance through its phase grid.
-      // Compact format (`opex=12.3M`) keeps the line short enough for
-      // a wide terminal even with N=16 scenes posting concurrently.
-      // The aggregate scene-end "opex=…" line still emits below.
-      // Routes through `sddp_log()` so the key matches the backward /
-      // aperture / forward-elastic call sites — `[iN sM pK]`, no `/T`.
-      SPDLOG_INFO("{}: opex={} (obj={}, α={}{}{})",
-                  sddp_log("Forward",
-                           gtopt::uid_of(iteration_index),
-                           uid_of(scene_index),
-                           uid_of(phase_index)),
-                  format_si(state.forward_objective),
-                  format_si(obj_physical),
-                  format_si(alpha_val),
-                  accepted_penalty != 0.0 ? ", elastic-accepted penalty=" : "",
-                  accepted_penalty != 0.0 ? format_si(accepted_penalty)
-                                          : std::string {});
-
-      // An optimal solve re-arms the tolerance snap of this phase.
-      snap_spent[static_cast<std::size_t>(phase_idx)] = 0;
-      accept_spent[static_cast<std::size_t>(phase_idx)] = 0;
-      tol_spent[static_cast<std::size_t>(phase_idx)] = 0;
-
-      // Advance: phase_idx moves forward to p+1.  Backtracking paths
-      // decrement phase_idx instead (see elastic branch above).
-      ++phase_idx;
     }
   }
 
@@ -2656,10 +2674,13 @@ auto SDDPMethod::forward_pass(SceneIndex scene_index,
             "SDDP Forward [i{} s{}]: {}done, opex={} ({:.1f}s) [thread {}]",
             gtopt::uid_of(iteration_index),
             uid_of(scene_index),
-            window.has_value() ? std::format("re-forward p{}..p{} ",
-                                             uid_of(PhaseIndex {first_phase}),
-                                             uid_of(PhaseIndex {end_phase - 1}))
-                               : std::string {},
+            window.has_value()
+                ? std::format(
+                      "{} p{}..p{} ",
+                      m_shared_root_pass_.load() ? "shared-root" : "re-forward",
+                      uid_of(PhaseIndex {first_phase}),
+                      uid_of(PhaseIndex {end_phase - 1}))
+                : std::string {},
             format_si(total_opex),
             fwd_scene_s,
             std::hash<std::thread::id> {}(fwd_tid) % 10000);

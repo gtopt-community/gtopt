@@ -35,12 +35,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TextIO
 
+from gtopt_shared.case_files import load_case_planning
 from gtopt_shared.gtopt_binary import find_gtopt_tool
 from gtopt_shared.json_contracts import array_types
 from gtopt_shared.parallel import Task, run_ordered
 from gtopt_shared.json_input import load_json
 
 from ._process import stop_message
+from ._paths import options_block
 
 log = logging.getLogger(__name__)
 
@@ -192,12 +194,17 @@ def check_input_files(json_path: Path, **_kwargs) -> CheckResult:
     result = CheckResult(name="input_files", passed=True)
 
     try:
-        data = load_json(json_path)
+        data = load_case_planning(json_path)
+    except FileNotFoundError as exc:
+        # a missing system_files fragment: the case is incomplete
+        result.passed = False
+        result.errors.append(str(exc))
+        return result
     except (OSError, json.JSONDecodeError) as exc:
         result.warnings.append(f"cannot load JSON for file check: {exc}")
         return result
 
-    opts = data.get("options", {})
+    opts = options_block(data)
     input_dir = Path(opts.get("input_directory", "input"))
     if not input_dir.is_absolute():
         input_dir = json_path.parent / input_dir
@@ -305,7 +312,7 @@ def check_output_directory(json_path: Path, **_kwargs) -> CheckResult:
     except (OSError, json.JSONDecodeError):
         return result
 
-    opts = data.get("options", {})
+    opts = options_block(data)
     output_dir = Path(opts.get("output_directory", "output"))
     if not output_dir.is_absolute():
         output_dir = json_path.parent / output_dir
@@ -385,7 +392,7 @@ def check_json_tool(json_path: Path, **_kwargs) -> CheckResult:
 CHECK_OUTPUT_SUMMARY = "check_output_summary.json"
 
 #: Status-line prefixes shown by ``check_output`` even when INFO.
-_STATUS_PREFIXES = ("negative duals", "loss eps exposure: ")
+_STATUS_PREFIXES = ("negative duals", "loss thermal cost exposure: ")
 
 
 @register_post_check("check_output")
@@ -512,9 +519,9 @@ def post_check_output(  # pylint: disable=too-many-arguments,too-many-locals
             result.summary["negative_duals"] = neg
             if neg.get("status") == "WARN":
                 result.warnings.append(neg["message"])
-        exposure = report.indicators.get("loss_eps_exposure")
+        exposure = report.indicators.get("loss_thermal_cost_exposure")
         if exposure is not None:
-            result.summary["loss_eps_exposure"] = exposure
+            result.summary["loss_thermal_cost_exposure"] = exposure
             if exposure.get("status") == "WARN":
                 result.warnings.append(exposure["message"])
         if not report.ok:

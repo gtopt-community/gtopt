@@ -50,6 +50,8 @@ struct WaterTravelBuffer
   OptReal eini {};  ///< 0.0036·k·initial_transit_flow [hm³]
   OptReal efin {};
   OptReal efin_cost {};
+  OptName efin_mode {};  ///< "hard" | "soft" (#1104); unset: soft
+                         ///< when efin_cost > 0, else hard
 };
 
 using WaterTravelBufferLP = StorageLP<ObjectLP<WaterTravelBuffer>>;

@@ -6,7 +6,8 @@
  * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
  *            see LICENSING.md
  *
- * The enum fields (`sharing`, `mode`, `missing_cut_var_mode`, `valuation`)
+ * The enum fields (`sharing`, `mode`, `cut_filter`, `missing_cut_var_mode`,
+ * `valuation`)
  * are authored as
  * JSON strings and converted to their typed enums via a custom constructor —
  * the same pattern MonolithicOptions uses.
@@ -25,6 +26,7 @@
 
 namespace daw::json
 {
+using gtopt::BoundaryCutFilter;
 using gtopt::BoundaryCutSharingMode;
 using gtopt::BoundaryCutsMode;
 using gtopt::BoundaryCutsValuation;
@@ -57,7 +59,8 @@ struct FutureCostConstructor
                                       OptReal cut_pv_offset_hours,
                                       OptName cut_missing_state,
                                       OptName cut_target_discount,
-                                      OptBool load_feasibility_cuts) const
+                                      OptBool load_feasibility_cuts,
+                                      OptName cut_filter_str) const
   {
     FutureCost fc {
         .uid = uid,
@@ -91,6 +94,10 @@ struct FutureCostConstructor
     if (missing_cut_var_mode_str) {
       fc.missing_cut_var_mode = gtopt::require_enum<MissingCutVarMode>(
           "missing_cut_var_mode", *missing_cut_var_mode_str);
+    }
+    if (cut_filter_str) {
+      fc.cut_filter =
+          gtopt::require_enum<BoundaryCutFilter>("cut_filter", *cut_filter_str);
     }
     if (valuation_str) {
       fc.valuation = gtopt::require_enum<BoundaryCutsValuation>("valuation",
@@ -129,7 +136,8 @@ struct json_data_contract<FutureCost>
                        json_number_null<"cut_pv_offset_hours", OptReal>,
                        json_string_null<"cut_missing_state", OptName>,
                        json_string_null<"cut_target_discount", OptName>,
-                       json_bool_null<"load_feasibility_cuts", OptBool>>;
+                       json_bool_null<"load_feasibility_cuts", OptBool>,
+                       json_string_null<"cut_filter", OptName>>;
 
   static auto to_json_data(FutureCost const& fc)
   {
@@ -156,7 +164,8 @@ struct json_data_contract<FutureCost>
                              fc.cut_pv_offset_hours,
                              fc.cut_missing_state,
                              fc.cut_target_discount,
-                             fc.load_feasibility_cuts);
+                             fc.load_feasibility_cuts,
+                             detail::enum_to_opt_name(fc.cut_filter));
   }
 };
 

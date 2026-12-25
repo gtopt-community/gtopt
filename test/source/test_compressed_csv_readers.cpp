@@ -183,8 +183,9 @@ TEST_CASE("MIP-start seed commitment: .csv.zst accepted")  // NOLINT
     const auto seed = load_seed_commitment((dir / name).string());
     REQUIRE(seed.has_value());
     CHECK(seed->size() == 3);
-    const auto it = seed->find(seed_commitment_key(Uid {8}, Uid {10}));
-    REQUIRE(it != seed->end());
+    const auto it =
+        seed->by_generator.find(seed_commitment_key(Uid {8}, Uid {10}));
+    REQUIRE(it != seed->by_generator.end());
     CHECK(it->second == doctest::Approx(0.75));
   }
   std::filesystem::remove_all(dir);

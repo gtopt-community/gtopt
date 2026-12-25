@@ -190,9 +190,31 @@ bool GasPipeLP::add_to_lp(SystemContext& sc,
                 .expected = "radial, linearized or none",
             });
   }
+  // Flow direction (#1157): one signed column in [−fmax, fmax]
+  // when bidirectional (no forward / reverse pair: the pipe has no flow
+  // cost, so |f| needs no split, and a single column cannot circulate).
+  const bool bidirectional = pipe.is_bidirectional(*mode);
+  if (bidirectional && *mode == GasWeymouthMode::radial) {
+    // The tangents bound π_a − π_b ≥ K (2 t f − t²) for f ≥ 0 only; a
+    // free sign makes π_a − π_b = K f|f| non-convex (a direction binary
+    // per block).  validate_planning rejects it; guarded for the
+    // library path.
+    fail_lp(*this,
+            scenario,
+            stage,
+            {
+                .field = "bidirectional",
+                .value = "true",
+                .expected = "false or unset with weymouth_mode radial (use "
+                            "linearized for a bidirectional pipe with "
+                            "pressures, or none without)",
+            });
+  }
+  const double flow_low = bidirectional ? -fmax : 0.0;
   if (*mode == GasWeymouthMode::none) {
-    // Capacity-only arc a → b (a transfer through a parallel system):
-    // 0 ≤ f ≤ fmax in the two balances, no pressure coupling.
+    // Capacity-only arc (a transfer through a parallel system): f in
+    // [0, fmax] (a → b) or, bidirectional, [−fmax, fmax], in the two
+    // balances, no pressure coupling.
     BIndexHolder<ColIndex> cols;
     map_reserve(cols, blocks.size());
     const auto& bal_a = node_a.balance_rows_at(scenario, stage);
@@ -200,7 +222,7 @@ bool GasPipeLP::add_to_lp(SystemContext& sc,
     for (const auto& block : blocks) {
       const auto buid = block.uid();
       const auto col = lp.add_col(SparseCol {
-          .lowb = 0.0,
+          .lowb = flow_low,
           .uppb = fmax,
           .class_name = cname,
           .variable_name = FlowName,
@@ -288,7 +310,6 @@ bool GasPipeLP::add_to_lp(SystemContext& sc,
   const double p_in = node_a.pmax_at(stage_uid).value_or(0.0);
   auto tpts = linearized_ ? std::vector<double> {}
                           : gas::tangent_points(kw, fmax, nseg, *layout, p_in);
-  const double flow_low = linearized_ ? -fmax : 0.0;
 
   const auto& pa_cols = node_a.pi_cols_at(scenario, stage);
   const auto& pb_cols = node_b.pi_cols_at(scenario, stage);
@@ -484,6 +505,10 @@ bool GasPipeLP::add_to_lp(SystemContext& sc,
         .variable_uid = uid(),
         .energy_scale = sc.options().variable_scale_map().lookup(
             cname, StorageBase::EnergyName, uid()),
+        // [MWh/km³], filled by validation (mean 1 / heat_rate of the
+        // gas turbines); 1 for an unvalidated Planning.  Prices the SDDP
+        // elastic slack of the pack state at VOLL × factor.
+        .energy_equivalent_factor = pipe.energy_equivalent_factor.value_or(1.0),
         .eini = lp_ini,
         .efin = go.linepack_is_cyclic() ? std::optional<Real> {lp_ini}
                                         : std::nullopt,

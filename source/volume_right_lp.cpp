@@ -104,30 +104,54 @@ template<typename SystemLPT>
 
 }  // namespace
 
-Real VolumeRightLP::rule_rate_cap(Real rule_volume,
-                                  const StageLP& stage) const noexcept
+bool VolumeRightLP::starts_reset_month(const StageLP& stage,
+                                       const StageLP* prev,
+                                       std::string_view what) const
 {
-  if (rule_volume >= LinearProblem::DblMax) {
-    return LinearProblem::DblMax;
+  constexpr double longest_month_hours = 31.0 * 24.0;
+  const auto& rm = volume_right().reset_month;
+  if (!rm.has_value()) {
+    return false;
   }
-  const Real hours = stage.total_duration();
-  const Real denom = flow_conversion_rate() * hours;
-  if (denom <= 0.0) {
-    return LinearProblem::DblMax;
+  const auto month_of = [&](const StageLP& st)
+  {
+    return require_stage_month(st,
+                               Element::class_name.full_name(),
+                               std::format("uid={}", uid()),
+                               what);
+  };
+  if (month_of(stage) != *rm) {
+    return false;
   }
-  return std::max(rule_volume, 0.0) / denom;
+  if (prev == nullptr) {
+    // Horizon start: a given `eini` is the state of that date.
+    return volume_right().reset_at_start.value_or(
+        !volume_right().eini.has_value());
+  }
+  return month_of(*prev) != *rm || prev->total_duration() > longest_month_hours;
 }
 
-bool VolumeRightLP::matches_reset_month(const StageLP& stage,
-                                        std::string_view what) const
+bool VolumeRightLP::renews_at(const StageLP& stage,
+                              const StageLP* prev,
+                              std::string_view what) const
 {
-  const auto& rm = volume_right().reset_month;
-  return rm.has_value()
-      && require_stage_month(stage,
-                             Element::class_name.full_name(),
-                             std::format("uid={}", uid()),
-                             what)
-      == *rm;
+  if (starts_reset_month(stage, prev, what)) {
+    return true;
+  }
+  // Monthly reset (PLP TipoEtaDE != INTRAETA, genpdmaule.f:937): every
+  // stage that starts a new calendar month.  The horizon's first stage
+  // keeps its config eini (PLP resets only for IEta > 1).
+  if (!volume_right().reset_monthly.value_or(false) || prev == nullptr) {
+    return false;
+  }
+  const auto month_of = [&](const StageLP& st)
+  {
+    return require_stage_month(st,
+                               Element::class_name.full_name(),
+                               std::format("uid={}", uid()),
+                               what);
+  };
+  return month_of(stage) != month_of(*prev);
 }
 
 VolumeRightLP::VolumeRightLP(const VolumeRight& pvol, const InputContext& ic)
@@ -213,15 +237,10 @@ bool VolumeRightLP::add_to_lp(SystemContext& sc,
   for (auto&& block : blocks) {
     const auto buid = block.uid();
 
-    auto uppb = fmax.at(stage.uid(), buid).value_or(LinearProblem::DblMax);
-
-    // Apply the bound rule cap.  The rule yields a VOLUME [hm³] (the
-    // rights provision); the extraction column is a RATE [m³/s], so the
-    // cap is the rate that spends the whole volume within the stage:
-    // rule / (fcr × stage_duration).
-    if (opt_rule.has_value()) {
-      uppb = std::min(uppb, rule_rate_cap(initial_rule_bound, stage));
-    }
+    // Only `fmax` bounds a block: the bound rule is a stage VOLUME
+    // and caps the stage sum (rule cap row below), never one block.
+    const auto uppb =
+        fmax.at(stage.uid(), buid).value_or(LinearProblem::DblMax);
 
     const auto fcol = lp.add_col(SparseCol {
         .uppb = uppb,
@@ -272,23 +291,7 @@ bool VolumeRightLP::add_to_lp(SystemContext& sc,
   // A VR with reset_month requires the stage to carry a calendar month:
   // a silent `nullopt != rm` would skip the provisioning quietly and
   // produce a wrong but feasible LP.  Fail fast instead.
-  bool is_reset_stage = matches_reset_month(stage, "reset_month");
-  // Monthly reset (PLP TipoEtaDE != INTRAETA, genpdmaule.f:937):
-  // re-provision at every stage that starts a new calendar month.
-  // The horizon's first stage keeps its config eini (PLP resets only
-  // for IEta > 1).
-  if (volume_right().reset_monthly.value_or(false) && prev_stg != nullptr) {
-    const auto cur_month = require_stage_month(stage,
-                                               Element::class_name.full_name(),
-                                               std::format("uid={}", uid()),
-                                               "reset_monthly");
-    const auto prev_month =
-        require_stage_month(*prev_stg,
-                            Element::class_name.full_name(),
-                            std::format("uid={}", uid()),
-                            "reset_monthly (previous stage)");
-    is_reset_stage = is_reset_stage || (prev_month != cur_month);
-  }
+  const bool is_reset_stage = renews_at(stage, prev_stg, "reset_month");
 
   const StorageOptions opts {
       .use_state_variable = volume_right().use_state_variable.value_or(
@@ -298,6 +301,9 @@ bool VolumeRightLP::add_to_lp(SystemContext& sc,
       // volume (genpdmaule.f:529); `per_block` keeps the legacy charge.
       .ecost_mode =
           volume_right().ecost_mode.value_or(StorageEcostMode::per_stage),
+      .cap_margin = sc.options().storage_cap_margin(),
+      // Without savings the stock only falls inside the stage.
+      .cap_margin_at_end = saving_cols.empty(),
       .skip_state_link = is_reset_stage && is_cross_phase,
       // In-phase reset: decouple this stage's initial state from the
       // previous stage's efin column so the provisioning pin / debit
@@ -308,6 +314,11 @@ bool VolumeRightLP::add_to_lp(SystemContext& sc,
       .variable_uid = uid(),
       .energy_scale = energy_scale,
       .flow_scale = flow_scale,
+      // [MWh/hm³], filled by validation from the source reservoir's
+      // hydro chain; 0 (unset) = a ledger without energy conversion,
+      // priced at the mean VOLL price of the phase's energy states.
+      .energy_equivalent_factor =
+          volume_right().energy_equivalent_factor.value_or(0.0),
   };
 
   if (!StorageBase::add_to_lp(
@@ -394,7 +405,17 @@ bool VolumeRightLP::add_to_lp(SystemContext& sc,
     // Tolerant reference (see active_ref.hpp): an inactive debit right
     // has no eini column in this cell — the debit term is omitted and
     // the provision is fixed directly (the `else` form below).
+    //
+    // `reset_debit_mode = remaining` (debit = remaining allowance
+    // a = A − g, A = the DEBIT right's emax): substituting g = A − a
+    // gives the same feasible set as
+    //
+    //     eini − debit_eini = provision − A
     std::optional<ColIndex> debit_eini;
+    const bool debit_remaining =
+        volume_right().reset_debit_mode.value_or(ResetDebitMode::spent)
+        == ResetDebitMode::remaining;
+    Real debit_offset = 0.0;
     if (const auto& debit_ref = volume_right().reset_debit_right;
         debit_ref.has_value())
     {
@@ -403,6 +424,18 @@ bool VolumeRightLP::add_to_lp(SystemContext& sc,
       if (!debit_eini) {
         warn_ref_once(
             cname.full_name(), uid(), "reset debit term", debit_lp.uid());
+      } else if (debit_remaining) {
+        const auto debit_cap =
+            debit_lp.param_emax(stage.uid(), stage.blocks().front().uid());
+        if (!debit_cap.has_value()) {
+          SPDLOG_CRITICAL(
+              "VolumeRight uid={}: reset_debit_mode 'remaining' needs an "
+              "emax on reset_debit_right uid={}",
+              uid(),
+              debit_lp.uid());
+          return false;
+        }
+        debit_offset = *debit_cap;
       }
     }
     if (debit_eini) {
@@ -419,14 +452,40 @@ bool VolumeRightLP::add_to_lp(SystemContext& sc,
           .context = make_stage_context(scenario.uid(), stage.uid()),
       };
       drow[eini_idx] = 1.0;
-      drow[*debit_eini] = 1.0;
+      drow[*debit_eini] = debit_remaining ? -1.0 : 1.0;
       reset_debit_rows_[{scenario.uid(), stage.uid()}] =
-          lp.add_row(std::move(drow.equal(provision)));
+          lp.add_row(std::move(drow.equal(provision - debit_offset)));
+      if (debit_remaining) {
+        reset_debit_offsets_[{scenario.uid(), stage.uid()}] = debit_offset;
+      }
     } else {
       auto& eini_col = lp.col_at(eini_col_at(scenario, stage));
       eini_col.lowb = provision;
       eini_col.uppb = provision;
     }
+  }
+
+  // Operation table: the balance set or added at the stage start enters
+  // the first block's balance like the incoming one.  Fixed at 0 here; the
+  // OperationRunner writes the value and drops the incoming balance when
+  // the start is set.
+  if (volume_right().start_set.has_value()
+      || volume_right().start_add.has_value())
+  {
+    const auto start_col = lp.add_col(SparseCol {
+        .lowb = 0.0,
+        .uppb = 0.0,
+        .cost_scale_type = ConstraintScaleType::Energy,
+        .scale = energy_scale,
+        .class_name = Element::class_name.full_name(),
+        .variable_name = StartName,
+        .variable_uid = uid(),
+        .context = make_stage_context(scenario.uid(), stage.uid()),
+    });
+    auto& erow =
+        lp.row_at(energy_rows_at(scenario, stage).at(blocks.front().uid()));
+    erow[start_col] = erow.get_coeff(eini_col_at(scenario, stage));
+    start_cols_[{scenario.uid(), stage.uid()}] = start_col;
   }
 
   // Free disposal (`forfeit`): a zero-cost outflow with the extraction's
@@ -459,6 +518,32 @@ bool VolumeRightLP::add_to_lp(SystemContext& sc,
 
   // Store columns for external coupling access
   const auto st_key = std::tuple {scenario.uid(), stage.uid()};
+
+  // Bound-rule cap on the STAGE volume (hm³):
+  //
+  //   Σ_b fcr × Δ_b × extraction_b ≤ max(rule(V), 0)
+  //
+  // The rule yields the volume the right may draw in the stage (PLP
+  // DerRiego / DerElect, A17 Art. 1).  Neither PLP nor the agreements
+  // cap a single block: the earlier per-block rate cap
+  // `rule / (fcr × T_stage)` forbade concentrating the stage volume in
+  // the peak blocks.  Stock row: Energy dual readback, like the demand
+  // row.  `update_lp` refreshes the upper bound.
+  if (opt_rule.has_value() && initial_rule_bound < LinearProblem::DblMax) {
+    SparseRow crow {
+        .cost_scale_type = ConstraintScaleType::Energy,
+        .class_name = Element::class_name.full_name(),
+        .constraint_name = RuleCapName,
+        .variable_uid = uid(),
+        .context = make_stage_context(scenario.uid(), stage.uid()),
+    };
+    for (auto&& block : blocks) {
+      crow[extraction_cols.at(block.uid())] =
+          flow_conversion_rate() * block.duration();
+    }
+    rule_cap_rows_[st_key] = lp.add_row(
+        std::move(crow.less_equal(std::max(initial_rule_bound, 0.0))));
+  }
   extraction_cols_[st_key] = extraction_cols;
   if (!saving_cols.empty()) {
     saving_cols_[st_key] = saving_cols;
@@ -645,10 +730,12 @@ bool VolumeRightLP::add_to_output(OutputContext& out) const
   out.add_col_cost(cname, ExtractionName, pid, extraction_cols_);
   out.add_col_sol(cname, SavingName, pid, saving_cols_);
   out.add_col_sol(cname, ForfeitName, pid, forfeit_cols_);
+  out.add_col_sol(cname, StartName, pid, start_cols_);
   out.add_col_sol(cname, FailName, pid, fail_cols_);
   out.add_col_cost(cname, FailName, pid, fail_cols_);
   out.add_row_dual(cname, DemandName, pid, demand_rows_);
   out.add_row_dual(cname, ResetDebitName, pid, reset_debit_rows_);
+  out.add_row_dual(cname, RuleCapName, pid, rule_cap_rows_);
 
   return true;
 }
@@ -669,6 +756,8 @@ int VolumeRightLP::update_lp(SystemLP& sys,
   }
 
   auto& li = sys.linear_interface();
+  const auto* const prev_stg =
+      sys.system_context().simulation().prev_stage(stage).first;
 
   // ── Credit recompute (PLP FijaMaule INICIOANO, genpdmaule.f:942-957):
   //    provision = min(emax, own_incoming + credit_incoming), read
@@ -676,7 +765,7 @@ int VolumeRightLP::update_lp(SystemLP& sys,
   //    Independent of the bound_rule machinery below.
   if (credit_ref.has_value()) {
     const bool is_credit_reset =
-        matches_reset_month(stage, "reset_month (credit update)");
+        starts_reset_month(stage, prev_stg, "reset_month (credit update)");
     if (is_credit_reset
         && (stage.phase_stage_index() > first_phase_stage_index()
             || sys.prev_phase_sys() != nullptr))
@@ -742,27 +831,24 @@ int VolumeRightLP::update_lp(SystemLP& sys,
   // construction time on every reload while `state.current_bound`
   // survives, so an equality skip would silently keep stale bounds.
   int total = 0;
-  const auto& my_extraction_cols = extr_it->second;
-  const auto rate_cap = rule_rate_cap(new_bound, stage);
-
-  for (const auto& [buid, col] : my_extraction_cols) {
-    const auto fmax_b =
-        fmax.at(stage.uid(), buid).value_or(LinearProblem::DblMax);
-    li.set_col_upp(col, std::min(fmax_b, rate_cap));
+  if (const auto row_it = rule_cap_rows_.find(st_key);
+      row_it != rule_cap_rows_.end())
+  {
+    li.set_row_upp(row_it->second,
+                   std::clamp(new_bound, 0.0, LinearProblem::DblMax));
     ++total;
   }
 
   // Dynamic provisioning: at reset_month, update eini to the new
   // bound_rule value (PLP: DerRiego recomputed from reservoir volume).
   const bool is_reset_stage_update =
-      matches_reset_month(stage, "reset_month (update_lp)");
+      starts_reset_month(stage, prev_stg, "reset_month (update_lp)");
   // ``reset_value`` provisions are static — nothing to refresh.
   if (is_reset_stage_update && !volume_right().reset_value.has_value()) {
     // PLP provisions from the volume at the START of the reset stage
     // (VolLajaM = VolIni(IVol), genpdlajam.f:575-576, evaluated at
-    // INICIOTEMP, genpdlajam.f:624-649) — not the (vini + vfin)/2
-    // average used for the per-stage rate cap above, whose vfin is
-    // the stage's own previous solution.
+    // INICIOTEMP, genpdlajam.f:624-649) — not a (vini + vfin)/2
+    // average, whose vfin is the stage's own previous solution.
     const auto provision_axis = resolve_bound_rule_axis_value(
         *opt_rule,
         stage.month(),
@@ -783,8 +869,13 @@ int VolumeRightLP::update_lp(SystemLP& sys,
         it != reset_debit_rows_.end())
     {
       // Debit-row provisioning: refresh the row RHS
-      // (eini + debit_eini = provision).
-      li.set_row_equal_to(it->second, provision);
+      // (spent: eini + debit_eini = provision; remaining:
+      // eini − debit_eini = provision − A, A kept from add_to_lp).
+      const auto off_it =
+          reset_debit_offsets_.find({scenario.uid(), stage.uid()});
+      const Real debit_offset =
+          off_it != reset_debit_offsets_.end() ? off_it->second : 0.0;
+      li.set_row_equal_to(it->second, provision - debit_offset);
     } else {
       const auto eini_col = eini_col_at(scenario, stage);
       li.set_col_low(eini_col, provision);

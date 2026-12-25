@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Dict, List, Any, Optional
 import numpy as np
 
-from .base_parser import BaseParser
+from .base_parser import BaseParser, fortran_logical
 from .compressed_open import compressed_open, find_compressed_path
 
 # One plpmantlin.dat block record: (tmax_ab, tmax_ba, voltage, r, x, operational).
@@ -72,7 +72,9 @@ class ManliParser(BaseParser):
                     blocks[i] = self._parse_int(parts[0])  # Block number
                     p_max_ab[i] = self._parse_float(parts[1])  # Max flow AB
                     p_max_ba[i] = self._parse_float(parts[2])  # Max flow BA
-                    operational[i] = np.int8(parts[3] == "T")  # Operational status
+                    operational[i] = np.int8(
+                        fortran_logical(parts[3])
+                    )  # Operational status
 
                 # Store complete data
                 manli = {
@@ -132,7 +134,7 @@ class ManliParser(BaseParser):
                     float(parts[5]),
                     float(parts[6]),
                     float(parts[7]),
-                    parts[8].upper().startswith("T"),
+                    fortran_logical(parts[8]),
                 )
                 if name not in per_line:
                     per_line[name] = {}

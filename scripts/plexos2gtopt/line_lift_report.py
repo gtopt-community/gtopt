@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
+from gtopt_shared.check_options import parse_args_checked
 
 Rating = dict[int, float] | float | None
 
@@ -176,7 +177,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--min-dual", type=float, default=1.0, help="for --suggest")
     ap.add_argument("--suggest", action="store_true")
     ap.add_argument("--json", type=Path, help="write the full table here")
-    args = ap.parse_args(argv)
+    args = parse_args_checked(ap, argv)
 
     lifted = load_lifted(args.lifted, args.lifted_key)
     case = json.loads(args.case_json.read_text(encoding="utf-8"))

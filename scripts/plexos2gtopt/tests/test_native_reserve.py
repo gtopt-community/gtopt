@@ -307,6 +307,72 @@ class TestOptions:
         assert apply_native_reserve(_case(), endo).reserves
 
 
+# ── costs of the requirement / contingency variables ──────────────────────
+class TestDecisionVariableCosts:
+    """``--reserve-requirement-cost`` / ``--reserve-contingency-cost``."""
+
+    @staticmethod
+    def _priced_case(ucs: list[UserConstraintSpec] | None = None) -> PlexosCase:
+        dvs = tuple(
+            replace(d, cost=1000.0) if d.name == "MaxLoad_SEN" else d for d in _dvs()
+        )
+        return _case(ucs, decision_variables=dvs)
+
+    @pytest.mark.parametrize(
+        ("requirement", "contingency", "costs"),
+        [
+            ("off", "plexos", (0.0, 1000.0)),
+            ("plexos", "plexos", (10.0, 1000.0)),
+            ("off", "off", (0.0, 0.0)),
+            ("plexos", "off", (10.0, 0.0)),
+        ],
+    )
+    def test_modes(
+        self, requirement: str, contingency: str, costs: tuple[float, float]
+    ) -> None:
+        opts = NativeReserveOptions.from_options(
+            {
+                "reserve_requirement_cost": requirement,
+                "reserve_contingency_cost": contingency,
+            }
+        )
+        out = apply_native_reserve(self._priced_case(), opts)
+        dvs = {d.name: d for d in out.decision_variables}
+        assert (dvs["CPF10s_Requirement"].cost, dvs["MaxLoad_SEN"].cost) == costs
+        # The bounds of the contingency stay in every mode.
+        assert dvs["MaxLoad_SEN"].lower_bound == 200.0
+        links = [n for n in _ucmap(out) if "_Requirement" in n]
+        assert links == (["CPF10s_RequirementCost"] if requirement == "plexos" else [])
+
+    def test_defaults(self) -> None:
+        opts = NativeReserveOptions.from_options({})
+        assert opts.requirement_cost == "off"
+        assert opts.contingency_cost == "off"
+
+    @pytest.mark.parametrize(
+        "key", ["reserve_requirement_cost", "reserve_contingency_cost"]
+    )
+    def test_unknown_mode(self, key: str) -> None:
+        with pytest.raises(ValueError, match=key):
+            NativeReserveOptions.from_options({key: "x"})
+
+    def test_link_row_of_the_priced_requirement(self) -> None:
+        opts = NativeReserveOptions(requirement_cost="plexos")
+        link = _ucmap(apply_native_reserve(_case(), opts))["CPF10s_RequirementCost"]
+        assert 'reserve_zone("CPF10s").up = 0' in link.expression
+        assert "10 $/MW" in link.description
+
+    def test_unpriced_requirement_read_by_another_row_stays_tied(self) -> None:
+        """Without the link the DV would float free in the row that reads it."""
+        ucs = [*_base_ucs(), _uc("Cap", f"1 * {_dv('CPF10s_Requirement')} <= 900")]
+        rows = _ucmap(apply_native_reserve(_case(ucs), _EXO))
+        assert "CPF10s_RequirementCost" not in rows
+        assert "Cap" in rows["CPF10s_RequirementLink"].description
+        inactive = [*_base_ucs(), replace(ucs[-1], active=False)]
+        rows = _ucmap(apply_native_reserve(_case(inactive), _EXO))
+        assert "CPF10s_RequirementLink" not in rows
+
+
 # ── parsing / dated helpers ───────────────────────────────────────────────
 class TestParsing:
     def test_parse_expression(self) -> None:
@@ -490,9 +556,11 @@ class TestApply:
         # Inertia_SEN is still used by InertiaGlobalMin_New.
         assert ucs["Inertia_Calculation_e1"].active is None
         assert ucs["G1_Comparison"].active is None
-        link = ucs["CPF10s_RequirementCost"]
-        assert 'reserve_zone("CPF10s").up = 0' in link.expression
-        assert "CPF5mDown_RequirementCost" not in ucs
+        # The 10 $/MW of the requirement DV is dropped by default.
+        assert not [n for n in ucs if n.endswith(("Cost", "_RequirementLink"))]
+        costs = {d.name: d.cost for d in out.decision_variables}
+        assert costs["CPF10s_Requirement"] == 0.0
+        assert costs["CPF10s_VoRS"] == 10000.0
 
         assert out.inertia_zones == (InertiaZoneSpec(name="Inertia_SEN"),)
         g1, g2 = out.inertia_provisions

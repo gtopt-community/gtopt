@@ -11,13 +11,18 @@
 
 #include <algorithm>
 #include <format>
+#include <limits>
+#include <map>
 #include <set>
 #include <span>
 #include <unordered_map>
 
-#include <arrow/api.h>
-#include <arrow/compute/api.h>
+#if GTOPT_USE_ARROW
+#  include <arrow/api.h>
+#  include <arrow/compute/api.h>
+#endif
 #include <gtopt/as_label.hpp>
+#include <gtopt/boundary_cut_reduce.hpp>
 #include <gtopt/cost_helper.hpp>
 #include <gtopt/csv_table_writer.hpp>
 #include <gtopt/cut_audit.hpp>
@@ -25,6 +30,7 @@
 #include <gtopt/future_cost_lp.hpp>
 #include <gtopt/logging.hpp>
 #include <gtopt/lp_context.hpp>
+#include <gtopt/lp_stats.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/run_manifest.hpp>
 #include <gtopt/sddp_cut_io.hpp>
@@ -37,6 +43,216 @@
 namespace gtopt
 {
 using namespace gtopt::detail;
+
+namespace
+{
+
+/// One row of the boundary-cut file, decoded from the Arrow table.
+struct RawBoundaryCut
+{
+  IterationIndex iteration_index {};
+  SceneUid scene_uid {};
+  double rhs {};
+  // Coefficients in the same order as ``header_col_map`` /
+  // ``header_names`` (i.e. file order of the trailing state-var
+  // columns).  Null cells are read as 0.
+  std::vector<double> coeffs;
+  /// Feasibility row (no α): `Σ −coeffᵣ·xᵣ ≥ rhs`.
+  bool feasibility {false};
+};
+
+[[nodiscard]] BoundaryCutRow bc_reduce_row(const RawBoundaryCut& rc)
+{
+  return BoundaryCutRow {
+      .iteration = static_cast<int>(rc.iteration_index.value_of()),
+      .plane = static_cast<int>(value_of(rc.scene_uid)),
+      .rhs = rc.rhs,
+      .coeffs = rc.coeffs,
+  };
+}
+
+/// Iterations listed in a log line (the first few, then "...").
+[[nodiscard]] std::string bc_iteration_list(std::span<const int> iters)
+{
+  constexpr std::size_t max_listed = 8;
+  std::string out;
+  for (std::size_t i = 0; i < iters.size() && i < max_listed; ++i) {
+    out += std::format("{}{}", i == 0 ? "" : ",", iters[i]);
+  }
+  if (iters.size() > max_listed) {
+    out += ",...";
+  }
+  return out;
+}
+
+/// `BoundaryCutsMode::average`: replace the optimality rows of
+/// @p raw_cuts by one equal-weight average cut per complete iteration
+/// (feasibility rows are kept as they are).
+void average_raw_boundary_cuts(std::vector<RawBoundaryCut>& raw_cuts,
+                               const std::string& filepath)
+{
+  std::vector<BoundaryCutRow> rows;
+  rows.reserve(raw_cuts.size());
+  for (const auto& rc : raw_cuts) {
+    if (!rc.feasibility) {
+      rows.push_back(bc_reduce_row(rc));
+    }
+  }
+  const auto avg = average_boundary_cuts(rows);
+  std::erase_if(raw_cuts,
+                [](const RawBoundaryCut& rc) { return !rc.feasibility; });
+  // The averaged cut carries the smallest plane uid as its `scene`; it is
+  // broadcast like `combined`, so the value only names the cut.
+  const auto plane0 = rows.empty()
+      ? SceneUid {}
+      : make_uid<Scene>(
+            std::ranges::min(rows, {}, &BoundaryCutRow::plane).plane);
+  for (const auto& cut : avg.cuts) {
+    raw_cuts.push_back(RawBoundaryCut {
+        .iteration_index = IterationIndex {cut.iteration},
+        .scene_uid = plane0,
+        .rhs = cut.rhs,
+        .coeffs = cut.coeffs,
+    });
+  }
+  if (!avg.skipped_iterations.empty()) {
+    SPDLOG_INFO(
+        "Boundary cuts (average) {}: skipped {} incomplete iteration(s) "
+        "(a plane missing or duplicated): {}",
+        filepath,
+        avg.skipped_iterations.size(),
+        bc_iteration_list(avg.skipped_iterations));
+  }
+  if (avg.cuts.empty() && !rows.empty()) {
+    SPDLOG_WARN(
+        "Boundary cuts (average) {}: no iteration holds one cut of every "
+        "one of the {} planes -- no optimality cut is installed",
+        filepath,
+        avg.num_planes);
+  } else {
+    SPDLOG_INFO(
+        "Boundary cuts (average) {}: {} plane cuts over N={} planes -> {} "
+        "averaged cut(s), weight 1/N each",
+        filepath,
+        rows.size(),
+        avg.num_planes,
+        avg.cuts.size());
+  }
+}
+
+/// `BoundaryCutFilter::dominated`: drop the optimality rows of
+/// @p raw_cuts that are dominated within their α target group over the
+/// box of the terminal state columns.
+void filter_raw_boundary_cuts(
+    std::vector<RawBoundaryCut>& raw_cuts,
+    PlanningLP& planning_lp,
+    std::span<const std::optional<ColIndex>> header_col_map,
+    bool per_uid_groups,
+    const std::string& filepath)
+{
+  const auto& sim = planning_lp.simulation();
+  const auto last_phase = sim.last_phase_index();
+
+  // Box: the terminal-phase LP bounds of each state column, in physical
+  // units, the union over the scenes (a larger box only keeps more cuts).
+  // A column the model does not have carries zeroed coefficients: [0, 0].
+  constexpr double inf = std::numeric_limits<double>::infinity();
+  StateBox box {
+      .low = std::vector<double>(header_col_map.size(), 0.0),
+      .upp = std::vector<double>(header_col_map.size(), 0.0),
+  };
+  std::vector<bool> seen(header_col_map.size(), false);
+  std::string solver_name;
+  for (const auto si : iota_range<SceneIndex>(0, sim.scene_count())) {
+    const auto& li = planning_lp.system(si, last_phase).linear_interface();
+    if (solver_name.empty()) {
+      solver_name = std::string {li.solver_name()};
+    }
+    const auto low = li.get_col_low();
+    const auto upp = li.get_col_upp();
+    const auto low_raw = li.get_col_low_raw();
+    const auto upp_raw = li.get_col_upp_raw();
+    for (std::size_t ci = 0; ci < header_col_map.size(); ++ci) {
+      const auto& col_opt = header_col_map[ci];
+      if (!col_opt.has_value()) {
+        continue;
+      }
+      const auto col = col_opt.value();
+      const auto idx = static_cast<std::size_t>(col);
+      const double lo = li.is_neg_inf(low_raw[idx]) ? -inf : low[col];
+      const double hi = li.is_pos_inf(upp_raw[idx]) ? inf : upp[col];
+      box.low[ci] = seen[ci] ? std::min(box.low[ci], lo) : lo;
+      box.upp[ci] = seen[ci] ? std::max(box.upp[ci], hi) : hi;
+      seen[ci] = true;
+    }
+  }
+
+  // Group the optimality rows: key = plane / scene uid, or one group.
+  std::map<int, std::vector<std::size_t>> groups;
+  for (std::size_t i = 0; i < raw_cuts.size(); ++i) {
+    if (raw_cuts[i].feasibility) {
+      continue;
+    }
+    const int key =
+        per_uid_groups ? static_cast<int>(value_of(raw_cuts[i].scene_uid)) : 0;
+    groups[key].push_back(i);
+  }
+
+  const auto& solver_opts = planning_lp.options().solver_options();
+  std::vector<bool> drop(raw_cuts.size(), false);
+  DominanceFilterStats total;
+  for (const auto& [key, idx] : groups) {
+    std::vector<BoundaryCutRow> rows;
+    rows.reserve(idx.size());
+    for (const auto i : idx) {
+      rows.push_back(bc_reduce_row(raw_cuts[i]));
+    }
+    const auto res = filter_dominated_cuts(rows, box, solver_name, solver_opts);
+    std::vector<bool> keep(idx.size(), false);
+    for (const auto k : res.keep) {
+      keep[k] = true;
+    }
+    for (std::size_t k = 0; k < idx.size(); ++k) {
+      drop[idx[k]] = !keep[k];
+    }
+    const auto& st = res.stats;
+    SPDLOG_INFO(
+        "Boundary cuts (cut_filter=dominated) {} group {}: {} cuts, {} "
+        "duplicate(s) merged, {} dominated removed, {} kept ({} LPs, {} "
+        "not optimal -> kept)",
+        filepath,
+        per_uid_groups ? std::format("scene={}", key) : std::string {"all"},
+        st.before,
+        st.duplicates,
+        st.dominated,
+        st.kept,
+        st.lp_solves,
+        st.lp_not_optimal);
+    total.before += st.before;
+    total.duplicates += st.duplicates;
+    total.dominated += st.dominated;
+    total.kept += st.kept;
+  }
+  std::vector<RawBoundaryCut> kept_cuts;
+  kept_cuts.reserve(raw_cuts.size());
+  for (std::size_t i = 0; i < raw_cuts.size(); ++i) {
+    if (!drop[i]) {
+      kept_cuts.push_back(std::move(raw_cuts[i]));
+    }
+  }
+  raw_cuts = std::move(kept_cuts);
+  SPDLOG_INFO(
+      "Boundary cuts (cut_filter=dominated) {}: {} group(s), {} cuts -> {} "
+      "kept ({} duplicates, {} dominated)",
+      filepath,
+      groups.size(),
+      total.before,
+      total.kept,
+      total.duplicates,
+      total.dominated);
+}
+
+}  // namespace
 
 [[nodiscard]] auto load_boundary_cuts_csv(
     PlanningLP& planning_lp,
@@ -112,8 +328,12 @@ using namespace gtopt::detail;
     // lookup below.
     std::vector<std::string> headers;
     headers.reserve(static_cast<std::size_t>(schema->num_fields()));
-    for (int i = 0; i < schema->num_fields(); ++i) {
+    for (ColumnIndex i = 0; i < schema->num_fields(); ++i) {
+#if GTOPT_USE_ARROW
       headers.push_back(schema->field(i)->name());
+#else
+      headers.push_back(schema->field(i).name);
+#endif
     }
 
     // Leading metadata columns: `[phase,][iteration,]scene,[type,]rhs`.
@@ -290,24 +510,17 @@ using namespace gtopt::detail;
     // in ``coeffs`` indexed by (cut, state_col) — chunked-array
     // friendly so an Arrow Table with multiple record batches still
     // works without forcing a single big copy.
-    struct RawBoundaryCut
-    {
-      IterationIndex iteration_index {};
-      SceneUid scene_uid {};
-      double rhs {};
-      // Coefficients in the same order as ``header_col_map`` /
-      // ``header_names`` (i.e. file order of the trailing state-var
-      // columns).  Missing / null cells appear as NaN to mark
-      // "absent" for the downstream missing-cut-var handling.
-      std::vector<double> coeffs;
-      /// Feasibility row (no α): `Σ −coeffᵣ·xᵣ ≥ rhs`.
-      bool feasibility {false};
-    };
-
+#if GTOPT_USE_ARROW
     const auto iteration_col =
         has_iteration_col ? table->GetColumnByName("iteration") : nullptr;
     const auto scene_col = table->GetColumnByName("scene");
     const auto rhs_col = table->GetColumnByName("rhs");
+#else
+    const auto iteration_col =
+        has_iteration_col ? table->get_column("iteration") : nullptr;
+    const auto scene_col = table->get_column("scene");
+    const auto rhs_col = table->get_column("rhs");
+#endif
     if (!scene_col || !rhs_col || (has_iteration_col && !iteration_col)) {
       return std::unexpected(Error {
           .code = ErrorCode::InvalidInput,
@@ -322,13 +535,17 @@ using namespace gtopt::detail;
     // mirror ``header_col_map`` 1-to-1 (one entry per trailing state
     // header), including ``nullptr`` for headers Arrow somehow failed
     // to surface (defensive — should not happen with valid CSV).
-    std::vector<std::shared_ptr<arrow::ChunkedArray>> state_cols;
+    std::vector<ArrowChunkedArray> state_cols;
     state_cols.reserve(static_cast<std::size_t>(num_state_cols));
     for (auto hi = static_cast<std::size_t>(state_var_start);
          hi < headers.size();
          ++hi)
     {
+#if GTOPT_USE_ARROW
       auto col = table->GetColumnByName(headers[hi]);
+#else
+      auto col = table->get_column(headers[hi]);
+#endif
       if (!col) {
         return std::unexpected(Error {
             .code = ErrorCode::InvalidInput,
@@ -342,31 +559,39 @@ using namespace gtopt::detail;
     }
 
     // State-variable columns may be int32 or float64 depending on
-    // input data; cast each to float64 with the Compute kernel so the
-    // downstream extraction is uniform.
-    const auto cast_to_f64 = [](std::shared_ptr<arrow::ChunkedArray> col)
-        -> arrow::Result<std::shared_ptr<arrow::ChunkedArray>>
-    {
-      if (col->type()->id() == arrow::Type::DOUBLE) {
-        return col;
-      }
-      arrow::compute::CastOptions opts;
-      opts.to_type = arrow::float64();
-      ARROW_ASSIGN_OR_RAISE(const auto result, arrow::compute::Cast(col, opts));
-      return result.chunked_array();
-    };
+    // input data; cast each to float64 so the downstream extraction is
+    // uniform.
     for (auto& col : state_cols) {
-      auto cast_result = cast_to_f64(col);
-      if (!cast_result.ok()) {
+#if GTOPT_USE_ARROW
+      if (col->type()->id() != arrow::Type::DOUBLE) {
+        arrow::compute::CastOptions opts;
+        opts.to_type = arrow::float64();
+        auto cast_result = arrow::compute::Cast(col, opts);
+        if (!cast_result.ok()) {
+          return std::unexpected(Error {
+              .code = ErrorCode::InvalidInput,
+              .message =
+                  std::format("Boundary cuts CSV {}: cannot cast a state "
+                              "column to float64: {}",
+                              filepath,
+                              cast_result.status().ToString()),
+          });
+        }
+        col = cast_result.ValueUnsafe().chunked_array();
+      }
+#else
+      auto cast_result = cast_chunked(col, ColumnType::float64);
+      if (!cast_result) {
         return std::unexpected(Error {
             .code = ErrorCode::InvalidInput,
             .message = std::format("Boundary cuts CSV {}: cannot cast a state "
                                    "column to float64: {}",
                                    filepath,
-                                   cast_result.status().ToString()),
+                                   cast_result.error()),
         });
       }
       col = std::move(*cast_result);
+#endif
     }
 
     const auto nrows = table->num_rows();
@@ -376,9 +601,10 @@ using namespace gtopt::detail;
     // Arrow ChunkedArrays may be split into multiple chunks (for
     // large files); chunk-walk every column in lockstep to recover
     // the per-row tuple without forcing a Table → contiguous copy.
-    int64_t row_global = 0;
-    const int n_chunks = scene_col->num_chunks();
-    for (int chunk_i = 0; chunk_i < n_chunks; ++chunk_i) {
+    std::int64_t row_global = 0;
+    const auto n_chunks = scene_col->num_chunks();
+    for (ChunkIndex chunk_i = 0; chunk_i < n_chunks; ++chunk_i) {
+#if GTOPT_USE_ARROW
       const auto scene_arr = std::dynamic_pointer_cast<arrow::Int32Array>(
           scene_col->chunk(chunk_i));
       const auto rhs_arr = std::dynamic_pointer_cast<arrow::DoubleArray>(
@@ -421,6 +647,46 @@ using namespace gtopt::detail;
             coeffs.push_back(0.0);
           }
         }
+#else
+      const auto scene_arr =
+          std::dynamic_pointer_cast<Int32Array>(scene_col->chunk(chunk_i));
+      const auto rhs_arr =
+          std::dynamic_pointer_cast<DoubleArray>(rhs_col->chunk(chunk_i));
+      ArrowInt32Array iter_arr;
+      if (iteration_col) {
+        iter_arr = std::dynamic_pointer_cast<Int32Array>(
+            iteration_col->chunk(chunk_i));
+      }
+      if (!scene_arr || !rhs_arr || (iteration_col && !iter_arr)) {
+        return std::unexpected(Error {
+            .code = ErrorCode::InvalidInput,
+            .message = std::format("Boundary cuts CSV {}: unexpected "
+                                   "column types — schema mismatch",
+                                   filepath),
+        });
+      }
+
+      const auto chunk_rows = scene_arr->length();
+      for (std::int64_t i = 0; i < chunk_rows; ++i) {
+        IterationIndex iteration_index {};
+        if (iter_arr && !iter_arr->is_null(i)) {
+          iteration_index = IterationIndex {iter_arr->value(i)};
+        }
+        const SceneUid scene_uid = make_uid<Scene>(scene_arr->value(i));
+        const double rhs = rhs_arr->value(i);
+
+        std::vector<double> coeffs;
+        coeffs.reserve(state_cols.size());
+        for (const auto& col : state_cols) {
+          const auto chunk_arr =
+              std::dynamic_pointer_cast<DoubleArray>(col->chunk(chunk_i));
+          if (chunk_arr && !chunk_arr->is_null(i)) {
+            coeffs.push_back(chunk_arr->value(i));
+          } else {
+            coeffs.push_back(0.0);
+          }
+        }
+#endif
 
         const auto ridx = static_cast<std::size_t>(row_global);
         raw_cuts.push_back(RawBoundaryCut {
@@ -505,6 +771,63 @@ using namespace gtopt::detail;
       }
     }
 
+    // ── Missing state variables ─────────────────────────────────
+    // A coefficient on a state column the model does not have:
+    // `skip_cut` drops the row, `skip_coeff` drops the coefficient (zeroed
+    // here, so the average / dominance tests below see the cut that is
+    // installed).  Runs BEFORE `average`, so a plane cut dropped here
+    // makes its iteration incomplete instead of biasing the average.
+    const auto missing_mode = options.missing_cut_var_mode;
+    int cuts_skipped = 0;
+    std::erase_if(
+        raw_cuts,
+        [&](RawBoundaryCut& rc)
+        {
+          bool has_missing = false;
+          const auto ncoeffs =
+              std::min(header_col_map.size(), rc.coeffs.size());
+          for (std::size_t ci = 0; ci < ncoeffs; ++ci) {
+            const double v = rc.coeffs[ci];
+            if (header_col_map[ci].has_value() || v == 0.0) {
+              continue;
+            }
+            has_missing = true;
+            if (!warned_missing_cols.contains(ci)) {
+              warned_missing_cols.insert(ci);
+              SPDLOG_WARN(
+                  "Boundary cuts: state variable '{}' not "
+                  "found in the current model; non-zero "
+                  "coefficient {} (mode={})",
+                  header_names[ci],
+                  v,
+                  enum_name(missing_mode));
+            }
+            rc.coeffs[ci] = 0.0;
+          }
+          if (has_missing && missing_mode == MissingCutVarMode::skip_cut) {
+            ++cuts_skipped;
+            return true;
+          }
+          return false;
+        });
+
+    // ── `average`: one equal-weight cut per complete iteration ──────
+    if (mode == BoundaryCutsMode::average) {
+      average_raw_boundary_cuts(raw_cuts, filepath);
+    }
+
+    // ── `cut_filter = dominated`: drop the cuts dominated on the box ─
+    if (options.boundary_cut_filter == BoundaryCutFilter::dominated) {
+      // α target groups: per plane (phi_expectation), per source scene
+      // (multicut), per destination scene (separated); one group for the
+      // broadcast modes (combined / average).  Every cut of a group is
+      // installed with the same weight on the same α, so dominance in the
+      // file's units is dominance on the LP.
+      const bool per_uid_groups = phi || multicut || separated;
+      filter_raw_boundary_cuts(
+          raw_cuts, planning_lp, header_col_map, per_uid_groups, filepath);
+    }
+
     // ── α is already registered on every phase (including the
     //    last) by `SDDPMethod::initialize_alpha_variables`, pinned
     //    at `lowb = uppb = 0`.  Each successful boundary-cut
@@ -538,9 +861,7 @@ using namespace gtopt::detail;
     }
 
     IterationIndex max_iteration {};
-    const auto missing_mode = options.missing_cut_var_mode;
     int cuts_loaded = 0;
-    int cuts_skipped = 0;
     // multicut-only: PLP cuts whose source scenario UID is not in the gtopt
     // scene set (e.g. when --hydrologies selects N_gtopt < NVarPhi) have no
     // varphi_s column to land on and are dropped.  Dropping them silently
@@ -563,34 +884,6 @@ using namespace gtopt::detail;
         static_cast<size_t>(num_scenes));
     int fcuts_loaded = 0;
     for (const auto& rc : raw_cuts) {
-      // Pre-scan: check for missing state variables with non-zero
-      // coefficients.  Reads from the pre-decoded ``rc.coeffs`` vector
-      // built from the Arrow Table — no more on-the-fly tokenisation.
-      bool has_missing = false;
-      {
-        const auto ncoeffs = std::min(header_col_map.size(), rc.coeffs.size());
-        for (std::size_t ci = 0; ci < ncoeffs; ++ci) {
-          const double v = rc.coeffs[ci];
-          if (!header_col_map[ci].has_value() && v != 0.0) {
-            has_missing = true;
-            if (!warned_missing_cols.contains(ci)) {
-              warned_missing_cols.insert(ci);
-              SPDLOG_WARN(
-                  "Boundary cuts: state variable '{}' not "
-                  "found in the current model; non-zero "
-                  "coefficient {} (mode={})",
-                  header_names[ci],
-                  v,
-                  enum_name(missing_mode));
-            }
-          }
-        }
-      }
-      if (has_missing && missing_mode == MissingCutVarMode::skip_cut) {
-        ++cuts_skipped;
-        continue;
-      }
-
       // ── Feasibility row: `Σ −coeffᵣ·xᵣ ≥ rhs` on the last phase's
       //    state columns, no α.  `separated`: the cut's own scene; every
       //    other mode: every scene (the future must be feasible for each
@@ -725,8 +1018,20 @@ using namespace gtopt::detail;
         // built by `build_benders_cut_physical` overload 1
         // (`benders_cut.cpp:100-134`) — same row shape, same dual
         // semantics.
+        // Cut files hold optimality cuts at UNIT probability; the scene
+        // LP weighs its costs by its probability, so the cut it gets is
+        // `α ≥ p (rhs + g·x)` with p the probability, in THIS run, of
+        // the scene whose future the cut bounds: the destination scene
+        // (separated / combined) or the source scenario of the
+        // `varphi_S` column (multicut).  `phi_expectation` installs the
+        // PLP planes at full magnitude (the φ columns carry the weight).
+        const double weight = phi
+            ? 1.0
+            : sim.scenes()[source_scene.value_or(scene_index)]
+                  .probability_factor();
+        const double cut_factor = bc_discount * weight;
         auto row = SparseRow {
-            .lowb = rc.rhs * bc_discount,
+            .lowb = rc.rhs * cut_factor,
             .uppb = LinearProblem::DblMax,
             .variable_uid = sim.uid_of(last_phase),
             // ``rc.iteration_index`` is populated by the CSV parser
@@ -761,7 +1066,7 @@ using namespace gtopt::detail;
           if (coeff != 0.0) {
             // State-variable physical coefficient in $/(physical-unit).
             // `compose_physical` applies the column scale itself.
-            row[*col_opt] = -coeff * bc_discount;
+            row[*col_opt] = -coeff * cut_factor;
           }
         }
 
@@ -1151,6 +1456,9 @@ using namespace gtopt::detail;
         filepath,
         enum_name(mode),
         max_iters);
+    // The flatten-time "LP coefficient analysis" never sees cut rows:
+    // report the LP-raw range with the cuts and what the cut filter did.
+    log_cut_coefficient_stats(planning_lp, "boundary cuts");
     return CutLoadResult {
         .count = cuts_loaded + fcuts_loaded,
         .max_iteration = max_iteration,

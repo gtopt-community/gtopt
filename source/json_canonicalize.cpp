@@ -32,6 +32,15 @@ namespace
 /// `pos`. Returns the index of the character after the closing quote.
 /// Handles `\\`, `\"`, and other JSON escape sequences without
 /// interpreting them.
+/// Keys whose object value is a user-keyed map (module / param names
+/// chosen by the case author): no key inside it is an alias, so the
+/// rewriters copy that whole subtree verbatim (`options.ampl`, a cascade
+/// level's `ampl`: a PAMPL param named `x` must not become `reactance`).
+[[nodiscard]] constexpr bool is_verbatim_map_key(std::string_view key) noexcept
+{
+  return key == "ampl";
+}
+
 [[nodiscard]] std::size_t skip_string(std::string_view s, std::size_t pos)
 {
   // pos points at the opening '"'
@@ -180,9 +189,20 @@ std::string canonicalize_json_keys(std::string_view json_text,
     bool expecting_key;  // true if the next quoted string is a key
     std::size_t open_pos {0};  // input offset of the opening '{'
     bool has_deprecated {false};  // object holds a deprecated alias key
+    bool verbatim {false};  // inside a user-keyed map: no rewriting
+    std::string_view last_key {};  // the key whose value comes next
   };
   std::vector<Frame> stack;
   stack.reserve(16);
+  // A new container inherits `verbatim` from its parent, and becomes
+  // verbatim itself when it is the value of a user-keyed map key.
+  const auto child_verbatim = [&stack]
+  {
+    return !stack.empty()
+        && (stack.back().verbatim
+            || (stack.back().in_object
+                && is_verbatim_map_key(stack.back().last_key)));
+  };
 
   std::size_t i = 0;
   while (i < json_text.size()) {
@@ -191,17 +211,24 @@ std::string canonicalize_json_keys(std::string_view json_text,
     switch (c) {
       case '{': {
         out.push_back(c);
+        const bool verbatim = child_verbatim();
         stack.push_back({
             .in_object = true,
             .expecting_key = true,
             .open_pos = i,
+            .verbatim = verbatim,
         });
         ++i;
         continue;
       }
       case '[': {
         out.push_back(c);
-        stack.push_back({.in_object = false, .expecting_key = false});
+        const bool verbatim = child_verbatim();
+        stack.push_back({
+            .in_object = false,
+            .expecting_key = false,
+            .verbatim = verbatim,
+        });
         ++i;
         continue;
       }
@@ -242,7 +269,8 @@ std::string canonicalize_json_keys(std::string_view json_text,
 
         if (is_key) {
           const auto content = raw_string_content(json_text, i, end);
-          if (is_simple_string(content)) {
+          stack.back().last_key = content;
+          if (!stack.back().verbatim && is_simple_string(content)) {
             if (const auto canonical = registry.canonical_for(content);
                 canonical.has_value())
             {
@@ -369,24 +397,45 @@ std::string decanonicalize_json_keys(std::string_view json_text,
   {
     bool in_object;
     bool expecting_key;
+    bool verbatim {false};  // inside a user-keyed map: no rewriting
+    std::string_view last_key {};
   };
   std::vector<Frame> stack;
   stack.reserve(16);
+  const auto child_verbatim = [&stack]
+  {
+    return !stack.empty()
+        && (stack.back().verbatim
+            || (stack.back().in_object
+                && is_verbatim_map_key(stack.back().last_key)));
+  };
 
   std::size_t i = 0;
   while (i < json_text.size()) {
     const char c = json_text[i];
     switch (c) {
-      case '{':
+      case '{': {
         out.push_back(c);
-        stack.push_back({.in_object = true, .expecting_key = true});
+        const bool verbatim = child_verbatim();
+        stack.push_back({
+            .in_object = true,
+            .expecting_key = true,
+            .verbatim = verbatim,
+        });
         ++i;
         continue;
-      case '[':
+      }
+      case '[': {
         out.push_back(c);
-        stack.push_back({.in_object = false, .expecting_key = false});
+        const bool verbatim = child_verbatim();
+        stack.push_back({
+            .in_object = false,
+            .expecting_key = false,
+            .verbatim = verbatim,
+        });
         ++i;
         continue;
+      }
       case '}':
       case ']':
         out.push_back(c);
@@ -415,7 +464,8 @@ std::string decanonicalize_json_keys(std::string_view json_text,
             && stack.back().expecting_key;
         if (is_key) {
           const auto content = raw_string_content(json_text, i, end);
-          if (is_simple_string(content)) {
+          stack.back().last_key = content;
+          if (!stack.back().verbatim && is_simple_string(content)) {
             if (const auto alias = registry.alias_for(content, dialect);
                 alias.has_value())
             {

@@ -62,7 +62,9 @@ struct CommitmentRunInfo
   /// per-block `block_uids`, it is the semantic (generator, block) key an
   /// external-commitment seed (`SeedCommitmentRule`) matches on — so a seed
   /// from another day / another tool lines up by identity, not raw column
-  /// index.  `unknown_uid` when unset (the seed rule then skips the unit).
+  /// index.  `unknown_uid` when unset or when the commitment gates no single
+  /// generator (a configuration, a demand target): the generator-keyed seed
+  /// then skips the unit.
   Uid uid {unknown_uid};
   std::vector<int> status_cols {};
   /// Startup (v) and shutdown (w) RAW column indices, parallel to
@@ -74,6 +76,19 @@ struct CommitmentRunInfo
   /// Block UIDs parallel to `status_cols` — the block half of the semantic
   /// (generator, block) seed key.  Empty when no external seed is in play.
   std::vector<Uid> block_uids {};
+  /// UID of the commitment element itself — the key of a commitment-keyed
+  /// seed row (`commitment_uid,block_uid,u`).  For a configuration commitment
+  /// (`Commitment.members`) it addresses the configuration's integer status
+  /// y.  `unknown_uid` when unset (the commitment-keyed seed skips the unit).
+  Uid commitment_uid {unknown_uid};
+  /// True for a member status element of a configuration commitment: its
+  /// `status_cols` are the CONTINUOUS shares u_k, never seeded (neither by
+  /// generator nor by commitment uid — the configuration owns y).
+  bool is_member {false};
+  /// False when the status columns are continuous (`relax`, a member share,
+  /// a relaxed phase).  A commitment-keyed seed row of a non-integer unit is
+  /// ignored (counted in `CommitmentSeedStats::non_integer`).
+  bool is_integer {true};
 };
 
 /// A dense external commitment seed: `seed_commitment_key(gen_uid, block_uid)`
@@ -83,6 +98,44 @@ struct CommitmentRunInfo
 /// cross-day alignment (it emits keys in THIS case's (generator, block) space);
 /// gtopt just matches by identity.
 using SeedCommitmentMap = std::unordered_map<std::uint64_t, double>;
+
+/// An external commitment seed, by key kind.  `by_generator` holds the rows
+/// `generator_uid,block_uid,u` (the status of the commitment gating that
+/// generator; member shares of a configuration are never matched);
+/// `by_commitment` holds the rows `commitment_uid,block_uid,u` (the integer
+/// status of that commitment element — for a configuration its y).  Both
+/// maps use `seed_commitment_key`.  When a unit's block is in both maps, the
+/// commitment-keyed value wins (the more specific key).
+struct CommitmentSeed
+{
+  SeedCommitmentMap by_generator {};
+  SeedCommitmentMap by_commitment {};
+
+  [[nodiscard]] bool empty() const noexcept
+  {
+    return by_generator.empty() && by_commitment.empty();
+  }
+  [[nodiscard]] std::size_t size() const noexcept
+  {
+    return by_generator.size() + by_commitment.size();
+  }
+};
+
+/// How the rows of a `CommitmentSeed` matched a case's commitments (the
+/// summary `SeedCommitmentRule::stats` reports once per load).
+struct CommitmentSeedStats
+{
+  /// Generator-keyed rows that matched a seedable (generator, block).
+  std::size_t generator_matched {0};
+  /// Generator-keyed rows that matched none (unknown generator / block).
+  std::size_t generator_unmatched {0};
+  /// Commitment-keyed rows that matched an integer (commitment, block).
+  std::size_t commitment_matched {0};
+  /// Commitment-keyed rows of an unknown commitment uid / block.
+  std::size_t commitment_unknown {0};
+  /// Commitment-keyed rows of a non-integer (relaxed / member) commitment.
+  std::size_t non_integer {0};
+};
 
 /// Pack a (generator uid, block uid) pair into the `SeedCommitmentMap` key.
 /// Both uids are `int32`; cast through `uint32` so a negative sentinel keeps a
@@ -121,6 +174,13 @@ struct DomainRuleContext
 {
   std::span<const CommitmentRunInfo> commitments {};
   std::span<const PeakInjectionInfo> injections {};
+  /// RAW column lower / upper bounds (empty = unbounded, not checked).  When
+  /// given, the seed rule and the min-up/down repair never move a status
+  /// outside them: a fixed bound (`fixed_status`, the `initial_hours`
+  /// carry-over window, must-run, `Generator.pmin > 0`) wins over the seed,
+  /// exactly as the rounding stage clamps to `[lb, ub]`.
+  std::span<const double> col_lower {};
+  std::span<const double> col_upper {};
 };
 
 /// A single domain rule that adjusts a candidate integer commitment
@@ -213,19 +273,27 @@ public:
 };
 
 /// External-commitment seed rule: overwrite each commitment unit's status (u)
-/// with a value from an externally-supplied `SeedCommitmentMap`, matched by the
-/// semantic (generator uid, block uid) key.  Units / blocks absent from the
-/// seed are left at their rounded-relaxation value, so a partial seed (only the
-/// elements that exist in both the source solution and this case) is fine — the
-/// "existing elements" semantics.  Registered FIRST in the pipeline so the
-/// downstream rules repair FROM the seed: `CommitmentLogicRule` regenerates
-/// consistent v/w and `MinUpDownRule` mends run-lengths.  A strategy (previous-
-/// day PLEXOS / gtopt, nearest-historical, ML) is just a producer of the map;
-/// this rule is the single generic consumer.
+/// with a value from an externally-supplied `CommitmentSeed`, matched by the
+/// semantic (generator uid, block uid) key or (commitment uid, block uid) key
+/// (the latter wins; it is the only way to address a configuration's y —
+/// member shares are never seeded).  A seeded value is clamped to the column
+/// bounds in `DomainRuleContext` (a fixed bound wins over the seed).  Units /
+/// blocks absent from the seed are left at their rounded-relaxation value, so a
+/// partial seed (only the elements that exist in both the source solution and
+/// this case) is fine — the "existing elements" semantics.  Registered FIRST in
+/// the pipeline so the downstream rules repair FROM the seed:
+/// `CommitmentLogicRule` regenerates consistent v/w and `MinUpDownRule` mends
+/// run-lengths.  A strategy (previous- day PLEXOS / gtopt, nearest-historical,
+/// ML) is just a producer of the map; this rule is the single generic consumer.
 class SeedCommitmentRule final : public DomainRule
 {
 public:
+  /// Generator-keyed seed only (the `generator_uid,block_uid,u` form).
   explicit SeedCommitmentRule(SeedCommitmentMap seed)
+      : m_seed_ {.by_generator = std::move(seed)}
+  {
+  }
+  explicit SeedCommitmentRule(CommitmentSeed seed)
       : m_seed_(std::move(seed))
   {
   }
@@ -236,8 +304,11 @@ public:
   [[nodiscard]] int apply(std::span<double> values,
                           const DomainRuleContext& ctx) const override;
 
+  /// How the seed's rows match the units of `ctx` (no values touched).
+  [[nodiscard]] CommitmentSeedStats stats(const DomainRuleContext& ctx) const;
+
 private:
-  SeedCommitmentMap m_seed_;
+  CommitmentSeed m_seed_;
 };
 
 /// An ordered set of `DomainRule`s applied as a pipeline.
@@ -276,6 +347,6 @@ private:
 /// rules repair.  An empty `seed` (the default) reproduces the legacy pipeline
 /// exactly.
 [[nodiscard]] DomainRulePipeline make_default_domain_rules(
-    const MipStartDomainRules& opts, SeedCommitmentMap seed = {});
+    const MipStartDomainRules& opts, CommitmentSeed seed = {});
 
 }  // namespace gtopt

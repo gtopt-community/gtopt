@@ -53,6 +53,33 @@ Objective 5 500 000.00 USD.
 Plausibility (`gtopt_lng_econ.checks`): all rules hold; LMP floor 0.0000
 USD/MWh.
 
+## Marginal price and marginal emissions
+
+LMEF = accounted emissions of one more MWh at the bus (finite difference of the
+scipy cost dispatch, emissions not priced, the optimum nearest the base one);
+the dual rule is what `gtopt_marginal_units` computes from the LMPs, the
+dispatch and the tank value (`python -m gtopt_lng_econ marginal --cell <name>
+--outdir output` on a gtopt run; — = no marginal unit or a tank value that
+matches no outlet).  λ = emissions of one more m³ of LNG in the tank at the
+stage's first block.  Factors: combustion 1.268 tCO2/m³, flare 1.47134 tCO2e/m³
+(98 %; 91 %: 2.26423), regas 0.00222 tCO2e/m³ (fugitive methane), coal 0.95 and
+diesel 0.75 tCO2/MWh, GWP100 29.8.
+
+| block | bus | LMP [USD/MWh] | marginal unit | LMEF [tCO2e/MWh] | LMEF dual rule [tCO2e/MWh] | λ gnl [tCO2e/m³] |
+|---|---|---|---|---|---|---|
+| 1 | b1 | 0.0000 | solar | +0.0000 | +0.0000 | +1.2702 |
+| 2 | b1 | 0.0000 | ccgt (up) | +0.3811 | +0.3811 | +1.2702 |
+| 3 | b1 | 0.0000 | ccgt (up) | +0.3811 | +0.3811 | +1.2702 |
+
+- b1: one more MWh comes from `solar` and emits +0.0000 tCO2e/MWh: zero, free
+  energy (curtailed renewables, a forced burn) or VOLL (block 1 and alike).
+- b1: one more MWh comes from `ccgt (up)` and emits +0.3811 tCO2e/MWh: the
+  tank-fed CCGT's own combustion + regas, its gas replaces a purchase, stays in
+  stock or leaves the system (block 2 and alike).
+- stage 1, `gnl`: one more m³ is burnt against free energy (forced burn).
+- stage 2, `gnl`: one more m³ is burnt against free energy (forced burn).
+- stage 3, `gnl`: one more m³ is burnt against free energy (forced burn).
+
 ## Files and run
 
 - `lng_econ_room_hard.json`: monolithic (e2e input).

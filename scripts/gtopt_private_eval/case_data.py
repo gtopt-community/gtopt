@@ -27,10 +27,18 @@ from gtopt_pricing_uplift._data import (
     Case,
     Period,
     SeriesMap,
+    expected_stage_values,
     load_case,
     load_series,
+    load_stage_series,
     resolve_ref,
+    scene_weights,
     sched_value,
+)
+from gtopt_shared.risk_measure import (
+    physical_dual_scale,
+    read_risk_measure_csv,
+    rescale_duals,
 )
 from gtopt_shared.field_sched import (
     build_table_path,
@@ -321,7 +329,7 @@ def _profile(system: dict[str, Any], name: str, p: Period) -> float:
         depth, probe = 0, value
         while isinstance(probe, list) and probe:
             depth, probe = depth + 1, probe[0]
-        axes = (p.scenario - 1, p.stage_index, p.block_index)[3 - min(depth, 3) :]
+        axes = (p.scenario_index, p.stage_index, p.block_index)[3 - min(depth, 3) :]
         for idx in axes:
             value = value[min(max(idx, 0), len(value) - 1)]
         if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -335,13 +343,19 @@ class _Reader:
     def __init__(self, rdir: Path, case: Case) -> None:
         self.rdir = rdir
         self.case = case
+        #: 1/ζ_s of a mean-CVaR run (empty: risk neutral)
+        self.dual_scale = physical_dual_scale(read_risk_measure_csv(rdir))
         self._cache: dict[str, SeriesMap | None] = {}
         self._tables: dict[tuple[str, str], _TableIndex | None] = {}
         self._profiles: dict[str, dict[str, Any]] | None = None
 
     def series(self, stem: str) -> SeriesMap | None:
+        """An output stream; duals as physical prices of each scenario."""
         if stem not in self._cache:
-            self._cache[stem] = load_series(self.rdir, stem)
+            data = load_series(self.rdir, stem)
+            if data is not None and stem.endswith("_dual"):
+                data = rescale_duals(data, self.dual_scale)
+            self._cache[stem] = data
         return self._cache[stem]
 
     def _index(self, cls: str, name: str) -> _TableIndex | None:
@@ -576,7 +590,16 @@ def load_system(
     rep = compute_recovery(rdir, planning=planning, case_dir=case_dir, per_year=True)
     ppath = Path(planning) if planning is not None else rdir / "planning.json"
     case = load_case(ppath, Path(case_dir) if case_dir is not None else None)
-    price = load_series(rdir, "Bus/balance_dual") or {}
+    reader = _Reader(rdir, case)
+    price = reader.series("Bus/balance_dual") or {}
+    unpriced = [s for s, f in reader.dual_scale.items() if f == 0.0]
+    if unpriced:
+        log.warning(
+            "%s: scenarios %s have no weight in the risk measure: their "
+            "prices are not determined and read as 0",
+            rdir,
+            unpriced,
+        )
     scale = rep.scale
     sysd = SystemData(
         results_dir=str(rdir),
@@ -587,7 +610,6 @@ def load_system(
         price=price,
         obj_value=rep.obj_value,
     )
-    reader = _Reader(rdir, case)
     system = case.planning.get("system", {})
     social = float(
         (case.planning.get("simulation", {}) or {}).get("annual_discount_rate")
@@ -871,7 +893,10 @@ def _fill_system(
     load = reader.series("Demand/load_sol")
     fail = reader.series("Demand/fail_sol")
     gsol = reader.series("Generator/generation_sol")
-    capainst = reader.series("Generator/capainst_sol") or {}
+    capainst = expected_stage_values(
+        load_stage_series(reader.rdir, "Generator/capainst_sol", case),
+        scene_weights(case),
+    )
     real_dems = [d for d in dems if not is_bat(str(d.get("name")), "_dem")]
     bus_of = {int(g["uid"]): _bus(case, g.get("bus")) for g in gens}
     for p, _prob in periods:
@@ -904,7 +929,7 @@ def _fill_system(
             continue
         uid = int(gen["uid"])
         inst = max(
-            (v for (_s, _t, _b, u), v in capainst.items() if u == uid),
+            (v for (_t, u), v in capainst.items() if u == uid),
             default=None,
         )
         cap = gen.get("capacity")

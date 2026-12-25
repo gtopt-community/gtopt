@@ -20,10 +20,7 @@
 #include <mutex>
 #include <string>
 
-namespace arrow::io
-{
-class OutputStream;
-}  // namespace arrow::io
+#include <gtopt/staged_output.hpp>  // OutputStreamPtr
 
 namespace gtopt::output_cert
 {
@@ -63,8 +60,7 @@ private:
 /// Wrap @p inner so every byte written is hashed; the digest is recorded
 /// in the registry when the stream is closed (or destroyed).  Returns
 /// @p inner unchanged when the registry is inactive.
-[[nodiscard]] std::shared_ptr<arrow::io::OutputStream> hashing_stream(
-    std::shared_ptr<arrow::io::OutputStream> inner,
-    const std::filesystem::path& path);
+[[nodiscard]] OutputStreamPtr hashing_stream(OutputStreamPtr inner,
+                                             const std::filesystem::path& path);
 
 }  // namespace gtopt::output_cert

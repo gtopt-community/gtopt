@@ -12,6 +12,7 @@
 #include <gtopt/install_manifest.hpp>
 #include <gtopt/sha256.hpp>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "minisign_test_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
@@ -291,4 +292,36 @@ TEST_CASE("install manifest: pre-run check of the running gtopt")  // NOLINT
   CHECK(
       install_manifest::check_running_binary(/*requested=*/false, /*full=*/true)
           .has_value());
+}
+
+TEST_CASE(  // NOLINT
+    "release_trust_dir: sealed mode honours only a root-owned trust dir "
+    "[regression]")
+{
+  // #1214 (H11): $GTOPT_RELEASE_TRUST_DIR redirected the
+  // signature check of a SEALED install to any directory, so whoever
+  // controls the environment could sign a manifest with their own key.
+  namespace im = gtopt::install_manifest;
+  const auto mine = gtopt::test::unique_test_dir("release_trust_user");
+  const std::filesystem::path deflt {im::default_release_trust_dir};
+
+  // Unset: the default, sealed or not.
+  CHECK(im::release_trust_dir_for("", false) == deflt);
+  CHECK(im::release_trust_dir_for("", true) == deflt);
+  // Not sealed: the variable is honoured as before.
+  CHECK(im::release_trust_dir_for(mine.string(), false) == mine);
+  if (::geteuid() != 0) {
+    // Sealed: a directory the (non-root) user owns is ignored.
+    CHECK(im::release_trust_dir_for(mine.string(), true) == deflt);
+  }
+  // Sealed: a missing directory is ignored too.
+  CHECK(im::release_trust_dir_for((mine / "nope").string(), true) == deflt);
+  // Sealed: a root-owned directory closed to group and others is kept.
+  struct stat st {};
+  if (::stat("/", &st) == 0 && st.st_uid == 0
+      && (st.st_mode & (S_IWGRP | S_IWOTH)) == 0)
+  {
+    CHECK(im::release_trust_dir_for("/", true) == std::filesystem::path {"/"});
+  }
+  std::filesystem::remove_all(mine);
 }

@@ -74,7 +74,7 @@ struct Case
   if (lossy) {
     model += std::format(
         R"("use_line_losses": true, "line_losses_mode": "{}",
-           "loss_segments": 4, "loss_cost_eps": 0.0, )",
+           "loss_segments": 4, "loss_thermal_cost": 0.0, )",
         c.losses);
   }
   model += R"("auto_scale": false)";
@@ -442,7 +442,7 @@ TEST_CASE("expansion bound — every loss mode gets a finite F")
     if (mode == "linear") {
       CHECK(loss >= -1e-9);
     } else if (mode == "tangent_signed_flow") {
-      // tangent lower bound under a secant chord: with loss_cost_eps = 0
+      // tangent lower bound under a secant chord: with loss_thermal_cost = 0
       // the loss sits on the best tangent at F, at most c·F² (exact only
       // where a tangent touches F)
       CHECK(loss <= c * F * F * (1.0 + 1e-6));

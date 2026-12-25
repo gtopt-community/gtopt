@@ -83,6 +83,7 @@ def test_legacy_deshielo_splits_with_reason(
     assert _groups(planning) == [0, 1, 2]
     assert "snowmelt (legacy FDesh" in caplog.text
     assert "exchange groups: split: scene 2 vs scene 1" in caplog.text
-    # one_phi over three single-scene groups falls back to multicut.
-    assert planning["options"]["sddp_options"]["cut_sharing_mode"] == "multicut"
+    # one_phi over three single-scene groups is kept, with a warning.
+    assert planning["options"]["sddp_options"]["cut_sharing_mode"] == "one_phi"
     assert "one_phi requested but the scenes are not all exchangeable" in caplog.text
+    assert "keeping one_phi (user choice)" in caplog.text

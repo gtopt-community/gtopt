@@ -24,6 +24,7 @@ from gtopt_mcp import __version__
 from gtopt_mcp._policy import MIB, Policy, PolicyError
 from gtopt_mcp._resources import Resources
 from gtopt_mcp._tools import GtoptTools, repo_docs_dir, repo_examples_dir
+from gtopt_shared.check_options import parse_args_checked
 
 DEFAULT_TOKEN_ENV = "GTOPT_MCP_TOKEN"  # noqa: S105 - env var name, not a secret
 DEFAULT_PORT = 8765
@@ -166,7 +167,7 @@ async def _tool_listing(server) -> list[dict[str, object]]:
 
 def main(argv: list[str] | None = None) -> int:
     """Entry point of the ``gtopt-mcp`` console script."""
-    args = build_parser().parse_args(argv)
+    args = parse_args_checked(build_parser(), argv)
     logging.basicConfig(
         level=logging.INFO, stream=sys.stderr, format="gtopt-mcp: %(message)s"
     )

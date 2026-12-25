@@ -119,3 +119,23 @@ utf8_bad="\xC0\xAF"
 utf8_bad="\xED\xA0\x80"
 utf8_bad="\xF4\x90\x80\x80"
 utf8_bad="\xFF"
+# ---- reals: 17 significant digits (#976), subnormals, range
+# ends, integers past 2^53 / 2^64 (fuzz_json_number,
+# fuzz_planning_json_roundtrip)
+num="0.23076923076923078"
+num="0.42578196926663886"
+num="364.30678733031675"
+num="105.88835999999999"
+num="4.9e-324"
+num="2.2250738585072009e-308"
+num="1.7976931348623157e308"
+num="1e309"
+num="1e-400"
+num="9007199254740993"
+num="18446744073709551616"
+num="e+"
+num="E-"
+# ---- --set overrides after the first NUL (fuzz_planning_json_roundtrip)
+set="\x00"
+set="system.name="
+set="options.model_options.demand_fail_cost="

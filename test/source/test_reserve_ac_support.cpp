@@ -835,7 +835,13 @@ TEST_CASE("AC calibration: off by default")  // NOLINT
     REQUIRE(pq_read.has_value());
     const auto pq = pq_read.value_or(nullptr);
     REQUIRE(pq != nullptr);
-    const auto csv_read = read_csv_output_table(run("csv"), pq->schema());
+    // The double columns are pinned: a deficit column of all zeros would
+    // otherwise sniff as integer and the DoubleArray cast below would fail.
+    const SchemaOverrides csv_types {
+        {.name = "before", .type = ColumnType::float64},
+        {.name = "after", .type = ColumnType::float64},
+        {.name = "deficit", .type = ColumnType::float64}};
+    const auto csv_read = read_csv_output_table(run("csv"), csv_types);
     REQUIRE(csv_read.has_value());
     const auto csv = csv_read.value_or(nullptr);
     REQUIRE(csv != nullptr);

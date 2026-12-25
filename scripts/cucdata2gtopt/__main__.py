@@ -40,6 +40,7 @@ from cucdata2gtopt._source import (
     fetch_all,
     system_workbook,
 )
+from gtopt_shared.check_options import parse_args_checked
 
 logger = logging.getLogger("cucdata2gtopt")
 
@@ -130,7 +131,7 @@ def make_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     """Entry point; returns the process exit code."""
-    args = make_parser().parse_args(argv)
+    args = parse_args_checked(make_parser(), argv)
     # ``-v`` keeps meaning DEBUG (configure_logging maps it when -l is unset).
     configure_logging(args, fmt="%(levelname)s %(name)s: %(message)s")
     try:

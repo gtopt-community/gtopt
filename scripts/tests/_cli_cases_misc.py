@@ -387,3 +387,32 @@ def case_lng_econ_write_and_list(ctx: CliRun) -> None:
     assert (out / "lng_econ_spot_marginal" / "README.md").is_file()
     listed = ctx.run(["list"])
     assert "lng_econ_spot_marginal" in listed.stdout
+
+
+@e2e("gtopt_energy_balance")
+def case_energy_balance_thermal_fuels(ctx: CliRun) -> None:
+    """IEA balance of thermal_fuels_heat from its committed golden output."""
+    case = CASES_DIR / "thermal_fuels_heat"
+    report = ctx.tmp_path / "balance"
+    res = ctx.run(
+        [
+            case / "thermal_fuels_heat.json",
+            "--output-dir",
+            case / "output",
+            "--report-dir",
+            report,
+        ]
+    )
+    assert "max relative |STATDIFF|" in res.stdout + res.stderr
+    with (report / "energy_balance.csv").open(newline="", encoding="utf-8") as fh:
+        flows = {row["flow"] for row in csv.DictReader(fh)}
+    assert {"TES", "INDPROD"} <= flows, flows
+    ctx.run([ctx.tmp_path / "missing.json"], expect_rc=(1, 2))
+
+
+@e2e("pdftables2gtopt")
+def case_pdftables2gtopt_help(ctx: CliRun) -> None:
+    """``--help`` lists the write / travel sub-commands (the dataset PDF is
+    not in the repository; the parser is unit-tested on synthetic text)."""
+    res = ctx.run(["--help"])
+    assert "write" in res.stdout and "travel" in res.stdout

@@ -7,7 +7,8 @@
  *
  * Per block, with P the signed active flow A→B (the line's flow
  * columns), Q a free reactive-flow column, w the buses' squared
- * voltages (BusLP), r/x the series ohms at the line's `voltage` V [kV]:
+ * voltages (BusLP), r/x the series ohms at the line's `voltage` V [kV]
+ * (`line_impedance_units = "pu"`, no voltage: r/x in p.u., V² = S_base):
  *
  *   Q balance:   −Q at bus A, +Q at bus B
  *   voltage:     w_a/t² − w_b − (2r/V²)·P − (2x/V²)·Q = 0
@@ -81,6 +82,13 @@ namespace
                          LinearProblem::DblMax / 2}));
 }
 
+/// Slope of the export term of a `pf_band` boundary branch under
+/// `ldf_boundary_export_q = free`: |Q_in| ≤ 100·p⁻ (pf ≥ 0.01), so only
+/// the MVA polygon binds once the export exceeds 1 % of the rating.
+/// Large enough to leave Q free, small enough to keep the band rows'
+/// coefficient range at ~1e2 / tan(acos pf) (#1044).
+constexpr double ldf_boundary_free_export_slope = 100.0;
+
 }  // namespace
 
 void LineLP::add_lindistflow(
@@ -108,8 +116,19 @@ void LineLP::add_lindistflow(
   }
 
   const auto suid = stage.uid();
-  const double vkv = param_voltage(suid).value_or(bus_b_lp.voltage());
-  const double v2 = vkv > 0.0 ? vkv * vkv : 1.0;
+  // V² of the impedance base: the line's kV², S_base of a line without
+  // voltage under `line_impedance_units = "pu"` (as KVL and the losses,
+  // `impedance_v2`), else the receiving bus's kV².
+  const double v2 = [&]
+  {
+    const auto& opts = sc.options();
+    const auto line_kv = param_voltage(suid);
+    if (!line_kv && opts.line_impedance_units() == LineImpedanceUnits::pu) {
+      return opts.line_pu_base_mva();
+    }
+    const double vkv = line_kv.value_or(bus_b_lp.voltage());
+    return vkv > 0.0 ? vkv * vkv : 1.0;
+  }();
   // Series impedance in p.u. on a 1 MVA base at the line's V, kept
   // physical for the AC check (a tie is a small-impedance branch there).
   const double r_pu = param_resistance(suid).value_or(0.0) / v2;
@@ -124,8 +143,12 @@ void LineLP::add_lindistflow(
   const double kx = tie ? 0.0 : 2.0 * x_pu;
   // Reactive-loss secants: a tie is lossless unless `tie_line_losses`
   // keeps its loss model (as the active-loss model, `resolve_loss_config`).
+  // Lossless mode drops them too: a negative price would inflate the
+  // segments to burn power.  The fixed `ldf_ploss` is no sink and stays.
   const double kr_loss =
-      tie && !sc.options().tie_line_losses() ? 0.0 : 2.0 * r_pu;
+      sc.options().lossless() || (tie && !sc.options().tie_line_losses())
+      ? 0.0
+      : 2.0 * r_pu;
   const double tap = param_tap_ratio(suid).value_or(1.0);
   const auto& ln = line();
   const bool tap_var =
@@ -175,6 +198,27 @@ void LineLP::add_lindistflow(
                             "expcap·expmod) for a LinDistFlow candidate",
                 .detail = "the candidate's LinDistFlow rows scale by "
                           "C / C_max and need a finite C_max",
+            });
+  }
+  // Three-phase coupling (`ldf_phase_model = coupled`): a phase line
+  // records its flow terms for the partners' drop rows; a line with
+  // partners of its own must keep an exact drop row (the disjunctive
+  // forms would need the partners' status in their big-M).
+  const bool phase_rec = sc.options().use_ldf_coupled() && ln.ldf_phase;
+  if (phase_rec && !ln.ldf_mutual_lines.empty()
+      && (candidate || ln.switchable.value_or(false)
+          || ln.replaces.has_value()))
+  {
+    fail_lp(*this,
+            scenario,
+            stage,
+            {
+                .field = "ldf_mutual_lines",
+                .value = "coupled",
+                .expected = "an existing line (not a candidate, a "
+                            "replacement alternative or switchable)",
+                .detail = "ldf_phase_model = coupled keeps the drop row of "
+                          "a coupled phase line exact",
             });
   }
   // Tightest M from the w bounds; an unbounded w falls back to
@@ -385,12 +429,39 @@ void LineLP::add_lindistflow(
   }
   const auto& opts = sc.options();
   const bool q_band = opts.ldf_boundary_q() == LdfBoundaryQ::pf_band;
-  const double pf = std::clamp(opts.ldf_boundary_pf(), 1e-6, 1.0);
-  const double k_band = std::sqrt(1.0 - (pf * pf)) / pf;  // tan(acos pf)
+  // tan(acos pf), pf clamped to (0, 1]
+  const auto pf_slope = [](double pf)
+  {
+    const double c = std::clamp(pf, 1e-6, 1.0);
+    return std::sqrt(1.0 - (c * c)) / c;
+  };
+  const double k_ind = pf_slope(opts.ldf_boundary_pf_ind());
+  const double k_cap = pf_slope(opts.ldf_boundary_pf_cap());
+  const double k_sym = pf_slope(opts.ldf_boundary_pf());
+  // Export term of the band (`ldf_boundary_export_q`): `band` keeps the
+  // symmetric band on export; `free` a cone of slope
+  // `ldf_boundary_free_export_slope` that only the MVA polygon binds
+  // once the export exceeds 1 % of the rating.
+  const double k_exp = opts.ldf_boundary_export_q() == LdfBoundaryExportQ::band
+      ? k_sym
+      : ldf_boundary_free_export_slope;
+  const bool export_guard = opts.ldf_boundary_export_guard();
   const double q_cost = opts.ldf_boundary_q_cost();
-  // |Q| ≤ tan(acos pf)·(P⁺ + P⁻): the directional flow parts (≥ 0) sum
-  // to |P|; a signed flow column enters oriented into the zone.
-  // Optional |Q| cost through q_abs ≥ ±Q.
+  // Power-factor band of a boundary branch (#1044).  With
+  // Q_in = boundary_dir·Q the reactive flow into the LinDistFlow zone
+  // and p⁺ / p⁻ ≥ 0 the import / export of active power into it:
+  //
+  //   Q_in ≤  k_ind·p⁺ + k_exp·p⁻,   −Q_in ≤ k_cap·p⁺ + k_exp·p⁻
+  //
+  // A directional flow column (lower bound ≥ 0) is p⁺ or p⁻ by its
+  // orientation; signed columns get p⁺ − p⁻ = Σ d·P.  The band is not
+  // convex: without a binary the LP can raise p⁺ and p⁻ together and
+  // void the band.  `ldf_boundary_export_guard` (default) adds z per
+  // block, p⁺ ≤ R⁺·z, p⁻ ≤ R⁻·(1 − z), with R± the flow ratings (the
+  // pattern of `ldf_q_loss_guard`).  A branch whose rating is not
+  // finite cannot be guarded: it keeps the pre-#1044 LP, P_in ≥ 0 on a
+  // signed column (no export) and the symmetric export term on a
+  // directional one.  Optional |Q| cost through q_abs ≥ ±Q.
   const auto add_boundary_q =
       [&](ColIndex qcol,
           const std::vector<std::pair<ColIndex, double>>& pterms,
@@ -398,7 +469,91 @@ void LineLP::add_lindistflow(
   {
     const auto buid = block.uid();
     if (q_band) {
+      // (column, coefficient) of p⁺ and p⁻, the signed terms (col, d)
+      // and the ratings of each side.
+      std::vector<std::pair<ColIndex, double>> imp_terms;
+      std::vector<std::pair<ColIndex, double>> exp_terms;
+      std::vector<std::pair<ColIndex, double>> sgn;
+      double r_imp = 0.0;
+      double r_exp = 0.0;
+      double rs_imp = 0.0;
+      double rs_exp = 0.0;
+      for (const auto& [col, sign] : pterms) {
+        const double d = sign * boundary_dir;
+        const double lo = lp.get_col_lowb(col);
+        const double hi = lp.get_col_uppb(col);
+        if (lo >= 0.0) {
+          (d > 0.0 ? imp_terms : exp_terms).emplace_back(col, 1.0);
+          (d > 0.0 ? r_imp : r_exp) += hi;
+        } else {
+          sgn.emplace_back(col, d);
+          rs_imp += d > 0.0 ? hi : -lo;
+          rs_exp += d > 0.0 ? -lo : hi;
+        }
+      }
+      r_imp += rs_imp;
+      r_exp += rs_exp;
+      if (capacity_col) {  // |P| ≤ C ≤ C_max (the capacity rows)
+        const double cmax = lp.get_col_uppb(*capacity_col);
+        r_imp = std::min(r_imp, cmax);
+        r_exp = std::min(r_exp, cmax);
+        rs_imp = std::min(rs_imp, cmax);
+        rs_exp = std::min(rs_exp, cmax);
+      }
+      const bool two_way = r_imp > 0.0 && r_exp > 0.0;
+      const bool rated = !unbounded(r_imp, lp) && !unbounded(r_exp, lp);
+      const bool guard = export_guard && two_way && rated;
+      // Unguardable (unrated) two-way branch under the guard option:
+      // the pre-#1044 LP (see above).
+      const bool legacy = export_guard && two_way && !rated;
+      if (legacy && !m_ldf_boundary_unrated_logged_) {
+        m_ldf_boundary_unrated_logged_ = true;
+        SPDLOG_WARN(
+            "Line '{}': boundary pf band without a finite flow rating: no "
+            "import/export guard, the head cannot export on a signed flow "
+            "column (set tmax_ab / tmax_ba)",
+            ln.name);
+      }
+      const double k_e = legacy ? k_sym : k_exp;
+      if (!sgn.empty()) {
+        if (legacy) {
+          imp_terms.insert(imp_terms.end(), sgn.begin(), sgn.end());
+        } else {
+          const auto pin = [&](double ub, int k)
+          {
+            return lp.add_col({
+                .lowb = 0.0,
+                .uppb = unbounded(ub, lp) ? LinearProblem::DblMax : ub,
+                .class_name = cname,
+                .variable_name = BoundaryPinName,
+                .variable_uid = uid(),
+                .context = make_block_context(scenario.uid(), suid, buid, k),
+            });
+          };
+          const auto pp = pin(rs_imp, 0);
+          const auto pn = pin(rs_exp, 1);
+          auto split =
+              SparseRow {
+                  .class_name = cname,
+                  .constraint_name = BoundaryPinName,
+                  .variable_uid = uid(),
+                  .context = make_block_context(scenario.uid(), suid, buid),
+              }
+                  .equal(0.0);
+          split.reserve(2 + sgn.size());
+          split[pp] = 1.0;
+          split[pn] = -1.0;
+          for (const auto& [col, d] : sgn) {
+            split[col] -= d;
+          }
+          std::ignore = lp.add_row(std::move(split));
+          imp_terms.emplace_back(pp, 1.0);
+          exp_terms.emplace_back(pn, 1.0);
+        }
+      }
       for (const int side : {+1, -1}) {
+        // side·Q ≤ …: an upper bound of Q_in when side·boundary_dir > 0
+        const double k_p = side * boundary_dir > 0 ? k_ind : k_cap;
         auto row =
             SparseRow {
                 .class_name = cname,
@@ -408,14 +563,45 @@ void LineLP::add_lindistflow(
                     scenario.uid(), suid, buid, side > 0 ? 0 : 1),
             }
                 .less_equal(0.0);
-        row.reserve(1 + pterms.size());
+        row.reserve(1 + imp_terms.size() + exp_terms.size());
         row[qcol] = side;
-        for (const auto& [col, sign] : pterms) {
-          const double coef =
-              lp.get_col_lowb(col) >= 0.0 ? 1.0 : sign * boundary_dir;
-          row[col] -= k_band * coef;
+        for (const auto& [col, coef] : imp_terms) {
+          row[col] -= k_p * coef;
+        }
+        for (const auto& [col, coef] : exp_terms) {
+          row[col] -= k_e * coef;
         }
         std::ignore = lp.add_row(std::move(row));
+      }
+      if (guard) {
+        const auto z = lp.add_col({
+            .lowb = 0.0,
+            .uppb = 1.0,
+            .is_integer = ldf_integer,
+            .class_name = cname,
+            .variable_name = BoundaryDirName,
+            .variable_uid = uid(),
+            .context = make_block_context(scenario.uid(), suid, buid),
+        });
+        // Σ p⁺ − R⁺·z ≤ 0,   Σ p⁻ + R⁻·z ≤ R⁻
+        for (const int k : {0, 1}) {
+          const auto& terms = k == 0 ? imp_terms : exp_terms;
+          const double r = k == 0 ? r_imp : r_exp;
+          auto row =
+              SparseRow {
+                  .class_name = cname,
+                  .constraint_name = BoundaryDirName,
+                  .variable_uid = uid(),
+                  .context = make_block_context(scenario.uid(), suid, buid, k),
+              }
+                  .less_equal(k == 0 ? 0.0 : r);
+          row.reserve(1 + terms.size());
+          for (const auto& [col, coef] : terms) {
+            row[col] += coef;
+          }
+          row[z] = k == 0 ? -r : r;
+          std::ignore = lp.add_row(std::move(row));
+        }
       }
     }
     if (q_cost > 0.0) {
@@ -602,6 +788,17 @@ void LineLP::add_lindistflow(
     static const std::vector<std::pair<ColIndex, double>> no_flow {};
     const auto fit = flow.find(buid);
     const auto& pterms = fit == flow.end() ? no_flow : fit->second;
+
+    if (phase_rec) {
+      m_ldf_phase_[{scenario.uid(), suid, buid}] = LdfPhaseTerms {
+          .pterms = pterms,
+          .qcol = qcol,
+          .inv_v2 = 1.0 / v2,
+          .inv_v02 = inv_v02,
+          .rx_abs = (std::abs(r_pu) + std::abs(x_pu)) * v2,
+          .tie = tie,
+      };
+    }
 
     if (boundary_dir != 0) {
       add_boundary_q(qcol, pterms, block);
@@ -1074,6 +1271,14 @@ void LineLP::add_ldf_replacement(const SystemContext& sc,
   if (old_lp.uid() == uid()) {
     throw std::runtime_error(std::format(
         "Line '{}': `replaces` names the line itself", line().name));
+  }
+  if (sc.options().use_ldf_coupled() && !old_lp.line().ldf_mutual_lines.empty())
+  {
+    throw std::runtime_error(std::format(
+        "Line '{}' replaces '{}', a phase line coupled by "
+        "ldf_mutual_lines (not supported under ldf_phase_model = coupled)",
+        line().name,
+        old_lp.line().name));
   }
   const auto suid = stage.uid();
   const auto cname = Element::class_name.full_name();

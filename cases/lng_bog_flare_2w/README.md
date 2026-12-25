@@ -1,32 +1,45 @@
-# lng_bog_flare_2w — flare outlet against free renewables
+# lng_bog_flare_2w — the gas-side flare is a BOG/upset outlet, not a cargo outlet
 
 `cases/lng_bog_room_2w` (160 000 m³ terminal, heel 10 000 m³, boil-off
 0.1 %/day, 150 000 m³ cargo at the start of week 2 at 300 \$/m³, CCGT
 at VOM 3 \$/MWh and 0.3 m³/MWh, 2 000 MW of free renewables, load
-2 500 MW) with the flare outlet: `surplus_mode: "flare"` (O&M default
-1.1 \$/m³, capacity default 1 000 m³/h; emissions reported, not priced).
+2 500 MW) with the flare outlet: `surplus_mode: "flare"` at the terminal
+GasNode `terminal_gas`.  The vaporizers send gas to the node and the
+flare burns it there, in km³ of gas (1 m³_LNG = 0.6 km³): O&M default
+1.1/0.6 \$/km³ (1.1 \$/m³_LNG), capacity default 12 km³/h
+(20 m³_LNG/h, the boil-off / unloading-vapour scale of an import
+terminal); emissions reported, not priced.
 
-The economic burn is 500 MW (25 200 m³ a week).  The ship needs the tank
-at the heel when it berths: `120 000 · 0.993 − 25 200 − flare = 10 000`,
-so 83 960 m³ must go.  Burning them would only curtail the free
-renewables (3/0.3 = 10 \$/m³ of VOM); flaring costs 1.1 \$/m³, so the LP
-flares — the cheap physical outcome:
+The ship needs the tank at the heel when it berths: 83 960 m³ must go
+in week 1 beyond the economic burn (500 MW = 25 200 m³).  The flare
+takes only 12 km³/h × 168 h = 2 016 km³ = 3 360 m³; the CCGT burns the
+other 80 600 m³ against the free renewables — a terminal flare cannot
+dispose of a cargo (terminal practice: displacement → recondenser →
+compression to the pipeline → flare, the flare for vapour, BOG and
+upsets only):
 
-| Week | CCGT [MW] | renewables [MW] | flare [m³/h] | tank end [m³] | bus price [\$/MWh] |
-|------|----------:|----------------:|-------------:|--------------:|-------------------:|
-| 1 | 500 | 2 000 | 499.762 | 10 000 | 2.67 |
+| Week | CCGT [MW] | renewables [MW] | flare [km³/h] | tank end [m³] | bus price [\$/MWh] |
+|------|----------:|----------------:|--------------:|--------------:|-------------------:|
+| 1 | 2 099.206 | 400.794 | 12 | 10 000 | 0 |
 | 2 | 500 | 2 000 | 0 | 134 730 | 3 |
 
-* Objective `3 · 50 400/0.3 + 1.1 · 83 960 + 300 · 150 000`
-  = 504 000 + 92 356 + 45 000 000 = 45 596 356 \$.
-* Room dual −1.1 \$/m³, stage-1 tank value −1.1 \$/m³: the week-1 bus
-  price is 3 − 0.3 · 1.1 = 2.67 \$/MWh.  The flare outlet can lower a
-  linked unit's price by at most 1.1 \$/m³ × 0.3 m³/MWh = 0.33 \$/MWh:
-  no strongly negative CMg.
-* Reported flare emissions in week 1: 1.224 · 83 960 = 102 767.04 tCO₂,
-  0.0083 · 83 960 = 696.868 tCH₄, 123 533.71 tCO₂-eq (GWP100 29.8).
+* Objective `3 · (105 800 + 25 200)/0.3 + 1.1 · 3 360 + 1 001 +
+  300 · 150 000` = 1 310 000 + 3 696 + 1 001 + 45 000 000 =
+  46 314 697 \$ (1 001 \$ = the boil-off, (840 + 70) m³, handled at
+  `boil_off_handling_cost`, default 1.1 \$/m³).
+* The capacity binds, so the burn is the marginal outlet: stage-1 tank
+  value −10 \$/m³ (3/0.3), room dual −9.9923 \$/m³ (less the BOG
+  handling of the m³ kept into week 2), bus price 0 \$/MWh (curtailed
+  renewables) — not negative.
+* Reported flare emissions in week 1: 2 016 km³ × 2.04 = 4 112.64 tCO₂,
+  × 0.01383 = 27.888 tCH₄, 4 943.70 tCO₂-eq (GWP100 29.8).
+  Regasification emissions (`regas_*_sol`): terminal fugitive methane
+  on the gas regasified (0.018 % of the throughput).
 
-Compare `lng_bog_room_2w` (`"hard"`: burn, 46 343 600 \$) and
-`lng_bog_divert_2w` (`"reroute"` at 2.9 \$/m³: 45 747 484 \$).
+With `flare_capacity: 600` (km³/h, not physical) the LP would flare all
+83 960 m³ at 1.1 \$/m³ (45 597 357 \$, price 2.67 \$/MWh).  Compare
+`lng_bog_room_2w` (`"hard"`: burn, 46 344 601 \$) and
+`lng_bog_divert_2w` (`"reroute"`, net-back 150 \$/m³:
+23 005 647.49 \$).
 
 Run: `gtopt lng_bog_flare_2w.json` (HiGHS).

@@ -19,6 +19,8 @@
 
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <map>
 #include <optional>
 #include <span>
@@ -30,6 +32,7 @@
 #include <gtopt/commitment.hpp>
 #include <gtopt/demand_lp.hpp>
 #include <gtopt/generator_lp.hpp>
+#include <gtopt/integer_variable.hpp>
 #include <gtopt/schedule.hpp>
 
 namespace gtopt
@@ -58,6 +61,17 @@ struct CommitmentCrossTail
   std::vector<CommitmentCrossPeriod> history;
   std::optional<ColIndex> last_gcol;  ///< dispatch of the last block
   ColIndex last_ucol;  ///< status of the last block
+  /// Real hours from the last restart point (the horizon start, or a
+  /// stage that started from `initial_status`, e.g. after a phase
+  /// boundary) to this stage's end, through linked stages only: prices a
+  /// start whose tier look-back window reaches that restart point with
+  /// the initial offline time (`initial_hours`).  Unset after a stage the
+  /// unit spent OFF (`off`), where the offline time is not known.
+  std::optional<double> since_restart {};
+  /// Hours of the min up / down carry-over window from before the
+  /// horizon (`Commitment.initial_hours`) still to enforce past this
+  /// stage's end [h]; 0 once served or cut.
+  double carry_left {0.0};
 };
 
 class CommitmentLP : public ObjectLP<Commitment>
@@ -74,6 +88,35 @@ public:
   static constexpr std::string_view ShutdownName {"shutdown"};
   static constexpr std::string_view GenUpperName {"gen_upper"};
   static constexpr std::string_view GenLowerName {"gen_lower"};
+  /// Prohibited operating zones (`Commitment.prohibited_zones`): band
+  /// selector row Σ_k y_k − u = 0, band envelope rows
+  /// p − Σ_k U_k·y_k ≤ 0 / p − Σ_k L_k·y_k ≥ 0, and the reserve headroom
+  /// rows inside the selected band (class ReserveProvision, provision uid).
+  static constexpr std::string_view ZoneSelectName {"zone_select"};
+  static constexpr std::string_view ZoneUpperName {"zone_upper"};
+  static constexpr std::string_view ZoneLowerName {"zone_lower"};
+  static constexpr std::string_view ZoneUpProvisionName {"zone_up_provision"};
+  static constexpr std::string_view ZoneDnProvisionName {"zone_dn_provision"};
+  /// Band binary y_k of band k (column label and integer registry name).
+  static constexpr std::array<std::string_view, max_prohibited_zones + 1>
+      ZoneBandNames {
+          "zone_band_0",
+          "zone_band_1",
+          "zone_band_2",
+          "zone_band_3",
+          "zone_band_4",
+          "zone_band_5",
+          "zone_band_6",
+          "zone_band_7",
+          "zone_band_8",
+          "zone_band_9",
+          "zone_band_10",
+          "zone_band_11",
+          "zone_band_12",
+          "zone_band_13",
+          "zone_band_14",
+          "zone_band_15",
+      };
   static constexpr std::string_view LogicName {"logic"};
   static constexpr std::string_view ExclusionName {"exclusion"};
   static constexpr std::string_view RampUpName {"ramp_up"};
@@ -100,6 +143,16 @@ public:
   static constexpr std::string_view StartupWearCostName {"startup_wear_cost"};
   static constexpr std::string_view OperationWearCostName {
       "operation_wear_cost"};
+  /// Configuration commitment: aggregate output column Σ_k p_k and its
+  /// defining row, the share row Σ_k u_k = y, and the fuel-weighted
+  /// member start columns / rows (`startup_cost_mode = "member"`).
+  static constexpr std::string_view GenerationName {"generation"};
+  static constexpr std::string_view AggregateName {"aggregate"};
+  static constexpr std::string_view MemberShareName {"member_share"};
+  static constexpr std::string_view MemberStartupName {"member_startup"};
+  /// McCormick upper rows of the member start: s_k <= u_k, s_k <= v.
+  static constexpr std::string_view MemberStartupUName {"member_startup_u"};
+  static constexpr std::string_view MemberStartupVName {"member_startup_v"};
   /// "At pmin" tolerance: p ≤ Pmin·u + abs + rel·Pmin [MW].
   static constexpr double usage_at_pmin_abs_tol = 1e-6;
   static constexpr double usage_at_pmin_rel_tol = 1e-3;
@@ -123,11 +176,46 @@ public:
     return GeneratorLPSId {commitment().generator};
   }
 
-  /// True when this commitment gates a Generator (false: a Demand, e.g.
-  /// a battery charge mode).
+  /// True when this commitment gates a single Generator (false: a
+  /// Demand, e.g. a battery charge mode, or a configuration commitment).
+  /// The member status elements of a configuration
+  /// (`expand_commitment_members`) do gate their generator.
   [[nodiscard]] constexpr bool targets_generator() const noexcept
   {
-    return !targets_demand_;
+    return !targets_demand_ && !is_configuration_;
+  }
+
+  /// True for a configuration commitment (`Commitment.members`): its
+  /// status y gates the configuration output Σ_k p_k (one aggregate
+  /// column per block) and couples the member shares Σ_k u_k = y.
+  [[nodiscard]] constexpr bool is_configuration() const noexcept
+  {
+    return is_configuration_;
+  }
+
+  /// True for a member status element of a configuration commitment:
+  /// only its continuous share u_k and committed band are built.
+  [[nodiscard]] bool is_member() const noexcept
+  {
+    return commitment().configuration.has_value();
+  }
+
+  /// Configuration aggregate output column Σ_k p_k of (scenario, stage,
+  /// block) — configuration commitments only.
+  [[nodiscard]] std::optional<ColIndex> lookup_aggregate_col(
+      const ScenarioLP& scenario,
+      const StageLP& stage,
+      BlockUid buid) const noexcept
+  {
+    return lookup_inner(aggregate_cols_, scenario, stage, buid);
+  }
+
+  /// Member start cost at (stage, block) (member elements; the member's
+  /// `CommitmentMember.startup_cost`, carried as its `startup_cost`).
+  [[nodiscard]] std::optional<double> member_startup_cost_at(
+      StageUid stage_uid, BlockUid block_uid) const
+  {
+    return startup_cost_.optval(stage_uid, block_uid);
   }
 
   /// Index of the gated Demand (only with `!targets_generator()`).
@@ -159,6 +247,26 @@ public:
       BlockUid buid) const noexcept
   {
     return lookup_inner(block_status_cols_, scenario, stage, buid);
+  }
+
+  /// Prohibited-zone band envelope rows of block @p buid
+  /// (`p − Σ U_k·y_k ≤ 0` / `p − Σ L_k·y_k ≥ 0`), or nullopt when no
+  /// zone was emitted there (no zones, `use_prohibited_zones = false`,
+  /// relaxed / non-chronological / SDDP stage, or zones outside the
+  /// operating range).
+  [[nodiscard]] std::optional<RowIndex> lookup_zone_upper_row(
+      const ScenarioLP& scenario,
+      const StageLP& stage,
+      BlockUid buid) const noexcept
+  {
+    return lookup_inner(zone_upper_rows_, scenario, stage, buid);
+  }
+  [[nodiscard]] std::optional<RowIndex> lookup_zone_lower_row(
+      const ScenarioLP& scenario,
+      const StageLP& stage,
+      BlockUid buid) const noexcept
+  {
+    return lookup_inner(zone_lower_rows_, scenario, stage, buid);
   }
 
   /// No-load fuel burn leg ``(u_col, noload_fuel)`` [fuel-unit / h per
@@ -230,6 +338,29 @@ public:
     return pmin_.optval(stage_uid, block_uid);
   }
 
+  /// Online ramp-up / ramp-down limit [MW/h] at (stage, block), or
+  /// nullopt when unset (no ramp limit in the LP).
+  [[nodiscard]] std::optional<double> ramp_up_at(StageUid stage_uid,
+                                                 BlockUid block_uid) const
+  {
+    return ramp_up_.optval(stage_uid, block_uid);
+  }
+
+  [[nodiscard]] std::optional<double> ramp_down_at(StageUid stage_uid,
+                                                   BlockUid block_uid) const
+  {
+    return ramp_down_.optval(stage_uid, block_uid);
+  }
+
+  /// Startup envelope [MW] at (stage, block) (`Commitment.startup_ramp`,
+  /// the most a unit started from off can produce in its start-up
+  /// block), or nullopt when unset.
+  [[nodiscard]] std::optional<double> startup_ramp_at(StageUid stage_uid,
+                                                      BlockUid block_uid) const
+  {
+    return startup_ramp_.optval(stage_uid, block_uid);
+  }
+
   [[nodiscard]] bool add_to_lp(SystemContext& sc,
                                const ScenarioLP& scenario,
                                const StageLP& stage,
@@ -237,7 +368,54 @@ public:
 
   [[nodiscard]] bool add_to_output(OutputContext& out) const;
 
+  /// Times, in this process, a Commitment with chronological-only data
+  /// was built on a non-chronological stage (#1200).  Only the first is
+  /// logged (INFO); later ones are counted, and the count is logged at
+  /// 1000, 10000, ...  LPs rebuilt per cell / iteration used to repeat
+  /// the per-instance note millions of times.
+  [[nodiscard]] static std::size_t block_note_count() noexcept;
+
+  // ── `transition_integrality = selective` ──────────────────────────
+  //
+  // The unit's startup / shutdown columns are built continuous; after the
+  // whole (scene, phase) LP is assembled, the free function
+  // `promote_selective_transitions` reads the finished LP and calls
+  // `promote_transitions` for every unit whose v / w need integrality
+  // (see transition_integrality.hpp for the rule and its proof).
+
+  /// The continuous v / w columns of this unit awaiting the selective
+  /// decision, over every (scenario, stage) of the LP (empty unless the
+  /// unit resolved `transition_integrality = selective` on a MIP build).
+  [[nodiscard]] std::vector<ColIndex> selective_transition_cols() const;
+
+  /// Declare every pending selective v / w column of this unit binary
+  /// (and register it in the integer-variable map, and in the fast-start
+  /// set when the unit is fast start).  Idempotent.
+  void promote_transitions(SystemContext& sc, LinearProblem& lp);
+
+  /// True when some v / w of this unit are continuous in the built LP
+  /// (`continuous`, or `selective` not promoted) on a MIP build: the
+  /// output then removes v = w ties before snapping.
+  [[nodiscard]] constexpr bool has_continuous_transitions() const noexcept
+  {
+    return m_continuous_transitions_;
+  }
+
 private:
+  /// One selective v / w column with what the integer registration needs.
+  struct SelectiveTransition
+  {
+    ColIndex col {};
+    IntegerVariable::Key key {};
+    IntegerScope scope {IntegerScope::Block};
+    BlockUid group {};
+    std::vector<BlockUid> blocks {};
+    bool fast_start {false};
+  };
+  std::map<std::tuple<ScenarioUid, StageUid>, std::vector<SelectiveTransition>>
+      m_selective_pending_;
+  bool m_continuous_transitions_ {false};
+
   /// `options.output_usage_metrics` streams (see `add_to_output`).
   void add_usage_to_output(OutputContext& out) const;
   /// Gated dispatch column (generation or served load) of a block.
@@ -303,6 +481,95 @@ private:
                           BIndexHolder<double>& wear_pmin) const;
 
   bool targets_demand_ {false};
+  bool is_configuration_ {false};
+  /// Configuration commitment: positions of its member status elements
+  /// in the CommitmentLP collection, resolved at the first add_to_lp.
+  std::vector<std::size_t> member_pos_;
+  bool members_resolved_ {false};
+  /// Member status elements of this configuration (resolved once).
+  [[nodiscard]] std::span<const std::size_t> member_positions(
+      const SystemContext& sc);
+  STBIndexHolder<ColIndex> aggregate_cols_;
+  STBIndexHolder<RowIndex> aggregate_rows_;
+  STBIndexHolder<RowIndex> member_share_rows_;
+
+  /// Configuration commitment: one aggregate column P_b = Σ_k p_{k,b}
+  /// per block where some member dispatches (bounds [0, max_k pmax_k]).
+  [[nodiscard]] BIndexHolder<ColIndex> add_aggregate_cols(
+      SystemContext& sc,
+      const ScenarioLP& scenario,
+      const StageLP& stage,
+      LinearProblem& lp);
+  /// Member element: continuous share u_k ∈ [0, 1] per block and the
+  /// committed band pmin_k·u_k ≤ p_k ≤ pmax_k·u_k.
+  bool add_member_to_lp(SystemContext& sc,
+                        const ScenarioLP& scenario,
+                        const StageLP& stage,
+                        LinearProblem& lp,
+                        const BIndexHolder<ColIndex>& generation_cols,
+                        std::string_view target_name);
+  /// Prohibited operating zones of one block (see
+  /// `Commitment::prohibited_zones`): the band selectors and their bounds.
+  struct ZoneBlock
+  {
+    ColIndex ucol;  ///< status u of the block's period
+    std::vector<ColIndex> ycols;  ///< band binaries (empty: one band on u)
+    std::vector<double> lower;  ///< band lower ends L_k [MW]
+    std::vector<double> upper;  ///< band upper ends U_k [MW]
+    RowIndex upper_row;  ///< p − Σ U_k·y_k ≤ 0
+    RowIndex lower_row;  ///< p − Σ L_k·y_k ≥ 0
+  };
+  /// Whether this element emits its prohibited zones on @p stage: zones
+  /// set, `use_prohibited_zones`, a generator target, and an integer
+  /// energy-block commitment of a chronological stage under
+  /// `method = monolithic`.  Logs (INFO, once per reason and run) why not.
+  [[nodiscard]] bool zones_apply(const SystemContext& sc,
+                                 const StageLP& stage,
+                                 bool chronological,
+                                 bool is_relax,
+                                 bool power_based,
+                                 bool has_generator) const;
+  /// Band selectors and envelope rows of one block (committed range
+  /// [@p pmin, @p pmax]); stores the block's bands in @p zones.
+  void add_zone_block(SystemContext& sc,
+                      const ScenarioLP& scenario,
+                      const StageLP& stage,
+                      LinearProblem& lp,
+                      BlockUid buid,
+                      std::pair<ColIndex, ColIndex> gen_and_status,
+                      std::pair<double, double> range,
+                      std::map<BlockUid, ZoneBlock>& zones);
+  /// Reserve headroom inside the selected band (after
+  /// `gate_reserve_provisions_by_status`): for every provision row of
+  /// this generator, `p + Σ r_up − Σ U_k·y_k ≤ 0` and
+  /// `p − Σ r_dn − Σ L_k·y_k ≥ 0`.  Also stores the envelope rows.
+  void add_zone_reserve_rows(const SystemContext& sc,
+                             const ScenarioLP& scenario,
+                             const StageLP& stage,
+                             LinearProblem& lp,
+                             std::optional<ColIndex> capacity_col,
+                             const std::map<BlockUid, ZoneBlock>& zones);
+  /// Gate the reserve provisions of every member generator with its
+  /// share u_k (see `gate_reserve_provisions_by_status`): an off member
+  /// offers no online reserve.  Down-reserve floor: the largest of
+  /// Generator.pmin, the member pmin and this configuration's pmin.
+  /// Cold up reserve needs the unit off (status y, @p block_ucol).
+  void gate_member_reserves(SystemContext& sc,
+                            const ScenarioLP& scenario,
+                            const StageLP& stage,
+                            LinearProblem& lp,
+                            const BIndexHolder<ColIndex>& block_ucol);
+  /// Configuration commitment: Σ_k u_{k,b} = y_b per block, and the
+  /// fuel-weighted member start s_k ≥ u_k + v − 1 at period starts.
+  void add_member_coupling(SystemContext& sc,
+                           const ScenarioLP& scenario,
+                           const StageLP& stage,
+                           LinearProblem& lp,
+                           const BIndexHolder<ColIndex>& block_ucol,
+                           std::span<const std::size_t> period_starts,
+                           std::span<const ColIndex> period_vcol,
+                           double cycle_weight,
+                           bool chronological);
   ElementIndex<GeneratorLP> generator_index_;  ///< unset for a Demand target
   ElementIndex<DemandLP> demand_index_;  ///< unset for a Generator target
   /// Per-(stage, block) startup / shutdown costs applied to the v / w
@@ -313,9 +580,8 @@ private:
   OptTBRealSched shutdown_cost_;
   /// One warning per element for an unusable startup-tier set.
   bool tier_warned_ {false};
-  /// One info note per element when chronological-only data is ignored
-  /// on a non-chronological (block-formulation) stage.
-  bool block_note_logged_ {false};
+  /// One warning per element for a cut min up / down carry-over window.
+  bool carry_warned_ {false};
 
   /// True when the element carries data only the chronological
   /// formulation uses (startup / shutdown costs, ramps, min up / down
@@ -353,6 +619,9 @@ private:
 
   STBIndexHolder<ColIndex> status_cols_;
   STBIndexHolder<ColIndex> block_status_cols_;  ///< every block → its u
+  /// Prohibited-zone band envelope rows (see `lookup_zone_upper_row`).
+  STBIndexHolder<RowIndex> zone_upper_rows_;
+  STBIndexHolder<RowIndex> zone_lower_rows_;
   STBIndexHolder<ColIndex> startup_cols_;
   STBIndexHolder<ColIndex> shutdown_cols_;
   STBIndexHolder<RowIndex> logic_rows_;
@@ -398,6 +667,25 @@ private:
                             bool cyclic,
                             double min_up_hours,
                             double min_down_hours);
+  /// Min up / down carry-over window [h] still to enforce from the start
+  /// of @p stage (`Commitment::initial_carry_hours` at the horizon start,
+  /// the linked predecessor's `carry_left` after it, 0 otherwise).
+  [[nodiscard]] double carry_in_hours(const SystemContext& sc,
+                                      const StageLP& stage,
+                                      const CommitmentCrossTail* prev) const;
+  /// `carry_left` of an out-of-service stage: an OFF window elapses, an
+  /// ON window is cut (warned).
+  [[nodiscard]] double carry_left_out_of_service(
+      const SystemContext& sc,
+      const StageLP& stage,
+      const CommitmentCrossTail* prev);
+  /// Warns (once per element) that the carry-over window is cut at
+  /// block index @p first of @p blocks with @p hours_left [h] to go.
+  void warn_carry_cut(const StageLP& stage,
+                      std::span<const BlockLP> blocks,
+                      std::size_t first,
+                      double hours_left,
+                      std::string_view why);
   [[nodiscard]] const CommitmentCrossTail* cross_stage_prev(
       const SystemContext& sc,
       const ScenarioLP& scenario,
@@ -447,6 +735,23 @@ private:
 // CSV outputs depend on the exact string `"Commitment"`).
 static_assert(CommitmentLP::Element::class_name == LPClassName {"Commitment"},
               "Commitment::class_name must remain \"Commitment\"");
+
+/// `transition_integrality = selective`: after the whole (scene, phase)
+/// LP @p lp is assembled (every element and user constraint), declare
+/// binary the startup / shutdown columns of every unit in @p commitments
+/// whose pending continuous v / w enter a row other than the unit's own
+/// logic, exclusion, min up / down (incl. cross-stage) and max-starts
+/// rows, or carry a negative cost.  Reading the finished LP makes the
+/// decision independent of the assembly order.  Returns the number of
+/// units promoted.
+std::size_t promote_selective_transitions(std::span<CommitmentLP> commitments,
+                                          SystemContext& sc,
+                                          LinearProblem& lp);
+
+/// Whether a row of class Commitment named @p constraint_name is one of
+/// the rows a v = w tie can be lowered out of (logic, exclusion, min up /
+/// down incl. cross-stage, max starts): see transition_integrality.hpp.
+[[nodiscard]] bool transition_tie_safe_row(std::string_view constraint_name);
 
 /// The Commitment of generator @p gen_index active at @p stage, or
 /// nullptr.

@@ -38,6 +38,11 @@ namespace gtopt
 class ThermalNodeLP : public CarrierNodeLP<ThermalNode>
 {
 public:
+  /// PAMPL metadata key naming the node of a ``ThermalDemand``.
+  static constexpr std::string_view NodeKey {"thermal_node"};
+  /// PAMPL metadata key of the ``type`` tag.
+  static constexpr std::string_view TypeKey {"type"};
+
   using CarrierNodeLP<ThermalNode>::CarrierNodeLP;
 
   [[nodiscard]] constexpr auto&& thermal_node(this auto&& self) noexcept

@@ -358,10 +358,23 @@ def _agreements_writer(tmp_path: Path, path: bool = True) -> GTOptWriter:
 
 
 def test_maule_agreements_off_without_file(tmp_path: Path) -> None:
+    """maule_savings = none (plp model / --maule-savings-agreement off)."""
+    w = _agreements_writer(tmp_path, path=False)
+    cfg: dict[str, Any] = {"central_colbun": "COLBUN", "irrigation_model": "plp"}
+    w._inject_maule_agreements_2025(cfg)  # pylint: disable=protected-access
+    assert cfg == {"central_colbun": "COLBUN", "irrigation_model": "plp"}
+
+
+def test_maule_agreements_builtin_without_file(tmp_path: Path) -> None:
+    """Agreement model, no file: the built-in A25 data."""
     w = _agreements_writer(tmp_path, path=False)
     cfg: dict[str, Any] = {"central_colbun": "COLBUN"}
     w._inject_maule_agreements_2025(cfg)  # pylint: disable=protected-access
-    assert cfg == {"central_colbun": "COLBUN"}
+    sav = cfg["agreements"]["savings_2025"]
+    assert sav["enabled"] is True
+    assert sav["max_volume"] == 250
+    assert sav["deficit_caps"]["trigger_volume"] == 800
+    assert sav["deficit_caps"]["above_trigger"] == "convenio"
 
 
 def test_maule_agreements_colbun_scalar_data(tmp_path: Path) -> None:
@@ -516,3 +529,23 @@ def test_lng_linked_generator_gcost_is_creg_over_rendim() -> None:
     gens = {g["name"]: g for g in w.planning["system"]["generator_array"]}
     assert gens["CC_GNL"]["gcost"] == pytest.approx(6.0)  # 3.0 / 0.5 $/MWh
     assert gens["OTHER"]["gcost"] == 80.0
+
+
+@pytest.mark.parametrize(
+    ("rsv", "expected"),
+    [
+        (
+            {"name": "CIPRESES", "spill_junction": "B_C_Isla"},
+            "reservoir('CIPRESES').drain",
+        ),
+        ({"name": "CIPRESES", "spillway_cost": 0.0}, "reservoir('CIPRESES').drain"),
+        ({"name": "CIPRESES", "spillway_cost": 0.0, "spillway_capacity": 0}, None),
+        ({"name": "CIPRESES"}, None),
+        ({"name": "OTHER", "spill_junction": "J"}, None),
+    ],
+)
+def test_reservoir_drain_ref(rsv: dict[str, Any], expected: str | None) -> None:
+    """Invernada spill reference for invernada_relaxation = elastic."""
+    w = _hoya_writer([])
+    w.planning["system"]["reservoir_array"] = [rsv]
+    assert w._reservoir_drain_ref("CIPRESES") == expected  # pylint: disable=protected-access

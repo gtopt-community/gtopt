@@ -40,6 +40,7 @@ struct Edge
   Uid bus_b {};
   Uid uid {};  ///< first line of the bus pair (row labels)
   std::vector<LineLP::LdfStatus> lines {};
+  std::vector<Uid> line_uids {};
   double f_lo {0.0};  ///< SCF flow bounds a → b
   double f_hi {0.0};
 };
@@ -154,13 +155,14 @@ void bridge_flow_bounds(const std::map<Uid, bool>& active,
 
 }  // namespace
 
-void add_ldf_radiality(const SystemContext& sc,
-                       const ScenarioLP& scenario,
-                       const StageLP& stage,
-                       LinearProblem& lp,
-                       const Collection<BusLP>& buses,
-                       const Collection<LineLP>& lines)
+LdfRadialTree add_ldf_radiality(const SystemContext& sc,
+                                const ScenarioLP& scenario,
+                                const StageLP& stage,
+                                LinearProblem& lp,
+                                const Collection<BusLP>& buses,
+                                const Collection<LineLP>& lines)
 {
+  LdfRadialTree tree;
   const auto suid = stage.uid();
   const auto ctx = make_stage_context(scenario.uid(), suid);
   const auto bus_cname = BusLP::Element::class_name.full_name();
@@ -186,8 +188,9 @@ void add_ldf_radiality(const SystemContext& sc,
         || b.reference_theta.has_value() || bus.ldf_dc_zone(sc);
   }
   if (active.empty()) {
-    return;
+    return tree;
   }
+  tree.buses = active;
   const auto n_bus = static_cast<double>(active.size());
   const auto n_src = static_cast<double>(
       std::ranges::count_if(active, [](const auto& kv) { return kv.second; }));
@@ -210,6 +213,7 @@ void add_ldf_radiality(const SystemContext& sc,
     auto [it, inserted] = edges.try_emplace(
         key, Edge {.bus_a = ua, .bus_b = ub, .uid = line.uid()});
     it->second.lines.push_back(std::move(*st));
+    it->second.line_uids.push_back(line.uid());
   }
 
   SparseRow count {
@@ -376,6 +380,13 @@ void add_ldf_radiality(const SystemContext& sc,
                       .dir = 1,
                       .beta = *b_ba});
     }
+    tree.edges.push_back({
+        .bus_a = e.bus_a,
+        .bus_b = e.bus_b,
+        .lines = e.line_uids,
+        .beta_ab = b_ab,
+        .beta_ba = b_ba,
+    });
     if (!scf) {
       continue;
     }
@@ -485,6 +496,7 @@ void add_ldf_radiality(const SystemContext& sc,
   }
   count.equal(count_rhs);
   std::ignore = lp.add_row(std::move(count));
+  return tree;
 }
 
 }  // namespace gtopt

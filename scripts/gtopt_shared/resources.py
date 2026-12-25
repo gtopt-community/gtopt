@@ -124,6 +124,9 @@ REQUIRED_DATA_FILES: tuple[tuple[str, str], ...] = (
     ("gtopt_shared", "data/gtopt-defaults.conf"),
     ("gtopt_shared", "data/emissions/cen_chile.json"),
     ("gtopt_shared", "data/cogen/cen_chile_cogen.csv"),
+    ("gtopt_shared", "data/cen_pricing_nodes.csv"),
+    # >= 4 KiB: stored as .csv.zst (committed-CSV size rule)
+    ("gtopt_shared", "data/cl_holidays.csv.zst"),
     *(
         ("gtopt_shared", f"data/hydro_network/{name}")
         for name in (
@@ -133,6 +136,7 @@ REQUIRED_DATA_FILES: tuple[tuple[str, str], ...] = (
             "regulation_ponds.csv.zst",
             "topology_override.csv.zst",
             "own_inflow_ratio.csv",
+            "no_spill_by_design.csv",
             "plexos_hydro_map.csv.zst",
         )
     ),
@@ -163,6 +167,9 @@ REQUIRED_DATA_FILES: tuple[tuple[str, str], ...] = (
     ("gtopt_expand", "templates/pmin_as_flowright.csv"),
     ("dlr2gtopt", "data/line_defaults.json"),
     ("ose2gtopt", "data/plp_bus_aliases.csv"),
+    ("gtopt_daily", "data/pet_cuts.csv"),
+    ("gtopt_daily", "data/pet_hours.csv.zst"),
+    ("gtopt_daily", "data/sen_month_profiles.csv.zst"),
 )
 
 

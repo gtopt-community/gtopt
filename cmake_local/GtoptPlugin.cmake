@@ -385,7 +385,7 @@ set(GTOPT_PLUGIN_ENTRY_POINTS
     gtopt_plugin_abi_version gtopt_plugin_name gtopt_solver_names
     gtopt_create_backend gtopt_solver_infinity
     gtopt_solver_resource_descriptor gtopt_solver_build_info
-    gtopt_solver_version_pin
+    gtopt_solver_version_pin gtopt_solver_library_detail
     CACHE INTERNAL "extern C entry points of a solver plugin")
 
 function(_gtopt_add_builtin_solver _name _sources _includes _libraries _defs)

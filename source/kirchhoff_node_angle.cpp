@@ -107,7 +107,8 @@ BIndexHolder<RowIndex> add_line_kvl_rows(
 
   BIndexHolder<RowIndex> trows;
   map_reserve(trows, blocks.size());
-  const double kvl_factor = is_tie ? 1.0 : sc.options().kvl_row_factor(x_tau);
+  const double kvl_factor =
+      is_tie ? 1.0 : sc.options().kvl_row_factor(std::abs(x_tau));
   // Row level: the row is in rad (coefficients ±1 on θ, x_τ on f), so
   // its magnitude follows x_τ, i.e. 1/S_base of a per-unit line and
   // 1/kV² of an Ω line, far below the ±1 of the bus

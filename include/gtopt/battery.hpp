@@ -118,8 +118,8 @@ namespace gtopt
  * ```
  *
  * When `annual_standing_loss` is unset the planning-wide default
- * `model_options.battery_annual_standing_loss` applies — 0.48 p.u./year
- * (4 %/month, lithium-ion cell + BMS; see
+ * `model_options.battery_annual_standing_loss` applies — 0.24 p.u./year
+ * (2 %/month, lithium-ion cell; see
  * `PlanningOptionsLP::default_battery_annual_standing_loss`).  An explicit
  * value, including 0, always wins.
  *
@@ -160,6 +160,10 @@ struct Battery
   /// When set, System::expand_batteries() auto-generates a discharge
   /// Generator, a charge Demand, and a linking Converter.
   OptSingleId bus {};
+  /// Pricing node (Pnode) whose marginal cost values this element's
+  /// energy (CEN "barra de transferencia", ERCOT settlement point).
+  /// Unset: the connection `bus`.  Pure metadata: never read by the LP.
+  OptSingleId pricing_node {};
 
   /// Optional reference to a co-located generator that directly charges the
   /// battery (generation-coupled / hybrid battery configuration).
@@ -173,6 +177,18 @@ struct Battery
   /// and discharge connect to the same external `bus`.
   OptSingleId source_generator {};
 
+  /// Optional co-located generator whose output bounds the charge
+  /// (AC-coupled hybrid: the battery may charge only from its plant).
+  /// The LP adds one ``battery_charge_source_<uid>`` row per block:
+  /// ``charge[b] ≤ generation[b]`` of that generator.  Unlike
+  /// `source_generator`, no bus is rewired: the plant keeps injecting
+  /// into its own bus, the battery charges from its `bus`, and only the
+  /// charged power is capped by the plant output in the same block
+  /// (PLEXOS CRCA / PLP DCMod = 1 rows).  A generator that is inactive
+  /// or not built in a block closes the charge there (charge ≤ 0).
+  /// Requires flow_mode = split.
+  OptSingleId charge_source {};
+
   OptTBRealFieldSched input_efficiency {};  ///< Charging efficiency [p.u.]
                                             ///< per-(stage, block).
   OptTBRealFieldSched output_efficiency {};  ///< Discharging efficiency [p.u.]
@@ -181,7 +197,7 @@ struct Battery
       annual_standing_loss {};  ///< Annual self-discharge rate [p.u./year].
                                 ///< Unset →
                                 ///< `model_options.battery_annual_standing_loss`
-                                ///< (default 0.48 = 4 %/month).
+                                ///< (default 0.24 = 2 %/month).
 
   OptTBRealFieldSched
       emin {};  ///< Minimum state of charge [MWh] — per-(stage, block).
@@ -214,6 +230,8 @@ struct Battery
                          ///< relevant for very large batteries / LNG-
                          ///< like seasonal storage; daily-cycle BESS
                          ///< typically leave it unset.
+  OptName efin_mode {};  ///< "hard" | "soft" (#1104); unset: soft
+                         ///< when efin_cost > 0, else hard
 
   OptTBRealFieldSched
       soft_emin {};  ///< Soft minimum SoC [MWh] — per-(stage, block);
@@ -387,6 +405,27 @@ struct Battery
   /// ``Converter.exclusive_charge_discharge``.
   OptBool exclusive_charge_discharge {};
 
+  /// Single charge/discharge mode binary (opt-in).  When true, the
+  /// linking ``Converter`` adds ONE per-block mode column ``z`` (binary
+  /// where commitments are integer) and the rows
+  ///
+  ///     p_discharge ≤ Pd_max · z          (mode_discharge)
+  ///     p_charge    ≤ Pc_max · (1 − z)    (mode_charge)
+  ///
+  /// so the battery never charges and discharges in the same block, at
+  /// half the integer count of ``commitment`` (two binaries + ``u_charge
+  /// + u_discharge ≤ 1``).  Idle (both 0) is feasible for either z.
+  /// One integer is enough only WITHOUT minimum charge / discharge
+  /// levels: a positive ``pmin_charge`` / ``pmin_discharge`` needs
+  /// ``commitment`` (two independent mode binaries) and is rejected
+  /// here, as is ``commitment = true``.  Unset: follows
+  /// ``model_options.battery_mode_binary`` (default false); an explicit
+  /// value always wins.  A no-op under one signed flow
+  /// (``model_options.lossless`` / ``flow_mode = "single"``), where
+  /// there is nothing to exclude.  Propagated by
+  /// ``System::expand_batteries()`` onto ``Converter.mode_binary``.
+  OptBool mode_binary {};
+
   /// @name Native BESS reserve deliverability (opt-in)
   /// @{
 
@@ -425,8 +464,11 @@ struct Battery
   /// `e_b = … − (a_up/ηd)·Δ·Σr_up + a_dn·ηc·Δ·Σr_dn`.  The physical
   /// replacement for CEN's PLEXOS `BAT_*_CF_GEN_COMP` /
   /// `BAT_*_CF_LOAD_COMP` (an AUX battery whose generation / load =
-  /// 0.3 × provision, i.e. a bus injection): here no term enters a bus
-  /// balance.  Only read when ``reserve_sustain_hours`` is set.
+  /// 0.3 × provision, i.e. a bus injection).  The same energy crosses the
+  /// battery's bus balance with the physical sign (down = withdrawal
+  /// `a_dn·Σr_dn`, up = injection `a_up·Σr_up`), so a deployment never
+  /// creates or destroys energy.  Only read when ``reserve_sustain_hours``
+  /// is set.
   OptReal reserve_energy_usage_up {};
   OptReal reserve_energy_usage_down {};  ///< Down analogue [MWh/MW/h]
   /// @}

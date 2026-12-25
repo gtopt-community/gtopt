@@ -63,6 +63,7 @@ def test_script_threads_value(lp: Path) -> None:
         ("primal", "set lpmethod 1", "set mip strategy startalgorithm 1"),
         ("dual", "set lpmethod 2", "set mip strategy startalgorithm 2"),
         ("barrier", "set lpmethod 4", "set mip strategy startalgorithm 4"),
+        ("automatic", "set lpmethod 0", "set mip strategy startalgorithm 0"),
     ],
 )
 def test_explicit_algo_overrides(lp: Path, algo: str, method: str, start: str) -> None:

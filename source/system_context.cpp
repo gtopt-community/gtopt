@@ -298,6 +298,19 @@ void SystemContext::register_ampl_element_metadata(
                                                      std::move(metadata));
 }
 
+void SystemContext::register_ampl_type_metadata(std::string_view class_name,
+                                                Uid element_uid,
+                                                const OptName& type) const
+{
+  if (!type || !need_ampl_element_metadata(class_name, element_uid)) {
+    return;
+  }
+  // The key is a literal: AmplElementMetadata stores string_view keys.
+  AmplElementMetadata metadata;
+  metadata.emplace_back(std::string_view {"type"}, *type);
+  register_ampl_element_metadata(class_name, element_uid, std::move(metadata));
+}
+
 bool SystemContext::need_ampl_element_metadata(std::string_view class_name,
                                                Uid element_uid) const noexcept
 {

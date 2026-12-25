@@ -239,6 +239,7 @@ TEST_CASE(  // NOLINT
       "simple_commitment",  // deprecated alias of commitment
       "inertia_zone",
       "inertia_provision",
+      "reliability_zone",
       // Free continuous decision variable referenced via
       // `decision_variable("X").value`.
       "decision_variable",
@@ -328,6 +329,7 @@ TEST_CASE(  // NOLINT
       {"reserve_provision_array", "reserve_provision"},
       {"inertia_zone_array", "inertia_zone"},
       {"inertia_provision_array", "inertia_provision"},
+      {"reliability_zone_array", "reliability_zone"},
       // ── Fuel / emissions ──────────────────────────────────────
       {"fuel_array", "fuel"},
       // Emission is a parameter dictionary (uid, name, density).  No
@@ -401,11 +403,11 @@ TEST_CASE(  // NOLINT
     CHECK(sc.find_ampl_iter(snake) != nullptr);
   }
 
-  // Cardinality pin: 60 arrays in System.hpp as of 2026-12-06.  When
+  // Cardinality pin: 61 arrays in System.hpp as of 2026-12-14.  When
   // someone adds a new `Array<X>` they must extend the inventory
   // above too (or the count moves, this assertion bites, and they
   // learn to think about whether the new class needs an iter).
-  static_assert(kInventory.size() == 60,
+  static_assert(kInventory.size() == 61,
                 "kInventory drifted vs include/gtopt/system.hpp — "
                 "every Array<X> in System must have an entry here, "
                 "either with a snake_case name (iter required) or "

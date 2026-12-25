@@ -51,6 +51,7 @@
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/solver_registry.hpp>
+#include <gtopt/sparse_lu_dump.hpp>
 #include <gtopt/system_lp.hpp>
 
 #include "json_parse_helpers.hpp"
@@ -334,6 +335,64 @@ TEST_CASE("AC check: off and report leave the LP alone")  // NOLINT
   CHECK(rep.obj
         == doctest::Approx((10.0 * 100.0) + (20.0 * 50.0)
                            + (2.0 * ((10.0 * 50.0) + (20.0 * 50.0)))));
+}
+
+TEST_CASE("AC check: LU dump labels name scenario, stage and block")  // NOLINT
+{
+  CHECK(
+      ac_check_lu_dump_label(
+          make_uid<Scenario>(2), make_uid<Stage>(3), make_uid<Block>(7), 1, 14)
+      == "acpf_s2_t3_b7_isl1_n14");
+  // the same block uid in another scenario or stage: another label
+  std::set<std::string> labels;
+  for (const int s : {1, 2}) {
+    for (const int t : {1, 2}) {
+      labels.insert(ac_check_lu_dump_label(
+          make_uid<Scenario>(s), make_uid<Stage>(t), make_uid<Block>(1), 0, 3));
+    }
+  }
+  CHECK(labels.size() == 4);
+
+  SUBCASE("two scenarios solved in parallel dump apart")
+  {
+    // the case with two scenarios sharing the blocks: the dumps of one
+    // scenario's block 1 must not overwrite the other's
+    auto text = json({.opts = R"(, "ac_check": "report")"});
+    const std::string one =
+        R"("scenario_array": [{"uid": 1, "probability_factor": 1}])";
+    const auto at = text.find(one);
+    REQUIRE(at != std::string::npos);
+    text.replace(at,
+                 one.size(),
+                 R"("scenario_array": [{"uid": 1, "probability_factor": 0.5},)"
+                 R"( {"uid": 2, "probability_factor": 0.5}])");
+    const auto dir = gtopt::test::unique_test_dir("ac_check_lu_dump");
+    sparse_lu::set_dump_config({.dir = dir, .max_files = 1024});
+    const auto r = run(text);
+    sparse_lu::set_dump_config({});
+    REQUIRE(r.error.empty());
+    std::set<std::string> scaled;
+    for (const auto& e : std::filesystem::directory_iterator(dir)) {
+      const auto name = e.path().filename().string();
+      if (name.starts_with("acpf_") && !name.contains("_raw")
+          && !name.contains("_dr.") && !name.contains("_dc."))
+      {
+        scaled.insert(name);
+      }
+    }
+    CAPTURE(scaled.size());
+    // every scenario x block has its own Jacobian dump
+    for (const int s : {1, 2}) {
+      for (const int b : {1, 2}) {
+        const auto prefix = std::format("acpf_s{}_t1_b{}_isl", s, b);
+        CAPTURE(prefix);
+        CHECK(std::ranges::any_of(scaled,
+                                  [&](const std::string& n)
+                                  { return n.starts_with(prefix); }));
+      }
+    }
+    std::filesystem::remove_all(dir);
+  }
 }
 
 TEST_CASE("AC check: reproduces the hand-built AC point")  // NOLINT
@@ -2395,9 +2454,22 @@ TEST_CASE("AC check: builtin LU pivot options")  // NOLINT
     const auto c = AcCheckConfig::from(ModelOptions {});
     CHECK(c.lu_pivot_mode == sparse_lu::PivotMode::relative);
     CHECK(c.lu_growth_limit == doctest::Approx(1e8));
+    CHECK(c.lu_threshold_fallback);
     const auto l = LdfAcConfig::from(ModelOptions {});
     CHECK(l.lu.pivot_mode == sparse_lu::PivotMode::relative);
     CHECK(l.lu.growth_limit == doctest::Approx(1e8));
+    CHECK(l.lu.threshold_fallback);
+  }
+
+  SUBCASE("ac_check_lu_threshold_fallback turns the re-pivot off")
+  {
+    ModelOptions mo;
+    mo.ac_check_lu_threshold_fallback = false;
+    CHECK_FALSE(AcCheckConfig::from(mo).lu_threshold_fallback);
+    CHECK_FALSE(LdfAcConfig::from(mo).lu.threshold_fallback);
+    mo.ac_check_lu_threshold_fallback = true;
+    CHECK(AcCheckConfig::from(mo).lu_threshold_fallback);
+    CHECK(LdfAcConfig::from(mo).lu.threshold_fallback);
   }
 
   SUBCASE("parsed, case-insensitive; 0 turns the growth check off")
@@ -2445,15 +2517,20 @@ TEST_CASE("AC check: builtin LU pivot options")  // NOLINT
   {
     const auto mo = daw::json::from_json<ModelOptions>(
         R"({"ac_check_lu_pivot_mode": "absolute",
-            "ac_check_lu_growth_limit": 0})");
+            "ac_check_lu_growth_limit": 0,
+            "ac_check_lu_threshold_fallback": false})");
     CHECK(mo.ac_check_lu_pivot_mode.value_or("") == "absolute");
     CHECK(mo.ac_check_lu_growth_limit.value_or(-1.0) == doctest::Approx(0.0));
     const auto back = daw::json::to_json(mo);
     CHECK(back.find("ac_check_lu_pivot_mode") != std::string::npos);
     CHECK(back.find("ac_check_lu_growth_limit") != std::string::npos);
+    CHECK(back.find("ac_check_lu_threshold_fallback") != std::string::npos);
+    CHECK_FALSE(mo.ac_check_lu_threshold_fallback.value_or(true));
     ModelOptions merged;
     merged.merge(mo);
     CHECK(merged.ac_check_lu_pivot_mode.value_or("") == "absolute");
+    CHECK_FALSE(merged.ac_check_lu_threshold_fallback.value_or(true));
+    CHECK(merged.has_any());
   }
 
   SUBCASE("relative and absolute give the same AC points on Garver")

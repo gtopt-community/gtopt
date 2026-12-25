@@ -141,6 +141,30 @@ class TestCheckParamDeclarations:
         )
 
 
+class TestRunTimeOptions:
+    """``module m;`` and ``param p [>= a] [<= b] [binary] default v;``."""
+
+    SOURCE = (
+        "module conv_x;\n"
+        'param cost >= 0, <= 1e4, default 50 "savings cost [USD/hm3]";\n'
+        "param hard_return binary, default 1;\n"
+        "param vmax = 5582;\n"
+        "constraint c: flow_right('f').flow <= cost;\n"
+    )
+
+    def test_option_syntax_is_clean(self):
+        assert not check_param_declarations(self.SOURCE)
+        assert not check_operator_usage(self.SOURCE)
+        assert not check_semicolons(self.SOURCE)
+        critical = [
+            f for f in run_all_checks(self.SOURCE) if f.severity == Severity.CRITICAL
+        ]
+        assert not critical
+
+    def test_module_is_not_a_constraint(self):
+        assert compute_stats(self.SOURCE).num_constraints == 1
+
+
 class TestCheckStageSets:
     """``set S within stage`` + ``param p{S}`` (mirrors pampl_parser.cpp)."""
 
@@ -175,7 +199,7 @@ class TestCheckStageSets:
     @pytest.mark.parametrize(
         ("source", "needle"),
         [
-            ("set S := 1 2;", "needs 'within stage'"),
+            ("set S := 1 x;", "is not a number"),
             ("set S within block := 1;", "needs 'within stage'"),
             ("set S within stage 1 2;", "Malformed set"),
             ("set S within stage := 1 x;", "not an integer"),

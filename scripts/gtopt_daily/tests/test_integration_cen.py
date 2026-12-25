@@ -85,7 +85,7 @@ def test_cen_2026_11_03_builds(tmp_path: Path) -> None:
     )
     rep = build_case(plp_case, tmp_path / "daily", DAY, pcp_case, BuildOptions())
     kinds = [r["kind"] for r in rep["layout"]]
-    assert kinds[:4] == ["uc_day", "week", "week", "bridge"]
+    assert kinds[:4] == ["uc_week", "week", "week", "bridge"]
     assert rep["layout"][0]["blocks"] == 168
     maps = rep["overlay"]["name_maps"]
     assert maps["generator"]["coverage"] > 0.9

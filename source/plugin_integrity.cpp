@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cctype>
 #include <cstddef>
@@ -18,8 +19,11 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <map>
+#include <mutex>
 #include <ranges>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -1328,10 +1332,13 @@ std::string describe_solver_library(const SolverLibraryReport& lib)
   if (!lib.reported) {
     return "solver library not reported (plugin predates build info)";
   }
-  std::string out = std::format("runtime {}, compiled {} ({})",
-                                lib.runtime.str(),
-                                lib.compiled.str(),
-                                lib.version_check.status);
+  // A library without a runtime version query (libCbc, a static CPLEX)
+  // reports none: say so, never "unknown" (internal #1120).
+  std::string out =
+      std::format("runtime {}, compiled {} ({})",
+                  lib.runtime.known() ? lib.runtime.str() : "not reported",
+                  lib.compiled.str(),
+                  lib.version_check.status);
   if (lib.pinned.known()) {
     out += std::format(", pin {} ({})", lib.pinned.str(), lib.pin_check.status);
   }
@@ -1354,6 +1361,20 @@ std::string describe_solver_library(const SolverLibraryReport& lib)
   }
   if (!lib.runpath_library.empty()) {
     out += std::format(" -- SHADOWS RUNPATH {}", lib.runpath_library.string());
+  }
+  return out;
+}
+
+std::string solver_library_summary(const SolverLibraryReport& lib)
+{
+  if (!lib.library_description.empty()) {
+    return lib.library_description;
+  }
+  const auto& v = lib.runtime.known() ? lib.runtime : lib.compiled;
+  std::string out = lib.solver;
+  out += v.known() ? std::format(" {}", v.str()) : " (version not reported)";
+  if (!lib.library_build_id.empty()) {
+    out += std::format(" [build-id {}]", short_build_id(lib.library_build_id));
   }
   return out;
 }
@@ -1549,6 +1570,79 @@ IntegrityDecision check_plugin_allowlist(
           sha256,
           file_name),
   };
+}
+
+const std::expected<std::vector<PluginAllowEntry>, std::string>*
+plugin_allowlist_from_env()
+{
+  using List = std::expected<std::vector<PluginAllowEntry>, std::string>;
+  // NOLINTNEXTLINE(concurrency-mt-unsafe): read-only, no setenv here
+  const auto* f = std::getenv(std::string {k_plugin_allowlist_env}.c_str());
+  if (f == nullptr || *f == '\0') {
+    return nullptr;
+  }
+  // One parse per distinct value (normally exactly one per process); the
+  // entries live as long as the process, so the pointer stays valid.
+  static std::mutex mutex;
+  static std::map<std::string, List> cache;
+  const std::scoped_lock lock(mutex);
+  const std::string name {f};
+  if (const auto it = cache.find(name); it != cache.end()) {
+    return &it->second;
+  }
+  const auto read_list = [&name] -> List
+  {
+    // An allow-list is a small text file; the cap stops a pathological
+    // ${GTOPT_PLUGIN_ALLOWLIST} target before the slurp.
+    constexpr std::uintmax_t max_allowlist_bytes = std::uintmax_t {1024} * 1024;
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(name, ec);
+    if (!ec && size > max_allowlist_bytes) {
+      return std::unexpected(std::format(
+          "plugin allow-list ${}={} is {} bytes, over the {}-byte limit",
+          k_plugin_allowlist_env,
+          name,
+          size,
+          max_allowlist_bytes));
+    }
+    const std::ifstream in {name};
+    if (!in) {
+      return std::unexpected(
+          std::format("cannot read the plugin allow-list ${}={}",
+                      k_plugin_allowlist_env,
+                      name));
+    }
+    std::ostringstream buf;
+    buf << in.rdbuf();
+    auto parsed = parse_plugin_allowlist(buf.str());
+    if (parsed) {
+      SPDLOG_INFO("plugin allow-list {}: {} entr{}",
+                  name,
+                  parsed->size(),
+                  parsed->size() == 1 ? "y" : "ies");
+    }
+    return parsed;
+  };
+  return &cache.emplace(name, read_list()).first->second;
+}
+
+namespace
+{
+std::atomic<PluginAdmissionHook>& admission_hook_slot() noexcept
+{
+  static std::atomic<PluginAdmissionHook> hook {nullptr};
+  return hook;
+}
+}  // namespace
+
+void set_plugin_admission_hook(PluginAdmissionHook hook) noexcept
+{
+  admission_hook_slot().store(hook, std::memory_order_release);
+}
+
+PluginAdmissionHook plugin_admission_hook() noexcept
+{
+  return admission_hook_slot().load(std::memory_order_acquire);
 }
 
 }  // namespace gtopt

@@ -40,6 +40,7 @@ struct VolumeRightConstructor
       OptReal eini,
       OptReal efin,
       OptReal efin_cost,
+      OptName efin_mode,
       OptTBRealFieldSched soft_emin,
       OptTBRealFieldSched soft_emin_cost,
       OptTRealFieldSched demand,
@@ -53,10 +54,18 @@ struct VolumeRightConstructor
       OptTRealFieldSched annual_standing_loss,
       OptName reset_month_str,
       OptBool reset_monthly,
+      OptBool reset_at_start,
       OptReal reset_value,
       OptSingleId reset_debit_right,
+      OptName reset_debit_mode_str,
       OptSingleId reset_credit_right,
-      std::optional<gtopt::RightBoundRule> bound_rule) const
+      std::optional<gtopt::RightBoundRule> bound_rule,
+      OptReal energy_equivalent_factor,
+      OptName start_set_if,
+      OptName start_set,
+      OptName start_add,
+      OptName start_set_volume,
+      OptName start_set_slope) const
   {
     VolumeRight vr;
     vr.uid = uid;
@@ -76,6 +85,7 @@ struct VolumeRightConstructor
     vr.eini = eini;
     vr.efin = efin;
     vr.efin_cost = efin_cost;
+    vr.efin_mode = std::move(efin_mode);
     vr.soft_emin = std::move(soft_emin);
     vr.soft_emin_cost = std::move(soft_emin_cost);
     vr.demand = std::move(demand);
@@ -92,10 +102,21 @@ struct VolumeRightConstructor
           gtopt::require_enum<MonthType>("reset_month", *reset_month_str);
     }
     vr.reset_monthly = reset_monthly;
+    vr.reset_at_start = reset_at_start;
     vr.reset_value = reset_value;
     vr.reset_debit_right = std::move(reset_debit_right);
+    if (reset_debit_mode_str) {
+      vr.reset_debit_mode = gtopt::require_enum<gtopt::ResetDebitMode>(
+          "reset_debit_mode", *reset_debit_mode_str);
+    }
     vr.reset_credit_right = std::move(reset_credit_right);
     vr.bound_rule = std::move(bound_rule);
+    vr.energy_equivalent_factor = energy_equivalent_factor;
+    vr.start_set_if = std::move(start_set_if);
+    vr.start_set = std::move(start_set);
+    vr.start_add = std::move(start_add);
+    vr.start_set_volume = std::move(start_set_volume);
+    vr.start_set_slope = std::move(start_set_slope);
     return vr;
   }
 };
@@ -120,6 +141,7 @@ struct json_data_contract<VolumeRight>
       json_number_null<"eini", OptReal>,
       json_number_null<"efin", OptReal>,
       json_number_null<"efin_cost", OptReal>,
+      json_string_null<"efin_mode", OptName>,
       json_variant_null<"soft_emin",
                         OptTBRealFieldSched,
                         jvtl_TBRealFieldSched>,
@@ -141,10 +163,18 @@ struct json_data_contract<VolumeRight>
                         jvtl_TRealFieldSched>,
       json_string_null<"reset_month", OptName>,
       json_bool_null<"reset_monthly", OptBool>,
+      json_bool_null<"reset_at_start", OptBool>,
       json_number_null<"reset_value", OptReal>,
       json_variant_null<"reset_debit_right", OptSingleId, jvtl_SingleId>,
+      json_string_null<"reset_debit_mode", OptName>,
       json_variant_null<"reset_credit_right", OptSingleId, jvtl_SingleId>,
-      json_class_null<"bound_rule", std::optional<RightBoundRule>>>;
+      json_class_null<"bound_rule", std::optional<RightBoundRule>>,
+      json_number_null<"energy_equivalent_factor", OptReal>,
+      json_string_null<"start_set_if", OptName>,
+      json_string_null<"start_set", OptName>,
+      json_string_null<"start_add", OptName>,
+      json_string_null<"start_set_volume", OptName>,
+      json_string_null<"start_set_slope", OptName>>;
 
   constexpr static auto to_json_data(VolumeRight const& vr)
   {
@@ -162,6 +192,7 @@ struct json_data_contract<VolumeRight>
                              vr.eini,
                              vr.efin,
                              vr.efin_cost,
+                             vr.efin_mode,
                              vr.soft_emin,
                              vr.soft_emin_cost,
                              vr.demand,
@@ -175,10 +206,18 @@ struct json_data_contract<VolumeRight>
                              vr.annual_standing_loss,
                              detail::enum_to_opt_name(vr.reset_month),
                              vr.reset_monthly,
+                             vr.reset_at_start,
                              vr.reset_value,
                              vr.reset_debit_right,
+                             detail::enum_to_opt_name(vr.reset_debit_mode),
                              vr.reset_credit_right,
-                             vr.bound_rule);
+                             vr.bound_rule,
+                             vr.energy_equivalent_factor,
+                             vr.start_set_if,
+                             vr.start_set,
+                             vr.start_add,
+                             vr.start_set_volume,
+                             vr.start_set_slope);
   }
 };
 }  // namespace daw::json

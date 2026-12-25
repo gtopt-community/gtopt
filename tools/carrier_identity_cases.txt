@@ -1,0 +1,99 @@
+# Case list of tools/carrier_identity_check.py (an internal design note
+# §7.4): every case whose LP a carrier-refactor phase can touch.  Paths are
+# relative to the repository root; CASE@LABEL:key=value[,...] runs the case
+# with those --set options (snapshot key CASE@LABEL).
+#
+# Run from the repo root:
+#   python tools/carrier_identity_check.py snapshot --gtopt BASE/gtopt \
+#       --out ~/tmp/ident/before --cases-file tools/carrier_identity_cases.txt
+#   (same with the new binary into ~/tmp/ident/after), then
+#   python tools/carrier_identity_check.py compare ~/tmp/ident/before ~/tmp/ident/after \
+#       --cases-file tools/carrier_identity_cases.txt
+# (snapshot -j N runs N cases at once; compare names every failed or
+# missing case and checks the count against this list)
+
+# --- carriers: gas, LNG, coal, diesel, converters (phases 1-4) -------------
+cases/gas_belgian_a1_radial
+cases/gas_case6
+cases/gas_case6_meshed
+cases/gas_cmp_fixed
+cases/gas_cmp_off
+cases/gas_cmp_sald
+cases/gas_elevation_chain
+cases/gas_gaslib11_radial
+cases/gas_hu_ryan_24b20n
+cases/gas_hu_ryan_6b7n
+cases/gas_lp_pack
+cases/gas_lp_steady
+cases/gas_mini3
+cases/gas_plant_booster
+cases/gas_plant_booster_gas
+cases/gas_plant_derate
+cases/gas_plant_derate_booster
+cases/gas_plant_hard
+cases/gas_plant_none
+cases/gas_ratha_24el_12ng
+cases/gas_saldarriaga_fig2_2
+cases/lng_heat_curve_2u
+cases/lng_reserve_1b
+cases/lng_spot_1b
+# invest_multi_3b: optimal again since the Commitment.gen_upper fix
+# (internal #803, master 16a49a5295): normal identity cases
+cases/invest_multi_3b/invest_multi_lp.json
+cases/invest_multi_3b/invest_multi_lp_nodesal.json
+cases/invest_multi_3b/invest_multi_lp_shortrun.json
+cases/invest_multi_3b/invest_multi_mip.json
+cases/invest_multi_3b/invest_multi_scen_cvar.json
+
+# --- hydro and SDDP (phase 5) ----------------------------------------------
+cases/emission_objective_hydro/emission_objective_hydro.json
+cases/fast_hydro_thermal/system_fast_hydro_thermal.json
+cases/reservoir_water_value/ecost_sddp.json
+cases/reservoir_water_value/spill_cost.json
+cases/sddp_hydro_3phase/sddp_hydro_3phase.json
+
+# --- electric (phase 6) ----------------------------------------------------
+cases/bat_4b
+cases/c0/system_c0.json
+cases/exp_bat_4b/exp_bat_4b.json
+cases/ieee_9b
+cases/s1b
+cases/uc_small
+# Kirchhoff node_angle (default) / cycle_basis, single-bus collapse,
+# oversupply balance (>=), on a meshed 14-bus system
+cases/ieee_14b
+cases/ieee_14b@cycle:model_options.kirchhoff_mode=cycle_basis
+cases/ieee_14b@single:model_options.use_single_bus=true
+cases/ieee_14b@oversupply:model_options.allow_oversupply=true
+cases/ieee_4b_ori
+# line losses, every mode, on a resistive 3-bus system
+cases/line_loss_envelope
+cases/line_loss_envelope@linear:model_options.line_losses_mode=linear
+cases/line_loss_envelope@pwl:model_options.line_losses_mode=piecewise
+cases/line_loss_envelope@bidir:model_options.line_losses_mode=bidirectional
+cases/line_loss_envelope@adaptive:model_options.line_losses_mode=adaptive
+cases/line_loss_envelope@direct:model_options.line_losses_mode=piecewise_direct
+cases/line_loss_envelope@tsf:model_options.line_losses_mode=tangent_signed_flow
+cases/line_loss_envelope@cycle:model_options.kirchhoff_mode=cycle_basis
+cases/line_loss_overflow_sink
+cases/ieee9b_tsf_lower_bound/secant/ieee9b_tsf_lower_bound.json
+cases/line_limit_tolls/full/line_limit_tolls.json
+# multi-period meshed network with losses, distribution / LinDistFlow
+cases/itdep36_c1
+cases/ldf_tiny
+cases/ldf_vad3
+cases/ldf_recon33bw
+# transmission expansion (MIP, candidate lines), contingencies (N-1)
+cases/invest_garver_6b/invest_garver_lp.json
+cases/n1_textbook/pjm5_n1.json
+cases/n1_ieee14/ieee14_n1_ste.json
+cases/ntsycs_double_circuit/dc_n1_ste.json
+cases/tep_n1_garver/garver_redisp_base.json
+# batteries, reserves, AC check, unit commitment (MIP), PAMPL user rows
+cases/bat_4b_24
+cases/matpower_case30_reserves
+cases/reserve_sddp_hydro
+cases/rm_4b_hard
+cases/ac_check_garver_pub/ac_check_garver_pub.json
+cases/uc_pricing_fixed
+cases/ieee_24b_rts

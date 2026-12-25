@@ -54,12 +54,16 @@ namespace gtopt
  *
  * ### Soft constraints with visible slacks
  *
- * When `penalty` is set to a positive value, the constraint becomes
- * **soft**: the LP assembly automatically creates slack column(s) and
- * folds them into the row so the constraint can be violated at the
- * supplied per-unit penalty cost.  All auto-created slacks are
- * registered in the AMPL variable registry (so other constraints and
- * reports can reference them) and emitted to output as
+ * The constraint is hard or soft by the word in `penalty_mode`
+ * (`"hard"` | `"soft"`, see slack_mode.hpp, issue #1104).  With
+ * `penalty_mode` unset, a positive `penalty` makes it soft and no
+ * `penalty` keeps it hard; a bare `penalty: 0` is an error (it used to
+ * mean hard; 0 now always means 0, so `"penalty_mode": "soft",
+ * "penalty": 0` is a FREE slack).  A soft constraint: the LP assembly
+ * automatically creates slack column(s) and folds them into the row so the
+ * constraint can be violated at the supplied per-unit penalty cost.  All
+ * auto-created slacks are registered in the AMPL variable registry (so other
+ * constraints and reports can reference them) and emitted to output as
  * `UserConstraint/slack(_pos|_neg).{csv,parquet}`, making any unserved
  * water/energy demand traceable per constraint without primal-dual
  * gap reconstruction.
@@ -105,9 +109,10 @@ struct UserConstraint
   OptName description {};  ///< Optional free-text description of the constraint
   OptName constraint_type {};  ///< Scaling hint: "power" (default), "energy",
                                ///< "raw", or "unitless"
-  OptReal penalty {};  ///< Per-unit slack cost.  When set and > 0, the
-                       ///< constraint is relaxed via auto-created slack
-                       ///< columns.  See "Soft constraints" above.
+  OptReal penalty {};  ///< Per-unit slack cost (>= 0) of a soft
+                       ///< constraint.  See "Soft constraints" above.
+  OptName penalty_mode {};  ///< "hard" | "soft" (#1104).  Unset: soft
+                            ///< when `penalty` > 0, hard when no penalty.
   OptName penalty_class {};  ///< Penalty unit hint: "raw" (default) or
                              ///< "hydro_flow".  See `PenaltyClass`.
 
@@ -212,6 +217,12 @@ struct UserConstraint
   /// time-varying constraint exist only in some stages without a huge
   /// never-binding RHS (which degrades LP numerics).
   OptActive active_stages {};
+
+  /// PAMPL module of the declaring file (`module conv_laja;`): a bare
+  /// param name in the expression resolves to `<module>.<name>` first,
+  /// then to the global name.  Unset (JSON constraints, PAMPL files
+  /// without a `module` line): global names only.
+  OptName module {};
 };
 
 }  // namespace gtopt

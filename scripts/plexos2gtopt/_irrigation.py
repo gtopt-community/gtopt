@@ -875,6 +875,19 @@ class IrrigationProjector:  # pylint: disable=too-many-instance-attributes
         ):
             if o.get(key) is not None:
                 out[key] = o[key]
+        # A deficit rule reads the Flow elements of each hydrology: an inflow
+        # PLEXOS does not have needs the stage mean of plpaflce instead.
+        known = self._flow_names()
+        absent = [n for n in self.map.inflows if self._inflow_name(n) not in known]
+        if absent:
+            variant = dict(out.get("irrigation_options") or {})
+            for item in ("maule_deficit_inflow", "maule_irrigation_cap_inflow"):
+                variant.setdefault(item, "mean")
+            out["irrigation_options"] = variant
+            logger.info(
+                "irrigation: no PLEXOS Flow for %s: Maule deficit from the mean inflow",
+                absent,
+            )
         return out
 
     # -- 3. translation ---------------------------------------------------------
@@ -954,10 +967,13 @@ class IrrigationProjector:  # pylint: disable=too-many-instance-attributes
             rep[f"reservoir('{plp}')"] = f"reservoir('{plx}')"
         return rep
 
+    def _flow_names(self) -> set[str]:
+        return {str(f["name"]) for f in self.system.get("flow_array", [])}
+
     def _inflow_name(self, plp: str) -> str:
         """PLEXOS Flow of a PLP inflow (first existing ``a|b`` alternative)."""
         alts = [a for a in (self.map.inflows.get(plp) or "").split("|") if a]
-        names = {str(f["name"]) for f in self.system.get("flow_array", [])}
+        names = self._flow_names()
         return next((a for a in alts if a in names), alts[0] if alts else plp)
 
     _ENERGY_RE = re.compile(
@@ -1008,7 +1024,7 @@ class IrrigationProjector:  # pylint: disable=too-many-instance-attributes
     def translate_entity(self, entity: dict[str, Any]) -> dict[str, Any]:
         """Rename / rescale the PLP references of one right."""
         out = dict(entity)
-        for key in ("bound_rule", "fmin_rule"):
+        for key in ("bound_rule", "fmin_rule", "fmax_rule"):
             rule = out.get(key)
             if not isinstance(rule, dict):
                 continue
@@ -1026,6 +1042,12 @@ class IrrigationProjector:  # pylint: disable=too-many-instance-attributes
                 ]
             if rule.get("flows"):
                 rule["flows"] = [self._inflow_name(n) for n in rule["flows"]]
+                unknown = sorted(set(rule["flows"]) - self._flow_names())
+                if unknown:
+                    raise ValueError(
+                        f"irrigation: {entity.get('name')}: {key} reads inflows "
+                        f"with no PLEXOS Flow: {unknown}"
+                    )
             if axis == "reservoir_volume" and names:
                 ks = {self._hm3_per_unit(self.map.reservoirs.get(n, n)) for n in names}
                 if len(ks) != 1:

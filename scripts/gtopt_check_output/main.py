@@ -22,6 +22,7 @@ from gtopt_shared.checks import (
 )
 from gtopt_shared.parallel import WORKERS_ENV, resolve_workers, workers_arg
 from gtopt_shared.json_input import json_files_in, resolve_json_path
+from gtopt_shared.check_options import parse_args_checked
 
 from ._battery_simultaneity import DEFAULT_TOL as DEFAULT_BATTERY_SIMULTANEITY_TOL
 from ._checks import Finding, OutputReport, run_all_checks
@@ -63,7 +64,7 @@ Examples:
   gtopt_check_output gtopt_case_2y --quiet      # minimal output
   gtopt_check_output case --decrypt-key-file operator.key
                                                # sealed outputs (in memory)
-  gtopt_check_output case --emit-overrides eps.json  # loss_cost_eps snippet
+  gtopt_check_output case --emit-overrides eps.json  # loss_thermal_cost snippet
   gtopt_check_output --numerics --case c --solver highs \\
       --work-dir w --baselines b.json [--gtopt bin --case-json c.json]
                                                # numerical-stability monitor
@@ -82,7 +83,7 @@ def _print_finding(
 
 def summary_dict(report: OutputReport) -> dict:
     """JSON-serialisable summary of *report*: finding counts, the
-    per-check status, and the ``negative_duals`` / ``loss_eps_exposure`` /
+    per-check status, and the ``negative_duals`` / ``loss_thermal_cost_exposure`` /
     ``battery_simultaneity`` indicators."""
     counts = count_by_severity(
         report.findings, ("CRITICAL", "WARNING", "INFO"), lambda f: f.severity
@@ -91,7 +92,7 @@ def summary_dict(report: OutputReport) -> dict:
     out: dict = {"ok": report.ok, "counts": counts, "checks": checks}
     for key in (
         "negative_duals",
-        "loss_eps_exposure",
+        "loss_thermal_cost_exposure",
         "battery_simultaneity",
         "hydro_negative_lmp",
         "negative_lmp_impacts",
@@ -369,7 +370,7 @@ def make_parser() -> argparse.ArgumentParser:
         metavar="FILE",
         help=(
             "explicit path to the planning file (planning.json). "
-            "By default, uses results/planning.json (saved by GTOpt) "
+            "By default, uses results/planning.json (saved by gtopt) "
             "or case_dir/case_name.json"
         ),
     )
@@ -401,7 +402,7 @@ def make_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="FILE",
         help=(
-            "emit a loss_cost_eps override JSON snippet for the lines "
+            "emit a loss_thermal_cost override JSON snippet for the lines "
             "flagged by the loss-arbitrage check, sized from the worst "
             "bus-dual pair-sum (ceil(|pi_a+pi_b|/2 x 1.3)).  Writes to "
             "FILE, or stdout when FILE is omitted.  NOTE: the sink "
@@ -488,12 +489,12 @@ def make_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
-        "--no-loss-eps-exposure",
-        dest="loss_eps_exposure",
+        "--no-loss-thermal-cost-exposure",
+        dest="loss_thermal_cost_exposure",
         action="store_false",
         default=True,
         help=(
-            "skip the residual loss_cost_eps exposure check (negative-LMP "
+            "skip the residual loss_thermal_cost exposure check (negative-LMP "
             "cells with eps < 1/2|lambda_a+lambda_b|)"
         ),
     )
@@ -546,7 +547,7 @@ def make_parser() -> argparse.ArgumentParser:
         metavar="FILE",
         help=(
             "write a JSON summary (finding counts, negative_duals, "
-            "loss_eps_exposure and battery_simultaneity indicators) to FILE"
+            "loss_thermal_cost_exposure and battery_simultaneity indicators) to FILE"
         ),
     )
     parser.add_argument(
@@ -668,7 +669,7 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(numerics_main([a for a in raw if a != "--numerics"]))
 
     parser = make_parser()
-    args = parser.parse_args(argv)
+    args = parse_args_checked(parser, argv)
 
     logging.basicConfig(
         level=getattr(logging, args.log_level),
@@ -809,7 +810,7 @@ def _check_kwargs(args: argparse.Namespace) -> dict[str, Any]:
         "neg_dual_warn_share": neg_dual_warn_share(args),
         "neg_dual_top_n": args.neg_dual_top,
         "neg_dual_attribution": args.neg_dual_attribution,
-        "loss_eps_exposure": args.loss_eps_exposure,
+        "loss_thermal_cost_exposure": args.loss_thermal_cost_exposure,
         "battery_simultaneity": args.battery_simultaneity,
         "battery_simultaneity_tol": args.battery_simultaneity_tol,
         **mode_kwargs("full" if args.full else "cheap"),
@@ -837,7 +838,7 @@ def _report_findings(
 
 
 def _emit_overrides(report: OutputReport, args: argparse.Namespace) -> None:
-    """loss_cost_eps override snippet (loss-arbitrage counter-measure)."""
+    """loss_thermal_cost override snippet (loss-arbitrage counter-measure)."""
     if args.emit_overrides is None:
         return
     la_report = report.indicators.get("loss_arbitrage")
@@ -850,7 +851,7 @@ def _emit_overrides(report: OutputReport, args: argparse.Namespace) -> None:
     else:
         Path(args.emit_overrides).write_text(text + "\n", encoding="utf-8")
         print(
-            f"wrote {len(overrides['line_array'])} loss_cost_eps "
+            f"wrote {len(overrides['line_array'])} loss_thermal_cost "
             f"override(s) to {args.emit_overrides}",
             file=sys.stderr,
         )

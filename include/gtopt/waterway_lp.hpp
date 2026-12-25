@@ -16,6 +16,7 @@
 #include <span>
 #include <string_view>
 
+#include <gtopt/flow_ramp_lp.hpp>
 #include <gtopt/inflow_bound_rule.hpp>
 #include <gtopt/junction_lp.hpp>
 #include <gtopt/water_travel_route.hpp>
@@ -68,7 +69,7 @@ public:
   /// active (its bus / junction / node ends).  `add_to_lp` builds
   /// nothing when this is false, and the UserConstraint resolver's
   /// activity probe reads it, so a term on such an element is an
-  /// implicit 0 (active audit; ).
+  /// implicit 0 (active audit; extends internal #937).
   [[nodiscard]] bool is_built(const SystemContext& sc,
                               const StageLP& stage) const;
 
@@ -124,8 +125,17 @@ public:
 
   /// Resolved travel-time model of this waterway (``none`` when the
   /// global switch ``use_water_travel_time`` is off, ``travel_time`` is
-  /// unset / 0, or the waterway is an outflow without ``junction_b``).
-  [[nodiscard]] WaterTravelMode travel_mode(const SystemContext& sc) const;
+  /// unset / 0, or the waterway is an outflow without ``junction_b``)
+  /// on @p stage (``none`` on the non-periodic stages of SDDP /
+  /// cascade; see resolve_water_travel_mode).
+  [[nodiscard]] WaterTravelMode travel_mode(const SystemContext& sc,
+                                            const StageLP& stage) const;
+
+  /// Flow-ramp rows of `Waterway.flow_ramp` (empty when unset).
+  [[nodiscard]] const FlowRampRows& flow_ramp_rows() const noexcept
+  {
+    return m_flow_ramp_;
+  }
 
   /// Routing of the `junction_a → junction_b` link (empty unless a
   /// travel time is active).
@@ -179,6 +189,7 @@ private:
 
   /// Water travel-time routing of the junction_a → junction_b link.
   WaterTravelRoute m_route_;
+  FlowRampRows m_flow_ramp_;
   /// `fmin_rule` (inflow axis): resolved rule (first `add_to_lp`) and the
   /// per-block `fmax` cap the rule value is clamped to.
   std::optional<InflowRuleSource> m_fmin_rule_src_;

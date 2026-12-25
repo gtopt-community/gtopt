@@ -21,6 +21,7 @@ from gtopt_shared.csv_dialect import (
     add_csv_dialect_arguments,
     csv_settings_from_args,
 )
+from gtopt_shared.check_options import parse_args_checked
 
 from ts2gtopt.ts2gtopt import (
     PRESETS,
@@ -386,7 +387,7 @@ def main(argv: list[str] | None = None) -> None:
     add_csv_dialect_arguments(parser)
     add_compress_csv_argument(parser)
 
-    args = parser.parse_args(argv)
+    args = parse_args_checked(parser, argv)
     csv_settings = csv_settings_from_args(args)
     configure_compress_csv(args)
 

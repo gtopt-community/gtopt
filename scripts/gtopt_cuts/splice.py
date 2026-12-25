@@ -316,13 +316,6 @@ def _target_phases(sim: dict[str, Any], durations: list[float]) -> list[TargetPh
     return out
 
 
-def _norm(scenes: list[tuple[int, float]]) -> dict[int, float]:
-    tot = 0.0
-    for _, p in scenes:
-        tot += p
-    return {uid: (p / tot if tot > 0.0 else 0.0) for uid, p in scenes}
-
-
 # pylint: disable-next=too-many-locals,too-many-branches,too-many-statements
 def plan_splice(
     table: CutTable,
@@ -578,26 +571,37 @@ def plan_splice(
     return plan
 
 
+def folded_scene_factors(manifest: dict[str, Any] | None) -> dict[int, float]:
+    """``scene uid -> 1/p_s`` of a ``probability_folded`` manifest.
+
+    A ``probability_folded`` manifest holds cuts weighted by their source
+    scene's probability p_s.  Spliced cuts are written at UNIT probability
+    (gtopt's loaders weigh them by the probability the scene has in the
+    target run), so the factor is 1/p_s.  Unfolded cuts (PLP, PLEXOS,
+    gtopt since cut schema v5) need none: empty dict.  A manifest without
+    the flag counts as folded (the writers before schema v5).
+    """
+    out: dict[int, float] = {}
+    if manifest is None or not manifest.get("discount", {}).get(
+        "probability_folded", True
+    ):
+        return out
+    for s in manifest.get("scenarios", {}).get("scenes", []):
+        p = float(s.get("probability", 1.0))
+        if p > 0.0 and p != 1.0:
+            out[int(s["uid"])] = 1.0 / p
+    return out
+
+
 def _plan_scene_factor(
     plan: SplicePlan, manifest: dict[str, Any] | None, target: SpliceTarget
 ) -> None:
-    """Probability re-weighting of a per-scene alpha (folded probabilities)."""
-    src_scenes = [
-        (int(s["uid"]), float(s.get("probability", 1.0)))
-        for s in (manifest or {}).get("scenarios", {}).get("scenes", [])
-    ]
-    if (
-        manifest is not None
-        and manifest.get("discount", {}).get("probability_folded", True)
-        and src_scenes
-        and target.scenes
-    ):
-        ps = _norm(src_scenes)
-        pt = _norm(target.scenes)
-        for uid in sorted(ps):
-            p = ps[uid]
-            if uid in pt and p > 0.0 and pt[uid] != p:
-                plan.scene_factor[uid] = pt[uid] / p
+    """Divide out the source scene probability of folded cuts.
+
+    See :func:`folded_scene_factors`.
+    """
+    del target  # the target weight is applied by gtopt at load
+    plan.scene_factor.update(folded_scene_factors(manifest))
 
 
 def _plan_hot_start_phases(

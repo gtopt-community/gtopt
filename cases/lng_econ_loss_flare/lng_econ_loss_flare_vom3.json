@@ -9,7 +9,7 @@
       "scale_objective": 1,
       "demand_fail_cost": 1000.0,
       "line_losses_mode": "adaptive",
-      "loss_cost_eps": 1.0
+      "loss_thermal_cost": 1.0
     }
   },
   "simulation": {
@@ -149,7 +149,18 @@
             "heat_rate": 0.3
           }
         ],
-        "delivery_cost": 214.0
+        "delivery_cost": 214.0,
+        "gas_node": "gnl_gas",
+        "regas_factor": 0.6,
+        "flare_capacity": 600.0
+      }
+    ],
+    "gas_node_array": [
+      {
+        "uid": 1,
+        "name": "gnl_gas",
+        "pmin": 30,
+        "pmax": 70
       }
     ]
   }

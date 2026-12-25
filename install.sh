@@ -9,6 +9,8 @@
 #   curl -fsSL https://raw.githubusercontent.com/gtopt-community/gtopt/master/install.sh | bash
 #
 # Options and solver notes: see usage() below, or run with --help.
+# Every repository of the GTOpt project, built from source in order:
+#   curl -fsSL .../install.sh | bash -s -- --all
 # AI working environment (gtopt + assistant package + workspace):
 #   curl -fsSL .../install.sh | bash -s -- --ai      (see --ai --help)
 
@@ -18,8 +20,8 @@ set -euo pipefail
 main() {
   local prefix="" ref=master python=0 deps=1 dry=0 prefix_set=0 help=0
   local from_source=0 with_tests=0 ref_set=0 repo_set=0 check=0 src_set=0
-  local src="${XDG_CACHE_HOME:-$HOME/.cache}/gtopt/src"
-  local repo=https://github.com/gtopt-community/gtopt.git
+  local src=""
+  local repo=$DEFAULT_REPO
   local jobs
   jobs=$(default_jobs)
 
@@ -39,6 +41,11 @@ main() {
       --src) src=$(need_arg "$@"); src_set=1; shift 2 ;;
       --repo) repo=$(need_arg "$@"); repo_set=1; shift 2 ;;
       --python) python=1; shift ;;
+      --all) ALL_REPOS=1; WITH_DYNAMICS=1; WITH_CASES=1; python=1; shift ;;
+      --with-dynamics) WITH_DYNAMICS=1; shift ;;
+      --with-cases) WITH_CASES=1; shift ;;
+      --dynamics-ref) DYNAMICS_REF=$(need_arg "$@"); shift 2 ;;
+      --dynamics-repo) DYNAMICS_REPO=$(need_arg "$@"); shift 2 ;;
       --no-deps) deps=0; shift ;;
       --solvers | --solver) SOLVERS_ARG=$(need_arg "$@"); shift 2 ;;
       --solvers=* | --solver=*) SOLVERS_ARG=${1#*=}; shift ;;
@@ -82,6 +89,7 @@ main() {
     return 0
   fi
   DRY=$dry
+  ((src_set)) || src=$(source_cache_dir "$repo")
   resolve_layout
   if ((check)); then
     local own=""
@@ -95,6 +103,8 @@ main() {
   fi
   PSUDO=$(prefix_sudo "$prefix" "$(user_sudo)")
   if ((AI)); then
+    ((ALL_REPOS || WITH_DYNAMICS || WITH_CASES)) &&
+      die "--all, --with-dynamics and --with-cases do not combine with --ai; run them first"
     ai_main
     return
   fi
@@ -226,8 +236,13 @@ build_install() {
   CC=$(pick_cc gcc) CXX=$(pick_cc g++)
   export CC CXX
 
+  # Leave the machine usable: the builds run at low priority.
+  ((DRY)) || renice -n 10 $$ >/dev/null 2>&1 || true
+  ((ALL_REPOS)) && fetch_gtlu
+  if ((deps || ALL_REPOS)) && want highs; then
+    install_highs "$sudo" "$cmake" "$prefix" "$jobs"
+  fi
   if ((deps)); then
-    want highs && install_highs "$sudo" "$cmake" "$prefix" "$jobs"
     want scip && install_scip "$sudo"
     want cuopt && [[ -z $CUOPT_DIR ]] && install_cuopt "$sudo" "$prefix"
   fi
@@ -239,6 +254,7 @@ build_install() {
   say "Configuring (Release)"
   local -a solver_args=() solver_env=()
   solver_cmake_args
+  [[ -n $GTLU_SRC ]] && solver_args+=("-DGTOPT_LU_SOURCE_DIR=$GTLU_SRC")
   # The wanted HiGHS (HIGHS_ROOT_DIR / HiGHS_ROOT, else the one
   # install_highs installed or found) must win over a stray HiGHS in the
   # prefix: sets HIGHS_ROOT_WANT and adds its -D args.
@@ -261,8 +277,100 @@ build_install() {
   link_solver_tools "$prefix" "$PSUDO"
 
   ((python)) && install_python "$src"
+  ((WITH_DYNAMICS)) && install_dynamics "$cmake" "$src" "$jobs"
+  ((WITH_CASES)) && install_cases "$src"
   ((with_tests)) && run_unit_tests "$cmake" "$src" "$jobs" "${solver_args[@]}"
   report_install
+}
+
+# ---- the other repositories of the project (--all) --------------------------
+# Order: gtopt-lu (compiled into HiGHS and gtopt), HiGHS-dse, gtopt,
+# gtopt-dynamics (compiled against gtopt), gtopt-cases (data).
+
+# Check the gtopt-lu pin out once; install_highs and the gtopt build
+# compile it instead of downloading one copy each.  Sets GTLU_SRC.
+fetch_gtlu() {
+  local dir got
+  dir=$(source_cache_dir "$GTLU_REPO" gtopt-lu)
+  fetch_source "$GTLU_REPO" "$GTLU_TAG" "$dir"
+  if ((DRY == 0)); then
+    got=$(git -C "$dir" rev-parse HEAD)
+    [[ $got == "$GTLU_COMMIT" ]] ||
+      die "gtopt-lu $GTLU_TAG is commit $got, expected $GTLU_COMMIT (tag moved?)"
+  fi
+  GTLU_SRC=$dir
+}
+
+# gtopt-dynamics: gtopt_dyn, gtopt_oracle, the model library and the
+# oracle plugin of gtopt.  Its gtopt.lock names the gtopt commit it was
+# tested with.  When that is the gtopt just built, both share the
+# checkout.  Otherwise it compiles the locked commit into its own
+# programs, and the plugin, which must match gtopt exactly, is left out.
+install_dynamics() {  # install_dynamics CMAKE GTOPT_SRC JOBS
+  local cmake=$1 gsrc=$2 jobs=$3 dir build lock="" head="" plugin=ON
+  local -a args=()
+  dir=$(source_cache_dir "$DYNAMICS_REPO" gtopt-dynamics)
+  fetch_source "$DYNAMICS_REPO" "$DYNAMICS_REF" "$dir"
+  if ((DRY == 0)); then
+    lock=$(awk '$1 == "sha" {print $2}' "$dir/gtopt.lock")
+    head=$(git -C "$gsrc" rev-parse HEAD)
+  fi
+  if [[ $lock == "$head" ]]; then
+    args+=("-DGTOPT_SOURCE_DIR=$gsrc")
+  else
+    plugin=OFF
+    warn "gtopt-dynamics $DYNAMICS_REF was tested with gtopt ${lock:0:10}, not ${head:0:10};" \
+      "it compiles its own copy, and its oracle plugin is not installed"
+  fi
+  build="$dir/build-install"
+  say "Building gtopt-dynamics ($DYNAMICS_REF)"
+  run env CC="$CC" CXX="$CXX" "${solver_env[@]}" \
+    "$cmake" -S "$dir/all" -B "$build" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" \
+    -DCMAKE_PREFIX_PATH="$(cmake_prefix_path "$prefix")" "${solver_args[@]}" \
+    "${args[@]}" -DGTOPT_HIGHS_ALLOW_UNPINNED=ON \
+    -DGTOPT_STABILITY_BUILD_TESTS=OFF \
+    "-DCMAKE_INSTALL_RPATH=\$ORIGIN;\$ORIGIN/../lib" \
+    "-DGTOPT_STABILITY_BUILD_ORACLE_PLUGIN=$plugin" \
+    "-DGTOPT_DYN_LIBRARY_DIR=$prefix/share/gtopt-dynamics/models"
+  local -a targets=(gtopt_stabilityStandalone gtopt_oracle)
+  [[ $plugin == ON ]] && targets+=(gtopt_oracle_stability)
+  run "$cmake" --build "$build" -j "$jobs" --target "${targets[@]}"
+  # Only its own programs: a full install would write gtopt's files again.
+  run $PSUDO "$cmake" --install "$build/standalone"
+  run $PSUDO "$cmake" --install "$build/oracle"
+  if [[ $plugin == ON ]]; then
+    local so="$build/plugins/libgtopt_oracle_stability.so"
+    run $PSUDO install -D -m 755 -t "$prefix/lib/gtopt/plugins" "$so"
+    run $PSUDO install -D -m 644 -t "$prefix/lib/gtopt/plugins" "$so.build-id"
+  fi
+  local b
+  for b in gtopt_dyn gtopt_oracle; do
+    run "$prefix/bin/$b" --help >/dev/null || die "$prefix/bin/$b does not start"
+  done
+  if ((DRY)) || [[ -d $dir/library/models ]]; then
+    run $PSUDO mkdir -p "$prefix/share/gtopt-dynamics"
+    run $PSUDO rm -rf "$prefix/share/gtopt-dynamics/models"
+    run $PSUDO cp -R "$dir/library/models" "$prefix/share/gtopt-dynamics/models"
+  fi
+}
+
+# gtopt-cases at the commit this gtopt was tested with (tools/cases.lock).
+install_cases() {  # install_cases GTOPT_SRC
+  local lock="$1/tools/cases.lock" dir="$prefix/share/gtopt-cases" url commit
+  url=$CASES_REPO commit=HEAD
+  if [[ -r $lock ]]; then
+    url=$(sed -n 's/^url=//p' "$lock")
+    commit=$(sed -n 's/^commit=//p' "$lock")
+  fi
+  say "Downloading the cases ($url, ${commit:0:10}) into $dir"
+  if [[ -d $dir/.git ]]; then
+    run $PSUDO git -C "$dir" fetch -q "$url"
+  else
+    run $PSUDO git clone -q --filter=blob:none --no-checkout "$url" "$dir"
+  fi
+  run $PSUDO git -C "$dir" checkout -q "$commit"
+  say "Cases: export GTOPT_CASES_DIR=$dir"
 }
 
 # Optional (--with-tests, off by default): build and run the C++ unit
@@ -291,12 +399,18 @@ run_unit_tests() {  # run_unit_tests CMAKE SRC JOBS SOLVER_ARGS...
   fi
 }
 
-# Parallel build jobs: every CPU, but no more than the memory allows (an
-# optimised C++ compile of gtopt needs up to ~2 GiB), so a small machine
-# does not swap or get OOM-killed.  --jobs N overrides it.
+# Parallel build jobs: the idle CPUs (all minus the 1-minute load, at
+# least a quarter), but no more than the memory allows (an optimised C++
+# compile of gtopt needs up to ~2 GiB), so a small or busy machine does
+# not swap or get OOM-killed.  --jobs N overrides it.
 default_jobs() {
-  local cpus mem_kb by_mem
+  local cpus mem_kb by_mem load min
   cpus=$(nproc 2>/dev/null || echo 4)
+  load=$(cut -d. -f1 "${GTOPT_LOADAVG_FILE:-/proc/loadavg}" 2>/dev/null)
+  if [[ $load =~ ^[0-9]+$ ]]; then
+    min=$(((cpus + 3) / 4))
+    cpus=$((cpus - load > min ? cpus - load : min))
+  fi
   mem_kb=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo 2>/dev/null)
   [[ $mem_kb =~ ^[0-9]+$ ]] || { echo "$cpus"; return; }
   by_mem=$((mem_kb / (2 * 1024 * 1024)))
@@ -313,6 +427,9 @@ prebuilt_wanted() { [[ -z $(prebuilt_skip_reason) ]]; }
 prebuilt_skip_reason() {
   local s
   ((from_source)) && { echo "--from-source"; return; }
+  ((ALL_REPOS)) && { echo "--all"; return; }
+  ((WITH_DYNAMICS)) && { echo "--with-dynamics"; return; }
+  ((WITH_CASES)) && { echo "--with-cases"; return; }
   ((with_tests)) && { echo "--with-tests"; return; }
   ((ref_set)) && { echo "--ref $ref"; return; }
   ((repo_set)) && { echo "--repo $repo"; return; }
@@ -482,7 +599,8 @@ Options:
                    marked, PREFIX/.gtopt-install); asks first (-y: yes)
   --ref REF        git branch, tag or commit to build (default: master)
   --src DIR        where to keep the source checkout
-                   (default: ~/.cache/gtopt/src)
+                   (default: ~/.cache/gtopt/src; another --repo
+                   gets its own ~/.cache/gtopt/src-<host_path>)
   --repo URL       git repository (default: the gtopt-community repo)
   --python         also install the Python tools (plp2gtopt, plexos2gtopt,
                    gtopt_diagram, run_gtopt, ...) in PREFIX/share/gtopt/venv
@@ -491,6 +609,20 @@ Options:
                    user site-packages and the current directory are
                    ignored.  GTOPT_ALLOW_EXTERNAL_PYTHON=1 opens one run
                    (with a warning)
+  --all            download and build every repository of the project from
+                   source, in order, and install them in PREFIX:
+                     1. gtopt-lu        sparse LU, compiled into 2 and 3
+                     2. HiGHS-dse       the gtopt HiGHS fork, with HiPO
+                     3. gtopt           and its Python tools (--python)
+                     4. gtopt-dynamics  gtopt_dyn, gtopt_oracle
+                     5. gtopt-cases     PREFIX/share/gtopt-cases (inputs)
+                   Each one is checked out at the version this gtopt pins
+                   (gtopt itself: --ref; gtopt-dynamics: --dynamics-ref)
+  --with-dynamics  build gtopt from source and also gtopt-dynamics
+  --with-cases     build gtopt from source and also download the cases
+  --dynamics-ref REF, --dynamics-repo URL
+                   gtopt-dynamics branch, tag or commit (default: main)
+                   and repository (default: the gtopt-community one)
   --open-launchers with --python: write the old, open launchers instead
                    (each run prints a warning)
   --check          install nothing: report stray gtopt Python distributions
@@ -515,13 +647,13 @@ Options:
   --no-highs       deprecated, same as --without highs
   --no-deps        do not install system packages or solvers (you do)
   --from-source    build from source even when a prebuilt release fits
-                   (also implied by --ref, --repo, --with-tests, or a
+                   (also implied by --all, --ref, --repo, --with-tests, or a
                    solver the release does not bundle: it has HiGHS and
                    CBC/CLP only)
   --with-tests     also build and run the C++ unit test suite after a
                    source build (off by default: about an hour on 4 cores)
-  --jobs N         parallel build jobs (default: every CPU, capped at one
-                   job per 2 GiB of available memory)
+  --jobs N         parallel build jobs (default: the idle CPUs, capped at
+                   one job per 2 GiB of available memory)
   --dry-run        print what would be done, change nothing
   --ai             set up the AI working environment for gtopt instead
                    (prebuilt gtopt where possible, Python tools, assistant
@@ -674,19 +806,36 @@ find_cmake() {
   echo "$venv/bin/cmake"
 }
 
+# The HiGHS gtopt ships: the gtopt fork gtopt-community/HiGHS-dse (MIT;
+# upstream ERGO-Code/HiGHS 1.16.1 + DSE weight carry-over + the MIP user
+# interrupt forwarded to the inner LP solves), tag pinned to its commit.
+# A COPY of tools/highs_pin.sh (this script runs before any checkout,
+# curl | bash): tools/test_highs_pin.py fails when the two differ.
+HIGHS_PIN_VERSION=1.16.1
+HIGHS_FORK=dse.8
+HIGHS_FORK_TAG=gtopt-1.16.1-dse.8
+HIGHS_FORK_COMMIT=b82917cea8ae81c47f1021ddfbe10edb08ad670c
+HIGHS_FORK_URL=https://github.com/gtopt-community/HiGHS-dse.git
+# The gtopt-lu both HiGHS and gtopt compile in (the pin of CMakeLists.txt;
+# tools/test_highs_pin.py compares them).
+GTLU_REPO=https://github.com/gtopt-community/gtopt-lu.git
+GTLU_TAG=v0.4.0
+GTLU_COMMIT=fb7e9ba1a6b67b76cd49b128f973e667fc54143b
+HIGHS_OPENBLAS_TAG=v0.3.30
+HIGHS_OPENBLAS_COMMIT=993fad6aebbce34a97d3f8c34d6d79d35b64cc48
+HIGHS_OPENBLAS_URL=https://github.com/OpenMathLib/OpenBLAS.git
+
 # HiGHS: an explicit HIGHS_ROOT_DIR / HiGHS_ROOT when it holds a HiGHS
-# with HiPO, else an installed distro libhighs-dev when it is at least the
-# pinned release AND has HiPO, otherwise build the pinned release from
-# source with HiPO into the install prefix (Ubuntu 26.04 / Debian 13
-# package 1.12: older than the pin, and no HiPO).  HiPO (HiGHS's parallel
-# interior point, gtopt's `barrier`) is required since 1.4.0: a HiGHS
-# without it runs every barrier solve on the serial IPX.  Sets
+# with HiPO, else the pinned fork with HiPO already in the install prefix,
+# otherwise build the pinned fork from source with HiPO into the install
+# prefix.  A distro libhighs-dev is never used (none has HiPO or the
+# fork; Ubuntu 26.04 / Debian 13 ship upstream 1.12).  HiPO (HiGHS's
+# parallel interior point, gtopt's `barrier`) is required since 1.4.0: a
+# HiGHS without it runs every barrier solve on the serial IPX.  Sets
 # HIGHS_ROOT_WANT to the prefix of the HiGHS chosen (highs_cmake_args).
-# Keep tag= in sync with .github/actions/install-highs (CI pin, BUILDING.md).
 install_highs() {
-  local sudo=$1 cmake=$2 prefix=$3 jobs=$4 tag=v1.16.1
-  # The commit $tag must point to (tags can move); keep in sync with tag.
-  local commit=ae2dc9ee986af5687dc9c0bf2759f3d5e8b558da
+  local sudo=$1 cmake=$2 prefix=$3 jobs=$4
+  local tag=$HIGHS_FORK_TAG commit=$HIGHS_FORK_COMMIT
   local explicit
   explicit=$(highs_explicit_root)
   if [[ -n $explicit ]]; then
@@ -701,54 +850,77 @@ install_highs() {
         "gtopt requires HiPO; rebuild it with -DHIPO=ON -DBUILD_OPENBLAS=ON" \
         "(BUILDING.md), or unset HIGHS_ROOT_DIR to build the pin here"
     fi
+    if [[ -n $ver ]] && ! highs_is_pinned_fork "$explicit"; then
+      warn "HIGHS_ROOT_DIR / HiGHS_ROOT is $explicit: not the gtopt HiGHS fork" \
+        "$tag (githash $(highs_githash "$explicit")); using it as asked"
+    fi
     say "Using HiGHS ${ver:-(not there yet)} from $explicit (HIGHS_ROOT_DIR / HiGHS_ROOT)"
     HIGHS_ROOT_WANT=$explicit
     return
   fi
-  # A distro libhighs-dev: only an installed one with HiPO is used (no
-  # distribution builds it with HiPO today, so this is the source build).
-  local apt_ver sys=${GTOPT_INSTALL_ROOT:-}/usr
-  apt_ver=$(apt-cache policy libhighs-dev 2>/dev/null \
-    | awk '/Installed:/ {print $2}')
-  if [[ -n $apt_ver && $apt_ver != "(none)" ]] \
-    && dpkg --compare-versions "$apt_ver" ge "${tag#v}"; then
-    if highs_has_hipo "$sys"; then
-      say "Using HiGHS $apt_ver (apt, with HiPO)"
-      HIGHS_ROOT_WANT=/usr
-      return
-    fi
-    say "Distro libhighs-dev $apt_ver has no HiPO (gtopt requires it); building HiGHS ${tag} with HiPO instead"
-  fi
   HIGHS_ROOT_WANT=$prefix
-  local have=""
-  if highs_header "$prefix" >/dev/null; then
-    have=$(highs_version "$prefix")
-  fi
-  if [[ $have == "${tag#v}" ]] && highs_has_hipo "$prefix"; then
-    say "HiGHS $have (with HiPO) already installed in $prefix"
+  if highs_has_hipo "$prefix" && highs_is_pinned_fork "$prefix" &&
+    highs_openblas_private "$prefix"; then
+    say "HiGHS $tag (with HiPO) already installed in $prefix"
     return
   fi
   local tmp
   tmp=$(mktemp -d)
-  say "Building HiGHS $tag with HiPO from source (no HiGHS >= ${tag#v} with HiPO found)"
-  run git clone -q --depth 1 --branch "$tag" https://github.com/ERGO-Code/HiGHS.git "$tmp/HiGHS"
+  say "Building HiGHS $tag (gtopt fork $HIGHS_FORK of HiGHS $HIGHS_PIN_VERSION) with HiPO from source"
+  run git clone -q --depth 1 --branch "$tag" "$HIGHS_FORK_URL" "$tmp/HiGHS"
   if [[ -d $tmp/HiGHS/.git ]]; then
     local got
     got=$(git -C "$tmp/HiGHS" rev-parse HEAD)
     if [[ $got != "$commit" ]]; then
       die "HiGHS $tag is commit $got, expected $commit (tag moved?)"
     fi
+    # HConfig.h / libhighs get `git describe --always`: without the
+    # annotated tag and with abbrev 9 that is the commit (b82917cea), as
+    # in every gtopt HiGHS build (tools/build_highs_hipo.sh).
+    git -C "$tmp/HiGHS" tag -d "$tag" >/dev/null 2>&1 || true
+    git -C "$tmp/HiGHS" config core.abbrev 9
+  fi
+  # OpenBLAS: HiGHS's FetchContent clones tag v0.3.30 unverified; clone
+  # it here, refuse another commit, and hand the checkout to HiGHS.
+  run git clone -q --depth 1 --branch "$HIGHS_OPENBLAS_TAG" \
+    "$HIGHS_OPENBLAS_URL" "$tmp/OpenBLAS"
+  if [[ -d $tmp/OpenBLAS/.git ]]; then
+    local ob
+    ob=$(git -C "$tmp/OpenBLAS" rev-parse HEAD)
+    if [[ $ob != "$HIGHS_OPENBLAS_COMMIT" ]]; then
+      die "OpenBLAS $HIGHS_OPENBLAS_TAG is commit $ob, expected $HIGHS_OPENBLAS_COMMIT (tag moved?)"
+    fi
   fi
   # -DHIPO=ON: the parallel interior-point solver (gtopt's `barrier`
-  # algorithm); -DBUILD_OPENBLAS=ON fetches + builds the OpenBLAS it needs
-  # (installed next to libhighs, with the libhighs_extras plugin).
+  # algorithm); -DBUILD_OPENBLAS=ON fetches + builds the OpenBLAS it needs.
+  # OpenBLAS is linked into libhighs_extras.so with hidden symbols (same
+  # recipe as tools/build_highs_hipo.sh): a shared libopenblas.so.0 next
+  # to libhighs shares its soname with the distro OpenBLAS, and the
+  # system liblapack.so.3 of the CLP/CBC plugin then failed to load after
+  # HiGHS (undefined symbol: sgetrs_N_parallel).
   run "$cmake" -S "$tmp/HiGHS" -B "$tmp/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_SHARED_LIBS=ON -DFAST_BUILD=ON -DBUILD_TESTING=OFF \
-    -DHIPO=ON -DBUILD_OPENBLAS=ON -DCMAKE_INSTALL_LIBDIR=lib \
-    -DCMAKE_INSTALL_PREFIX="$prefix"
+    -DHIPO=ON -DHIGHS_WITH_GTLU=ON -DBUILD_OPENBLAS=ON -DBUILD_STATIC_LIBS=ON \
+    "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,--exclude-libs,libopenblas.a" \
+    -DFETCHCONTENT_SOURCE_DIR_OPENBLAS="$tmp/OpenBLAS" \
+    "-DGTLU_SOURCE_DIR=$GTLU_SRC" \
+    -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_INSTALL_PREFIX="$prefix"
   run "$cmake" --build "$tmp/build" -j "$jobs"
   run $PSUDO "$cmake" --install "$tmp/build"
+  # What OpenBLAS's own install rules put in the prefix: nothing links it.
+  if [[ -f $tmp/build/install_manifest.txt ]]; then
+    local f
+    while IFS= read -r f; do
+      case ${f##*/} in
+        libopenblas* | openblas* | OpenBLAS* | cblas.h | f77blas.h | lapack*.h)
+          run $PSUDO rm -f -- "$f" ;;
+      esac
+    done <"$tmp/build/install_manifest.txt"
+  fi
   rm -rf "$tmp"
+  if ((DRY == 0)) && ! highs_is_pinned_fork "$prefix"; then
+    die "HiGHS in $prefix is not $tag after the build (githash $(highs_githash "$prefix"))"
+  fi
 }
 
 # ---- which HiGHS the build uses ---------------------------
@@ -776,6 +948,20 @@ highs_has_hipo() {
   return 1
 }
 
+# highs_openblas_private ROOT: rc 0 unless ROOT's libhighs_extras.so needs
+# a shared libopenblas (a HiGHS built before OpenBLAS was linked in: its
+# libopenblas.so.0 clashes with the distro OpenBLAS, so it is rebuilt).
+highs_openblas_private() {
+  local d
+  for d in "$1/lib" "$1/lib64" "$1/lib/x86_64-linux-gnu" "$1/lib/aarch64-linux-gnu"; do
+    if [[ -e $d/libhighs_extras.so ]] &&
+      readelf -d "$d/libhighs_extras.so" 2>/dev/null | grep -q 'NEEDED.*\[libopenblas'; then
+      return 1
+    fi
+  done
+  return 0
+}
+
 highs_header() {  # highs_header ROOT -> ROOT's HConfig.h (rc 1 if none)
   local h
   for h in "$1/include/highs/HConfig.h" "$1/include/HConfig.h"; do
@@ -788,6 +974,23 @@ highs_version() {  # highs_version ROOT -> x.y.z from ROOT's HConfig.h, or ""
   local h
   h=$(highs_header "$1") || return 0
   awk '/#define HIGHS_VERSION_(MAJOR|MINOR|PATCH) /{v=v (v?".":"") $3} END{print v}' "$h"
+}
+
+highs_githash() {  # highs_githash ROOT -> HIGHS_GITHASH of ROOT's HConfig.h, or ""
+  local h
+  h=$(highs_header "$1") || return 0
+  sed -n 's/^#define HIGHS_GITHASH "\([^"]*\)".*/\1/p' "$h" | head -n1
+}
+
+# highs_is_pinned_fork ROOT: rc 0 when ROOT's HiGHS is the pinned fork
+# (version = the pin; githash = the fork tag, or a hex prefix of at least
+# 7 characters of the pinned commit).
+highs_is_pinned_fork() {
+  local gh
+  [[ $(highs_version "$1") == "$HIGHS_PIN_VERSION" ]] || return 1
+  gh=$(highs_githash "$1")
+  [[ $gh == "$HIGHS_FORK_TAG" ]] && return 0
+  [[ $gh =~ ^[0-9a-f]{7,}$ && $HIGHS_FORK_COMMIT == "$gh"* ]]
 }
 
 same_dir() { [[ $(readlink -m "$1") == "$(readlink -m "$2")" ]]; }
@@ -1226,6 +1429,20 @@ prune_plugins() {
 
 # SCIP: the official SCIP Opt Suite .deb for this release (scipopt.org).
 SCIP_VERSION=10.1.0
+scip_deb_sha256() {  # scip_deb_sha256 CODENAME_ARCH -> pinned hash of the .deb
+  # Bump together with SCIP_VERSION (the "digest" of the release assets).
+  case $1 in
+    bookworm_aarch64) echo a4a0d8f4a777689c55c38a879124944ca053348e1ef8612ba0cb26b0624dd888 ;;
+    bookworm_amd64) echo bf06947ee6c822c82445ef5c042be80d2760d145621091fb9cdf0988e05227cc ;;
+    bookworm_armhf) echo e881e18b164778bd84a37dabefa451c27dc7a3748d9bc06d63eed5045e16804a ;;
+    jammy_amd64) echo 14457625aa262ec1d0bda3f341bf7889e5a8571426c181341985a2643a667083 ;;
+    noble_amd64) echo bdcc5c83587c84959f12fd58b40ca116c97626032fa3e2a0eaa2225f9b7abb2a ;;
+    resolute_amd64) echo 73025d203bf34d9dff1e2ff19c7f70378345d82f964df0897cdf3b3a7f5b50ee ;;
+    trixie_aarch64) echo df0f11a048883928c846900f7c0cd206a20ecb277099f098ed420d6988a3c15e ;;
+    trixie_amd64) echo cf5dd0b675e268fa3a2e802a36df0df7079fdfdc4606a44ffde136899570c56a ;;
+    trixie_armhf) echo 26f50507433c6fd6eca0a275e90ca35e7d739292ecc420a8d0bb3ba987246bae ;;
+  esac
+}
 install_scip() {
   local sudo=$1 codename arch deb tmp
   if [[ -n ${SCIP_ROOT_DIR:-} ]] || dpkg -s scipoptsuite >/dev/null 2>&1 ||
@@ -1247,14 +1464,21 @@ install_scip() {
   say "Installing SCIP $SCIP_VERSION ($deb)"
   if ((DRY)); then
     run wget -q -O "/tmp/$deb" "$url"
+    printf '  + sha256sum -c (pinned hash of %s)\n' "$deb"
     run $sudo apt-get install -y -q "/tmp/$deb"
     return
   fi
   tmp=$(mktemp -d)
   chmod 755 "$tmp"   # apt's _apt sandbox user must read the .deb
-  if ! wget -q -O "$tmp/$deb" "$url"; then
+  local sha msg=""
+  sha=$(scip_deb_sha256 "${codename}_$arch")
+  if [[ -z $sha ]] || ! wget -q -O "$tmp/$deb" "$url"; then
+    msg="no SCIP $SCIP_VERSION package for '$codename/$arch' ($url)"
+  elif ! printf '%s  %s\n' "$sha" "$tmp/$deb" | sha256sum --strict -c - >/dev/null 2>&1; then
+    msg="the SCIP package does not have the pinned SHA-256 ($url)"
+  fi
+  if [[ -n $msg ]]; then
     rm -rf "$tmp"
-    local msg="no SCIP $SCIP_VERSION package for '$codename/$arch' ($url)"
     [[ $SOLVER_MODE == list ]] && die "$msg; install SCIP by hand and set SCIP_ROOT_DIR"
     warn "$msg; skipping SCIP"
     SELECTED=${SELECTED/ scip / }
@@ -1319,11 +1543,38 @@ pick_cc() {
   echo "$1"
 }
 
+# Default source cache of a repository URL: one checkout per URL, so a
+# cache cloned from another repository (a fork, the dev repo) never mixes
+# its tags with this one's.  The default repository keeps the historic
+# ~/.cache/gtopt/<base> path; any other URL gets <base>-<host_path slug>.
+source_cache_dir() {  # source_cache_dir REPO [BASE]
+  local repo=$1 base=${2:-src} slug
+  local root="${XDG_CACHE_HOME:-$HOME/.cache}/gtopt"
+  if [[ $repo == "$DEFAULT_REPO" ]]; then
+    printf '%s/%s\n' "$root" "$base"
+    return
+  fi
+  slug=${repo#*://}
+  slug=${slug#*@}
+  slug=${slug%/}
+  slug=${slug%.git}
+  slug=$(printf '%s' "$slug" | tr -c 'A-Za-z0-9._-' '_')
+  printf '%s/%s-%s\n' "$root" "$base" "$slug"
+}
+
 fetch_source() {
-  local repo=$1 ref=$2 src=$3
+  local repo=$1 ref=$2 src=$3 origin
   if [[ -d $src/.git ]]; then
     say "Updating source in $src"
-    run git -C "$src" fetch -q --tags origin "$ref"
+    origin=$(git -C "$src" remote get-url origin 2>/dev/null || true)
+    if [[ -n $origin && $origin != "$repo" ]]; then
+      warn "$src was cloned from $origin, not $repo; fetching $repo (use --src for a separate checkout)"
+    fi
+    # Fetch from the URL itself (not "origin") and let the remote's tags
+    # win: a tag recreated upstream, or a cache cloned from another
+    # repository, otherwise stops the fetch with "would clobber existing
+    # tag" (#1119).
+    run git -C "$src" fetch -q --force --tags "$repo" "$ref"
     run git -C "$src" checkout -q FETCH_HEAD
   else
     say "Cloning $repo ($ref) into $src"
@@ -2218,7 +2469,7 @@ ai_fetch_source() {  # ai_fetch_source REPO REF DIR
     die "git is required (sudo apt-get install git), then rerun"
   if [[ -d $dir/.git ]]; then
     say "Updating the gtopt files ($ref) in $dir"
-    run git -C "$dir" fetch -q --depth 1 origin "$ref"
+    run git -C "$dir" fetch -q --force --depth 1 "$repo" "$ref"
     run git -C "$dir" checkout -q FETCH_HEAD
   else
     say "Fetching the gtopt files ($ref) into $dir"
@@ -2232,7 +2483,7 @@ ai_fetch_source() {  # ai_fetch_source REPO REF DIR
 ai_setup_source() {
   AI_SRC=$(ai_local_source)
   if [[ -z $AI_SRC ]]; then
-    AI_SRC="${XDG_CACHE_HOME:-$HOME/.cache}/gtopt/ai-src"
+    AI_SRC=$(source_cache_dir "$repo" ai-src)
     ai_fetch_source "$repo" "$ref" "$AI_SRC"
   fi
   if ((DRY)) && [[ ! -f $AI_SRC/ai/AGENTS.md ]]; then
@@ -2277,6 +2528,41 @@ ai_prebuilt_supported() {
   ((major >= 24 && major % 2 == 0))
 }
 
+# Public key of the release signatures (.github/release-signing/minisign.pub).
+# $GTOPT_RELEASE_PUBKEY: the key of a fork named by $GTOPT_RELEASE_REPO.
+RELEASE_PUBKEY=${GTOPT_RELEASE_PUBKEY:-RWQjrpI0VjVfDi/Vsdjy9oG1N5JGyCXOjDPT61r78pDv9GYEQPM4KM+j}
+
+# ai_verify_release DIR BASE_URL TAG: verify DIR/SHA256SUMS against its
+# minisign signature.  Fails when the signature is missing, wrong or of
+# another release; without minisign it says that nothing was verified.
+ai_verify_release() {
+  local dir=$1 base=$2 tag=$3 comment
+  if ! command -v minisign >/dev/null; then
+    warn "the signature of gtopt $tag was NOT verified (minisign is not installed): SHA256SUMS only detects a damaged download.  To verify, install minisign and rerun"
+    return 0
+  fi
+  if ! curl -fsSL -o "$dir/SHA256SUMS.minisig" "$base/SHA256SUMS.minisig"; then
+    # The releases before 1.4.0 carry no signature: only on request.
+    case ${GTOPT_RELEASE_TAG:-} in v1.0.0 | v1.1.0 | v1.2.0 | v1.3.0)
+      warn "gtopt $tag was published without a signature: NOT verified"
+      return 0 ;;
+    esac
+    warn "gtopt $tag has no signature (SHA256SUMS.minisig); not installing it"
+    return 1
+  fi
+  if ! comment=$(minisign -V -Q -P "$RELEASE_PUBKEY" -m "$dir/SHA256SUMS" \
+    -x "$dir/SHA256SUMS.minisig" 2>/dev/null); then
+    warn "the signature of SHA256SUMS is not valid for gtopt $tag; not installing it"
+    return 1
+  fi
+  # The signed comment names the release: an old one cannot pass as TAG.
+  if [[ " $comment " != *" $tag "* ]]; then
+    warn "SHA256SUMS is signed for another release ($comment), not $tag; not installing it"
+    return 1
+  fi
+  say "Release signature verified (minisign key ${RELEASE_PUBKEY:0:10}...)"
+}
+
 ai_install_release() {
   local url tag ver asset base tmp dest
   command -v curl >/dev/null || { warn "curl is needed for the prebuilt release"; return 1; }
@@ -2294,7 +2580,7 @@ ai_install_release() {
   dest="$prefix/opt/gtopt-$ver-linux-x86_64"
   say "Installing the prebuilt gtopt $ver into $dest"
   if ((DRY)); then
-    printf '  + curl %s/{%s,SHA256SUMS}; sha256sum -c; tar -xzf -C %s/opt\n' \
+    printf '  + curl %s/{%s,SHA256SUMS}; minisign -V (if installed); sha256sum -c; tar -xzf -C %s/opt\n' \
       "$base" "$asset" "$prefix"
     printf '  + ln -sfn %s/bin/gtopt %s/bin/gtopt\n' "$dest" "$prefix"
     AI_GTOPT_BIN=$prefix/bin/gtopt AI_GTOPT_SOURCE=release
@@ -2305,6 +2591,10 @@ ai_install_release() {
     ! curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS"; then
     rm -rf "$tmp"
     warn "download failed"
+    return 1
+  fi
+  if ! ai_verify_release "$tmp" "$base" "$tag"; then
+    rm -rf "$tmp"
     return 1
   fi
   if ! grep -q " $asset\$" "$tmp/SHA256SUMS" ||
@@ -3052,6 +3342,11 @@ ai_main() {
   fi
 }
 
+DEFAULT_REPO=https://github.com/gtopt-community/gtopt.git
+ALL_REPOS=0 WITH_DYNAMICS=0 WITH_CASES=0 GTLU_SRC=""
+DYNAMICS_REPO=https://github.com/gtopt-community/gtopt-dynamics.git
+DYNAMICS_REF=main
+CASES_REPO=https://github.com/gtopt-community/gtopt-cases.git
 DRY=0 PSUDO="" RELEASE_TAG="" OPEN_LAUNCHERS=0
 SYSTEM=0 SYSTEM_MODE=0 LEGACY=0 VENV_DIR="" LAUNCHER_DIR="" GUI_DIR=""
 SHELL_SETUP="" SHELL_SETUP_SIDE=0 PROFILE_D=0 UNINSTALL=0 SHELL_SETUP_DONE=0

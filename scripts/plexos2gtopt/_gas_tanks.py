@@ -41,7 +41,7 @@ from __future__ import annotations
 
 import csv
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 
@@ -71,8 +71,9 @@ _TJ_TO_GJ = 1000.0
 
 #: Accepted ``--gas-usable`` values (see :meth:`GasFutureValue.usable`).
 GAS_USABLE_MODES = ("capacity", "full")
-#: Name prefix of a tank's future-cost DecisionVariable / UserConstraint.
-GAS_FCF_PREFIX = "alpha_gas_"
+#: Name prefix of a tank's end-of-horizon shortage DecisionVariable [MWh]
+#: and of its UserConstraint.
+GAS_SHORT_PREFIX = "gas_short_"
 
 #: One sub-period: ``(start_hour, allotment_GJ, end_hour)`` (1-based horizon
 #: hours; ``end_hour`` > horizon hours ⇒ the sub-period outlives it).
@@ -90,6 +91,12 @@ class GasFutureValue:
     horizon end; ``burn_rate`` the volume its online units can burn per
     hour (Σ pmax·HR / 24); ``hours_after`` the hours from the horizon end
     to the tank's deadline / gas-week end (``None`` = unknown).
+    ``energy_factor`` is the MWh one volume unit gives in the tank's best
+    unit (see :func:`gas_energy_factor`), the ``energy_equivalent_factor``
+    gtopt computes for the tank's reservoir.  ``reachable`` is the most
+    volume the tank can hold at the horizon end without purchases: its last
+    allotment, because every earlier one is emptied at its deadline
+    (``None`` = unknown).
     """
 
     tank: str
@@ -97,6 +104,8 @@ class GasFutureValue:
     cap_end: float
     burn_rate: float = 0.0
     hours_after: float | None = None
+    energy_factor: float = 1.0
+    reachable: float | None = None
 
     def usable(self, mode: str = "capacity") -> float:
         """V_usable: the leftover that can still be burnt after the horizon.
@@ -104,26 +113,60 @@ class GasFutureValue:
         ``capacity``: ``min(cap_end, burn_rate × hours_after)`` — gas the
         units cannot burn before the deadline is worth 0 (``cap_end`` when
         ``hours_after`` is unknown).  ``full``: ``cap_end`` (no
-        saturation: every unit of leftover is worth ``value``).
+        saturation: every unit of leftover is worth ``value``).  Both stop at
+        ``reachable``: gas the tank never receives is no shortage, and
+        charging for it only adds a constant to the objective (it hid
+        83 MUSD in a 681 MUSD week, and with it the relative MIP gap).
         """
+        cap = self.cap_end
+        if self.reachable is not None:
+            cap = min(cap, self.reachable)
         if mode == "full" or self.hours_after is None:
-            return self.cap_end
-        return min(self.cap_end, self.burn_rate * max(self.hours_after, 0.0))
+            return cap
+        return min(cap, self.burn_rate * max(self.hours_after, 0.0))
+
+
+def tank_burn_rate(
+    users: Iterable[GeneratorSpec], exclusive: Iterable[frozenset[str]] = ()
+) -> float:
+    """Volume per hour the *users* of a tank can burn at the horizon end.
+
+    ``Σ pmax·HR / 24``, but the members of one *exclusive* group (the
+    configurations of a combined cycle, of which one runs at a time) count
+    once, by the member that burns most.
+    """
+    rates = {g.name: _last_pmax(g) * g.heat_rate for g in users}
+    total = 0.0
+    for group in exclusive:
+        members = [n for n in rates if n in group]
+        total += max((rates.pop(n) for n in members), default=0.0)
+    return (total + sum(rates.values())) / FUEL_PER_VOLUME
+
+
+def gas_energy_factor(heat_rates: Iterable[float]) -> float:
+    """MWh per volume unit (fuel/24) at the lowest heat rate; 1 without one."""
+    rates = [hr for hr in heat_rates if hr > 0.0]
+    return FUEL_PER_VOLUME / min(rates) if rates else 1.0
 
 
 def gas_future_cost_specs(
     values: Sequence[GasFutureValue], *, last_block: int, mode: str = "capacity"
 ) -> tuple[tuple[DecisionVariableSpec, ...], tuple[UserConstraintSpec, ...]]:
-    """One future-cost variable α_i per tank, separate from the hydro α.
+    """One end-of-horizon shortage variable s_i per tank, separate from the hydro α.
 
-    ``α_i ≥ g_i·(V_usable_i − T_i)``, ``α_i ≥ 0``, objective ``+ α_i``,
-    with ``T_i`` = ``reservoir(i).efin`` (end-of-horizon volume) on the
-    last block: the future cost is ``g·max(0, V_usable − T)``.  The α is a
-    per-block DecisionVariable with ``raw`` cost 1 (face value — no
-    probability / discount / duration weighting); only its last-block
-    column is constrained, the others sit at 0.  A single shared α (the
-    hydro boundary cut) would take the MAX over cuts, not the SUM, and a
-    slope merged into the hydro cut never saturates.
+    ``s_i + k_i·T_i ≥ k_i·V_usable_i``, ``s_i ≥ 0``, objective
+    ``+ (g_i/k_i) · s_i``, with ``T_i`` = ``reservoir(i).efin`` (end-of-horizon
+    volume) on the last block and ``k_i`` the tank's ``energy_factor``
+    [MWh/volume]: the future cost is ``g·max(0, V_usable − T)``.  s is in
+    MWh, the scale of every energy carrier in the LP (the tank's volume
+    column is scaled to about 1 MWh too), and its cost is a fuel cost in
+    $/MWh.  (The money form ``α ≥ g·(V_usable − T)`` put ``g`` in the matrix;
+    equilibration then gave the last-block volume column bounds and a
+    right-hand side ~200 times those of the other blocks.)  s is a
+    per-block DecisionVariable; only its last-block column is constrained,
+    the others sit at 0.  A single shared variable (the hydro boundary cut)
+    would take the MAX over cuts, not the SUM, and a slope merged into the
+    hydro cut never saturates.
     """
     if mode not in GAS_USABLE_MODES:
         raise ValueError(f"unknown gas-usable mode {mode!r}")
@@ -133,14 +176,25 @@ def gas_future_cost_specs(
         usable = fv.usable(mode)
         if fv.value <= 0.0 or usable <= 0.0:
             continue
-        alpha = f"{GAS_FCF_PREFIX}{fv.tank}"
-        dvs.append(DecisionVariableSpec(name=alpha, lower_bound=0.0, cost=1.0))
+        short = f"{GAS_SHORT_PREFIX}{fv.tank}"
+        # A value at the end of the horizon, like the dispatch cost it trades
+        # against: probability x discount, no duration.
+        dvs.append(
+            DecisionVariableSpec(
+                name=short,
+                lower_bound=0.0,
+                cost=fv.value / fv.energy_factor,
+                cost_type="energy",
+            )
+        )
         ucs.append(
             UserConstraintSpec(
-                name=f"{alpha}_cut",
+                name=f"{short}_row",
                 expression=(
-                    f'decision_variable("{alpha}").value + {fmt_exact(fv.value)} * '
-                    f'reservoir("{fv.tank}").efin >= {fmt_exact(fv.value * usable)}, '
+                    f'decision_variable("{short}").value + '
+                    f"{fmt_exact(fv.energy_factor)} * "
+                    f'reservoir("{fv.tank}").efin '
+                    f">= {fmt_exact(fv.energy_factor * usable)}, "
                     f"for(block in {{{last_block}}})"
                 ),
                 description=(
@@ -308,6 +362,21 @@ def _period_profiles(
     return tuple(emax), tuple(inflow)
 
 
+def _last_allotment(
+    periods: Sequence[Period], horizon_hours: int, refill_hours: int = 0
+) -> float:
+    """Fuel of the last allotment that arrives inside the horizon.
+
+    The earlier ones are lost at their deadline, so this is all the gas a
+    tank can hold at the horizon end.  A ramp counts its hours inside.
+    """
+    start, fuel, _ = max(periods)
+    span = max(refill_hours, 1)
+    if start <= 1:
+        return fuel
+    return fuel * min(span, max(horizon_hours - start + 1, 0)) / span
+
+
 def build_gas_band_tanks(  # pylint: disable=too-many-arguments,too-many-locals
     fuels: Sequence[FuelSpec],
     generators: Sequence[GeneratorSpec],
@@ -319,6 +388,7 @@ def build_gas_band_tanks(  # pylint: disable=too-many-arguments,too-many-locals
     skip_fuels: frozenset[str] = frozenset(),
     terminal_value: TerminalValueFn | None = None,
     refill_hours: int = 0,
+    exclusive: Sequence[frozenset[str]] = (),
 ) -> GasTankModel:
     """Turn every capped gas band into a tank (see the module docstring)."""
     if mode not in GAS_TANK_MODES:
@@ -446,11 +516,15 @@ def build_gas_band_tanks(  # pylint: disable=too-many-arguments,too-many-locals
                     tank=name,
                     value=value,
                     cap_end=emax_prof[-1] if emax_prof else cap,
-                    burn_rate=sum(_last_pmax(g) * g.heat_rate for g in users)
-                    / FUEL_PER_VOLUME,
+                    burn_rate=tank_burn_rate(users, exclusive),
                     hours_after=(
                         None if data_end is None else float(data_end - horizon_hours)
                     ),
+                    energy_factor=gas_energy_factor(
+                        g.heat_rate for g in users if _peak(g) > 0.0
+                    ),
+                    reachable=_last_allotment(band_periods, horizon_hours, refill_hours)
+                    / FUEL_PER_VOLUME,
                 )
             )
         dropped += price * cap_v

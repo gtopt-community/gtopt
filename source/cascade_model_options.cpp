@@ -8,10 +8,13 @@
  *            see LICENSING.md
  */
 
+#include <algorithm>
+#include <cctype>
 #include <cstddef>
 #include <format>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -128,7 +131,16 @@ auto cascade_level_name_error(const CascadeLevel& level, std::size_t index)
   if (!level.name) {
     return std::nullopt;
   }
-  if (auto why = unsafe_path_component(*level.name)) {
+  // Path traversal only: characters a file system forbids are replaced
+  // by `cascade_level_dir_name` (#988), not rejected.
+  auto why = unsafe_relative_path(*level.name);
+  if (!why && level.name->find_first_of("/\\") != std::string::npos) {
+    why = "contains a path separator";
+  }
+  if (!why && *level.name == ".") {
+    why = "is '.'";
+  }
+  if (why) {
     return std::format(
         "cascade_options.level_array[{}].name '{}' {}: a level name is the "
         "sub-directory of the level's output and must be one plain path "
@@ -138,6 +150,74 @@ auto cascade_level_name_error(const CascadeLevel& level, std::size_t index)
         *why);
   }
   return std::nullopt;
+}
+
+auto cascade_level_dir_name(std::string_view name, std::size_t index)
+    -> std::string
+{
+  constexpr std::size_t max_len = 64;
+  constexpr std::string_view kept_punct = "-_.+=,;()[]{}@#~!$%&'^ ";
+  std::string out;
+  out.reserve(std::min(name.size(), max_len));
+  for (const char c : name.substr(0, max_len)) {
+    const auto u = static_cast<unsigned char>(c);
+    const bool alnum = (u >= '0' && u <= '9') || (u >= 'A' && u <= 'Z')
+        || (u >= 'a' && u <= 'z');
+    out.push_back(alnum || kept_punct.contains(c) ? c : '_');
+  }
+  while (!out.empty() && (out.back() == '.' || out.back() == ' ')) {
+    out.pop_back();
+  }
+  const auto first = out.find_first_not_of(' ');
+  out.erase(0, first == std::string::npos ? out.size() : first);
+  if (out.empty()) {
+    return std::format("level_{}", index);
+  }
+  // Reserved Windows device names, with or without an extension.
+  std::string stem = out.substr(0, out.find('.'));
+  std::ranges::transform(stem,
+                         stem.begin(),
+                         [](unsigned char ch)
+                         { return static_cast<char>(std::toupper(ch)); });
+  const bool numbered = stem.size() == 4
+      && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem[3] >= '1'
+      && stem[3] <= '9';
+  if (numbered || stem == "CON" || stem == "PRN" || stem == "AUX"
+      || stem == "NUL")
+  {
+    out.insert(out.begin(), '_');
+  }
+  return out;
+}
+
+auto cascade_level_dir_names(const std::vector<CascadeLevel>& levels)
+    -> std::vector<std::string>
+{
+  const auto folded = [](std::string s)
+  {
+    std::ranges::transform(s,
+                           s.begin(),
+                           [](unsigned char ch)
+                           { return static_cast<char>(std::tolower(ch)); });
+    return s;
+  };
+  std::vector<std::string> out;
+  out.reserve(levels.size());
+  std::set<std::string, std::less<>> taken;
+  for (std::size_t i = 0; i < levels.size(); ++i) {
+    const auto& name = levels[i].name;
+    auto dir = name.has_value() ? cascade_level_dir_name(*name, i)
+                                : std::format("level_{}", i);
+    if (taken.contains(folded(dir))) {
+      dir += std::format("_{}", i);
+      while (taken.contains(folded(dir))) {
+        dir += '_';
+      }
+    }
+    taken.insert(folded(dir));
+    out.push_back(std::move(dir));
+  }
+  return out;
 }
 
 auto resolve_model_options_inherit(const CascadeLevel& level,
@@ -199,12 +279,24 @@ bool inherited_line_loss_mode_defeats(const ModelOptions& declared,
       && *merged.line_losses_mode == "none";
 }
 
+bool inherited_lossless_defeats(const ModelOptions& declared,
+                                const ModelOptions& merged) noexcept
+{
+  const bool asks_losses = declared.use_line_losses.value_or(
+      declared.line_losses_mode.value_or("none") != "none");
+  return asks_losses && !declared.lossless.has_value()
+      && merged.lossless.value_or(false);
+}
+
 auto resolve_inherited_line_loss_mode(const std::optional<ModelOptions>& level,
                                       ModelOptions effective) -> ModelOptions
 {
   if (level.has_value() && inherited_line_loss_mode_defeats(*level, effective))
   {
     effective.line_losses_mode.reset();
+  }
+  if (level.has_value() && inherited_lossless_defeats(*level, effective)) {
+    effective.lossless.reset();
   }
   return effective;
 }

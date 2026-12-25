@@ -24,6 +24,7 @@ from rich.console import Console
 from gtopt_compare_runs.engine import CompareOptions, compare_runs
 from gtopt_compare_runs.reader import Run
 from gtopt_compare_runs.report import render, write_csv, write_json, write_plots
+from gtopt_shared.check_options import parse_args_checked
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -86,7 +87,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     """Entry point."""
-    args = build_parser().parse_args(argv)
+    args = parse_args_checked(build_parser(), argv)
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.WARNING,
         format="%(levelname)s: %(message)s",

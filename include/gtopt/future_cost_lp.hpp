@@ -15,10 +15,13 @@
 
 #pragma once
 
+#include <expected>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
 
+#include <gtopt/error.hpp>
 #include <gtopt/future_cost.hpp>
 #include <gtopt/object_lp.hpp>
 
@@ -85,21 +88,40 @@ public:
 /// options).  Only fields the element explicitly authors overwrite the
 /// target, so a programmatic `SDDPOptions` (test fixtures) without an element
 /// is left unchanged.  When the element sets `mode` but not `sharing`, the
-/// terminal sharing is derived from `mode` (`combined` → `shared`, otherwise
-/// `per_scene`), the legacy scope rule.
+/// terminal sharing is derived from `mode` (`combined` / `average` →
+/// `shared`, otherwise `per_scene`), the legacy scope rule.
 ///
 /// Mapping: `cuts_file` → `boundary_cuts_file`, `mode` → `boundary_cuts_mode`,
 /// `sharing` → `boundary_cut_sharing`, `mean_shift` →
 /// `boundary_cuts_mean_shift`, `iteration_limit` → `boundary_max_iterations`,
+/// `cut_filter` → `boundary_cut_filter`,
 /// `missing_cut_var_mode` → `missing_cut_var_mode`, `valuation` →
 /// `boundary_cuts_valuation`, `scale_alpha` → `scale_alpha`.
 /// `single_cut_equality` / `use_user_alpha` are read off the element itself.
 void apply_future_cost_config(const FutureCost& fc, SDDPOptions& opts);
 
+/// The terminal-α layout check shared by SDDPMethod and MonolithicMethod:
+/// `phi_expectation` (NVarPhi plane columns) and `average` (one averaged cut
+/// on the single α) cannot use `multicut` sharing (N scene-keyed varphi_s
+/// columns).  Every other combination is accepted.
+[[nodiscard]] std::expected<void, Error> check_boundary_cut_layout(
+    BoundaryCutsMode mode, BoundaryCutSharingMode sharing);
+
 /// Resolve a boundary-cut file path the same way for every method: an
 /// absolute path is returned unchanged; a relative one is joined onto
 /// `options.input_directory`.  Empty stays empty.
 [[nodiscard]] std::string resolve_future_cost_path(
+    const PlanningLP& planning_lp, const std::string& path);
+
+/// The boundary-cut file a loader opens for the configured @p path:
+/// `resolve_future_cost_path`, then `resolve_csv_file`, so a `x.csv` named
+/// in `FutureCost.cuts_file` with only `x.csv.zst` (or `.gz`) on disk
+/// resolves to the compressed file (the cases repo stores CSVs >= 4 KiB
+/// compressed).  The one resolution every existence gate of SDDP and
+/// monolithic uses, so a gate never disagrees with the reader.  A path
+/// with no existing variant comes back as the input-directory-resolved
+/// name (the caller reports it missing).  Empty stays empty.
+[[nodiscard]] std::filesystem::path resolve_boundary_cuts_path(
     const PlanningLP& planning_lp, const std::string& path);
 
 /// Pointer to the first ACTIVE `FutureCost` element in @p planning_lp, or

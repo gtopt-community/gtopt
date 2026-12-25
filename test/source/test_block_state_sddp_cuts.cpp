@@ -35,6 +35,7 @@
 
 #include <doctest/doctest.h>
 #include <gtopt/decision_variable.hpp>
+#include <gtopt/decision_variable_lp.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/user_constraint.hpp>
@@ -226,8 +227,15 @@ TEST_CASE(
   using namespace block_state_sddp_cuts_test;
 
   const auto tmp_dir = std::filesystem::temp_directory_path();
+#if GTOPT_USE_ARROW
+  constexpr auto cut_ext = ".parquet";
+#else
+  constexpr auto cut_ext = ".csv";  // cuts are CSV without Arrow
+#endif
   const auto cuts_file =
-      (tmp_dir / "gtopt_test_block_state_cut_roundtrip.parquet").string();
+      (tmp_dir
+       / (std::string {"gtopt_test_block_state_cut_roundtrip"} + cut_ext))
+          .string();
 
   double final_lb = 0.0;
   int num_saved = 0;
@@ -277,4 +285,40 @@ TEST_CASE(
   }
 
   std::filesystem::remove(cuts_file);
+}
+
+TEST_CASE(
+    "block_state SDDP: a block_state reservoir state is relaxable, a coarse "
+    "DecisionVariable state is not")
+{
+  using namespace block_state_sddp_cuts_test;
+
+  auto planning = make_scarce_block_state_planning(60.0);
+  // A coarse (phase-scoped) user state next to the block_state volume.
+  planning.system.decision_variable_array.push_back(DecisionVariable {
+      .uid = Uid {102},
+      .name = "knob",
+      .lower_bound = OptReal {0.0},
+      .upper_bound = OptReal {10.0},
+      .scope = OptName {"phase"},
+      .state = OptBool {true},
+      .link = OptBool {true},
+  });
+  PlanningLP plp(std::move(planning));
+
+  int block_states = 0;
+  int coarse_states = 0;
+  for (const auto& [key, svar] :
+       plp.simulation().state_variables(first_scene_index(), PhaseIndex {0}))
+  {
+    if (key.class_name == DecisionVariableLP::BlockStateClassName) {
+      ++block_states;
+      CHECK(svar.elastic_relax());
+    } else if (key.class_name == DecisionVariableLP::StateClassName) {
+      ++coarse_states;
+      CHECK_FALSE(svar.elastic_relax());
+    }
+  }
+  CHECK(block_states == 1);
+  CHECK(coarse_states == 1);
 }

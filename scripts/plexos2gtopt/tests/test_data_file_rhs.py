@@ -17,6 +17,8 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 from plexos2gtopt import parsers as P
 from plexos2gtopt.entities import UserConstraintSpec
 from plexos2gtopt.tests.cov_parsers_kit import bundle
@@ -174,3 +176,46 @@ def test_must_run_commit_window_is_enforced(tmp_path: Path) -> None:
     assert on[0] == 7
     assert on[-1] == 48
     assert len(on) == 42
+
+
+def _bat_con(kit: Kit, name: str, prop: str) -> None:
+    """``battery(B).<charge|discharge> = RHS`` with a dated Data-File RHS."""
+    bat = kit.obj("Battery", "B")
+    oid = kit.con(name, sense=None, rhs=None)
+    mid = kit.sys_mid("Constraint", oid)
+    kit.data(mid, kit.p_rhs, 0.0, date_from=DAY1, date_to=DAY1, tags=[kit.df])
+    kit.term("Battery", bat, oid, prop, 1.0)
+
+
+def test_battery_schedule_free_by_default(tmp_path: Path) -> None:
+    """--battery-schedules free: a fixed battery program is not formulated."""
+    kit = Kit()
+    _bat_con(kit, "LOAD_BAT_B", "Load Coefficient")
+    out = _ucs(kit, tmp_path, _csv("LOAD_BAT_B"))
+    rows = [u for n, u in out.items() if n.startswith("LOAD_BAT_B")]
+    assert rows, "the program row is still emitted (inactive)"
+    assert all(u.active is False for u in rows)
+
+
+def test_battery_schedule_fixed_keeps_program(tmp_path: Path) -> None:
+    """--battery-schedules fixed (legacy cen): the program stays active."""
+    kit = Kit()
+    _bat_con(kit, "GEN_BAT_B", "Generation Coefficient")
+    out = _ucs(kit, tmp_path, _csv("GEN_BAT_B"), battery_schedules="fixed")
+    rows = [u for n, u in out.items() if n.startswith("GEN_BAT_B")]
+    assert rows and all(u.active is not False for u in rows)
+    assert all("battery(" in u.expression for u in rows)
+
+
+def test_battery_schedule_free_keeps_generator_schedule(tmp_path: Path) -> None:
+    """Only battery programs are freed; a generator Data-File row stays."""
+    kit = Kit()
+    kit.file_con("GEN_FIX")
+    out = _ucs(kit, tmp_path, _csv("GEN_FIX"))
+    assert out["GEN_FIX"].active is not False
+
+
+def test_battery_schedule_unknown_mode(tmp_path: Path) -> None:
+    kit = Kit()
+    with pytest.raises(ValueError, match="battery_schedules"):
+        _ucs(kit, tmp_path, _csv("X"), battery_schedules="bogus")

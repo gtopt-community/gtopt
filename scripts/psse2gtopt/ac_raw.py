@@ -1,13 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
-"""Full AC reader of PSS/E RAW files, revisions 32 to 35.
+"""Full AC reader of PSS/E RAW files, revisions 30 to 35.
 
 :mod:`psse2gtopt.raw_parser` reads what the DC planning needs (rev 32 /
-33).  The stability network case needs the whole AC model: the solved
-bus voltages, ZIP loads, fixed and switched shunts, generator Q and
-source impedance, branch end shunts, and transformer ratios, shifts,
-impedance / magnetising codes and 3-winding data.  This reader keeps
-those fields for revisions 32-35:
+33 / 36; it takes the other revisions from this reader).  The stability
+network case needs the whole AC model: the solved bus voltages, ZIP
+loads, fixed and switched shunts, generator Q and source impedance,
+branch end shunts, and transformer ratios, shifts, impedance /
+magnetising codes and 3-winding data.  This reader keeps those fields
+for revisions 30-35:
 
+* rev 30 has no fixed shunt section (the bus record carries ``GL, BL``
+  after ``IDE``, and ``OWNER`` last) and puts the switched shunts after
+  the VSC DC lines; rev 30 / 31 switched shunts have no ``ADJM, STAT``
+  (MATPOWER ``psse_parse.m``, PowerFlowData.jl ``Buses30``);
 * rev 34 / 35 add a system-wide data block before the buses, a system
   switching device section after the branches, ``NREG`` in the
   generator record, a branch ``NAME`` and 12 ratings, and ``@!``
@@ -29,7 +34,7 @@ from pathlib import Path
 
 from gtopt_shared.compressed_open import find_compressed_path, read_text
 
-#: Section order without (rev 32 / 33) and with (rev 34 / 35) the
+#: Section order without (rev 31 to 33) and with (rev 34 / 35) the
 #: system-wide block and the system switching devices.
 _ORDER_33 = (
     "bus",
@@ -56,6 +61,35 @@ _ORDER_33 = (
 _ORDER_34 = (
     ("system-wide",) + _ORDER_33[:5] + ("system switching device",) + _ORDER_33[5:]
 )
+#: rev 30: no fixed shunt section, switched shunts after the VSC lines
+_ORDER_30 = (
+    "bus",
+    "load",
+    "generator",
+    "branch",
+    "transformer",
+    "area",
+    "two-terminal dc",
+    "vsc dc line",
+    "switched shunt",
+    "impedance correction",
+    "multi-terminal dc",
+    "multi-section line",
+    "zone",
+    "inter-area transfer",
+    "owner",
+    "facts device",
+)
+#: Oldest revision with the record layouts above (rev 27 and older keep
+#: the transformers in the branch section).
+MIN_REV = 30
+
+
+def _order(rev: int) -> tuple[str, ...]:
+    if rev >= 34:
+        return _ORDER_34
+    return _ORDER_33 if rev >= 31 else _ORDER_30
+
 
 _BEGIN = re.compile(r"BEGIN\s+(.+?)\s+DATA", re.IGNORECASE)
 
@@ -72,6 +106,8 @@ class AcBus:
     zone: int = 1
     vm: float = 1.0
     va: float = 0.0  # degrees
+    gl: float = 0.0  # rev 30 bus shunt, MW / MVAr at 1 p.u.
+    bl: float = 0.0
 
 
 @dataclass
@@ -126,6 +162,8 @@ class AcGen:
     status: int
     pt: float
     pb: float
+    rt: float = 0.0  # step-up transformer, p.u. on MBASE
+    xt: float = 0.0
 
 
 @dataclass
@@ -326,7 +364,7 @@ class Sections:
 
 def split_sections(lines: list[str], rev: int) -> Sections:
     """Record lines per section (transformers kept multi-line)."""
-    order = _ORDER_34 if rev >= 34 else _ORDER_33
+    order = _order(rev)
     out = Sections()
     current = order[0]
     pos = 0
@@ -403,6 +441,7 @@ def _positions(text: str) -> dict[str, int]:
 
 
 #: Default (rev 33) positions; rev 34 / 35 files carry ``@!`` headers.
+_BUS30 = _positions("I NAME BASKV IDE GL BL AREA ZONE VM VA OWNER")
 _BUS = _positions("I NAME BASKV IDE AREA ZONE OWNER VM VA")
 _LOAD = _positions("I ID STAT AREA ZONE PL QL IP IQ YP YQ")
 _FSH = _positions("I ID STATUS GL BL")
@@ -433,6 +472,8 @@ def _buses(rows: list[list[str]], c: Cols) -> list[AcBus]:
             zone=c.i(r, "ZONE", default=1),
             vm=c.f(r, "VM", default=1.0),
             va=c.f(r, "VA"),
+            gl=c.f(r, "GL"),
+            bl=c.f(r, "BL"),
         )
         for r in rows
         if len(r) >= 4
@@ -471,10 +512,18 @@ def _fixed_shunts(rows: list[list[str]], c: Cols) -> list[AcShunt]:
     ]
 
 
-def _switched_shunts(rows: list[list[str]], header: list[str] | None) -> list[AcShunt]:
+def _bus_shunts(buses: list[AcBus]) -> list[AcShunt]:
+    """The ``GL, BL`` of the rev 30 bus records as fixed shunts."""
+    return [AcShunt(b.number, "bus", 1, b.gl, b.bl) for b in buses if b.gl or b.bl]
+
+
+def _switched_shunts(
+    rows: list[list[str]], header: list[str] | None, rev: int
+) -> list[AcShunt]:
     """BINIT [MVAr at 1 p.u.] (from the header, else after ``'RMIDNT'``).
 
-    rev 33: ``I, MODSW, ADJM, STAT, ..., 'RMIDNT', BINIT, N1, B1, ...``;
+    rev 32 / 33: ``I, MODSW, ADJM, STAT, ..., 'RMIDNT', BINIT, N1, B1,
+    ...``; rev 30 / 31 have no ``ADJM, STAT`` (always in service);
     rev 34 appends ``NREG``, rev 35 inserts ``'ID'`` after ``I``.
     """
     c = Cols(header, {})
@@ -486,8 +535,8 @@ def _switched_shunts(rows: list[list[str]], header: list[str] | None) -> list[Ac
             stat = c.i(r, "STAT", "ST", default=1)
             binit = c.f(r, "BINIT")
         else:
-            stat = _i(r, 4 if has_id else 3, 1)
-            binit = _f(r, quoted[-1] + 1 if quoted else 9)
+            stat = _i(r, 4 if has_id else 3, 1) if rev >= 32 else 1
+            binit = _f(r, quoted[-1] + 1 if quoted else 9 if rev >= 32 else 7)
         out.append(
             AcShunt(
                 bus=_i(r, 0),
@@ -516,6 +565,8 @@ def _gens(rows: list[list[str]], c: Cols) -> list[AcGen]:
             zx=c.f(r, "ZX", default=1.0),
             status=c.i(r, "STAT", default=1),
             pt=c.f(r, "PT"),
+            rt=c.f(r, "RT"),
+            xt=c.f(r, "XT"),
             pb=c.f(r, "PB"),
         )
         for r in rows
@@ -524,10 +575,11 @@ def _gens(rows: list[list[str]], c: Cols) -> list[AcGen]:
 
 
 def _branches(rows: list[list[str]], c: Cols) -> list[AcBranch]:
+    """BRANCH records; a negative ``J`` only marks the metered end."""
     return [
         AcBranch(
             i=c.i(r, "I"),
-            j=c.i(r, "J"),
+            j=abs(c.i(r, "J")),
             ckt=c.s(r, "CKT", default="1"),
             r=c.f(r, "R"),
             x=c.f(r, "X"),
@@ -619,13 +671,19 @@ def _case_id(line: str) -> tuple[float, int, float]:
 
 
 def parse_ac_raw_text(text: str) -> AcCase:
-    """Parse the text of a RAW file (revisions 32-35)."""
+    """Parse the text of a RAW file (revisions 30-35)."""
     lines = text.splitlines()
     while lines and lines[0].lstrip().startswith("@!"):
         lines = lines[1:]
     if len(lines) < 3:
         raise ValueError("not a PSS/E RAW file (fewer than 3 lines)")
     sbase, rev, freq = _case_id(lines[0])
+    if rev < MIN_REV:
+        raise ValueError(
+            f"PSS/E RAW revision {rev} is older than the supported range "
+            f"({MIN_REV} and later): its record layouts differ. Export the "
+            "case as PSS/E v33 RAW."
+        )
     case = AcCase(
         sbase=sbase,
         rev=rev,
@@ -641,11 +699,15 @@ def parse_ac_raw_text(text: str) -> AcCase:
         return Cols(_first(sec.headers, name), defaults)
 
     gen_defaults = _GEN35 if rev >= 35 else _GEN33  # rev 34: NREG at the end
-    case.buses = _buses(rows("bus"), cols("bus", _BUS))
+    case.buses = _buses(rows("bus"), cols("bus", _BUS if rev >= 31 else _BUS30))
     case.loads = _loads(rows("load"), cols("load", _LOAD))
-    case.shunts = _fixed_shunts(
-        rows("fixed shunt"), cols("fixed shunt", _FSH)
-    ) + _switched_shunts(rows("switched shunt"), _first(sec.headers, "switched shunt"))
+    case.shunts = (
+        _bus_shunts(case.buses)
+        + _fixed_shunts(rows("fixed shunt"), cols("fixed shunt", _FSH))
+        + _switched_shunts(
+            rows("switched shunt"), _first(sec.headers, "switched shunt"), rev
+        )
+    )
     case.gens = _gens(rows("generator"), cols("generator", gen_defaults))
     case.branches = _branches(
         rows("branch"), cols("branch", _BR34 if rev >= 34 else _BR33)

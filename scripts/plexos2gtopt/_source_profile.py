@@ -110,10 +110,10 @@ CEN_PROFILE: Final[tuple[LegacyToggle, ...]] = (
     ),
     LegacyToggle(
         "line_losses_pwl",
-        "centered",
-        "the signed-flow loss rows as secants lowered by c*w^2/8: "
-        "zero-mean error +-c*F^2/(8m^2), exact at zero flow (the secant "
-        "shape without its systematic over-count)",
+        "mean_value",
+        "the signed-flow loss rows as least-squares pieces with quadratic "
+        "nodes (P2L): the piecewise error cancels over the usual flows; "
+        "--line-losses-pwl centered restores the secants lowered by c*w^2/8",
         ("--line-losses-pwl",),
     ),
     LegacyToggle(

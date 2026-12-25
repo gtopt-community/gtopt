@@ -243,4 +243,26 @@ bool sandbox_create_directories_or_throw(const std::filesystem::path& path);
 [[nodiscard]] std::optional<std::string> unsafe_path_component(
     std::string_view name);
 
+namespace detail
+{
+
+/// The open of `PathSandbox::open_fd` on a kernel without `openat2`
+/// (ENOSYS: old kernels, seccomp filters): @p rel (relative to the
+/// directory fd @p root_fd, the canonical path the sandbox checked) is
+/// walked one component at a time with `openat(O_DIRECTORY | O_NOFOLLOW)`
+/// and the last one is opened with `O_NOFOLLOW`, so a symlink planted in
+/// the path after the check fails with ELOOP instead of being followed
+/// out of the root.  A `..` component fails with EXDEV.  POSIX only
+/// (-1 / ENOSYS elsewhere).  Returns the fd or -1 with errno set.
+[[nodiscard]] int sandbox_openat_nofollow(int root_fd,
+                                          const std::filesystem::path& rel,
+                                          int flags,
+                                          unsigned mode) noexcept;
+
+/// TEST-ONLY (`GTOPT_TEST_HOOKS`; a no-op otherwise): make `open_fd`
+/// behave as if the kernel had no `openat2`.
+void set_sandbox_force_no_openat2(bool enable) noexcept;
+
+}  // namespace detail
+
 }  // namespace gtopt

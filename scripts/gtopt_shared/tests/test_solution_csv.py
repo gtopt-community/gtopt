@@ -3,9 +3,14 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from gtopt_shared.solution_csv import (
+    method_of,
+    planning_method,
+    total_objective,
     CONVENTION_COLUMN,
     CONVENTION_LEGACY_RAW,
     CONVENTION_PHYSICAL,
@@ -155,3 +160,45 @@ def test_parse_layout_without_kappa_columns():
     obj = resolve_objective(row)
     assert obj is not None
     assert obj.value == pytest.approx(23163.42)
+
+
+# scenes 1, 2 x phases 1, 2: 10 and 30 are the totals of the scenes in an
+# SDDP run (4 and 5 are the future cost already inside them)
+_CELLS = (
+    "scene,phase,status,obj_value,solve_ticks,scale_objective\n"
+    "1,1,0,10,1,1000\n1,2,0,4,1,1000\n2,1,0,30,1,1000\n2,2,0,5,1,1000\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("method", "expected"),
+    [("sddp", 40.0), ("cascade", 40.0), (None, 40.0), ("monolithic", 49.0)],
+)
+def test_total_objective_of_scenes_and_phases(tmp_path, method, expected):
+    """[regresión] The first row (10) was reported as the cost of the run."""
+    if method is not None:
+        (tmp_path / "planning.json").write_text(
+            json.dumps({"options": {"method": method}}), encoding="utf-8"
+        )
+    row = parse_solution_csv(_CELLS, planning_method(tmp_path))
+    obj = resolve_objective(row)
+    assert obj is not None
+    assert obj.value == pytest.approx(expected)
+    assert obj.raw == pytest.approx(expected / 1000.0)
+    assert (row["scene"], row["phase"]) == ("1", "1")
+
+
+def test_total_objective_without_a_cell_value():
+    """An infeasible (nan) or withheld (empty) cell leaves no total."""
+    for bad in ("nan", ""):
+        row = parse_solution_csv(_CELLS.replace("30", bad), "sddp")
+        assert row["obj_value"] == ""
+        assert resolve_objective(row) is None
+    assert total_objective([]) is None
+
+
+def test_method_of():
+    assert method_of(None) is None
+    assert method_of({"simulation": {}}) is None
+    assert method_of({"options": {}}) == "monolithic"
+    assert method_of({"options": {"method": "cascade"}}) == "cascade"

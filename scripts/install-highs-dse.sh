@@ -1,23 +1,33 @@
 #!/usr/bin/env bash
-# Arm a local install of the gtopt HiGHS DSE fork (carry-over of dual
-# steepest edge weights when adding rows, default off in the library).
+# Arm a local install of the gtopt HiGHS DSE fork, the HiGHS gtopt uses
+# (public, MIT: https://github.com/gtopt-community/HiGHS-dse).
 #
 #   scripts/install-highs-dse.sh [--tag TAG] [--prefix DIR] [--jobs N]
 #
-# Clones marcelomatus/HiGHS at the requested tag, builds it replicating the
-# production configuration (Release, FAST_BUILD=ON, HiPO=ON) and installs
-# into the prefix (default: ~/opt/highs-<GTOPT_HIGHS_PIN_VERSION>-dse.1,
-# the prefix FindHiGHS.cmake resolves when -DGTOPT_HIGHS_DSE=ON).
+# TAG defaults to the tag tools/highs_pin.sh pins, gtopt-<pin>-dse.8, the
+# one every gtopt release ships (dse.1: carry-over of dual
+# steepest-edge weights when adding rows; dse.2: the same when an
+# identical basis is set, both default off in the library; dse.3: the MIP
+# user interrupt is forwarded to the inner LP solves; dse.4: adaptive HiPO
+# engine; dse.5: crossover from HiPO's point, bounded DSE weights; dse.6:
+# primal simplex clean-up after crossover; dse.7: no dual simplex stall on
+# infeasible LPs with very large rays; dse.8: gtopt-lu 0.4.0 and the fix
+# of a wrong MIP optimum with gtlu_basis).  A thin wrapper of
+# `tools/build_highs_hipo.sh --fork dse.N`: same production recipe
+# (Release, shared, FAST_BUILD, -DHIPO=ON -DBUILD_OPENBLAS=ON, g++-15 when
+# installed), installed into the prefix (default
+# ~/opt/highs-<GTOPT_HIGHS_PIN_VERSION>-dse.N, the prefix FindHiGHS.cmake
+# prefers: the newest dse.N with HiPO wins).
 #
-# ABI note: the fork adds a member to HighsOptionsStruct, so it is NOT a
-# drop-in libhighs.so for binaries built against upstream headers. Consume
-# it by configuring gtopt with -DGTOPT_HIGHS_DSE=ON (or -DHIGHS_ROOT_DIR=
-# pointing at the prefix) so headers and library come from the fork.
+# ABI note: the fork adds members to HighsOptionsStruct, so it is NOT a
+# drop-in libhighs.so for binaries built against upstream headers.  gtopt
+# picks it up at configure time (GTOPT_HIGHS_DSE, default ON, or
+# -DHIGHS_ROOT_DIR=<prefix>) so headers and library come from the fork.
 set -euo pipefail
 
-TAG="gtopt-1.16.1-dse.1"
-JOBS="$(nproc 2>/dev/null || echo 8)"
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/highs-dse-build.XXXXXX")"
+TAG=""
+JOBS=""
+PREFIX_OVERRIDE=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -29,26 +39,27 @@ while [[ $# -gt 0 ]]; do
 done
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PIN="$(sed -n 's/^set(GTOPT_HIGHS_PIN_VERSION[[:space:]]*"\([^"]*\)".*/\1/p' \
-        "${REPO_ROOT}/cmake_local/FindHiGHS.cmake" | head -1)"
-if [[ -z "${PIN}" ]]; then
-  echo "error: could not read GTOPT_HIGHS_PIN_VERSION from cmake_local/FindHiGHS.cmake" >&2
-  exit 1
+# The pin (HIGHS_PIN_VERSION, HIGHS_FORK_TAG): tools/highs_pin.sh.
+# shellcheck source=tools/highs_pin.sh
+. "${REPO_ROOT}/tools/highs_pin.sh"
+PIN="${HIGHS_PIN_VERSION}"
+TAG="${TAG:-${HIGHS_FORK_TAG}}"
+FORK="${TAG#gtopt-"${PIN}"-}"
+if [[ "${FORK}" == "${TAG}" ]]; then
+  echo "error: tag ${TAG} is not gtopt-${PIN}-dse.N" >&2
+  exit 2
 fi
-PREFIX="${PREFIX_OVERRIDE:-${HOME}/opt/highs-${PIN}-dse.1}"
+# The pinned fork goes to the prefix of its build recipe (highs_pin.sh).
+SUFFIX=""
+[[ "${FORK}" == "${HIGHS_FORK}" ]] && SUFFIX="-${HIGHS_RECIPE}"
+PREFIX="${PREFIX_OVERRIDE:-${HOME}/opt/highs-${PIN}-${FORK}${SUFFIX}}"
 
-echo ">> HiGHS DSE fork: tag ${TAG} -> ${PREFIX} (jobs ${JOBS})"
-git clone --quiet --branch "${TAG}" --depth 1 \
-  https://github.com/marcelomatus/HiGHS.git "${WORK}/highs"
+args=(--fork "${FORK}" --prefix "${PREFIX}")
+[[ -n "${JOBS}" ]] && args+=(-j "${JOBS}")
+bash "${REPO_ROOT}/tools/build_highs_hipo.sh" "${args[@]}"
 
-cmake -S "${WORK}/highs" -B "${WORK}/build" \
-  -DCMAKE_BUILD_TYPE=Release -DFAST_BUILD=ON -DHIPO=ON \
-  -DCMAKE_INSTALL_PREFIX="${PREFIX}"
-cmake --build "${WORK}/build" -j "${JOBS}"
-cmake --install "${WORK}/build"
-
-rm -rf "${WORK}"
-echo ">> installed. Configure gtopt with:"
-echo "     cmake -DGTOPT_HIGHS_DSE=ON ..."
-echo "   and activate per case with carry_over_dse_weights_when_adding_rows = true"
+echo ">> installed. A fresh gtopt configure picks it up (GTOPT_HIGHS_DSE=ON,"
+echo "   the default), or pass -DHIGHS_ROOT_DIR=${PREFIX}."
+echo "   Activate the DSE carry-over per case with"
+echo "   carry_over_dse_weights_when_adding_rows = true"
 echo "   in solvers/highs_warmstart.opts (see docs/usage.md)."

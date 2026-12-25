@@ -4,7 +4,9 @@ cmake_minimum_required(VERSION 3.14)
 #
 # Usage:
 #   cmake -DGTOPT_BINARY=<path> -DINPUT_FILE=<path> -DOUTPUT_DIR=<path>
-#         -DWORKING_DIR=<path> -P run_gtopt.cmake
+#         -DWORKING_DIR=<path> [-DEXTRA_ARGS=<a|b|...>] -P run_gtopt.cmake
+#
+# EXTRA_ARGS: more gtopt arguments, '|'-separated (e.g. --set options).
 #
 # Creates the output directory, runs the gtopt binary, and checks the exit code.
 # Exits 77 (skipped) when the case is a MIP and the solver is LP-only.
@@ -23,6 +25,11 @@ endif()
 
 if(NOT EXISTS "${WORKING_DIR}")
   message(FATAL_ERROR "Working directory does not exist: ${WORKING_DIR}")
+endif()
+
+set(_extra "")
+if(EXTRA_ARGS)
+  string(REPLACE "|" ";" _extra "${EXTRA_ARGS}")
 endif()
 
 # Create a clean output directory
@@ -55,6 +62,7 @@ execute_process(
     --output-directory "${OUTPUT_DIR}"
     --write-out all
     --set solver_options.deterministic_parallel=true
+    ${_extra}
     --quiet
   WORKING_DIRECTORY "${WORKING_DIR}"
   RESULT_VARIABLE exit_code
@@ -74,6 +82,7 @@ if(NOT exit_code EQUAL 0)
       --output-directory "${OUTPUT_DIR}"
       --write-out all
       --set solver_options.deterministic_parallel=true
+      ${_extra}
     WORKING_DIRECTORY "${WORKING_DIR}"
     RESULT_VARIABLE _diag_exit_code
     OUTPUT_VARIABLE stdout

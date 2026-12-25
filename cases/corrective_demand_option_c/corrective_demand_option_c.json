@@ -1,0 +1,60 @@
+{
+  "options": {
+    "annual_discount_rate": 0.0,
+    "output_format": "csv",
+    "output_compression": "uncompressed",
+    "model_options": {
+      "use_single_bus": false,
+      "use_kirchhoff": true,
+      "scale_objective": 1.0,
+      "demand_fail_cost": 1000.0,
+      "demand_fail_rhs_shift": true,
+      "contingency_mode": "corrective",
+      "contingency_corrective_minutes": 15,
+      "contingency_rating": "ste",
+      "contingency_post_rating": "normal"
+    }
+  },
+  "simulation": {
+    "block_array": [{"uid": 1, "duration": 1}],
+    "stage_array": [{"uid": 1, "first_block": 0, "count_block": 1}],
+    "scenario_array": [{"uid": 1, "probability_factor": 1}]
+  },
+  "system": {
+    "name": "corrective_demand_option_c",
+    "bus_array": [
+      {"uid": 1, "name": "b1", "reference_theta": 0},
+      {"uid": 2, "name": "b2"}
+    ],
+    "generator_array": [
+      {"uid": 1, "name": "g1", "bus": 1, "gcost": 10, "pmax": 200},
+      {"uid": 2, "name": "g2", "bus": 2, "gcost": 60, "pmax": 100}
+    ],
+    "demand_array": [
+      {"uid": 1, "name": "d2", "bus": 2, "lmax": 120}
+    ],
+    "line_array": [
+      {"uid": 1, "name": "la", "bus_a": 1, "bus_b": 2, "reactance": 1,
+       "tmax_ab": 100, "tmax_ba": 100,
+       "ste_rating_ab": 130, "ste_rating_ba": 130},
+      {"uid": 2, "name": "lb", "bus_a": 1, "bus_b": 2, "reactance": 1,
+       "tmax_ab": 100, "tmax_ba": 100,
+       "ste_rating_ab": 130, "ste_rating_ba": 130}
+    ],
+    "commitment_array": [
+      {"uid": 1, "name": "uc_g2", "generator": "g2", "relax": true,
+       "ramp_up": 40, "ramp_down": 100}
+    ],
+    "reserve_provision_array": [
+      {"uid": 1, "name": "rp_g1", "generator": "g1", "drmax": 50,
+       "drcost": 1},
+      {"uid": 2, "name": "rp_g2", "generator": "g2", "urmax": 50,
+       "urcost": 2},
+      {"uid": 3, "name": "rp_d2", "demand": "d2", "urmax": 50,
+       "urcost": 5}
+    ],
+    "contingency_array": [
+      {"uid": 1, "name": "out_la", "lines": ["la"]}
+    ]
+  }
+}

@@ -1,0 +1,2486 @@
+{
+ "title": "CEN reservoir elevation-volume (cota-volumen) functions, rebuilt from IPLP caches",
+ "owner": "Coordinador Eléctrico Nacional (CEN); add-in W:\\Macros Generales\\FUNCCDEC_CDEC.xla (not public)",
+ "units": {
+  "cota": "m.s.n.m.",
+  "volumen": "hm3 (= 10^6 m3)"
+ },
+ "generated": "2026-12-22",
+ "method": "Cached (cota, volume) pairs of the add-in functions in 31 monthly IPLP workbooks (2019-06..2026-11): Centrales!S:V -> W:Z, MantEMB cotas vs MantEMB K:L volumes per etapa, MantEMBh cota minima vs plpminembh.dat VolMin, plpmaulen.dat. Polynomial / piecewise-linear least squares with outlier trimming at 0.01 hm3; rejected points are MantEMB rows the pairing could not attribute (day-weighted etapas) and rounded .dat values (see puntos.csv).",
+ "evaluation": "polynomial: V = sum_k coefficients[k]*(cota - h_ref_msnm)^k; piecewise_linear: interpolate 'table'. Outside valid_cota_range_msnm the functions are extrapolations.",
+ "time_stability": "Every case month 2019-06..2026-11 agrees with the same function for every reservoir (no curve update / sedimentation change visible in the CEN add-in over this period).",
+ "reservoirs": {
+  "CANUTILLAR": {
+   "reservoir": "CANUTILLAR",
+   "addin_function": "Vol_CANUTILLAR",
+   "units": {
+    "cota": "m.s.n.m.",
+    "volumen": "hm3"
+   },
+   "form": "piecewise_linear",
+   "definition": "linear interpolation of V_hm3 between table knots",
+   "table": [
+    {
+     "cota_msnm": 220.0,
+     "volumen_hm3": -0.0
+    },
+    {
+     "cota_msnm": 230.0,
+     "volumen_hm3": 449.739
+    },
+    {
+     "cota_msnm": 240.0,
+     "volumen_hm3": 913.211
+    },
+    {
+     "cota_msnm": 243.0,
+     "volumen_hm3": 1065.3785
+    }
+   ],
+   "valid_cota_range_msnm": [
+    222.0,
+    243.0
+   ],
+   "max_abs_residual_hm3": 4.873943305483408e-05,
+   "n_points_used": 5638,
+   "n_distinct_cotas_used": 213,
+   "n_points_rejected": 7,
+   "case_months": [
+    "2019-06",
+    "2019-09",
+    "2019-12",
+    "2020-03",
+    "2020-06",
+    "2020-10",
+    "2021-01",
+    "2021-04",
+    "2021-07",
+    "2021-10",
+    "2022-01",
+    "2022-04",
+    "2022-07",
+    "2022-10",
+    "2023-01",
+    "2023-04",
+    "2023-07",
+    "2023-10",
+    "2024-01",
+    "2024-04",
+    "2024-07",
+    "2024-10",
+    "2025-01",
+    "2025-04",
+    "2025-07",
+    "2025-10",
+    "2026-03",
+    "2026-05",
+    "2026-07",
+    "2026-10",
+    "2026-11"
+   ],
+   "lake": "Lago Chapo (C. Canutillar)",
+   "notes": "Piecewise linear, exact: knots 220 / 230 / 240 / 243 m.s.n.m. (slopes 44.97, 46.35, 50.72 hm3/m = lake area in km2). Below 222 m.s.n.m. the 220 knot is extrapolated.",
+   "sources": [
+    {
+     "case_month": "2019-06",
+     "workbook": "IPLP20190601_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2019/06/PLP20190601.zip"
+    },
+    {
+     "case_month": "2019-09",
+     "workbook": "IPLP20190901_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2019/09/PLP20190901.zip"
+    },
+    {
+     "case_month": "2019-12",
+     "workbook": "IPLP20191201.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2019/12/PLP20191201_Mensual.zip"
+    },
+    {
+     "case_month": "2020-03",
+     "workbook": "IPLP20200301_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2020/03/PLP20200301_mensual.zip"
+    },
+    {
+     "case_month": "2020-06",
+     "workbook": "IPLP20200601_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2020/06/PLP20200601_mensual.zip"
+    },
+    {
+     "case_month": "2020-10",
+     "workbook": "IPLP20201001_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2020/10/PLP20201001_mensual.zip"
+    },
+    {
+     "case_month": "2021-01",
+     "workbook": "IPLP20210101_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/01/PLP20210101_mensual.zip"
+    },
+    {
+     "case_month": "2021-04",
+     "workbook": "IPLP20210401_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/04/PLP20210401_mensual.zip"
+    },
+    {
+     "case_month": "2021-07",
+     "workbook": "IPLP20210701_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/07/PLP20210701_mensual.zip"
+    },
+    {
+     "case_month": "2021-10",
+     "workbook": "IPLP20211001_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/11/PLP20211001_mensual.zip"
+    },
+    {
+     "case_month": "2022-01",
+     "workbook": "IPLP20220101_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/02/PLP20220101_mensual.zip"
+    },
+    {
+     "case_month": "2022-04",
+     "workbook": "IPLP20220401_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/05/PLP20220401_mensual.zip"
+    },
+    {
+     "case_month": "2022-07",
+     "workbook": "IPLP20220701_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/08/PLP20220701_mensual.zip"
+    },
+    {
+     "case_month": "2022-10",
+     "workbook": "IPLP20221001_casobase.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/11/PLP20221001_mensual.zip"
+    },
+    {
+     "case_month": "2023-01",
+     "workbook": "IPLP20230101_casobase.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/01/PLP20230101_mensual.zip"
+    },
+    {
+     "case_month": "2023-04",
+     "workbook": "IPLP20230401_casobase.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/05/PLP20230401_mensual.zip"
+    },
+    {
+     "case_month": "2023-07",
+     "workbook": "IPLP202307_casobase_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/07/PLP202307_mensual.zip"
+    },
+    {
+     "case_month": "2023-10",
+     "workbook": "IPLP202310_prgmes.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/11/PLP202310_mensual.zip"
+    },
+    {
+     "case_month": "2024-01",
+     "workbook": "IPLP202401_prgmes.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/02/PLP202401_mensual.zip"
+    },
+    {
+     "case_month": "2024-04",
+     "workbook": "IPLP20240402_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/05/PLP202404_mensual.zip"
+    },
+    {
+     "case_month": "2024-07",
+     "workbook": "IPLP20240702_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/08/PLP202407_mensual.zip"
+    },
+    {
+     "case_month": "2024-10",
+     "workbook": "IPLP20241008_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/11/PLP202410_mensual.zip"
+    },
+    {
+     "case_month": "2025-01",
+     "workbook": "IPLP20250114_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/02/PLP202501_mensual.zip"
+    },
+    {
+     "case_month": "2025-04",
+     "workbook": "IPLP20250404_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/05/PLP202504_mensual.zip"
+    },
+    {
+     "case_month": "2025-07",
+     "workbook": "IPLP20250701_casobase_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/07/PLP202507_mensual-1.zip"
+    },
+    {
+     "case_month": "2025-10",
+     "workbook": "IPLP20251003_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/11/PLP202510_mensual.zip"
+    },
+    {
+     "case_month": "2026-03",
+     "workbook": "IPLP20260303_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/04/PLP202603_mensual.zip"
+    },
+    {
+     "case_month": "2026-05",
+     "workbook": "IPLP20260501_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/06/PLP202605_mensual.zip"
+    },
+    {
+     "case_month": "2026-07",
+     "workbook": "IPLP20260703_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/08/PLP202607_mensual.zip"
+    },
+    {
+     "case_month": "2026-10",
+     "workbook": "IPLP20261006_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/11/PLP202610_mensual.zip"
+    },
+    {
+     "case_month": "2026-11",
+     "workbook": "IPLP20261106_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/12/PLP202611_mensual.zip"
+    }
+   ]
+  },
+  "CIPRESES": {
+   "reservoir": "CIPRESES",
+   "addin_function": "Vol_CIPRESES",
+   "units": {
+    "cota": "m.s.n.m.",
+    "volumen": "hm3"
+   },
+   "form": "polynomial",
+   "definition": "V_hm3 = sum_k coefficients[k] * (cota_msnm - h_ref)^k",
+   "exact": true,
+   "degree": 2,
+   "h_ref_msnm": 1315.0,
+   "coefficients": [
+    150.29103875618884,
+    7.203640163302591,
+    0.08331327048938952
+   ],
+   "coefficients_raw_h": [
+    134744.89438602788,
+    -211.91026122379185,
+    0.08331327048938952
+   ],
+   "coefficients_raw_h_note": "V = sum_k c[k] * cota^k (ascending); ill-conditioned, prefer the centred form",
+   "valid_cota_range_msnm": [
+    1280.3,
+    1318.55
+   ],
+   "max_abs_residual_hm3": 3.038512994990583e-06,
+   "n_points_used": 2662,
+   "n_distinct_cotas_used": 50,
+   "n_points_rejected": 3,
+   "case_months": [
+    "2019-06",
+    "2019-09",
+    "2019-12",
+    "2020-03",
+    "2020-06",
+    "2020-10",
+    "2021-01",
+    "2021-04",
+    "2021-07",
+    "2021-10",
+    "2022-01",
+    "2022-04",
+    "2022-07",
+    "2022-10",
+    "2023-01",
+    "2023-04",
+    "2023-07",
+    "2023-10",
+    "2024-01",
+    "2024-04",
+    "2024-07",
+    "2024-10",
+    "2025-01",
+    "2025-04",
+    "2025-07",
+    "2025-10",
+    "2026-03",
+    "2026-05",
+    "2026-07",
+    "2026-10",
+    "2026-11"
+   ],
+   "zero_volume_cotas_msnm": [
+    1280.0
+   ],
+   "model_at_zero_volume_cotas_hm3": [
+    0.2224
+   ],
+   "inverse": {
+    "form": "polynomial",
+    "definition": "cota_msnm = sum_k coefficients[k] * (V_hm3 - v_ref)^k",
+    "v_ref_hm3": 58.0,
+    "coefficients": [
+     1299.318885173456,
+     0.21705724020399972,
+     -0.0007010387128551053,
+     5.943187715923509e-06,
+     -1.4710667146062326e-07,
+     1.7801389309469963e-09,
+     -6.959075398075198e-12
+    ],
+    "max_abs_error_m": 0.19547755106714249,
+    "valid_volume_range_hm3": [
+     0.6414009531578984,
+     176.9139168272552
+    ],
+    "note": "fitted to the forward function; eval_cota_volumen.py inverts exactly by bisection"
+   },
+   "lake": "Laguna La Invernada (C. Cipreses)",
+   "notes": "Quadratic, exact from 1280.3 m.s.n.m. The add-in returns 0 at 1280 m.s.n.m. (the quadratic gives 0.22 hm3 there): treat cota <= 1280 as 0 hm3 (dead storage clip).",
+   "sources": [
+    {
+     "case_month": "2019-06",
+     "workbook": "IPLP20190601_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2019/06/PLP20190601.zip"
+    },
+    {
+     "case_month": "2019-09",
+     "workbook": "IPLP20190901_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2019/09/PLP20190901.zip"
+    },
+    {
+     "case_month": "2019-12",
+     "workbook": "IPLP20191201.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2019/12/PLP20191201_Mensual.zip"
+    },
+    {
+     "case_month": "2020-03",
+     "workbook": "IPLP20200301_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2020/03/PLP20200301_mensual.zip"
+    },
+    {
+     "case_month": "2020-06",
+     "workbook": "IPLP20200601_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2020/06/PLP20200601_mensual.zip"
+    },
+    {
+     "case_month": "2020-10",
+     "workbook": "IPLP20201001_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2020/10/PLP20201001_mensual.zip"
+    },
+    {
+     "case_month": "2021-01",
+     "workbook": "IPLP20210101_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/01/PLP20210101_mensual.zip"
+    },
+    {
+     "case_month": "2021-04",
+     "workbook": "IPLP20210401_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/04/PLP20210401_mensual.zip"
+    },
+    {
+     "case_month": "2021-07",
+     "workbook": "IPLP20210701_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/07/PLP20210701_mensual.zip"
+    },
+    {
+     "case_month": "2021-10",
+     "workbook": "IPLP20211001_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/11/PLP20211001_mensual.zip"
+    },
+    {
+     "case_month": "2022-01",
+     "workbook": "IPLP20220101_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/02/PLP20220101_mensual.zip"
+    },
+    {
+     "case_month": "2022-04",
+     "workbook": "IPLP20220401_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/05/PLP20220401_mensual.zip"
+    },
+    {
+     "case_month": "2022-07",
+     "workbook": "IPLP20220701_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/08/PLP20220701_mensual.zip"
+    },
+    {
+     "case_month": "2022-10",
+     "workbook": "IPLP20221001_casobase.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/11/PLP20221001_mensual.zip"
+    },
+    {
+     "case_month": "2023-01",
+     "workbook": "IPLP20230101_casobase.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/01/PLP20230101_mensual.zip"
+    },
+    {
+     "case_month": "2023-04",
+     "workbook": "IPLP20230401_casobase.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/05/PLP20230401_mensual.zip"
+    },
+    {
+     "case_month": "2023-07",
+     "workbook": "IPLP202307_casobase_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/07/PLP202307_mensual.zip"
+    },
+    {
+     "case_month": "2023-10",
+     "workbook": "IPLP202310_prgmes.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/11/PLP202310_mensual.zip"
+    },
+    {
+     "case_month": "2024-01",
+     "workbook": "IPLP202401_prgmes.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/02/PLP202401_mensual.zip"
+    },
+    {
+     "case_month": "2024-04",
+     "workbook": "IPLP20240402_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/05/PLP202404_mensual.zip"
+    },
+    {
+     "case_month": "2024-07",
+     "workbook": "IPLP20240702_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/08/PLP202407_mensual.zip"
+    },
+    {
+     "case_month": "2024-10",
+     "workbook": "IPLP20241008_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/11/PLP202410_mensual.zip"
+    },
+    {
+     "case_month": "2025-01",
+     "workbook": "IPLP20250114_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/02/PLP202501_mensual.zip"
+    },
+    {
+     "case_month": "2025-04",
+     "workbook": "IPLP20250404_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/05/PLP202504_mensual.zip"
+    },
+    {
+     "case_month": "2025-07",
+     "workbook": "IPLP20250701_casobase_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/07/PLP202507_mensual-1.zip"
+    },
+    {
+     "case_month": "2025-10",
+     "workbook": "IPLP20251003_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/11/PLP202510_mensual.zip"
+    },
+    {
+     "case_month": "2026-03",
+     "workbook": "IPLP20260303_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/04/PLP202603_mensual.zip"
+    },
+    {
+     "case_month": "2026-05",
+     "workbook": "IPLP20260501_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/06/PLP202605_mensual.zip"
+    },
+    {
+     "case_month": "2026-07",
+     "workbook": "IPLP20260703_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/08/PLP202607_mensual.zip"
+    },
+    {
+     "case_month": "2026-10",
+     "workbook": "IPLP20261006_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/11/PLP202610_mensual.zip"
+    },
+    {
+     "case_month": "2026-11",
+     "workbook": "IPLP20261106_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/12/PLP202611_mensual.zip"
+    }
+   ]
+  },
+  "COLBUN": {
+   "reservoir": "COLBUN",
+   "addin_function": "Vol_COLBUN",
+   "units": {
+    "cota": "m.s.n.m.",
+    "volumen": "hm3"
+   },
+   "form": "polynomial",
+   "definition": "V_hm3 = sum_k coefficients[k] * (cota_msnm - h_ref)^k",
+   "exact": true,
+   "degree": 3,
+   "h_ref_msnm": 425.0,
+   "coefficients": [
+    1047.9421782018085,
+    35.26865763290348,
+    0.5219091291035511,
+    0.0040074809601303085
+   ],
+   "coefficients_raw_h": [
+    -227308.18145145648,
+    1763.1996431654957,
+    -4.587629095062592,
+    0.0040074809601303085
+   ],
+   "coefficients_raw_h_note": "V = sum_k c[k] * cota^k (ascending); ill-conditioned, prefer the centred form",
+   "valid_cota_range_msnm": [
+    397.0,
+    437.0
+   ],
+   "max_abs_residual_hm3": 0.00043960473476545303,
+   "n_points_used": 6569,
+   "n_distinct_cotas_used": 342,
+   "n_points_rejected": 29,
+   "case_months": [
+    "2019-06",
+    "2019-09",
+    "2019-12",
+    "2020-03",
+    "2020-06",
+    "2020-10",
+    "2021-01",
+    "2021-04",
+    "2021-07",
+    "2021-10",
+    "2022-01",
+    "2022-04",
+    "2022-07",
+    "2022-10",
+    "2023-01",
+    "2023-04",
+    "2023-07",
+    "2023-10",
+    "2024-01",
+    "2024-04",
+    "2024-07",
+    "2024-10",
+    "2025-01",
+    "2025-04",
+    "2025-07",
+    "2025-10",
+    "2026-03",
+    "2026-05",
+    "2026-07",
+    "2026-10",
+    "2026-11"
+   ],
+   "inverse": {
+    "form": "polynomial",
+    "definition": "cota_msnm = sum_k coefficients[k] * (V_hm3 - v_ref)^k",
+    "v_ref_hm3": 797.0,
+    "coefficients": [
+     416.99577835288454,
+     0.036118696514753926,
+     -2.0144932492056972e-05,
+     1.5704753252827484e-08,
+     -1.1233464556523152e-11,
+     4.80312192511801e-15,
+     -4.993615347847285e-19
+    ],
+    "max_abs_error_m": 0.004685257028313572,
+    "valid_volume_range_hm3": [
+     381.6242996609145,
+     1553.245911486667
+    ],
+    "note": "fitted to the forward function; eval_cota_volumen.py inverts exactly by bisection"
+   },
+   "lake": "Embalse Colbún",
+   "notes": "Cubic, exact to the 4e-4 hm3 rounding of the cached values. plpmaulen.dat 'Volumen Cota Disponibilidad 425' = 1047900 dam3 (cases up to 2026-07) is V(425)=1047.942 hm3 rounded to 100 dam3; from 2026-10 the field is 979460 dam3 = V(423)=979.460 hm3.",
+   "sources": [
+    {
+     "case_month": "2019-06",
+     "workbook": "IPLP20190601_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2019/06/PLP20190601.zip"
+    },
+    {
+     "case_month": "2019-09",
+     "workbook": "IPLP20190901_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2019/09/PLP20190901.zip"
+    },
+    {
+     "case_month": "2019-12",
+     "workbook": "IPLP20191201.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2019/12/PLP20191201_Mensual.zip"
+    },
+    {
+     "case_month": "2020-03",
+     "workbook": "IPLP20200301_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2020/03/PLP20200301_mensual.zip"
+    },
+    {
+     "case_month": "2020-06",
+     "workbook": "IPLP20200601_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2020/06/PLP20200601_mensual.zip"
+    },
+    {
+     "case_month": "2020-10",
+     "workbook": "IPLP20201001_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2020/10/PLP20201001_mensual.zip"
+    },
+    {
+     "case_month": "2021-01",
+     "workbook": "IPLP20210101_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/01/PLP20210101_mensual.zip"
+    },
+    {
+     "case_month": "2021-04",
+     "workbook": "IPLP20210401_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/04/PLP20210401_mensual.zip"
+    },
+    {
+     "case_month": "2021-07",
+     "workbook": "IPLP20210701_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/07/PLP20210701_mensual.zip"
+    },
+    {
+     "case_month": "2021-10",
+     "workbook": "IPLP20211001_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/11/PLP20211001_mensual.zip"
+    },
+    {
+     "case_month": "2022-01",
+     "workbook": "IPLP20220101_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/02/PLP20220101_mensual.zip"
+    },
+    {
+     "case_month": "2022-04",
+     "workbook": "IPLP20220401_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/05/PLP20220401_mensual.zip"
+    },
+    {
+     "case_month": "2022-07",
+     "workbook": "IPLP20220701_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/08/PLP20220701_mensual.zip"
+    },
+    {
+     "case_month": "2022-10",
+     "workbook": "IPLP20221001_casobase.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/11/PLP20221001_mensual.zip"
+    },
+    {
+     "case_month": "2023-01",
+     "workbook": "IPLP20230101_casobase.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/01/PLP20230101_mensual.zip"
+    },
+    {
+     "case_month": "2023-04",
+     "workbook": "IPLP20230401_casobase.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/05/PLP20230401_mensual.zip"
+    },
+    {
+     "case_month": "2023-07",
+     "workbook": "IPLP202307_casobase_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/07/PLP202307_mensual.zip"
+    },
+    {
+     "case_month": "2023-10",
+     "workbook": "IPLP202310_prgmes.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/11/PLP202310_mensual.zip"
+    },
+    {
+     "case_month": "2024-01",
+     "workbook": "IPLP202401_prgmes.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/02/PLP202401_mensual.zip"
+    },
+    {
+     "case_month": "2024-04",
+     "workbook": "IPLP20240402_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/05/PLP202404_mensual.zip"
+    },
+    {
+     "case_month": "2024-07",
+     "workbook": "IPLP20240702_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/08/PLP202407_mensual.zip"
+    },
+    {
+     "case_month": "2024-10",
+     "workbook": "IPLP20241008_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/11/PLP202410_mensual.zip"
+    },
+    {
+     "case_month": "2025-01",
+     "workbook": "IPLP20250114_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/02/PLP202501_mensual.zip"
+    },
+    {
+     "case_month": "2025-04",
+     "workbook": "IPLP20250404_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/05/PLP202504_mensual.zip"
+    },
+    {
+     "case_month": "2025-07",
+     "workbook": "IPLP20250701_casobase_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/07/PLP202507_mensual-1.zip"
+    },
+    {
+     "case_month": "2025-10",
+     "workbook": "IPLP20251003_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/11/PLP202510_mensual.zip"
+    },
+    {
+     "case_month": "2026-03",
+     "workbook": "IPLP20260303_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/04/PLP202603_mensual.zip"
+    },
+    {
+     "case_month": "2026-05",
+     "workbook": "IPLP20260501_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/06/PLP202605_mensual.zip"
+    },
+    {
+     "case_month": "2026-07",
+     "workbook": "IPLP20260703_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/08/PLP202607_mensual.zip"
+    },
+    {
+     "case_month": "2026-10",
+     "workbook": "IPLP20261006_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/11/PLP202610_mensual.zip"
+    },
+    {
+     "case_month": "2026-11",
+     "workbook": "IPLP20261106_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/12/PLP202611_mensual.zip"
+    }
+   ],
+   "crosscheck_dga_capacity_mill_m3": {
+    "value": 1544,
+    "url": "https://dga.mop.gob.cl/uploads/sites/13/2026/02/2026-03-16-Boletin-hidrometeorologico.pdf"
+   }
+  },
+  "ELTORO": {
+   "reservoir": "ELTORO",
+   "addin_function": "Vol_ELTORO",
+   "units": {
+    "cota": "m.s.n.m.",
+    "volumen": "hm3"
+   },
+   "form": "piecewise_linear",
+   "definition": "linear interpolation of V_hm3 between 1-m knots (the add-in is a 1-m table)",
+   "table": [
+    {
+     "cota_msnm": 1312.0,
+     "volumen_hm3": 628.5542,
+     "n_observed_cotas_within_1m": 1
+    },
+    {
+     "cota_msnm": 1313.0,
+     "volumen_hm3": 687.4084,
+     "n_observed_cotas_within_1m": 2
+    },
+    {
+     "cota_msnm": 1314.0,
+     "volumen_hm3": 747.531,
+     "n_observed_cotas_within_1m": 2
+    },
+    {
+     "cota_msnm": 1315.0,
+     "volumen_hm3": 808.9271,
+     "n_observed_cotas_within_1m": 2
+    },
+    {
+     "cota_msnm": 1316.0,
+     "volumen_hm3": 871.6105,
+     "n_observed_cotas_within_1m": 4
+    },
+    {
+     "cota_msnm": 1317.0,
+     "volumen_hm3": 935.5963,
+     "n_observed_cotas_within_1m": 6
+    },
+    {
+     "cota_msnm": 1318.0,
+     "volumen_hm3": 1000.8827,
+     "n_observed_cotas_within_1m": 5
+    },
+    {
+     "cota_msnm": 1319.0,
+     "volumen_hm3": 1067.4697,
+     "n_observed_cotas_within_1m": 5
+    },
+    {
+     "cota_msnm": 1320.0,
+     "volumen_hm3": 1135.2548,
+     "n_observed_cotas_within_1m": 4
+    },
+    {
+     "cota_msnm": 1321.0,
+     "volumen_hm3": 1204.2379,
+     "n_observed_cotas_within_1m": 3
+    },
+    {
+     "cota_msnm": 1322.0,
+     "volumen_hm3": 1274.3246,
+     "n_observed_cotas_within_1m": 3
+    },
+    {
+     "cota_msnm": 1323.0,
+     "volumen_hm3": 1345.6094,
+     "n_observed_cotas_within_1m": 2
+    },
+    {
+     "cota_msnm": 1324.0,
+     "volumen_hm3": 1417.8927,
+     "n_observed_cotas_within_1m": 1
+    },
+    {
+     "cota_msnm": 1325.0,
+     "volumen_hm3": 1491.0771,
+     "n_observed_cotas_within_1m": 3
+    },
+    {
+     "cota_msnm": 1326.0,
+     "volumen_hm3": 1565.26,
+     "n_observed_cotas_within_1m": 3
+    },
+    {
+     "cota_msnm": 1327.0,
+     "volumen_hm3": 1640.4439,
+     "n_observed_cotas_within_1m": 1
+    },
+    {
+     "cota_msnm": 1328.0,
+     "volumen_hm3": 1716.5067,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1329.0,
+     "volumen_hm3": 1793.4103,
+     "n_observed_cotas_within_1m": 3
+    },
+    {
+     "cota_msnm": 1330.0,
+     "volumen_hm3": 1871.1953,
+     "n_observed_cotas_within_1m": 6
+    },
+    {
+     "cota_msnm": 1331.0,
+     "volumen_hm3": 1949.9762,
+     "n_observed_cotas_within_1m": 3
+    },
+    {
+     "cota_msnm": 1332.0,
+     "volumen_hm3": 2029.6328,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1333.0,
+     "volumen_hm3": 2110.144,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1334.0,
+     "volumen_hm3": 2191.5459,
+     "n_observed_cotas_within_1m": 1
+    },
+    {
+     "cota_msnm": 1335.0,
+     "volumen_hm3": 2273.8901,
+     "n_observed_cotas_within_1m": 2
+    },
+    {
+     "cota_msnm": 1336.0,
+     "volumen_hm3": 2357.2027,
+     "n_observed_cotas_within_1m": 1
+    },
+    {
+     "cota_msnm": 1337.0,
+     "volumen_hm3": 2441.4833,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1338.0,
+     "volumen_hm3": 2526.734,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1339.0,
+     "volumen_hm3": 2612.9596,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1340.0,
+     "volumen_hm3": 2700.1667,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1341.0,
+     "volumen_hm3": 2788.3637,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1342.0,
+     "volumen_hm3": 2877.5609,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1343.0,
+     "volumen_hm3": 2967.7696,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1344.0,
+     "volumen_hm3": 3059.0023,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1345.0,
+     "volumen_hm3": 3151.2725,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1346.0,
+     "volumen_hm3": 3244.5941,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1347.0,
+     "volumen_hm3": 3338.9813,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1348.0,
+     "volumen_hm3": 3434.4484,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1349.0,
+     "volumen_hm3": 3531.0096,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1350.0,
+     "volumen_hm3": 3628.6787,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1351.0,
+     "volumen_hm3": 3727.4686,
+     "n_observed_cotas_within_1m": 1
+    },
+    {
+     "cota_msnm": 1352.0,
+     "volumen_hm3": 3827.3915,
+     "n_observed_cotas_within_1m": 1
+    },
+    {
+     "cota_msnm": 1353.0,
+     "volumen_hm3": 3928.4582,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1354.0,
+     "volumen_hm3": 4030.6783,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1355.0,
+     "volumen_hm3": 4134.0602,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1356.0,
+     "volumen_hm3": 4238.6113,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1357.0,
+     "volumen_hm3": 4344.3377,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1358.0,
+     "volumen_hm3": 4451.2448,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1359.0,
+     "volumen_hm3": 4559.3369,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1360.0,
+     "volumen_hm3": 4668.6177,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1361.0,
+     "volumen_hm3": 4779.0901,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1362.0,
+     "volumen_hm3": 4890.7562,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1363.0,
+     "volumen_hm3": 5003.6178,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1364.0,
+     "volumen_hm3": 5117.6761,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1365.0,
+     "volumen_hm3": 5232.9319,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1366.0,
+     "volumen_hm3": 5349.3856,
+     "n_observed_cotas_within_1m": 0
+    },
+    {
+     "cota_msnm": 1367.0,
+     "volumen_hm3": 5467.0375,
+     "n_observed_cotas_within_1m": 1
+    },
+    {
+     "cota_msnm": 1368.0,
+     "volumen_hm3": 5585.8876,
+     "n_observed_cotas_within_1m": 1
+    }
+   ],
+   "valid_cota_range_msnm": [
+    1312.13,
+    1368.0
+   ],
+   "max_abs_residual_hm3": 4.9600000011196244e-05,
+   "n_points_used": 93,
+   "n_distinct_cotas_used": 33,
+   "n_points_rejected": 0,
+   "case_months": [
+    "2019-06",
+    "2019-09",
+    "2019-12",
+    "2020-03",
+    "2020-06",
+    "2020-10",
+    "2021-01",
+    "2021-04",
+    "2021-07",
+    "2021-10",
+    "2022-01",
+    "2022-04",
+    "2022-07",
+    "2022-10",
+    "2023-01",
+    "2023-04",
+    "2023-07",
+    "2023-10",
+    "2024-01",
+    "2024-04",
+    "2024-07",
+    "2024-10",
+    "2025-01",
+    "2025-04",
+    "2025-07",
+    "2025-10",
+    "2026-03",
+    "2026-05",
+    "2026-07",
+    "2026-10",
+    "2026-11"
+   ],
+   "zero_volume_cotas_msnm": [
+    1300.0
+   ],
+   "model_at_zero_volume_cotas_hm3": [
+    628.5542
+   ],
+   "lake": "Lago Laja (C. El Toro)",
+   "notes": "The add-in is a 1-m table with linear interpolation (constant slope inside each metre, verified where a metre holds 2-4 points). Knot values come from a least-squares fit that reproduces every observation (max 5e-5 hm3) with a smoothness term; knots without observations within 1 m (n_observed_cotas_within_1m = 0, mostly 1337-1350 and 1353-1367 m.s.n.m.) are interpolated, uncertainty up to ~6 hm3 there. The add-in returns 0 at 1300 m.s.n.m. (CEN cota minima). Laja capacity: DGA 5582 Mill m3, here 5585.89 hm3 at 1368 m.s.n.m.",
+   "sources": [
+    {
+     "case_month": "2019-06",
+     "workbook": "IPLP20190601_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2019/06/PLP20190601.zip"
+    },
+    {
+     "case_month": "2019-09",
+     "workbook": "IPLP20190901_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2019/09/PLP20190901.zip"
+    },
+    {
+     "case_month": "2019-12",
+     "workbook": "IPLP20191201.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2019/12/PLP20191201_Mensual.zip"
+    },
+    {
+     "case_month": "2020-03",
+     "workbook": "IPLP20200301_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2020/03/PLP20200301_mensual.zip"
+    },
+    {
+     "case_month": "2020-06",
+     "workbook": "IPLP20200601_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2020/06/PLP20200601_mensual.zip"
+    },
+    {
+     "case_month": "2020-10",
+     "workbook": "IPLP20201001_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2020/10/PLP20201001_mensual.zip"
+    },
+    {
+     "case_month": "2021-01",
+     "workbook": "IPLP20210101_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/01/PLP20210101_mensual.zip"
+    },
+    {
+     "case_month": "2021-04",
+     "workbook": "IPLP20210401_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/04/PLP20210401_mensual.zip"
+    },
+    {
+     "case_month": "2021-07",
+     "workbook": "IPLP20210701_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/07/PLP20210701_mensual.zip"
+    },
+    {
+     "case_month": "2021-10",
+     "workbook": "IPLP20211001_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/11/PLP20211001_mensual.zip"
+    },
+    {
+     "case_month": "2022-01",
+     "workbook": "IPLP20220101_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/02/PLP20220101_mensual.zip"
+    },
+    {
+     "case_month": "2022-04",
+     "workbook": "IPLP20220401_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/05/PLP20220401_mensual.zip"
+    },
+    {
+     "case_month": "2022-07",
+     "workbook": "IPLP20220701_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/08/PLP20220701_mensual.zip"
+    },
+    {
+     "case_month": "2022-10",
+     "workbook": "IPLP20221001_casobase.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/11/PLP20221001_mensual.zip"
+    },
+    {
+     "case_month": "2023-01",
+     "workbook": "IPLP20230101_casobase.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/01/PLP20230101_mensual.zip"
+    },
+    {
+     "case_month": "2023-04",
+     "workbook": "IPLP20230401_casobase.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/05/PLP20230401_mensual.zip"
+    },
+    {
+     "case_month": "2023-07",
+     "workbook": "IPLP202307_casobase_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/07/PLP202307_mensual.zip"
+    },
+    {
+     "case_month": "2023-10",
+     "workbook": "IPLP202310_prgmes.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/11/PLP202310_mensual.zip"
+    },
+    {
+     "case_month": "2024-01",
+     "workbook": "IPLP202401_prgmes.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/02/PLP202401_mensual.zip"
+    },
+    {
+     "case_month": "2024-04",
+     "workbook": "IPLP20240402_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/05/PLP202404_mensual.zip"
+    },
+    {
+     "case_month": "2024-07",
+     "workbook": "IPLP20240702_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/08/PLP202407_mensual.zip"
+    },
+    {
+     "case_month": "2024-10",
+     "workbook": "IPLP20241008_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/11/PLP202410_mensual.zip"
+    },
+    {
+     "case_month": "2025-01",
+     "workbook": "IPLP20250114_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/02/PLP202501_mensual.zip"
+    },
+    {
+     "case_month": "2025-04",
+     "workbook": "IPLP20250404_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/05/PLP202504_mensual.zip"
+    },
+    {
+     "case_month": "2025-07",
+     "workbook": "IPLP20250701_casobase_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/07/PLP202507_mensual-1.zip"
+    },
+    {
+     "case_month": "2025-10",
+     "workbook": "IPLP20251003_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/11/PLP202510_mensual.zip"
+    },
+    {
+     "case_month": "2026-03",
+     "workbook": "IPLP20260303_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/04/PLP202603_mensual.zip"
+    },
+    {
+     "case_month": "2026-05",
+     "workbook": "IPLP20260501_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/06/PLP202605_mensual.zip"
+    },
+    {
+     "case_month": "2026-07",
+     "workbook": "IPLP20260703_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/08/PLP202607_mensual.zip"
+    },
+    {
+     "case_month": "2026-10",
+     "workbook": "IPLP20261006_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/11/PLP202610_mensual.zip"
+    },
+    {
+     "case_month": "2026-11",
+     "workbook": "IPLP20261106_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/12/PLP202611_mensual.zip"
+    }
+   ],
+   "crosscheck_dga_capacity_mill_m3": {
+    "value": 5582,
+    "url": "https://dga.mop.gob.cl/uploads/sites/13/2026/02/2026-03-16-Boletin-hidrometeorologico.pdf"
+   }
+  },
+  "LMAULE": {
+   "reservoir": "LMAULE",
+   "addin_function": "Vol_LMAULE",
+   "units": {
+    "cota": "m.s.n.m.",
+    "volumen": "hm3"
+   },
+   "form": "polynomial",
+   "definition": "V_hm3 = sum_k coefficients[k] * (cota_msnm - h_ref)^k",
+   "exact": true,
+   "degree": 5,
+   "h_ref_msnm": 2178.0,
+   "coefficients": [
+    1288.8927971854748,
+    57.07013790567689,
+    0.24470972610728614,
+    -0.004216373526060666,
+    -0.00033163124499541565,
+    -8.513680888532947e-06
+   ],
+   "valid_cota_range_msnm": [
+    2156.94,
+    2180.85
+   ],
+   "max_abs_residual_hm3": 1.1368683772161603e-12,
+   "n_points_used": 93,
+   "n_distinct_cotas_used": 33,
+   "n_points_rejected": 0,
+   "case_months": [
+    "2019-06",
+    "2019-09",
+    "2019-12",
+    "2020-03",
+    "2020-06",
+    "2020-10",
+    "2021-01",
+    "2021-04",
+    "2021-07",
+    "2021-10",
+    "2022-01",
+    "2022-04",
+    "2022-07",
+    "2022-10",
+    "2023-01",
+    "2023-04",
+    "2023-07",
+    "2023-10",
+    "2024-01",
+    "2024-04",
+    "2024-07",
+    "2024-10",
+    "2025-01",
+    "2025-04",
+    "2025-07",
+    "2025-10",
+    "2026-03",
+    "2026-05",
+    "2026-07",
+    "2026-10",
+    "2026-11"
+   ],
+   "zero_volume_cotas_msnm": [
+    2152.1
+   ],
+   "model_at_zero_volume_cotas_hm3": [
+    -1.8204
+   ],
+   "inverse": {
+    "form": "polynomial",
+    "definition": "cota_msnm = sum_k coefficients[k] * (V_hm3 - v_ref)^k",
+    "v_ref_hm3": 791.0,
+    "coefficients": [
+     2168.8951378930797,
+     0.019130800679828964,
+     -1.8137692336779474e-06,
+     2.1640849383252061e-10,
+     -1.7467440225949965e-13,
+     6.097581307725802e-16,
+     -3.4289878114941507e-19
+    ],
+    "max_abs_error_m": 0.0003264234783273423,
+    "valid_volume_range_hm3": [
+     204.94778560424652,
+     1453.4092594187653
+    ],
+    "note": "fitted to the forward function; eval_cota_volumen.py inverts exactly by bisection"
+   },
+   "lake": "Laguna del Maule",
+   "notes": "Degree-5 polynomial, exact on 33 distinct cotas (lower degrees do not fit). The add-in returns 0 at 2152.1 m.s.n.m. (the polynomial gives -1.82 hm3): clip at 0 below the range. DGA (2026-03-16) uses 1420 Mill m3 capacity from the DOH 2022 LiDAR/bathymetry curve; CEN still uses 1453.41 hm3 at 2180.85 m.s.n.m., i.e. the older curve.",
+   "sources": [
+    {
+     "case_month": "2019-06",
+     "workbook": "IPLP20190601_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2019/06/PLP20190601.zip"
+    },
+    {
+     "case_month": "2019-09",
+     "workbook": "IPLP20190901_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2019/09/PLP20190901.zip"
+    },
+    {
+     "case_month": "2019-12",
+     "workbook": "IPLP20191201.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2019/12/PLP20191201_Mensual.zip"
+    },
+    {
+     "case_month": "2020-03",
+     "workbook": "IPLP20200301_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2020/03/PLP20200301_mensual.zip"
+    },
+    {
+     "case_month": "2020-06",
+     "workbook": "IPLP20200601_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2020/06/PLP20200601_mensual.zip"
+    },
+    {
+     "case_month": "2020-10",
+     "workbook": "IPLP20201001_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2020/10/PLP20201001_mensual.zip"
+    },
+    {
+     "case_month": "2021-01",
+     "workbook": "IPLP20210101_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/01/PLP20210101_mensual.zip"
+    },
+    {
+     "case_month": "2021-04",
+     "workbook": "IPLP20210401_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/04/PLP20210401_mensual.zip"
+    },
+    {
+     "case_month": "2021-07",
+     "workbook": "IPLP20210701_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/07/PLP20210701_mensual.zip"
+    },
+    {
+     "case_month": "2021-10",
+     "workbook": "IPLP20211001_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/11/PLP20211001_mensual.zip"
+    },
+    {
+     "case_month": "2022-01",
+     "workbook": "IPLP20220101_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/02/PLP20220101_mensual.zip"
+    },
+    {
+     "case_month": "2022-04",
+     "workbook": "IPLP20220401_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/05/PLP20220401_mensual.zip"
+    },
+    {
+     "case_month": "2022-07",
+     "workbook": "IPLP20220701_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/08/PLP20220701_mensual.zip"
+    },
+    {
+     "case_month": "2022-10",
+     "workbook": "IPLP20221001_casobase.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/11/PLP20221001_mensual.zip"
+    },
+    {
+     "case_month": "2023-01",
+     "workbook": "IPLP20230101_casobase.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/01/PLP20230101_mensual.zip"
+    },
+    {
+     "case_month": "2023-04",
+     "workbook": "IPLP20230401_casobase.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/05/PLP20230401_mensual.zip"
+    },
+    {
+     "case_month": "2023-07",
+     "workbook": "IPLP202307_casobase_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/07/PLP202307_mensual.zip"
+    },
+    {
+     "case_month": "2023-10",
+     "workbook": "IPLP202310_prgmes.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/11/PLP202310_mensual.zip"
+    },
+    {
+     "case_month": "2024-01",
+     "workbook": "IPLP202401_prgmes.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/02/PLP202401_mensual.zip"
+    },
+    {
+     "case_month": "2024-04",
+     "workbook": "IPLP20240402_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/05/PLP202404_mensual.zip"
+    },
+    {
+     "case_month": "2024-07",
+     "workbook": "IPLP20240702_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/08/PLP202407_mensual.zip"
+    },
+    {
+     "case_month": "2024-10",
+     "workbook": "IPLP20241008_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/11/PLP202410_mensual.zip"
+    },
+    {
+     "case_month": "2025-01",
+     "workbook": "IPLP20250114_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/02/PLP202501_mensual.zip"
+    },
+    {
+     "case_month": "2025-04",
+     "workbook": "IPLP20250404_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/05/PLP202504_mensual.zip"
+    },
+    {
+     "case_month": "2025-07",
+     "workbook": "IPLP20250701_casobase_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/07/PLP202507_mensual-1.zip"
+    },
+    {
+     "case_month": "2025-10",
+     "workbook": "IPLP20251003_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/11/PLP202510_mensual.zip"
+    },
+    {
+     "case_month": "2026-03",
+     "workbook": "IPLP20260303_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/04/PLP202603_mensual.zip"
+    },
+    {
+     "case_month": "2026-05",
+     "workbook": "IPLP20260501_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/06/PLP202605_mensual.zip"
+    },
+    {
+     "case_month": "2026-07",
+     "workbook": "IPLP20260703_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/08/PLP202607_mensual.zip"
+    },
+    {
+     "case_month": "2026-10",
+     "workbook": "IPLP20261006_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/11/PLP202610_mensual.zip"
+    },
+    {
+     "case_month": "2026-11",
+     "workbook": "IPLP20261106_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/12/PLP202611_mensual.zip"
+    }
+   ],
+   "crosscheck_dga_capacity_mill_m3": {
+    "value": 1420,
+    "url": "https://dga.mop.gob.cl/uploads/sites/13/2026/02/2026-03-16-Boletin-hidrometeorologico.pdf"
+   }
+  },
+  "PANGUE": {
+   "reservoir": "PANGUE",
+   "addin_function": "Vol_PANGUE",
+   "units": {
+    "cota": "m.s.n.m.",
+    "volumen": "hm3"
+   },
+   "form": "polynomial",
+   "definition": "V_hm3 = sum_k coefficients[k] * (cota_msnm - h_ref)^k",
+   "exact": true,
+   "degree": 2,
+   "h_ref_msnm": 508.0,
+   "coefficients": [
+    62.302399999378686,
+    4.755600000122954,
+    0.036600000041489014
+   ],
+   "coefficients_raw_h": [
+    7091.60001064374,
+    -32.43000004202988,
+    0.036600000041489014
+   ],
+   "coefficients_raw_h_note": "V = sum_k c[k] * cota^k (ascending); ill-conditioned, prefer the centred form",
+   "valid_cota_range_msnm": [
+    501.0,
+    510.0
+   ],
+   "max_abs_residual_hm3": 2.6393763334908726e-06,
+   "n_points_used": 6243,
+   "n_distinct_cotas_used": 28,
+   "n_points_rejected": 2,
+   "case_months": [
+    "2019-06",
+    "2019-09",
+    "2019-12",
+    "2020-03",
+    "2020-06",
+    "2020-10",
+    "2021-01",
+    "2021-04",
+    "2021-07",
+    "2021-10",
+    "2022-01",
+    "2022-04",
+    "2022-07",
+    "2022-10",
+    "2023-01",
+    "2023-04",
+    "2023-07",
+    "2023-10",
+    "2024-01",
+    "2024-04",
+    "2024-07",
+    "2024-10",
+    "2025-01",
+    "2025-04",
+    "2025-07",
+    "2025-10",
+    "2026-03",
+    "2026-05",
+    "2026-07",
+    "2026-10",
+    "2026-11"
+   ],
+   "inverse": {
+    "form": "polynomial",
+    "definition": "cota_msnm = sum_k coefficients[k] * (V_hm3 - v_ref)^k",
+    "v_ref_hm3": 51.0,
+    "coefficients": [
+     505.5783008599431,
+     0.21842033734049726,
+     -0.0003835075597498434,
+     1.3385613868635015e-06
+    ],
+    "max_abs_error_m": 0.00024527896891868295,
+    "valid_volume_range_hm3": [
+     30.806600000550965,
+     71.95999999979055
+    ],
+    "note": "fitted to the forward function; eval_cota_volumen.py inverts exactly by bisection"
+   },
+   "lake": "Embalse Pangue",
+   "notes": "Quadratic, exact. DGA capacity 83 Mill m3 is not on this curve (V(510)=71.96 hm3): different reference.",
+   "sources": [
+    {
+     "case_month": "2019-06",
+     "workbook": "IPLP20190601_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2019/06/PLP20190601.zip"
+    },
+    {
+     "case_month": "2019-09",
+     "workbook": "IPLP20190901_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2019/09/PLP20190901.zip"
+    },
+    {
+     "case_month": "2019-12",
+     "workbook": "IPLP20191201.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2019/12/PLP20191201_Mensual.zip"
+    },
+    {
+     "case_month": "2020-03",
+     "workbook": "IPLP20200301_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2020/03/PLP20200301_mensual.zip"
+    },
+    {
+     "case_month": "2020-06",
+     "workbook": "IPLP20200601_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2020/06/PLP20200601_mensual.zip"
+    },
+    {
+     "case_month": "2020-10",
+     "workbook": "IPLP20201001_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2020/10/PLP20201001_mensual.zip"
+    },
+    {
+     "case_month": "2021-01",
+     "workbook": "IPLP20210101_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/01/PLP20210101_mensual.zip"
+    },
+    {
+     "case_month": "2021-04",
+     "workbook": "IPLP20210401_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/04/PLP20210401_mensual.zip"
+    },
+    {
+     "case_month": "2021-07",
+     "workbook": "IPLP20210701_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/07/PLP20210701_mensual.zip"
+    },
+    {
+     "case_month": "2021-10",
+     "workbook": "IPLP20211001_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/11/PLP20211001_mensual.zip"
+    },
+    {
+     "case_month": "2022-01",
+     "workbook": "IPLP20220101_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/02/PLP20220101_mensual.zip"
+    },
+    {
+     "case_month": "2022-04",
+     "workbook": "IPLP20220401_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/05/PLP20220401_mensual.zip"
+    },
+    {
+     "case_month": "2022-07",
+     "workbook": "IPLP20220701_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/08/PLP20220701_mensual.zip"
+    },
+    {
+     "case_month": "2022-10",
+     "workbook": "IPLP20221001_casobase.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/11/PLP20221001_mensual.zip"
+    },
+    {
+     "case_month": "2023-01",
+     "workbook": "IPLP20230101_casobase.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/01/PLP20230101_mensual.zip"
+    },
+    {
+     "case_month": "2023-04",
+     "workbook": "IPLP20230401_casobase.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/05/PLP20230401_mensual.zip"
+    },
+    {
+     "case_month": "2023-07",
+     "workbook": "IPLP202307_casobase_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/07/PLP202307_mensual.zip"
+    },
+    {
+     "case_month": "2023-10",
+     "workbook": "IPLP202310_prgmes.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/11/PLP202310_mensual.zip"
+    },
+    {
+     "case_month": "2024-01",
+     "workbook": "IPLP202401_prgmes.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/02/PLP202401_mensual.zip"
+    },
+    {
+     "case_month": "2024-04",
+     "workbook": "IPLP20240402_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/05/PLP202404_mensual.zip"
+    },
+    {
+     "case_month": "2024-07",
+     "workbook": "IPLP20240702_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/08/PLP202407_mensual.zip"
+    },
+    {
+     "case_month": "2024-10",
+     "workbook": "IPLP20241008_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/11/PLP202410_mensual.zip"
+    },
+    {
+     "case_month": "2025-01",
+     "workbook": "IPLP20250114_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/02/PLP202501_mensual.zip"
+    },
+    {
+     "case_month": "2025-04",
+     "workbook": "IPLP20250404_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/05/PLP202504_mensual.zip"
+    },
+    {
+     "case_month": "2025-07",
+     "workbook": "IPLP20250701_casobase_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/07/PLP202507_mensual-1.zip"
+    },
+    {
+     "case_month": "2025-10",
+     "workbook": "IPLP20251003_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/11/PLP202510_mensual.zip"
+    },
+    {
+     "case_month": "2026-03",
+     "workbook": "IPLP20260303_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/04/PLP202603_mensual.zip"
+    },
+    {
+     "case_month": "2026-05",
+     "workbook": "IPLP20260501_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/06/PLP202605_mensual.zip"
+    },
+    {
+     "case_month": "2026-07",
+     "workbook": "IPLP20260703_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/08/PLP202607_mensual.zip"
+    },
+    {
+     "case_month": "2026-10",
+     "workbook": "IPLP20261006_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/11/PLP202610_mensual.zip"
+    },
+    {
+     "case_month": "2026-11",
+     "workbook": "IPLP20261106_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/12/PLP202611_mensual.zip"
+    }
+   ],
+   "crosscheck_dga_capacity_mill_m3": {
+    "value": 83,
+    "url": "https://dga.mop.gob.cl/uploads/sites/13/2026/02/2026-03-16-Boletin-hidrometeorologico.pdf"
+   }
+  },
+  "PEHUENCHE": {
+   "reservoir": "PEHUENCHE",
+   "addin_function": "Vol_PEHUENCHE",
+   "units": {
+    "cota": "m.s.n.m.",
+    "volumen": "hm3"
+   },
+   "form": "polynomial",
+   "definition": "V_hm3 = sum_k coefficients[k] * (cota_msnm - h_ref)^k",
+   "exact": true,
+   "degree": 2,
+   "h_ref_msnm": 645.0,
+   "coefficients": [
+    121.6159275068601,
+    3.9017340013449746,
+    0.03588009982560997
+   ],
+   "coefficients_raw_h": [
+    12532.016026588737,
+    -42.38359477369188,
+    0.03588009982560997
+   ],
+   "coefficients_raw_h_note": "V = sum_k c[k] * cota^k (ascending); ill-conditioned, prefer the centred form",
+   "valid_cota_range_msnm": [
+    640.81,
+    648.63
+   ],
+   "max_abs_residual_hm3": 5.662805051542819e-07,
+   "n_points_used": 125,
+   "n_distinct_cotas_used": 34,
+   "n_points_rejected": 0,
+   "case_months": [
+    "2019-06",
+    "2019-09",
+    "2019-12",
+    "2020-03",
+    "2020-06",
+    "2020-10",
+    "2021-01",
+    "2021-04",
+    "2021-07",
+    "2021-10",
+    "2022-01",
+    "2022-04",
+    "2022-07",
+    "2022-10",
+    "2023-01",
+    "2023-04",
+    "2023-07",
+    "2023-10",
+    "2024-01",
+    "2024-04",
+    "2024-07",
+    "2024-10",
+    "2025-01",
+    "2025-04",
+    "2025-07",
+    "2025-10",
+    "2026-03",
+    "2026-05",
+    "2026-07",
+    "2026-10",
+    "2026-11"
+   ],
+   "inverse": {
+    "form": "polynomial",
+    "definition": "cota_msnm = sum_k coefficients[k] * (V_hm3 - v_ref)^k",
+    "v_ref_hm3": 121.0,
+    "coefficients": [
+     644.8419892107519,
+     0.257042061345565,
+     -0.0006127751221442707,
+     2.9182255710505445e-06
+    ],
+    "max_abs_error_m": 0.00021533376798288373,
+    "valid_volume_range_hm3": [
+     105.89757666177285,
+     136.25201041913442
+    ],
+    "note": "fitted to the forward function; eval_cota_volumen.py inverts exactly by bisection"
+   },
+   "lake": "Embalse Melado (C. Pehuenche)",
+   "notes": "Quadratic, exact.",
+   "sources": [
+    {
+     "case_month": "2019-06",
+     "workbook": "IPLP20190601_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2019/06/PLP20190601.zip"
+    },
+    {
+     "case_month": "2019-09",
+     "workbook": "IPLP20190901_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2019/09/PLP20190901.zip"
+    },
+    {
+     "case_month": "2019-12",
+     "workbook": "IPLP20191201.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2019/12/PLP20191201_Mensual.zip"
+    },
+    {
+     "case_month": "2020-03",
+     "workbook": "IPLP20200301_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2020/03/PLP20200301_mensual.zip"
+    },
+    {
+     "case_month": "2020-06",
+     "workbook": "IPLP20200601_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2020/06/PLP20200601_mensual.zip"
+    },
+    {
+     "case_month": "2020-10",
+     "workbook": "IPLP20201001_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2020/10/PLP20201001_mensual.zip"
+    },
+    {
+     "case_month": "2021-01",
+     "workbook": "IPLP20210101_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/01/PLP20210101_mensual.zip"
+    },
+    {
+     "case_month": "2021-04",
+     "workbook": "IPLP20210401_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/04/PLP20210401_mensual.zip"
+    },
+    {
+     "case_month": "2021-07",
+     "workbook": "IPLP20210701_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/07/PLP20210701_mensual.zip"
+    },
+    {
+     "case_month": "2021-10",
+     "workbook": "IPLP20211001_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/11/PLP20211001_mensual.zip"
+    },
+    {
+     "case_month": "2022-01",
+     "workbook": "IPLP20220101_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/02/PLP20220101_mensual.zip"
+    },
+    {
+     "case_month": "2022-04",
+     "workbook": "IPLP20220401_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/05/PLP20220401_mensual.zip"
+    },
+    {
+     "case_month": "2022-07",
+     "workbook": "IPLP20220701_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/08/PLP20220701_mensual.zip"
+    },
+    {
+     "case_month": "2022-10",
+     "workbook": "IPLP20221001_casobase.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/11/PLP20221001_mensual.zip"
+    },
+    {
+     "case_month": "2023-01",
+     "workbook": "IPLP20230101_casobase.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/01/PLP20230101_mensual.zip"
+    },
+    {
+     "case_month": "2023-04",
+     "workbook": "IPLP20230401_casobase.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/05/PLP20230401_mensual.zip"
+    },
+    {
+     "case_month": "2023-07",
+     "workbook": "IPLP202307_casobase_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/07/PLP202307_mensual.zip"
+    },
+    {
+     "case_month": "2023-10",
+     "workbook": "IPLP202310_prgmes.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/11/PLP202310_mensual.zip"
+    },
+    {
+     "case_month": "2024-01",
+     "workbook": "IPLP202401_prgmes.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/02/PLP202401_mensual.zip"
+    },
+    {
+     "case_month": "2024-04",
+     "workbook": "IPLP20240402_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/05/PLP202404_mensual.zip"
+    },
+    {
+     "case_month": "2024-07",
+     "workbook": "IPLP20240702_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/08/PLP202407_mensual.zip"
+    },
+    {
+     "case_month": "2024-10",
+     "workbook": "IPLP20241008_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/11/PLP202410_mensual.zip"
+    },
+    {
+     "case_month": "2025-01",
+     "workbook": "IPLP20250114_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/02/PLP202501_mensual.zip"
+    },
+    {
+     "case_month": "2025-04",
+     "workbook": "IPLP20250404_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/05/PLP202504_mensual.zip"
+    },
+    {
+     "case_month": "2025-07",
+     "workbook": "IPLP20250701_casobase_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/07/PLP202507_mensual-1.zip"
+    },
+    {
+     "case_month": "2025-10",
+     "workbook": "IPLP20251003_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/11/PLP202510_mensual.zip"
+    },
+    {
+     "case_month": "2026-03",
+     "workbook": "IPLP20260303_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/04/PLP202603_mensual.zip"
+    },
+    {
+     "case_month": "2026-05",
+     "workbook": "IPLP20260501_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/06/PLP202605_mensual.zip"
+    },
+    {
+     "case_month": "2026-07",
+     "workbook": "IPLP20260703_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/08/PLP202607_mensual.zip"
+    },
+    {
+     "case_month": "2026-10",
+     "workbook": "IPLP20261006_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/11/PLP202610_mensual.zip"
+    },
+    {
+     "case_month": "2026-11",
+     "workbook": "IPLP20261106_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/12/PLP202611_mensual.zip"
+    }
+   ]
+  },
+  "RALCO": {
+   "reservoir": "RALCO",
+   "addin_function": "Vol_RALCO",
+   "units": {
+    "cota": "m.s.n.m.",
+    "volumen": "hm3"
+   },
+   "form": "polynomial",
+   "definition": "V_hm3 = sum_k coefficients[k] * (cota_msnm - h_ref)^k",
+   "exact": true,
+   "degree": 3,
+   "h_ref_msnm": 713.0,
+   "coefficients": [
+    830.2644356332502,
+    25.229377405796363,
+    0.2678045131759774,
+    0.0009869006391680375
+   ],
+   "coefficients_raw_h": [
+    -238733.77880262415,
+    1148.4692147165008,
+    -1.8431759540044548,
+    0.0009869006391680375
+   ],
+   "coefficients_raw_h_note": "V = sum_k c[k] * cota^k (ascending); ill-conditioned, prefer the centred form",
+   "valid_cota_range_msnm": [
+    692.0,
+    725.0
+   ],
+   "max_abs_residual_hm3": 4.354702616637951e-05,
+   "n_points_used": 6267,
+   "n_distinct_cotas_used": 125,
+   "n_points_rejected": 1,
+   "case_months": [
+    "2019-06",
+    "2019-09",
+    "2019-12",
+    "2020-03",
+    "2020-06",
+    "2020-10",
+    "2021-01",
+    "2021-04",
+    "2021-07",
+    "2021-10",
+    "2022-01",
+    "2022-04",
+    "2022-07",
+    "2022-10",
+    "2023-01",
+    "2023-04",
+    "2023-07",
+    "2023-10",
+    "2024-01",
+    "2024-04",
+    "2024-07",
+    "2024-10",
+    "2025-01",
+    "2025-04",
+    "2025-07",
+    "2025-10",
+    "2026-03",
+    "2026-05",
+    "2026-07",
+    "2026-10",
+    "2026-11"
+   ],
+   "inverse": {
+    "form": "polynomial",
+    "definition": "cota_msnm = sum_k coefficients[k] * (V_hm3 - v_ref)^k",
+    "v_ref_hm3": 722.0,
+    "coefficients": [
+     708.4969447740914,
+     0.04371361206986017,
+     -2.1215112637203837e-05,
+     1.685328175115305e-08,
+     -1.724956550247289e-11,
+     2.140109680267747e-14,
+     -1.6394035683064024e-17
+    ],
+    "max_abs_error_m": 0.0008728803459234769,
+    "valid_volume_range_hm3": [
+     409.4096136027974,
+     1173.2861787046297
+    ],
+    "note": "fitted to the forward function; eval_cota_volumen.py inverts exactly by bisection"
+   },
+   "lake": "Embalse Ralco",
+   "notes": "Cubic, exact (4e-5 hm3). The IPLP 'Embalses' sheet hard-codes 1174.1957 hm3 at 725 m.s.n.m. (not an add-in call); the add-in gives 1173.2862 hm3. DGA lists 1174 Mill m3.",
+   "sources": [
+    {
+     "case_month": "2019-06",
+     "workbook": "IPLP20190601_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2019/06/PLP20190601.zip"
+    },
+    {
+     "case_month": "2019-09",
+     "workbook": "IPLP20190901_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2019/09/PLP20190901.zip"
+    },
+    {
+     "case_month": "2019-12",
+     "workbook": "IPLP20191201.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2019/12/PLP20191201_Mensual.zip"
+    },
+    {
+     "case_month": "2020-03",
+     "workbook": "IPLP20200301_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2020/03/PLP20200301_mensual.zip"
+    },
+    {
+     "case_month": "2020-06",
+     "workbook": "IPLP20200601_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2020/06/PLP20200601_mensual.zip"
+    },
+    {
+     "case_month": "2020-10",
+     "workbook": "IPLP20201001_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2020/10/PLP20201001_mensual.zip"
+    },
+    {
+     "case_month": "2021-01",
+     "workbook": "IPLP20210101_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/01/PLP20210101_mensual.zip"
+    },
+    {
+     "case_month": "2021-04",
+     "workbook": "IPLP20210401_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/04/PLP20210401_mensual.zip"
+    },
+    {
+     "case_month": "2021-07",
+     "workbook": "IPLP20210701_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/07/PLP20210701_mensual.zip"
+    },
+    {
+     "case_month": "2021-10",
+     "workbook": "IPLP20211001_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/11/PLP20211001_mensual.zip"
+    },
+    {
+     "case_month": "2022-01",
+     "workbook": "IPLP20220101_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/02/PLP20220101_mensual.zip"
+    },
+    {
+     "case_month": "2022-04",
+     "workbook": "IPLP20220401_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/05/PLP20220401_mensual.zip"
+    },
+    {
+     "case_month": "2022-07",
+     "workbook": "IPLP20220701_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/08/PLP20220701_mensual.zip"
+    },
+    {
+     "case_month": "2022-10",
+     "workbook": "IPLP20221001_casobase.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/11/PLP20221001_mensual.zip"
+    },
+    {
+     "case_month": "2023-01",
+     "workbook": "IPLP20230101_casobase.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/01/PLP20230101_mensual.zip"
+    },
+    {
+     "case_month": "2023-04",
+     "workbook": "IPLP20230401_casobase.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/05/PLP20230401_mensual.zip"
+    },
+    {
+     "case_month": "2023-07",
+     "workbook": "IPLP202307_casobase_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/07/PLP202307_mensual.zip"
+    },
+    {
+     "case_month": "2023-10",
+     "workbook": "IPLP202310_prgmes.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/11/PLP202310_mensual.zip"
+    },
+    {
+     "case_month": "2024-01",
+     "workbook": "IPLP202401_prgmes.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/02/PLP202401_mensual.zip"
+    },
+    {
+     "case_month": "2024-04",
+     "workbook": "IPLP20240402_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/05/PLP202404_mensual.zip"
+    },
+    {
+     "case_month": "2024-07",
+     "workbook": "IPLP20240702_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/08/PLP202407_mensual.zip"
+    },
+    {
+     "case_month": "2024-10",
+     "workbook": "IPLP20241008_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/11/PLP202410_mensual.zip"
+    },
+    {
+     "case_month": "2025-01",
+     "workbook": "IPLP20250114_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/02/PLP202501_mensual.zip"
+    },
+    {
+     "case_month": "2025-04",
+     "workbook": "IPLP20250404_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/05/PLP202504_mensual.zip"
+    },
+    {
+     "case_month": "2025-07",
+     "workbook": "IPLP20250701_casobase_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/07/PLP202507_mensual-1.zip"
+    },
+    {
+     "case_month": "2025-10",
+     "workbook": "IPLP20251003_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/11/PLP202510_mensual.zip"
+    },
+    {
+     "case_month": "2026-03",
+     "workbook": "IPLP20260303_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/04/PLP202603_mensual.zip"
+    },
+    {
+     "case_month": "2026-05",
+     "workbook": "IPLP20260501_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/06/PLP202605_mensual.zip"
+    },
+    {
+     "case_month": "2026-07",
+     "workbook": "IPLP20260703_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/08/PLP202607_mensual.zip"
+    },
+    {
+     "case_month": "2026-10",
+     "workbook": "IPLP20261006_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/11/PLP202610_mensual.zip"
+    },
+    {
+     "case_month": "2026-11",
+     "workbook": "IPLP20261106_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/12/PLP202611_mensual.zip"
+    }
+   ],
+   "crosscheck_dga_capacity_mill_m3": {
+    "value": 1174,
+    "url": "https://dga.mop.gob.cl/uploads/sites/13/2026/02/2026-03-16-Boletin-hidrometeorologico.pdf"
+   }
+  },
+  "RAPEL": {
+   "reservoir": "RAPEL",
+   "addin_function": "Vol_RAPEL",
+   "units": {
+    "cota": "m.s.n.m.",
+    "volumen": "hm3"
+   },
+   "form": "polynomial",
+   "definition": "V_hm3 = sum_k coefficients[k] * (cota_msnm - h_ref)^k",
+   "exact": true,
+   "degree": 3,
+   "h_ref_msnm": 104.0,
+   "coefficients": [
+    486.5710779619347,
+    73.00372307961781,
+    3.5775129877019123,
+    0.06012031381600305
+   ],
+   "coefficients_raw_h": [
+    -36038.61232765889,
+    1279.664964339287,
+    -15.18002492289104,
+    0.06012031381600305
+   ],
+   "coefficients_raw_h_note": "V = sum_k c[k] * cota^k (ascending); ill-conditioned, prefer the centred form",
+   "valid_cota_range_msnm": [
+    97.0,
+    105.0
+   ],
+   "max_abs_residual_hm3": 6.38433060657917e-05,
+   "n_points_used": 7207,
+   "n_distinct_cotas_used": 183,
+   "n_points_rejected": 1,
+   "case_months": [
+    "2019-06",
+    "2019-09",
+    "2019-12",
+    "2020-03",
+    "2020-06",
+    "2020-10",
+    "2021-01",
+    "2021-04",
+    "2021-07",
+    "2021-10",
+    "2022-01",
+    "2022-04",
+    "2022-07",
+    "2022-10",
+    "2023-01",
+    "2023-04",
+    "2023-07",
+    "2023-10",
+    "2024-01",
+    "2024-04",
+    "2024-07",
+    "2024-10",
+    "2025-01",
+    "2025-04",
+    "2025-07",
+    "2025-10",
+    "2026-03",
+    "2026-05",
+    "2026-07",
+    "2026-10",
+    "2026-11"
+   ],
+   "inverse": {
+    "form": "polynomial",
+    "definition": "cota_msnm = sum_k coefficients[k] * (V_hm3 - v_ref)^k",
+    "v_ref_hm3": 298.0,
+    "coefficients": [
+     100.99727741539864,
+     0.018818735131009203,
+     -2.0106379674425106e-05,
+     3.514442512760699e-08,
+     -8.552114128855985e-11,
+     2.384808378078421e-13,
+     -3.449981537249845e-16
+    ],
+    "max_abs_error_m": 0.0007715627207147691,
+    "valid_volume_range_hm3": [
+     130.22188516311468,
+     563.2124343430704
+    ],
+    "note": "fitted to the forward function; eval_cota_volumen.py inverts exactly by bisection"
+   },
+   "lake": "Embalse Rapel",
+   "notes": "Cubic, exact (6e-5 hm3).",
+   "sources": [
+    {
+     "case_month": "2019-06",
+     "workbook": "IPLP20190601_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2019/06/PLP20190601.zip"
+    },
+    {
+     "case_month": "2019-09",
+     "workbook": "IPLP20190901_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2019/09/PLP20190901.zip"
+    },
+    {
+     "case_month": "2019-12",
+     "workbook": "IPLP20191201.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2019/12/PLP20191201_Mensual.zip"
+    },
+    {
+     "case_month": "2020-03",
+     "workbook": "IPLP20200301_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2020/03/PLP20200301_mensual.zip"
+    },
+    {
+     "case_month": "2020-06",
+     "workbook": "IPLP20200601_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2020/06/PLP20200601_mensual.zip"
+    },
+    {
+     "case_month": "2020-10",
+     "workbook": "IPLP20201001_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2020/10/PLP20201001_mensual.zip"
+    },
+    {
+     "case_month": "2021-01",
+     "workbook": "IPLP20210101_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/01/PLP20210101_mensual.zip"
+    },
+    {
+     "case_month": "2021-04",
+     "workbook": "IPLP20210401_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/04/PLP20210401_mensual.zip"
+    },
+    {
+     "case_month": "2021-07",
+     "workbook": "IPLP20210701_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/07/PLP20210701_mensual.zip"
+    },
+    {
+     "case_month": "2021-10",
+     "workbook": "IPLP20211001_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2021/11/PLP20211001_mensual.zip"
+    },
+    {
+     "case_month": "2022-01",
+     "workbook": "IPLP20220101_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/02/PLP20220101_mensual.zip"
+    },
+    {
+     "case_month": "2022-04",
+     "workbook": "IPLP20220401_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/05/PLP20220401_mensual.zip"
+    },
+    {
+     "case_month": "2022-07",
+     "workbook": "IPLP20220701_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/08/PLP20220701_mensual.zip"
+    },
+    {
+     "case_month": "2022-10",
+     "workbook": "IPLP20221001_casobase.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2022/11/PLP20221001_mensual.zip"
+    },
+    {
+     "case_month": "2023-01",
+     "workbook": "IPLP20230101_casobase.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/01/PLP20230101_mensual.zip"
+    },
+    {
+     "case_month": "2023-04",
+     "workbook": "IPLP20230401_casobase.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/05/PLP20230401_mensual.zip"
+    },
+    {
+     "case_month": "2023-07",
+     "workbook": "IPLP202307_casobase_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/07/PLP202307_mensual.zip"
+    },
+    {
+     "case_month": "2023-10",
+     "workbook": "IPLP202310_prgmes.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2023/11/PLP202310_mensual.zip"
+    },
+    {
+     "case_month": "2024-01",
+     "workbook": "IPLP202401_prgmes.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/02/PLP202401_mensual.zip"
+    },
+    {
+     "case_month": "2024-04",
+     "workbook": "IPLP20240402_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/05/PLP202404_mensual.zip"
+    },
+    {
+     "case_month": "2024-07",
+     "workbook": "IPLP20240702_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/08/PLP202407_mensual.zip"
+    },
+    {
+     "case_month": "2024-10",
+     "workbook": "IPLP20241008_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2024/11/PLP202410_mensual.zip"
+    },
+    {
+     "case_month": "2025-01",
+     "workbook": "IPLP20250114_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/02/PLP202501_mensual.zip"
+    },
+    {
+     "case_month": "2025-04",
+     "workbook": "IPLP20250404_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/05/PLP202504_mensual.zip"
+    },
+    {
+     "case_month": "2025-07",
+     "workbook": "IPLP20250701_casobase_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/07/PLP202507_mensual-1.zip"
+    },
+    {
+     "case_month": "2025-10",
+     "workbook": "IPLP20251003_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2025/11/PLP202510_mensual.zip"
+    },
+    {
+     "case_month": "2026-03",
+     "workbook": "IPLP20260303_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/04/PLP202603_mensual.zip"
+    },
+    {
+     "case_month": "2026-05",
+     "workbook": "IPLP20260501_mensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/06/PLP202605_mensual.zip"
+    },
+    {
+     "case_month": "2026-07",
+     "workbook": "IPLP20260703_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/08/PLP202607_mensual.zip"
+    },
+    {
+     "case_month": "2026-10",
+     "workbook": "IPLP20261006_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/11/PLP202610_mensual.zip"
+    },
+    {
+     "case_month": "2026-11",
+     "workbook": "IPLP20261106_casomensual.xlsm",
+     "url": "https://www.coordinador.cl/wp-content/uploads/2026/12/PLP202611_mensual.zip"
+    }
+   ],
+   "crosscheck_dga_capacity_mill_m3": {
+    "value": 695,
+    "url": "https://dga.mop.gob.cl/uploads/sites/13/2026/02/2026-03-16-Boletin-hidrometeorologico.pdf"
+   }
+  }
+ }
+}

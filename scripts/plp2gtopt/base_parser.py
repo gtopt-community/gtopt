@@ -25,6 +25,18 @@ from .compressed_open import compressed_open
 _RE_DATA_LINE = re.compile(r"^[ \t]*([^#\s][^\n]*\S|[^#\s])[ \t]*$", re.MULTILINE)
 
 
+def fortran_logical(token: str) -> bool:
+    """A Fortran list-directed LOGICAL as PLP's ``READ(..., *)`` reads it.
+
+    gfortran accepts an optional leading ``.`` followed by ``T`` / ``F``
+    in either case, the rest of the token ignored: ``T``, ``.T.``, ``t``,
+    ``.true.``, ``True`` are all true; anything else reads as false here.
+    Surrounding quotes are dropped.
+    """
+    text = token.strip().strip("'\"").lstrip(".")
+    return text[:1].upper() == "T"
+
+
 class BaseParser(BaseTextParser):
     """Abstract base class for PLP file parsers.
 

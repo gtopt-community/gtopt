@@ -50,16 +50,18 @@ constexpr double kInf = std::numeric_limits<double>::infinity();
 struct PathEdge
 {
   std::size_t to;
-  double length;  ///< x_τ·F_max + |φ| [rad]
+  double length;  ///< |x_τ|·F_max + |φ| [rad], never negative
 };
 
-/// Dijkstra distance between two buses; +inf when not connected.
+/// Dijkstra distance between two buses; +inf when not connected.  Every
+/// bus is expanded once, so the search ends whatever the edge lengths.
 [[nodiscard]] double shortest_path(
     const std::vector<std::vector<PathEdge>>& adj,
     std::size_t from,
     std::size_t to)
 {
   std::vector<double> dist(adj.size(), kInf);
+  std::vector<bool> settled(adj.size(), false);
   using Item = std::pair<double, std::size_t>;
   std::priority_queue<Item, std::vector<Item>, std::greater<>> heap;
   dist[from] = 0.0;
@@ -70,12 +72,13 @@ struct PathEdge
     if (u == to) {
       return d;
     }
-    if (d > dist[u]) {
+    if (settled[u]) {
       continue;
     }
+    settled[u] = true;
     for (const auto& e : adj[u]) {
       const double nd = d + e.length;
-      if (nd < dist[e.to]) {
+      if (!settled[e.to] && nd < dist[e.to]) {
         dist[e.to] = nd;
         heap.emplace(nd, e.to);
       }
@@ -203,7 +206,7 @@ struct ExistingGraph
 {
   std::vector<std::vector<PathEdge>> adj;
   std::vector<PendingCandidate> pending;
-  std::vector<double> drops;  ///< x_τ·F_max of the existing path edges
+  std::vector<double> drops;  ///< |x_τ|·F_max of the existing path edges
 };
 
 [[nodiscard]] ExistingGraph build_existing_graph(
@@ -285,9 +288,13 @@ struct ExistingGraph
     if (!usable || !std::isfinite(fmax)) {
       continue;
     }
-    const double length = (x_tau * fmax) + phi;
+    // |x_τ|: a series-compensated line (x < 0) turns the angle by up to
+    // |x_τ|·F_max too.  A signed length would cancel the other lines of
+    // the path (M too small, feasible points cut off).
+    const double drop = std::abs(x_tau) * fmax;
+    const double length = drop + phi;
     if (x_tau != 0.0) {
-      drops.push_back(x_tau * fmax);
+      drops.push_back(drop);
     }
     adj[a].push_back({.to = b, .length = length});
     adj[b].push_back({.to = a, .length = length});
@@ -322,7 +329,7 @@ CandidateKvls resolve(SystemContext& sc,
   auto& drops = graph.drops;
 
   // Sentinel-rating guard: a path bound far above the typical line drop
-  // (M > 1e4 · median(x_τ·F)) means sentinel ratings (e.g. tmax 9900):
+  // (M > 1e4 · median(|x_τ|·F)) means sentinel ratings (e.g. tmax 9900):
   // the big-M is as loose as the sentinel.  Warned at the horizon start
   // only (one line per candidate), debug elsewhere.
   constexpr double kLooseBigMRatio = 1e4;

@@ -133,6 +133,13 @@ struct StateVarLink
   /// value_cost_ref` (b = `elastic_base_cost`, dimensionless).  0 (test
   /// fixtures only) = legacy `penalty × col_scale(dep)` pricing.
   double value_cost_ref {0.0};
+  /// `value_cost` is a direct money price (`StateVariable::
+  /// elastic_unit_cost`, a `capainst` state: the expansion cost of one
+  /// MW as the LP books it), not VOLL × energy factor:
+  /// `elastic_value_price` returns it unchanged whatever the α blend /
+  /// base, and it is left out of the energy means
+  /// (`mean_value_energy_weight`, `elastic_value_fallback_cost`).
+  bool direct_price {false};
   /// Price of an ACCEPTED elastic repair (`forward_accept_elastic`),
   /// LP objective cost per physical unit of state violation at the
   /// target phase = `demand_fail_cost [$/MWh] × energy_equivalent_factor
@@ -285,10 +292,67 @@ struct RelaxedVarInfo
   /// units.
   double price_scale {1.0};
 
+  /// The state may not be relaxed (`StateVariable::elastic_relax` false):
+  /// its dependent column stays fixed at the trial in the clone, with no
+  /// slack and no fixing row.  The clone optimum still depends on that
+  /// trial, so every cut built from the clone carries the state with the
+  /// reduced cost of the fixed column (`pinned_link_terms`).
+  bool pinned {false};
+
   /// Implicit bool conversion: true iff the column was relaxed.
   // NOLINTNEXTLINE(google-explicit-constructor,hicpp-explicit-conversions)
   operator bool() const noexcept { return relaxed; }
 };
+
+/// Cut contribution of the states an elastic clone keeps fixed at the
+/// trial (`RelaxedVarInfo::pinned`), see `pinned_link_terms`.
+struct PinnedLinkTerms
+{
+  /// One state: coefficient `sigma` [clone objective ÷ κ per physical
+  /// state unit] on `links[link_idx].source_col`.
+  struct Term
+  {
+    std::size_t link_idx {};
+    double sigma {};
+  };
+  std::vector<Term> terms {};
+  /// Right-hand side of the terms: Σ σ_i · v̂_i, less what the dropped
+  /// terms could contribute over their source boxes.
+  double rhs {0.0};
+  /// False when a reduced cost was not finite: no valid cut exists.
+  bool finite {true};
+  /// Some |σ| (per LP unit of the fixed column) reaches the threshold:
+  /// the clone optimum depends on a fixed state.
+  bool active {false};
+};
+
+/// Terms of the states the elastic clone does NOT relax.
+///
+/// The clone optimum w is a convex function of all incoming states, the
+/// relaxed ones x_R and the fixed ones x_F.  Its subgradient is the dual
+/// of the fixing row for a relaxed state and the reduced cost rc of the
+/// fixed dependent column for a pinned one, so
+///
+///     0 >= w(x) >= w(v̂) + g_Rᵀ(x_R − v̂_R) + rcᵀ(x_F − v̂_F)
+///
+/// for every feasible x.  With σ = −g / κ and σ_F = −rc / κ the
+/// feasibility cut is  Σ_R σ·x + Σ_F σ·x >= Σ σ·v̂ + w(v̂)/κ.  Without
+/// the F terms the row holds only at x_F = v̂_F and removes feasible
+/// states.
+///
+/// @param clone  Solved elastic clone (vertex reduced costs).
+/// @param kappa  Divisor of the clone's prices (`price_scale`; 1 for a
+///               value cut in objective units).
+/// @param eps    A term with |σ| < @p eps is dropped when its largest
+///               contribution over the source box is also below @p eps;
+///               the rhs gives that contribution up, so the cut stays
+///               valid.
+[[nodiscard]] PinnedLinkTerms pinned_link_terms(
+    const LinearInterface& clone,
+    std::span<const StateVarLink> links,
+    std::span<const RelaxedVarInfo> link_infos,
+    double kappa,
+    double eps);
 
 // ─── Optimality cut ─────────────────────────────────────────────────────────
 
@@ -524,6 +588,10 @@ struct StrengthenedCutResult
 ///                                one reservoir, but it can remove
 ///                                feasible states when several are
 ///                                coupled.  See `FeasibilityCutLinks`.
+///
+/// States the clone does not relax (`RelaxedVarInfo::pinned`) enter with
+/// the reduced cost of their fixed column under both rules
+/// (`pinned_link_terms`); an empty row is returned when one is not finite.
 [[nodiscard]] auto build_feasibility_cut_physical(
     std::span<const StateVarLink> links,
     std::span<const RelaxedVarInfo> link_infos,
@@ -960,6 +1028,11 @@ struct FeasibilityCutResult
 ///     directly, skipping the wasted retry chain (the large hydrothermal case:
 ///     28 backtracks → 0).  A WARN is emitted naming the reservoirs.
 ///
+///   - When the clone optimum depends on a state it does not relax
+///     (`PinnedLinkTerms::active`) no per-state bound is valid (it holds
+///     only at the trial of that state): the vector is empty and the
+///     caller installs the aggregated cut, which carries the state.
+///
 /// @param elastic        Solved elastic clone + per-link slack info
 ///                       (non-const because reading dual prices may
 ///                       trigger ``ensure_duals()`` on the backend).
@@ -1070,6 +1143,42 @@ inline constexpr double kDefaultFcutFeasEps = 1e-6;
       return LPAlgo::dual;
   }
   return std::nullopt;
+}
+
+/// True when the elastic clone's pass-1 solve under @p opts is a cold
+/// barrier WITH crossover, i.e. it already ends on a vertex (basic
+/// solution, vertex duals):
+///   - `force_barrier_crossover` (the backend forces barrier + primal
+///     crossover over any `.prm` LPMethod), or
+///   - `algorithm == barrier` with `crossover != none`,
+/// and in both cases no `advanced_basis` (a warm start wins over
+/// `force_barrier_crossover` and turns `barrier` into a simplex method).
+/// `automatic` / `default_algo` are not counted: the solver may pick a
+/// simplex method.  Such a pass 1 gets NO `elastic_second_pass` re-solve
+/// (owner decision 2026-12-20): the "dual" pass 2 inherits the cold
+/// barrier options (`force_barrier_crossover` survives the algorithm
+/// change) and was another full barrier + crossover of the same clone.
+[[nodiscard]] constexpr bool elastic_first_pass_is_barrier_crossover(
+    const SolverOptions& opts) noexcept
+{
+  if (opts.advanced_basis) {
+    return false;
+  }
+  return opts.force_barrier_crossover
+      || (opts.algorithm == LPAlgo::barrier
+          && opts.crossover != CrossoverMode::none);
+}
+
+/// The pass-2 algorithm the elastic clone actually runs after a pass 1
+/// under @p opts: @p second_pass, or nullopt (single solve) when pass 1
+/// is barrier + crossover (`elastic_first_pass_is_barrier_crossover`).
+[[nodiscard]] constexpr std::optional<LPAlgo> effective_elastic_second_pass(
+    std::optional<LPAlgo> second_pass, const SolverOptions& opts) noexcept
+{
+  if (elastic_first_pass_is_barrier_crossover(opts)) {
+    return std::nullopt;
+  }
+  return second_pass;
 }
 
 /// Outcome of `fcut_box_clip`.
@@ -1184,34 +1293,6 @@ struct ElasticToleranceGap
     double roundoff_factor,
     double tolerance_factor,
     double feasible_eps);
-
-/// Incoming state of a TOLERANCE_ACCEPT re-solve: per link, the
-/// physical interval the dependent column may take — the clone's
-/// repaired value ± τ·col_scale (τ in LP units), intersected with the
-/// source box (a state never leaves [low, upp]); unrelaxed links stay
-/// at their trial.
-struct ToleranceAcceptState
-{
-  std::vector<double> low {};
-  std::vector<double> upp {};
-  /// Largest |clone value − trial| over the links, physical units.
-  double max_move {0.0};
-};
-
-/// The TOLERANCE_ACCEPT incoming-state box of a solved elastic clone
-/// (`std::nullopt` when the clone did not solve or the link arrays do
-/// not match).
-[[nodiscard]] std::optional<ToleranceAcceptState> tolerance_accept_state(
-    ElasticSolveResult& elastic,
-    std::span<const StateVarLink> links,
-    double tau_lp);
-
-/// Apply a `ToleranceAcceptState` to the dependent columns of
-/// @p target_li and clear it.  False (nothing applied) when it is empty
-/// or does not match @p links.
-bool apply_tolerance_state(std::span<const StateVarLink> links,
-                           ToleranceAcceptState& state,
-                           LinearInterface& target_li);
 
 /// A requirement row an accepted repair may relax
 /// (`forward_accept_elastic`): an installed feasibility cut of the phase
@@ -1436,6 +1517,11 @@ struct PlpFeasibilityCuts
 ///   * no all-upper degenerate-family drop,
 ///   * no fallback aggregated cut.
 ///
+/// Exception: when the clone optimum depends on a state the clone does
+/// not relax (`PinnedLinkTerms::active`; PLP has no such state) a
+/// single-variable row holds only at the trial of that state, so the one
+/// aggregated cut of `build_elastic_recursive_cut` is returned instead.
+///
 /// @param elastic   Solved elastic clone + per-link slack info
 ///                  (non-const: reading duals may trigger
 ///                  `ensure_duals()`).  `elastic.solved == false`
@@ -1513,6 +1599,10 @@ struct PlpFeasibilityCuts
 /// optimal dual is a subgradient — `V(x) ≥ V(v̂) + σ̃ᵀ(x − v̂)` with
 /// `σ̃ = −σ`, and feasibility requires `V(x) ≤ 0` — so the cut is
 /// valid even at degenerate vertices.
+///
+/// States the clone does not relax (`RelaxedVarInfo::pinned`) enter with
+/// σ_i = −rc_i / κ, the reduced cost of their fixed column
+/// (`pinned_link_terms`): V depends on their trial too.
 ///
 /// σ zero-guard: `|σ| < fact_eps + 2⁻³⁶ → 0`; non-finite duals are
 /// zeroed with a WARN.  Coefficients are emitted per-physical-unit

@@ -28,7 +28,7 @@ What changes under ``hard_first`` (every item screened first with
   too: a level no operation can reach is clipped;
 * irrigation-diversion FlowRights with ``fmin = 0`` and no target lose
   their inert ``fcost`` (nothing to fail);
-* ``model_options.battery_cost_eps`` / ``loss_cost_eps`` default to
+* ``model_options.battery_cost_eps`` / ``loss_thermal_cost`` default to
   0.1 USD/MWh (small real costs, wanted).
 
 A rule perfect operation cannot meet in some hydrology is handled by
@@ -142,11 +142,11 @@ _MAX_LISTED = 24
 
 
 def apply_cost_eps(model_options: dict[str, Any], rules_mode: str) -> None:
-    """Default ``battery_cost_eps`` / ``loss_cost_eps`` under hard_first."""
+    """Default ``battery_cost_eps`` / ``loss_thermal_cost`` under hard_first."""
     if rules_mode != "hard_first":
         return
     model_options.setdefault("battery_cost_eps", DEFAULT_COST_EPS)
-    model_options.setdefault("loss_cost_eps", DEFAULT_COST_EPS)
+    model_options.setdefault("loss_thermal_cost", DEFAULT_COST_EPS)
 
 
 class RulesPolicy:

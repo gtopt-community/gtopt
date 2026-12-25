@@ -53,7 +53,14 @@ _TANK_FIELDS = (
     "spot_cost",
     "spot_integer",
     "spot_annual_max",
-    "spillway_cost",
+    "surplus_mode",
+    "flare_cost",
+    "flare_capacity",
+    "diversion_cost",
+    "diversion_value",
+    "diversion_max",
+    "boil_off_handling_cost",
+    "regas_fuel_share",
 )
 
 #: Pipe fields copied verbatim when present in the gasnet description.
@@ -177,6 +184,16 @@ def _lng_terminal(
         "use_state_variable": True,
     }
     term.update({k: tank[k] for k in _TANK_FIELDS if k in tank})
+    if "spillway_cost" in tank:
+        # The former liquid vent [$/m³ LNG]: gtopt flares vapour at the
+        # terminal's gas node, priced per km³ of gas.
+        if "surplus_mode" in tank or "flare_cost" in tank:
+            raise ValueError(
+                f"LNG source {name}: tank.spillway_cost is the former vent;"
+                " with surplus_mode / flare_cost give only those"
+            )
+        term["surplus_mode"] = "flare"
+        term["flare_cost"] = float(tank["spillway_cost"]) / factor
     if "sendout_max" not in term:
         rate, _ = source_rate(s, prof, opts)
         term["sendout_max"] = rate / factor

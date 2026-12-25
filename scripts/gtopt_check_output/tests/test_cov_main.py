@@ -181,7 +181,7 @@ def test_emit_overrides_file(
     data = json.loads(out_file.read_text())
     assert data["line_array"]
     err = capsys.readouterr().err
-    assert "wrote 1 loss_cost_eps override(s)" in err
+    assert "wrote 1 loss_thermal_cost override(s)" in err
     assert "note:" in err
 
 

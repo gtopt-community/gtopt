@@ -779,6 +779,95 @@ class TestLajaWriter:
         cap = text[text.index("constraint laja_retiro_maximo") :]
         assert "flow_right('laja_qfilt')" not in cap[: cap.index(";")]
 
+    @staticmethod
+    def _rule_at(rule, month, inflow):
+        """Python evaluation of an inflow fmin_rule (RightBoundRule)."""
+        segs = sorted(
+            (sg for sg in rule["segments"] if month in sg["months"]),
+            key=lambda sg: sg["volume"],
+        )
+        active = [sg for sg in segs if sg["volume"] <= inflow][-1]
+        return max(active["constant"] + active["slope"] * inflow, rule["floor"])
+
+    @pytest.mark.parametrize("seepage", [False, True])
+    def test_qdefm_per_hydrology(self, laja_config, tmp_path, seepage):
+        """laja_qdefm_inflow = hydrology (PLP GetQsLajaM): the carrier is
+        an inflow rule over the hoya Flows, pinned at its value (no
+        fmax), equal to the per-stage formula at every inflow."""
+        from gtopt_expand.laja_agreement import _qdefm_base, _qdefm_value
+
+        class _Stages:
+            def get_all(self):
+                return [
+                    {"number": 1, "month": 12},
+                    {"number": 2, "month": 6},
+                    {"number": 3, "month": 12},
+                    {"number": 4, "month": 1},
+                ]
+
+        cfg = dict(laja_config)
+        cfg["q_hoya_inter"] = [60.0, 80.0, 60.0, 60.0]
+        cfg["hoya_flow_refs"] = ["HoyaA", "HoyaB"]
+        cfg["irrigation_options"] = {"laja_qdefm_inflow": "hydrology"}
+        if seepage:
+            cfg["filtration_segments"] = [
+                {"volume": 0.0, "slope": 0.0, "constant": 10.0},
+                {"volume": 500.0, "slope": 0.01, "constant": 5.0},
+            ]
+        writer = LajaWriter(cfg, stage_parser=_Stages())
+        frs = {fr["name"]: fr for fr in writer.flow_rights}
+        carrier = frs["laja_qdefm"]
+        assert "fmax" not in carrier and "fmin" not in carrier
+        rule = carrier["fmin_rule"]
+        assert rule["axis"] == "inflow"
+        assert rule["flows"] == ["HoyaA", "HoyaB"]
+        assert rule["aggregate"] == "stage_mean"
+        # Same December demand in stages 1 and 3: one carrier.
+        assert "laja_qdefm_2" not in frs
+        # gtopt needs the whole list sorted by breakpoint (months ignored).
+        volumes = [sg["volume"] for sg in rule["segments"]]
+        assert volumes == sorted(volumes)
+        # December: QP=90, QN=53, QE=0, QS=3.5, QFilt=47.
+        formula = _qdefm_base if seepage else _qdefm_value
+        for q in (0.0, 30.0, 43.0, 60.0, 90.0, 200.0):
+            assert self._rule_at(rule, "december", q) == pytest.approx(
+                formula(90.0, 53.0, 0.0, 3.5, q, 47.0)
+            )
+            assert self._rule_at(rule, "june", q) == pytest.approx(0.0)
+        if seepage:
+            qfilt = frs["laja_qfilt"]
+            assert qfilt["fmin_rule"] == rule
+            assert "fmax" not in qfilt
+            assert qfilt["bound_rule"]["segments"] == cfg["filtration_segments"]
+        else:
+            assert "laja_qfilt" not in frs
+
+        writer.generate_pampl(tmp_path)
+        text = (tmp_path / "laja.pampl").read_text(encoding="utf-8")
+        cap = text[text.index("constraint laja_retiro_maximo") :]
+        cap = cap[: cap.index(";")]
+        assert "flow_right('laja_qdefm').flow <= 0, for(stage in {1, 2, 3, 4})" in cap
+        assert ("flow_right('laja_qfilt').flow" in cap) is seepage
+
+    def test_qdefm_hydrology_needs_flow_refs(self, laja_config):
+        """Without the hoya Flow references the mean series stays."""
+
+        class _Stages:
+            def get_all(self):
+                return [{"number": 1, "month": 12}]
+
+        cfg = dict(laja_config)
+        cfg["q_hoya_inter"] = [60.0]
+        cfg["irrigation_options"] = {"laja_qdefm_inflow": "hydrology"}
+        carrier = next(
+            fr
+            for fr in LajaWriter(cfg, stage_parser=_Stages()).flow_rights
+            if fr["name"] == "laja_qdefm"
+        )
+        fmax = carrier["fmax"]
+        assert (fmax[0][0] if isinstance(fmax, list) else fmax) == pytest.approx(39.5)
+        assert "fmin_rule" not in carrier
+
     def test_pure_netting_functions(self):
         """The GetQsLajaM arithmetic is exposed as pure functions."""
         from gtopt_expand.laja_agreement import _netted_primary, _qdefm_value
@@ -1133,8 +1222,11 @@ class TestLajaWriter:
             assert "reset_month" not in vr  # economies carry forward
 
     def test_usage_cost_elec(self, laja_config):
-        """Electric usage cost is a NEGATIVE uvalue (PLP charges qde flow)."""
-        writer = LajaWriter(laja_config)
+        """Electric usage cost is a NEGATIVE uvalue (PLP charges qde flow).
+
+        Only under ``rules_mode = legacy``: hard_first drops it.
+        """
+        writer = LajaWriter({**laja_config, "rules_mode": "legacy"})
         elec = next(
             fr for fr in writer.flow_rights if fr["name"] == "laja_der_electrico"
         )

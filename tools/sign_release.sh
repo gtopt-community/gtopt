@@ -20,8 +20,9 @@
 # key is written to a private temporary file (umask 077) removed on exit.
 #
 # Without a key the script writes SHA256SUMS only, prints a notice and
-# exits 0 -- the release workflow then publishes unsigned (but still
-# attested) assets.  --require-key turns a missing key into exit 1.
+# exits 0 (dry runs).  --require-key turns a missing key into exit 1: the
+# release workflow passes it on every tag push, so a tagged release is
+# never published unsigned (it is also attested there).
 #
 # Verify with tools/verify_release.sh.
 

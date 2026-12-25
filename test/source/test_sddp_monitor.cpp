@@ -266,6 +266,7 @@ TEST_CASE("write_solver_status produces valid JSON")  // NOLINT
       .aperture_infeasible = 5,
       .aperture_failed = 1,
       .aperture_dropped_last_iteration = 2,
+      .aperture_fcuts_last_iteration = 3,
       .aperture_fcuts = 4,
       .aperture_fcut_fallbacks = 1,
       .aperture_fcut_switched = 2,
@@ -364,6 +365,9 @@ TEST_CASE("write_solver_status produces valid JSON")  // NOLINT
   CHECK(monitor_json_value<int>(content,
                                 "aperture_summary.dropped_last_iteration")
         == 2);
+  CHECK(
+      monitor_json_value<int>(content, "aperture_summary.fcuts_last_iteration")
+      == 3);
   CHECK(monitor_json_value<int>(content, "aperture_summary.fcuts") == 4);
   CHECK(monitor_json_value<int>(content, "aperture_summary.fcut_fallbacks")
         == 1);
@@ -962,8 +966,15 @@ TEST_CASE(  // NOLINT
     CHECK_NOTHROW(write_solver_status(bad_path, results, 1.0, live, monitor));
   }
   // the sampler keeps ticking (and failing to write) without stopping
+  // Poll instead of one fixed sleep: on a loaded host the 5 ms sampler
+  // can miss a 50 ms window.
   const auto before = pool.calls.load();
-  std::this_thread::sleep_for(50ms);
+  const auto deadline = std::chrono::steady_clock::now() + 2s;
+  while (pool.calls.load() <= before
+         && std::chrono::steady_clock::now() < deadline)
+  {
+    std::this_thread::sleep_for(5ms);
+  }
   CHECK(pool.calls.load() > before);
   monitor.stop();
 

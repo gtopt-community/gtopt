@@ -8,6 +8,7 @@ import json
 import sys
 
 from gtopt_shared.solution_csv import ScaleObjectiveMismatchError
+from gtopt_shared.check_options import parse_args_checked
 
 from .summary import summarize_results
 
@@ -50,7 +51,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Pretty-print the JSON output with indent=2.",
     )
-    args = parser.parse_args(argv)
+    args = parse_args_checked(parser, argv)
 
     tech_map = None
     if args.tech_map:

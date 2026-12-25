@@ -26,3 +26,4 @@ pint>=0.24
 rasterio>=1.4
 pyproj>=3.6
 mcp>=2.3,<3; python_version >= '3.10'
+matpowercaseframes>=1.0

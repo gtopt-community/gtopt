@@ -27,6 +27,7 @@ from gtopt_shared.cli_signals import (
 )
 from gtopt_shared.sanity_report import add_sanity_report_argument
 from gtopt_shared.source_versions import add_source_version_argument
+from gtopt_shared.check_options import parse_args_checked
 
 from . import __version__
 from .dgs_reader import SOURCE_FORMAT
@@ -450,7 +451,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     """Parse arguments and dispatch to the right action."""
     install_termination_handlers()
     parser = make_parser()
-    args = parser.parse_args(argv)
+    args = parse_args_checked(parser, argv)
     logging.basicConfig(
         level=getattr(logging, args.log_level),
         format="%(asctime)s %(levelname)s %(message)s",

@@ -43,9 +43,13 @@ struct json_data_contract<Battery>
       json_variant_null<"bus",
                         OptSingleId,
                         jvtl_SingleId>,  ///< Bus (unified definition)
+      json_variant_null<"pricing_node", OptSingleId, jvtl_SingleId>,
       json_variant_null<"source_generator",
                         OptSingleId,
                         jvtl_SingleId>,  ///< Source generator for coupled mode
+      json_variant_null<"charge_source",
+                        OptSingleId,
+                        jvtl_SingleId>,  ///< Generator bounding the charge
       json_variant_null<"input_efficiency",
                         OptTBRealFieldSched,
                         jvtl_TBRealFieldSched>,  ///< Input efficiency schedule
@@ -71,10 +75,11 @@ struct json_data_contract<Battery>
       json_number_null<"eini", OptReal>,  ///< Initial energy (optional)
       json_number_null<"efin", OptReal>,  ///< Final energy (optional)
       json_number_null<"efin_cost", OptReal>,  ///< Soft-efin slack cost
-                                               ///< [$/MWh]; if set, slack
-                                               ///< column priced at this
-                                               ///< value, otherwise hard
-                                               ///< efin row.
+      json_string_null<"efin_mode", OptName>,
+      ///< [$/MWh]; if set, slack
+      ///< column priced at this
+      ///< value, otherwise hard
+      ///< efin row.
       json_variant_null<"soft_emin",
                         OptTBRealFieldSched,
                         jvtl_TBRealFieldSched>,  ///< Soft minimum energy
@@ -151,6 +156,8 @@ struct json_data_contract<Battery>
       json_bool_null<"exclusive_charge_discharge",
                      OptBool>,  ///< u_charge + u_discharge ≤ 1 per
                                 ///< block (default true with commitment)
+      json_bool_null<"mode_binary", OptBool>,  ///< One per-block
+                                               ///< exclusivity binary
       json_number_null<"reserve_sustain_hours",
                        OptReal>,  ///< Native BESS reserve rows (T [h])
       json_bool_null<"reserve_discharge_credit",
@@ -205,7 +212,9 @@ struct json_data_contract<Battery>
                                  battery.type,
                                  battery.description,
                                  battery.bus,
+                                 battery.pricing_node,
                                  battery.source_generator,
+                                 battery.charge_source,
                                  battery.input_efficiency,
                                  battery.output_efficiency,
                                  battery.annual_standing_loss,
@@ -215,6 +224,7 @@ struct json_data_contract<Battery>
                                  battery.eini,
                                  battery.efin,
                                  battery.efin_cost,
+                                 battery.efin_mode,
                                  battery.soft_emin,
                                  battery.soft_emin_cost,
                                  battery.pmax_charge,
@@ -241,6 +251,7 @@ struct json_data_contract<Battery>
                                  battery.max_cycles_day,
                                  battery.commitment,
                                  battery.exclusive_charge_discharge,
+                                 battery.mode_binary,
                                  battery.reserve_sustain_hours,
                                  battery.reserve_discharge_credit,
                                  battery.reserve_energy_usage_up,

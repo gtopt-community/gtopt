@@ -45,6 +45,7 @@ from gtopt_check_pampl._config import (
     load_config,
     run_interactive_setup,
 )
+from gtopt_shared.check_options import parse_args_checked
 
 __version__ = get_version()
 
@@ -330,7 +331,7 @@ def _parse_args(
         action="version",
         version=f"%(prog)s {__version__}",
     )
-    return parser.parse_args(argv)
+    return parse_args_checked(parser, argv)
 
 
 # ── Main ────────────────────────────────────────────────────────────────────

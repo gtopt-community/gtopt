@@ -12,7 +12,7 @@
    "line_losses_mode": "piecewise",
    "loss_segments": 16,
    "ldf_q_loss_segments": 16,
-   "loss_cost_eps": 0.0,
+   "loss_thermal_cost": 0.0,
    "ldf_ac_check": "off",
    "demand_fail_cost": 100000.0,
    "scale_objective": 1

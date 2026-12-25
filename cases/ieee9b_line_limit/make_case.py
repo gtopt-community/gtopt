@@ -124,7 +124,7 @@ def gtopt_case(
     opts = planning["options"]["model_options"]
     # Radial-free, all-positive prices: no arbitrage guard needed, and
     # ε would bias the LMPs by ε·(marginal loss).
-    opts["loss_cost_eps"] = 0.0
+    opts["loss_thermal_cost"] = 0.0
     if allocation is not None:
         for line in planning["system"]["line_array"]:
             line["loss_allocation_mode"] = allocation

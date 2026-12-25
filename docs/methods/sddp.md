@@ -163,7 +163,8 @@ the VOLL on every demand with `demand_fail_cost: 0` (older `plp2gtopt`
 output, multi-country cases) thus price the slacks at that VOLL, e.g.
 467.2 USD/MWh.  The accepted elastic repair (`forward_accept_elastic`)
 prices the state energy it invents at the same $V$ (each cascade level
-at its own).  The 1 USD/MWh is a fallback
+at its own); it is the cheapest repair, found without the operating and
+future cost of the phase, which is then solved at the repaired state.  The 1 USD/MWh is a fallback
 price: the price floor used when VOLL is absent or below 1 USD/MWh, not
 a default (`demand_fail_cost` keeps its own, 1000 USD/MWh when unset).
 E.g. hard demand (`Demand.forced`) with `demand_fail_cost: 0`: the
@@ -177,6 +178,65 @@ curtailment of a demand without `fcost`.  Examples: 0 or 0.5 USD/MWh, no
 priced demand → 1 USD/MWh; 0 with every `Demand.fcost` = 467.2 USD/MWh →
 467.2 USD/MWh; 492.4 USD/MWh → 492.4 USD/MWh (a dearer `fcost` does not
 enter); unset (every demand forced or not) → 1000 USD/MWh.
+
+Default weighting (`model_options.elastic_cost_model = penalty`): the
+uniform price $b \times V$ (b = the mean factor of the phase's states)
+on every state, per physical unit.  The opt-in
+`elastic_cost_model = energy` (`sddp_options.elastic_energy_alpha = 1`)
+puts each state at its own price $V \times |f_i|$ — an hm³ of a
+reservoir, a MWh of a battery and a km³ of line pack are each valued by
+the energy they carry.  `capainst` takes its investment cost under both
+models (table below).
+
+Energy factor $f_i$ of each state (or its direct money price), and
+whether the elastic clones relax it:
+
+| State | Unit | $f_i$ / price | Relaxed |
+|---|---|---|---|
+| Reservoir (hydro, gas tanks) | hm³ (volume unit) | downstream hydro chain / `flow_conversion_rate` | yes |
+| Battery, Thermal / H2 / NH3 / Commodity storage | MWh (carrier unit) | mean `output_efficiency` | yes |
+| LngTerminal, DieselTank, FuelOilTank | m³ | mean 1 / heat_rate | yes |
+| CoalStockpile | t | mean heating_value / heat_rate | yes |
+| GasPipe line pack | km³ | mean 1 / heat_rate of the gas turbines | yes |
+| VolumeRight | hm³ | hydro chain of the source reservoir / `flow_conversion_rate` | yes |
+| `capainst` of every capacity owner (generator, line, battery, converter, demand, ...) | MW (MWh) | no VOLL: its own investment cost per MW as the LP books it in the stage, `(annual_capcost + fixed_om_cost) / 8760` × probability × discount × stage duration | yes, when that cost is > 0 |
+| `capainst` without investment cost | MW | — | **no**: fixed at the trial in the clone |
+| DecisionVariable `block_state` (`UserReservoirState`, a user storage) | user unit | none: mean energy price of the phase | yes |
+| `capacost`, coarse DecisionVariable `state`, AR inflow lag, `attr_prev`, EmissionZone, AllowancePool | — | — | **no**: fixed at the trial in the clone |
+
+The `capainst` price is a direct money price (`StateVariable::
+elastic_unit_cost`, `StateVarLink::direct_price`): it bypasses the
+VOLL × factor formula and the α blend under both elastic cost models,
+and enters the clone as price × col_scale / scale_objective like the
+other absolute prices.  Capacity without expansion registers no
+`capainst` state at all.
+
+A state the clone keeps fixed at the trial has no slack, but the clone
+optimum $w$ still depends on its trial value.  Every cut built from the
+clone therefore carries it with the reduced cost $rc_i$ of its fixed
+column, next to the fixing-row duals $\pi_i$ of the relaxed states:
+
+```math
+\sum_{i \in R} \pi_i x_i + \sum_{i \in F} (-rc_i) x_i \ge
+\sum_{i \in R} \pi_i \hat v_i + \sum_{i \in F} (-rc_i) \hat v_i + w(\hat v)
+```
+
+(`pinned_link_terms`; $R$ relaxed, $F$ fixed states).  Example: for the
+rule `vol + knob >= 50` with `knob` a coarse DecisionVariable at trial 0,
+the cut is `vol + knob >= 50`, not `vol >= 50`.  This holds for
+`single_cut`, `chinneck`, `multi_cut`, `state_repair` and
+`elastic_recursive`, for the aperture feasibility cuts and for the elastic
+value cuts.  A per-state bound (`multi_cut`, `state_repair`) is valid only
+at the trial of a fixed state, so an event whose optimum depends on one
+gets the aggregated cut instead.  Feasibility cuts saved by a version
+before 1.5.0 final do not have the coefficient: do not reload them for a
+case with such states.
+
+A phase that is infeasible only through a non-relaxed state stays
+infeasible in the elastic clone; the forward pass then takes the
+existing "elastic filter could not produce a feasibility cut" path (the
+scene is declared infeasible for the iteration, error LPs saved) and an
+aperture the `aperture_failure_value` path.
 
 ### 2.5 Convergence
 
@@ -271,6 +331,14 @@ State variables are the coupling quantities between consecutive phases:
 | Battery | State of charge at end of phase | `efin` | `eini` |
 | Capacity expansion | Installed capacity | `capainst` | `capainst_ini` |
 
+Water travel times (`model_options.use_water_travel_time`, off by
+default: unvalidated, own calculations only) add **no** state under SDDP / cascade: they are applied only on periodic stages
+(`Stage.periodic`, typical day / week), where the delay wraps around
+the period inside the stage (`model_options.periodic_water_travel = true`,
+default off; [formulation](../formulation/mathematical-formulation.md#waterway-travel-time-routing)).
+The links of load-duration (non-periodic) stages stay instantaneous,
+said once by an INFO line.
+
 These are registered via `SystemContext::add_state_variable()` during LP
 construction.  The SDDP solver discovers them generically through the
 `SimulationLP::state_variables()` interface.
@@ -287,6 +355,8 @@ by the `cut_sharing_mode` option:
 | `none` (default) | Each scene uses only its own cuts; scenes are solved independently in parallel with no synchronization.  **Unconditionally valid** — each scene's α bounds its own persistent-path cost-to-go |
 | `multicut` | PLP-faithful: every scene-LP carries N future-cost columns `varphi_0..N-1`, each priced at the M4 weight `w_r = p_s` (the owning scene's normalized probability; = 1/N under uniform probabilities); scene S's cuts land on `varphi_S` in every LP.  **Valid for the resampled process**: a true lower bound for the *stagewise-resampled* process with measure `q_r = p_r`, for any probability vector (M4 pricing fix, 2026-07-08).  See `docs/formulation/sddp-cut-validity.md` §8 |
 | `markov` (opt-in, **experimental**) | Markov-chain SDDP: every scene-LP carries M future-cost columns (one per Markov state), priced `w_{s,m'} = p_s·P[m(s)][m']/pi_{m'}`; scene S's cuts land on `varphi_{m(S)}` in every LP.  Requires `markov_states` + `markov_transition` in `sddp_options`.  **Conditionally valid** for the *Markov-modulated resampled* process (theorem MK1): singleton states are exact; multi-scene states are valid-but-loose under non-negative stage costs.  Generalizes `multicut` (M = N singleton states, transition rows = normalized scene probabilities).  See `docs/formulation/sddp-markov.md` |
+| `one_phi` | PLP's one-phi: every scene keeps one α and every cut of scene S is also installed on every other scene's α, rescaled by $p_D / p_S$.  **Exact only when every scene has the same future** (exchangeability check, §4.6).  Only the cheap checks run under `one_phi` (the input check, the volume-dependent elements of #1006), as WARNINGS; the costly LP comparison never runs (`exchangeability_check = full / sample / both` is ignored with a warning).  A failed check never refuses the run: the cuts are always shared across all scenes, an approximation when the futures differ (PLP does the same).  Refused only without backward apertures |
+| `exchangeable` | The `one_phi` copy restricted to the groups of scenes the exchangeability check proves to have the same future; the others keep their own cuts.  Never refuses (volume-dependent coefficients put every scene in its own group, with a warning) |
 
 > **Removed modes** (2026-07-08): `broadcast_mean` (formerly
 > `expected`), `accumulate`, and `max` were deleted.  All three
@@ -318,8 +388,36 @@ by the `cut_sharing_mode` option:
 > §7–§8; extensive-form certification harness:
 > `test/source/test_sddp_cut_oracle.cpp`.
 
-**Feasibility cuts** are never shared between scenes regardless of the cut
-sharing mode — they remain local to the originating scene.
+**Feasibility cuts** are never shared between scenes by the cut sharing
+mode — they remain local to the originating scene.  The one exception is
+`aperture_fcut_sharing = true`, which copies an aperture feasibility cut
+only inside a group of scenes the exchangeability check proves to share
+the aperture LPs (§4.4, "Feasibility cuts for infeasible apertures").
+
+#### Capacity expansion is wait-and-see per scene
+
+Expansion columns (`expmod`, `capainst`, `capacost` of generators,
+demands, lines, batteries, …) are built in each scene's own phase LPs: a
+multi-scene SDDP run has **no non-anticipativity constraint** tying the
+build of one scene to another.  Each hydrology therefore chooses its own
+plan (wait-and-see), and the phase-0 builds of two scenes can differ —
+under `cut_sharing_mode = none` the dry scene builds what the dry future
+needs, the wet one builds nothing
+(`test/source/test_sddp_expansion_sharing.cpp`, "wait-and-see (none)
+splits the build").  `multicut` makes scenes with identical phase-0 data
+see the same future and therefore build the same capacity, but nothing
+enforces it.  A single here-and-now plan common to every scene is the
+investment master's job (`solve_investment_master`,
+[expansion.md](expansion.md)), which fixes one build in every stage.
+
+With `integer_expmod = true` (or unit-commitment binaries in a phase)
+the backward cells carry integer columns.  A cut read from the MIP
+re-solve is a flat `α ≥ z_MIP(v̂)` that can overshoot the MIP value
+function away from the trial state and lift the LB over the UB, so such
+cells always get the strengthened cut (LP-relaxation cut with a
+Lagrangian intercept, valid by weak duality), also under the default
+`integer_cuts_mode = "none"` (one WARNING per run).  Aperture backward
+passes build LP-relaxation cuts, also valid.
 
 When cut sharing is **disabled** (`none`), each scene's backward pass runs
 its full phase sweep independently in parallel, with no waiting or coupling
@@ -346,7 +444,16 @@ inform earlier phases within the same iteration.
    the setup also scans the objective of every phase after the first; when
    the future cost is provably $\ge 0$ the floor is
    $\max(0, \text{cut box minimum})$ (see "α floor and reported lower
-   bound" below)
+   bound" below).  Until its first optimality cut, α of a non-terminal
+   phase is pinned at $[0, 0]$.  Without the proof that pin is no lower
+   bound: a phase whose α is still pinned values its future at 0 where
+   it may be negative (rewards, negative prices), so the backward pass
+   builds **no** cut from it (the cell after it got no optimality cut,
+   e.g. all its apertures infeasible); the iteration line counts them
+   (`optimality cut(s) not built: ... pinned at 0`) and
+   `SDDPIterationResult::pinned_alpha_cuts_skipped` holds the number.
+   Feasibility cuts are still built.  A first-phase value solved with a
+   pinned α never enters the reported (best) lower bound
 3. **Discover state links**: for each phase, the solver enumerates all
    state variables and their dependent columns in the next phase
 4. **Load hot-start cuts** (optional): previously saved cuts are loaded
@@ -484,9 +591,75 @@ with each parquet file containing `stage`, `block`, and `uid:N` columns
   (when a phase has no list, every active entry of `aperture_array`)
 - `num_apertures = 0` — no apertures: the deterministic Benders backward
   pass (same as `apertures: []`)
-- `num_apertures = N > 0` — the first `N` entries of each phase's list
-  (`aperture_selection_mode` picks `head`, `stride` or `tail`); with the
-  wettest-first order written by `plp2gtopt` that is the `N` wettest
+- `num_apertures = N > 0` — `N` entries of each phase's wetness order
+  (below), chosen by `aperture_selection_mode`:
+  - `strata` (default since 1.5.0, plain SDDP and every
+    [cascade](cascade.md) level): quantile points of the wetness order
+    at cumulative water `Σ p·E = j/(N−1)` of the list's water (the
+    cumulative probability when the phase has no positive water; two
+    quantiles that fall in one wet aperture count once, so a skewed
+    phase may get fewer than `N`) split the list into `N` consecutive
+    ranges on the cumulative probability (each from midway to the
+    previous point to midway to the next one; the ends reach 0 and 1).
+    - **Weights**: each range keeps its natural weight, the probability
+      of the range (`Σ w = 1`). Weights are never moved or rescaled.
+    - **Representative**: the median aperture of the range (the one
+      holding its probability midpoint; on a boundary the drier one),
+      not the quantile point. An end range's probability therefore
+      does not sit on the extreme hydrology: with 18 equal apertures
+      and 5 water points the dry range weighs about 3.5/18, and putting
+      that weight on the single driest aperture made the subset
+      effectively drier than a 9-point subset (the cost is convex in
+      water).
+    - **Never drier**: when the medians hold less expected inflow
+      energy than the whole list (`Σ w·E(rep) < Σ p·E`), representatives
+      move to wetter apertures inside their own ranges (an aperture cut
+      by a boundary belongs to both), choosing the combination that
+      reaches the list's energy with the least excess (exact branch and
+      bound from a greedy start). The wettest aperture of a range holds
+      at least the range's mean energy, so the target is always
+      reached. When the medians are already not drier they stay. A
+      drier subset would make its cuts overestimate the future cost of
+      a level that solves more apertures (LB overshoot across cascade
+      levels).
+
+    The wettest and the driest apertures are not forced in, and the
+    subsets of 3, 5, 9, 17 are not nested in general. Two ranges that
+    settle on one aperture share it (their weights add up).
+    `num_apertures = 1` keeps the wettest aperture with the whole
+    probability. A phase without energies (`aperture_order = "given"`,
+    or a phase gtopt cannot rank) selects like `stride`.
+  - `strata_probability`: as `strata`, with the quantile points at
+    cumulative probability `j/(N−1)`; the same weights, median
+    representatives and never-drier rule.
+  - `head`: the `N` wettest; `tail`: the `N` driest.
+  - `stride` (alias `spread`): the `M` ordered apertures at positions
+    `round(i·(M−1)/(N−1))`, `i = 0..N−1`, the wettest and the driest
+    always included, `N = 1` the middle entry, with their own weights.
+
+  `N ≥ M` keeps all of them. The weights are renormalised over the
+  picks (below).
+
+<a id="aperture-wetness-order"></a>
+**Wetness order** (`sddp_options.aperture_order`): the selection, the
+solve order and `aperture_failure_value = wettest` read each phase's
+apertures wettest → driest.  With `aperture_order = "auto"` (default since
+1.5.0) gtopt ranks every phase that has its own `Phase.apertures` list
+(2+ entries) by the per-phase inflow energy of each aperture — Σ block
+duration × `Flow.discharge` of the aperture's source scenario over the
+phase's blocks (inline arrays, `scenario`-column tables, `aperture_directory`
+data: the measure of `aperture_order_check`) — wettest first, equal
+energies by ascending aperture uid.  The ranking is a per-phase
+**permutation index** over the list (`PhaseLP::aperture_wet_order`, built
+once when the LP is built): `Phase.apertures`, its weights and the
+aperture data are never reordered or copied, the consumers read the list
+through the index.  A phase that cannot be ranked (no scenario-varying
+inflow, unreadable data, no spread) or that has no list of its own keeps
+its order; one INFO line per LP build says how many phases were
+re-ranked.  `auto` is the default for every case, converted or
+hand-written (the converters do not write the option).  Set
+`aperture_order = "given"` by hand to keep a list's order as written
+(identity index), e.g. a converter's own wetness ranking.
 
 **Per-phase weights** (`Phase.aperture_probabilities`): an optional
 array parallel to `Phase.apertures` (same length) that gives each listed
@@ -511,12 +684,20 @@ in `aperture_array`:
 See [formulation](../formulation/mathematical-formulation.md#per-phase-aperture-weights).
 
 `aperture_solve_order` then sets the order in which the picked apertures
-of a (scene, phase) are solved: `reverse` (default, the list backwards:
-driest first with the `plp2gtopt` order), `given` (the list as written),
-or `uid` (ascending uid, the order PLP uses).  The apertures of
-a cell are a warm chain on one LP clone, so the order decides how many
-simplex iterations each re-solve needs; the aperture set, the weights and
-the expected cut are the same.  On a degenerate LP two orders may end an
+of a (scene, phase) are solved: `reverse` (default, the wetness order
+backwards: driest first), `given` (the wetness order, wettest first), or
+`uid` (ascending uid, the order PLP uses).  The apertures of a cell are a
+warm chain on one LP clone: the first aperture of a chunk is solved from
+the seed / cold anchor, every later one re-solves with dual simplex from
+the previous aperture's basis (only the inflow bounds change, so the
+basis stays dual feasible).  `given` and `reverse` walk the wetness order
+monotonically, so consecutive apertures are neighbouring hydrologies and
+each re-solve should need fewer pivots than in an arbitrary order; with
+`aperture_chunk_mode = chunked` the chunks are contiguous slices of the
+ordered list, each its own warm chain.  The sweep starts at one end of
+the order (the driest under `reverse`); starting it at the scene's own
+hydrology is not done.  The aperture set, the weights and the expected
+cut are the same whatever the order.  On a degenerate LP two orders may end an
 aperture on different optimal vertices, so cut coefficients (not their
 validity) can differ in the last digits.
 
@@ -815,8 +996,10 @@ pass sees only its own hydrology, and a dry aperture cannot reach
 `efin` from a low-storage trial state.  The cut then carries no
 feasibility signal, the policy never moves off that trajectory, and the
 same aperture is dropped on every iteration.  The LB freezes at a
-tie-break-dependent level and describes a **rescaled (typically
-wetter) distribution** rather than the declared one.
+tie-break-dependent level: the cells with drops install no cut or a
+weaker one (`aperture_drop_weighting`), and under `renormalise` the LB
+describes a **rescaled (typically wetter) distribution** rather than the
+declared one.
 
 The high-storage side needs the same care.  A reservoir has no spill
 column unless `spillway_cost` is set (`0` is allowed), so its only
@@ -831,18 +1014,37 @@ gtopt makes this visible and refuses to call it convergence:
 
 - every (scene, phase, aperture) dropped in 3 consecutive iterations
   gets **one** `persistent aperture infeasibility` warning (scene, phase
-  and aperture uids, consecutive count); afterwards the per-cell
+  and aperture uids, consecutive count), or `persistent aperture solve
+  failure` when no solve of the streak proved infeasibility (time limit,
+  numerical or non-optimal status); afterwards the per-cell
   "apertures dropped" line for that cell drops to DEBUG, and each
   iteration logs one INFO summary with its drop count;
 - `apertures_dropped` (per iteration, summed over every cell) is
   reported in the iteration log line and in the solver-status `history`;
 - an iteration whose backward pass dropped any aperture is **never**
   `converged` — neither by the gap test, ΔUB stationarity, the
-  statistical CI test, nor (async mode) the per-scene gap test; the
-  run continues to `max_iterations` and the stop line reads
-  `not converged: D dropped, F aperture fcut(s) in the last backward
-  pass, the LB is over a rescaled distribution` (the last clause only
-  when D > 0; cascade levels likewise);
+  statistical CI test, nor (async mode) the per-scene gap test (unless
+  `aperture_drop_tolerance` accepts it, below); the
+  run continues and the stop line reads
+  `not converged: D dropped, F aperture fcut(s); expected cuts: K skipped
+  (no cut for those cells) in the last backward pass` (the clause names
+  what happened to the expected cuts: skipped, completed with the
+  per-aperture lower bound, or renormalised; cascade levels likewise).
+  Aperture *feasibility cuts*
+  alone do not block the stationary stop (`stationary_stop_with_fcuts`,
+  §4.4);
+- **stalled**: when the stationary criterion (§4.4) is met in
+  `stationary_window` consecutive iterations and dropped apertures are the
+  only thing that refuses the stop, the training ends as `stalled`, not
+  `converged`.  The same cells would lose their cut in every later
+  iteration (e.g. apertures that reach `aperture_timeout` each time).  A
+  WARNING names the (scene, phase) cells, the drop kinds and the
+  `aperture_timeout` in force; the simulation pass runs, cuts and outputs
+  are saved, `solver_status.json` ends as `"stalled"`, and a cascade goes on
+  with its next level.  The count is in iterations, never in wall time, and
+  no time limit is changed automatically.  The cuts before those phases
+  come from earlier iterations or levels only, so check the named phases
+  before using the water values;
 - every SDDP solve ends with an aperture summary block (INFO, next to the
   stop-reason line): aperture LPs solved, how many were dropped as
   **infeasible** vs **failed** (time limit / numerical / non-optimal),
@@ -851,8 +1053,9 @@ gtopt makes this visible and refuses to call it convergence:
   the last iteration, how many were escalated as persistent, and the
   phases / apertures with the most drops.  A cascade prints one line per
   level and a `Cascade [total]` block; `cascade_levels.csv` gains
-  `aperture_solves`, `aperture_infeasible`, `aperture_failed` and
-  `aperture_dropped_last_iteration` columns, and the solver-status JSON an
+  `aperture_solves`, `aperture_infeasible`, `aperture_failed`,
+  `aperture_dropped_last_iteration` and `aperture_fcuts_last_iteration`
+  columns, and the solver-status JSON an
   `aperture_summary` object.
 
 **Recommendation for aperture runs**: give terminal targets
@@ -1135,22 +1338,45 @@ L-shaped rule) by default:
   the aperture LP of phase *s* has the same state-feasible set in every
   scene — the aperture data comes from the aperture's source scenario,
   so it holds when scenes differ only in data the apertures overwrite
-  (inflows).  Default `false` (scene-local, always valid).  Ignored on the
-  async path.
-- **Convergence.**  The rules above are unchanged: an iteration that
-  dropped (or cut) an aperture is not `converged`.  Convergence comes
-  once the policy keeps every aperture feasible, and the bounds are then
-  over the declared aperture distribution.  On the forced-infeasibility test fixture (hard
+  (inflows).  This is checked at start-up: a cut is copied only to the
+  scenes of its source scene's exchange group (the `exchangeable`
+  groups, the input check under `one_phi` / `exchangeable`, else the
+  start-up LP check), and the option is switched off with a WARNING
+  when no two scenes share a group, with `exchangeability_check = off`,
+  or with coefficients re-linearised at each scene's trial state
+  (volume-dependent production factor, multi-segment seepage /
+  discharge limit).  Under `cut_sharing_mode = one_phi` the feasibility
+  cuts follow the optimality cuts to every scene instead, with a WARNING
+  when the scenes are not proven to share the aperture LPs (an
+  approximation, as for the shared optimality cuts).  Default `false`
+  (scene-local, always valid).
+  Ignored on the async path.
+- **Convergence.**  An iteration that dropped an aperture is not
+  `converged`: the drop takes probability mass out of the expected cut.
+  A *cut* aperture blocks the gap test, the statistical CI test and the
+  stateless `LB = UB` stop, but not the **stationary** stop
+  (`stationary_stop_with_fcuts = true`, default since 2026-12-21): once
+  UB and LB have stalled, a few remaining feasibility cuts are no reason
+  to iterate on.  The cuts of the stop iteration are installed before
+  the simulation pass.  Such a stop logs `stationary stop with F
+  aperture feasibility cut(s) of S aperture solve(s) (x%) ...` (WARNING
+  when x > 5), the end-of-training and cascade level lines repeat the
+  count, and `aperture_summary.fcuts_last_iteration` (solver status) and
+  `aperture_fcuts_last_iteration` (`cascade_levels.csv`) hold the count
+  of the last iteration.  `false` restores the previous rule.
+  Synchronous, asynchronous, sampled-forward and cascade runs share it.  On the forced-infeasibility test fixture (hard
   `efin`, no `efin_cost`) the run converges with LB = UB.
-  `aperture_drop_tolerance = f` (default 0 = this strict rule) lets a
+  `aperture_drop_tolerance = f` (default 0 = strict) lets a
   stop (gap, stationary, statistical) through while the iteration's
-  infeasible aperture solves, dropped plus cut, are at most
+  infeasible aperture solves, dropped plus cut (dropped only for the
+  stationary stop, see above), are at most
   `f × aperture solves` (boundary included; 0.001 = 0.1 %).  The
   accepted stop logs `convergence accepted with N infeasible aperture
   solve(s) (D dropped, C replaced by feasibility cuts) of S = x% <=
   aperture_drop_tolerance y%`, and the end-of-training line says
   `accepted by aperture_drop_tolerance ...` instead of `not converged`.
-  The per-scene async gate stays strict.
+  The per-scene async gate applies the same tolerance to the scene's own
+  aperture solves.
 - **Repeated cuts (`aperture_fcut_eps`, PLP `FactEPS`).**  With
   `aperture_fcut_eps = eps > 0` every new feasibility cut of a (scene,
   phase, aperture) is compared with the previous cut of the same
@@ -1159,8 +1385,10 @@ L-shaped rule) by default:
   rhs difference.  At most `aperture_fcut_repeat_tol` (default 1e-4,
   above the solvers' 1e-6 feasibility tolerance; to be tuned) the cut
   is a **repeat**; its k-th consecutive repeat, `Σ πᵢ xᵢ ≥ r`, becomes
-  `Σ πᵢ xᵢ ≥ r + k·eps·max(1, |r|) + |Δ|`, Δ = the elastic repair
-  distance measured on that aperture.  A cut that changed is a new cut:
+  `Σ πᵢ xᵢ ≥ r + k·eps·max(1, |r|)` (r already contains the elastic
+  repair of the trial state, `Σ πᵢ Δᵢ`, so the repair is not charged a
+  second time; a margin > 0 is a heuristic that can remove states
+  feasible by less than the margin).  A cut that changed is a new cut:
   no margin, and k restarts at 0.  The margin moves the cut
   **outward** (as PLP's `rhs + FactEPS·|rhs|`, `plp-agrespd.f`): the
   next trial state lands strictly inside the aperture's feasible set,
@@ -1177,8 +1405,8 @@ L-shaped rule) by default:
   state (sidecar `infeasible_repeats` = the occurrence count) to
   `log_directory/aperture_failures` on every proven infeasibility from
   that count up to the cap (`-1` = auto = floor(N/2) + 1, `0` = off;
-  independent of `aperture_failure_dump`, same `aperture_failure_dump_max`
-  caps).  The run
+  independent of `aperture_failure_dump` except `"timed_out"`, which
+  turns them off; same `aperture_failure_dump_max` caps).  The run
   summary prints `N cut(s) with a repetition margin, M infeasible
   aperture(s) dropped at aperture_fcut_max_repeats`.  `eps = 0`
   (default) leaves the cut and every count unchanged.
@@ -1288,10 +1516,93 @@ rescued, and possibly saved for debugging:
 |------|---------|------|---------|--------------|
 | `infeasible` | status 2, proven infeasible | feasibility cut (or soft drop before `aperture_fcut_after_drops`) | no (a proof) | `all` |
 | `infeasible_no_fcut` | proven infeasible, the elastic feasibility cut could not be built | none: dropped, renormalised | no | `no_cut`, `all` |
-| `timed_out` | stopped at `aperture_timeout` | none: dropped | never (would double the budget) | `no_cut`, `all` |
+| `timed_out` | stopped at `aperture_timeout` (any status but 2 once the solve reached the window less max(5 %, 2 s), at most half of it: the fallback cycle of `resolve` stops up to 1 s short of the limit with the last attempt's status) | the elastic retry's (value cut or feasibility-cut path); dropped under `aperture_timeout_retry = "none"` | elastic filter (`aperture_timeout_retry`) | `all`; also `no_cut` when the retry left no valid cut (`infeasible_no_fcut`, or `none`) |
+| `timed_out_after_elastic` | the elastic retry of a time-out failed / timed out too | none: dropped | done | `no_cut`, `all` (as `timed_out`) |
 | `abandoned` | status 1 below the timeout (numerical abort, iteration limit) | the rescue's, if it solves | yes (`aperture_rescue`) | -- |
 | `non_optimal` | status 3 below the timeout (infeasible-or-unbounded, unscaled infeasibilities) | the rescue's, if it solves | yes | -- |
 | `abandoned_after_rescue` / `non_optimal_after_rescue` | the rescue failed too | none: dropped | done | `no_cut`, `all` |
+| `timed_out_after_rescue` | the rescue (or cold retry) hit its own time limit or used up the aperture's window | the elastic retry's, as `timed_out` | elastic filter | as `timed_out` |
+
+**Time-outs: elastic retry** (`aperture_timeout_retry = "elastic"`,
+default).  An aperture whose solve hits `aperture_timeout` is not
+dropped: it goes straight to the elastic filter.  Its real-cost elastic
+clone — the aperture LP with the original objective kept and each fixed
+state link `dep = v̂` relaxed to `dep + sup − sdn = v̂` with both slacks
+priced at the elastic energy value (`elastic_penalty`,
+`elastic_energy_alpha`, `elastic_base_cost`) — is solved cold with
+barrier + primal crossover (forced over a `.prm` LPMethod), presolve
+on, in a fresh `aperture_timeout` window (the default 30 s gives the
+aperture up to 2 x 30 s; owner decision 2026-12-20: neither window is
+raised — barrier + crossover solved a saved CEN time-out LP in 3.2 s
+cold where the warm dual simplex needed 22 s).  It is ONE solve: barrier
++ crossover already ends on a vertex, so `elastic_second_pass` does not
+apply to this retry (the sidecar's `elastic_retry_solves` is 1).  This
+is the general rule of the elastic filter, not a special case of the
+retry: every elastic clone whose pass 1 is a cold barrier + crossover
+(`algorithm = barrier` with `crossover` not `none`, or
+`force_barrier_crossover`; never with `advanced_basis`, which turns the
+solve into a warm simplex) gets no second pass
+(`elastic_first_pass_is_barrier_crossover`, owner decision
+2026-12-20).  The second pass inherited `force_barrier_crossover` from
+pass 1, so its "dual" re-solve was another full cold barrier +
+crossover of the same clone.  A simplex, `auto` or barrier-without-
+crossover pass 1 keeps its second pass.  A
+rescue / cold retry of an `abandoned` / `non_optimal` aperture that ran
+out of its own window or of the aperture's (first solve + rescue >=
+the window less `aperture_timeout_slack_s`) is a time-out too and goes
+to the same elastic retry.  The outcome always decides the aperture:
+
+- **zero slack** (every relaxed link's `sup + sdn` within
+  `forward_tolerance_factor x feasible_eps`): with the slacks at 0 the
+  clone is the aperture LP and its objective is the original one, so
+  the elastic optimum is the aperture's optimum V(v̂).  The optimality
+  cut from its value and fixing-row duals, `α − Σ gᵢ xᵢ ≥ V − Σ gᵢ v̂ᵢ`
+  with `gᵢ = yᵢ / col_scale(depᵢ)`, is the aperture's cut (logged
+  "timeout rescued by elastic (value cut)", counted as resolved by the
+  elastic retry);
+- **positive slack**: the clone is a relaxation of the aperture LP
+  (original costs + priced slacks), so the same value cut is a valid
+  under-estimate of the aperture's value; it is the aperture's cut, at
+  its full probability (logged "under-estimating value cut", sidecar
+  `elastic_retry = relaxed_value_cut`).  Interaction with feasibility
+  cuts: when the aperture is already on the staged feasibility-cut route
+  (`aperture_infeasibility = feasibility_cut`, past
+  `aperture_fcut_after_drops`), it follows that route instead, as every
+  infeasible aperture there: the Phase-1 feasibility cut (same barrier
+  options) moves the trial state; a Phase-1 repair that comes out 0
+  ends it feasible, valued by its elastic cut, and an aperture left
+  without a feasibility cut is valued by the retry's value cut (never
+  solved twice).  A time-out is never counted as an infeasible drop
+  toward `aperture_fcut_after_drops`;
+- **the elastic solve fails or times out**: dropped as before, kind
+  `timed_out_after_elastic`, counted separately.
+
+The elastic value is a valid lower bound in every case: the clone is a
+relaxation of the aperture LP, so `V_el(x) ≤ Q(x)` wherever Q is
+finite, and `V_el` is convex in the trial state.  Saving the LP of a
+time-out stays under `aperture_failure_dump`: the default `"no_cut"`
+saves it only when the aperture is left without a valid cut (elastic
+retry failed, or `infeasible_no_fcut`); `"all"` also saves the time-outs
+the retry resolved; `"timed_out"` saves every time-out (resolved or not)
+and nothing else — no feasibility-cut, abandoned or non-optimal
+aperture, no `aperture_fcut_dump_after` repeat dump — so the
+`aperture_failure_dump_max` budget goes to the hard LPs only.  The LP is written as
+solved at the time-out, kind `timed_out`, with the retry's outcome in
+the sidecar (`elastic_retry`: `value_cut`, `feasibility_cut`,
+`infeasible_no_fcut` or `failed`, `elastic_retry_s` and
+`elastic_retry_solves`), up to
+`aperture_failure_dump_max`; confidential mode refuses every dump.  `aperture_timeout_retry = "none"` keeps the
+previous handling: the time-out is dropped (valued by the real-cost
+elastic value cut only when it is unrecoverable under feasibility cuts).
+
+**Chain after a failure.**  In a `warm` chunk (`aperture_chunk_mode =
+per_scene` chains all apertures of a cell on one clone) a solve that
+stops without a proof (time-out, abandon, non-optimal) no longer leaves
+its aborted solver state as the next aperture's warm start: the clone
+gets the chain's last optimal basis back (else a clean cold start)
+before the next solve.  Before, the apertures after a time-out
+warm-started from the stalled point and often failed in turn, reported
+as `abandoned`.
 
 **Rescue** (`aperture_rescue = "numerics"`, default).  One solve on the
 same clone, cold (basis discarded), presolve off (it disambiguates
@@ -1313,7 +1624,7 @@ barrier + crossover retry with presolve on.
 solved (aperture bounds / RHS, fixed trial state, installed cuts) to
 `<log_directory>/aperture_failures/i<it>_s<scene>_p<phase>_a<ap>.lp.zst`
 with a JSON sidecar (kind, solver, status, solve time, limit, rescue,
-fcut failure, solver options, the trial state `trial_state` — name,
+fcut failure, elastic retry outcome and time, solver options, the trial state `trial_state` — name,
 uid, value and source bounds of every state link — and the repetition
 counter `infeasible_repeats`); at most `aperture_failure_dump_max` (20)
 per run for the apertures that left no valid cut, and separately as
@@ -1459,11 +1770,19 @@ reported separately as `scene_probability_lost`.
 
 #### Bound stationarity (default)
 
+The rule (owner, 2026-12-18): **the UB stops improving and the LB is
+moderately stationary; the goal is to minimise the UB.  The distance
+between UB and LB is not a convergence criterion**: a stationary run
+with a 5 % gap stops, and LB above UB never makes a run "not converged"
+(a warning at most).  The UB that counts is the **last** iteration's:
+its policy, cuts and outputs are what the run saves, so the default
+watches the current UB, not the best UB of a past iteration.
+
 The solver checks whether the **upper bound** (the Monte-Carlo
 estimate of the policy cost) or the **lower bound** has stopped moving
 over the look-back window.  `stationary_bound` selects the signal
-watched: `ub_best_lb` (default), `ub_best`, `ub`, `lb`, `either`, `both`
-or `off`:
+watched: `ub_lb` (default), `ub_best_lb`, `ub_best`, `ub`, `lb`,
+`either`, `both` or `off`:
 
 ```
 best_ub[k]     = min over j <= k of UB[j]       # this solve's own iterations
@@ -1474,7 +1793,9 @@ gap_change = |UB[iter] - UB[iter - window]| / max(1e-10, |UB[iter - window]|)
 lb_change  = |LB[iter] - LB[iter - window]| / max(1e-10, |LB[iter - window]|)
 ub_stalled = gap_change < stationary_tol
 lb_stalled = lb_change  < stationary_tol
-stalled    = ub_best_change < stationary_tol   # stationary_bound = ub_best
+           # ub_lb: lb_change < max(stationary_tol, stationary_lb_tol)
+stalled    = ub_stalled AND lb_stalled         # ub_lb (default)
+           | ub_best_change < stationary_tol   # ub_best
            | ub_stalled OR lb_stalled          # either
            | ub_stalled                        # ub  (pre-2026-12 rule)
            | lb_stalled                        # lb
@@ -1484,14 +1805,15 @@ stalled    = ub_best_change < stationary_tol   # stationary_bound = ub_best
 if stalled
    AND iters_with_cuts >= stationary_window    # + seeded previous-level
                                                # iterations (cumulative)
-   AND signed_gap < stationary_gap_ceiling     # default 0.02
-   AND signed_gap > stationary_gap_floor       # default -1e30 (off)
+   AND NOT (LB == 0 AND UB != 0)               # LB frozen at zero
+   AND signed_gap > stationary_gap_floor       # opt-in; default -1e30 (off)
    AND iter >= min_iterations:
     converged = true
     stationary_converged = true
 ```
 
-Three guards make a stationary stop meaningful:
+The guards of a stationary stop (none of them reads the gap, except the
+opt-in floor):
 
 - **Window.** At least `stationary_window` (default 4) prior iterations
   with cuts.  A solve that starts without any cut (no hot start, no
@@ -1500,10 +1822,11 @@ Three guards make a stationary stop meaningful:
   whether the (UB, LB) pairs seeded from the previous levels
   (`seed_prior_bounds`, the last 8 iterations, oldest first) count; see
   "Window scope at cascade levels" below.
-- **Gap ceiling** (`stationary_gap_ceiling`, default `0.02`). A stationary
-  UB with a large *positive* gap means the lower bound has not caught
-  up; the run keeps iterating (to `max_iterations`, or the cascade
-  level's budget). Set it to `1.0` to disable.
+- **LB off zero.** An LB frozen at exactly 0 under a non-zero UB means
+  no cut has ever bound the future cost (the frozen-LB pathology: LB = 0
+  and ΔLB = 0 every iteration); the stop is refused and the log says
+  `LB frozen at 0 (no cut has bound the future cost yet)`.  Any non-zero
+  LB passes, above or below the UB.
 - **Gap floor** (`stationary_gap_floor`, default `-1e30`, i.e. off:
   any negative gap passes).  A gap ≠ 0, even negative, is expected
   whenever the loaded cuts are not coherent with the solved system:
@@ -1515,9 +1838,19 @@ Three guards make a stationary stop meaningful:
   cuts the test reads the corrected gap.
 - `min_iterations`, as before.
 
-Why the best UB: we minimise, so the UB — the cost of a
-feasible policy — is what matters, and the run should stop once it is
-no longer getting lower.  The `|ΔUB|` rule misses a noisy UB that
+`stationary_bound = ub_lb` (the default since 2026-12-18) needs the
+current UB stalled (`|ΔUB| < stationary_tol` over the window: neither
+improving nor drifting up) and the LB only **moderately** stationary:
+`lb_change < max(stationary_tol, stationary_lb_tol)`, `stationary_lb_tol`
+default `0.02` (four times the default `stationary_tol`).  A flat UB with
+an LB still creeping up slowly therefore stops; an LB still rising fast
+keeps the run going.  It reads the current UB, not the best UB of a past
+iteration: the saved data are the last iteration's, so a flat historical
+best with a current UB drifting away is not a converged point.
+
+Why the best UB (`ub_best`, `ub_best_lb`): we minimise, so the UB — the
+cost of a feasible policy — is what matters, and the run should stop
+once it is no longer getting lower.  The `|ΔUB|` rule misses a noisy UB that
 oscillates without improving: a daily cascade level of a large
 hydrothermal case whose LB froze from iteration 14 (LB above UB, foreign
 boundary cuts) while the UB still moved ~0.4 % per window never tripped
@@ -1525,15 +1858,15 @@ it and ran for hours.  The best UB of that run stopped decreasing, so `ub_best` 
 it.  `ub_best` ignores the LB and the sign of the gap: with foreign or
 hot-start cuts the LB can sit above the UB and is not trustworthy.  The
 best UB only uses this solve's own iterations (a seeded previous-level
-UB comes from another model).  The gap ceiling still refuses a stop
-with a large positive gap; a negative gap passes (unless
-`stationary_gap_floor` is set).  `stationary_bound = ub` restores the
+UB comes from another model).  The gap plays no part; a negative gap
+passes unless the opt-in `stationary_gap_floor` is set.
+`stationary_bound = ub` restores the
 `|ΔUB|` rule, `either` stops on a stalled UB or LB; `off` disables the
 stationary stop, so `convergence_tol` decides (as with
 `stationary_tol = 0`).
 
 `stationary_bound = ub_best_lb` (alias `ub_best_and_lb`, the default
-since 2026-12-07, owner decision on) is the strict
+2026-12-07 .. 2026-12-18, #975) is the strict
 variant of `ub_best`: it stops only when the best UB has stopped
 improving **and** the LB has stalled over the same window.  Use it when
 the LB is trustworthy (no foreign or hot-start cuts) and the best UB
@@ -1544,8 +1877,8 @@ policy.  Example: on a two-country hydrothermal case `ub_best`
 2.3 % at iteration 9 and the LB kept rising until iteration 12;
 `ub_best_lb` keeps iterating while the LB moves.  Unlike `both`, which
 reads the raw `|ΔUB|`, it uses the best UB, so a noisy UB does not keep
-it from stopping.  The gap ceiling / floor, the window and
-`min_iterations` gate it like every other mode.  `stationary_bound =
+it from stopping.  The window, the opt-in floor and `min_iterations`
+gate it like every other mode.  `stationary_bound =
 ub_best` (the default until 2026-12-07) stops on the best UB alone.
 
 ##### Best-UB filter (`stationary_ub_best_filter`)
@@ -1553,8 +1886,9 @@ ub_best` (the default until 2026-12-07) stops on the best UB alone.
 The best UB is a raw minimum, so one outlier iteration can freeze it:
 on a national cascade warm-up the second iteration reported UB 26.384 G
 USD with LB −132.5 G USD (gap ≈ 600 %), later iterations settled near
-27.44 G USD, and from then on `ub_best_change = 0`, so the stop reduced
-to the gap ceiling. `stationary_ub_best_filter`:
+27.44 G USD, and from then on `ub_best_change = 0`, so the best-UB
+signal was stalled from the start.  `stationary_ub_best_filter` (#975):
+
 - `none` (default): the raw minimum over every iteration, as above.
 - `clean`: the minimum over eligible iterations only, ranked on the
   effective UB (`boundary.corrected_upper_bound` with boundary cuts, so
@@ -1572,6 +1906,40 @@ to the gap ceiling. `stationary_ub_best_filter`:
   `clean` gives the same value as `none`.
 
 The filter feeds `ub_best` and the best-UB half of `ub_best_lb`.
+
+##### Sampled forward pass (gtopt 1.5.0)
+
+When the training forward pass draws its inflows
+(`forward_sampling_mode = apertures` with at least two drawable
+apertures in some phase after the first, or `resampled` with at least
+two scenes), each iteration's UB is one sample of the policy cost, not
+a bound.  A single lucky sample must not stop the run:
+
+- **Best-UB filter.**  Unless the user set `stationary_ub_best_filter`
+  (in `sddp_options`, `cascade_options.sddp_options` or the level's
+  own options), the solve uses `clean`: a sample below the current LB
+  is evicted instead of freezing the best UB.  A value from a
+  `gtopt-defaults.conf` file counts as a default.
+- **Own samples.**  Until the level has `stationary_window` own
+  iterations with cuts (seeded cascade bounds are not samples of this
+  level's policy) the stationary stop is refused.  The opt-in gap floor
+  and the log read the gap of the mean effective UB of the last
+  `stationary_window` own iterations against the current LB (the
+  window-mean gap); it is reported, never a criterion.
+- **Statistical CI as a veto.**  Under `convergence_mode = statistical`
+  (with `convergence_confidence > 0` and at least two feasible scenes)
+  the stationary stop also needs the CI test `UB − LB <= z·σ̂/√N`.  The
+  CI test on its own still stops the run, as before.
+
+A persistent forward pass (the default) and a representative-scene level
+with one aperture are unchanged.  Motivating trace: PSR Brazil GEP south
+2036, cascade L1 with `forward_sampling_mode = apertures`.  One draw put
+the UB at 71.34 G below the LB (72.01 G), `none` kept it as the best UB,
+and the run stopped on a 0.89 % sample gap while the window ran
+0.9–12.8 % (mean ≈ 7 %) and the simulation landed 38 % above the
+training UB.  The `clean` filter (sampled-pass default) and the default
+`ub_lb` rule (the current sample still moved 1.2 % over the window)
+refuse that stop without any gap test.
 
 ##### Window scope at cascade levels (`stationary_window_scope`)
 
@@ -1599,9 +1967,13 @@ iterations]`.
   before 2026-12-07); the seed feeds `gap_change` / `lb_change` only and
   a stop needs `stationary_window` own iterations.
 
-The gap ceiling and `min_iterations` gate both scopes, so a cold level
-seeded with the previous level's bounds still cannot stop with a large
-positive gap.  Plain SDDP and the first cascade level have no seed:
+`min_iterations` gates both scopes.  A level whose model differs from
+the previous one starts away from the seeded bounds, so ΔUB / ΔLB and
+the two-sided best-UB signal are not stalled until it settles.
+`cumulative` is kept for a persistent forward pass (an
+inherited, already stable policy may stop early by design); a sampled
+forward pass needs `stationary_window` own samples for its window mean
+whatever the scope.  Plain SDDP and the first cascade level have no seed:
 both scopes are identical there.
 
 The gap test itself (`convergence_tol`) does not stop the run while
@@ -1611,24 +1983,26 @@ stabilised. A run whose gap already reached zero therefore keeps
 iterating until UB is stable over the window. The per-iteration log
 prints `gap_change` as `Δgap`, `lb_change` as `ΔLB` and
 `ub_best_change` as `Δbest_UB`; an iteration
-where a watched bound is stationary but the stop is refused logs why (`only N own iteration(s) with cuts` or
-`signed gap … >= stationary_gap_ceiling …`, or `<= stationary_gap_floor`).
-Every solve ends with one
-line naming the reason: `SDDP: training stopped after N iteration(s) —
-converged: UB best not improving with gap between stationary_gap_floor
-and stationary_gap_ceiling` (or `UB stationary`, `LB stationary`, `UB and
-LB stationary`, `UB best not improving and LB stationary` under the
-other modes) /
+where a watched bound is stationary but the stop is refused logs why
+(`only N own iteration(s) with cuts`, `LB frozen at 0`, the CI veto, or
+`<= stationary_gap_floor`).  Every solve ends with one line naming the
+reason: `SDDP: training stopped after N iteration(s) — converged: UB not
+improving and LB moderately stationary` (or `UB best not improving`,
+`UB stationary`, `LB stationary`, `UB and LB stationary`, `UB best not
+improving and LB stationary` under the other modes) /
 `converged by convergence_tol` / `converged by the statistical CI test` /
 `max_iterations reached (not converged)` / `stop requested`.
 
 > **History.** The 2026-06-16 rewrite removed the gap ceiling (then a
 > symmetric `|gap|` gate that refused stationary overshoot states) and
-> the window-fill wait. In 2026-11 both came back in the form above:
-> without them a cold cascade level seeded with the previous level's
-> bounds declared "stationary" at its first iteration with a 40 % gap,
-> and the levels of a large hydrothermal cascade stopped with a gap of
-> several percent after a few iterations.
+> the window-fill wait. In 2026-11 both came back (a one-sided
+> `stationary_gap_ceiling`, default 2 %, and the own-iteration window).
+> On 2026-12-18 the ceiling was removed for good (owner rule: the UB-LB
+> distance is not a convergence criterion): a daily case sat at a flat
+> 5.4 % window-mean gap with the UB and LB stationary and would have
+> iterated to `max_iterations` (about 12 hours).  The window, the LB
+> stall signal and the LB-off-zero guard prevent the early stops the
+> ceiling was meant to catch.
 
 #### Gap test (stationarity disabled)
 
@@ -1650,9 +2024,37 @@ pure rounding (e.g. `-2e-16`) and lies inside the band.  Set
 > stationarity disabled had no exit at all: bounds met exactly
 > (`gap = ±0.0000%` from iteration 2) yet it iterated to
 > `max_iterations`.  Since 2026-11-18 the gap test applies when (and
-> only when) stationarity is disabled.  The asynchronous path
-> (`max_async_spread > 0`) additionally marks individual scenes
-> converged when their own gap is in the band.
+> only when) stationarity is disabled.
+
+**Asynchronous path (`max_async_spread > 0`, experimental).**  The mode
+is off by default and logs one WARNING at the start.  Known limits: a
+graceful stop (SIGTERM, stop file) sends the scenes to the end without
+their simulation pass, so most of the output is lost (the synchronous
+path writes all of it); runs are not reproducible, because the cuts a
+scene sees and the iteration the run ends at depend on the task timing;
+the cut file saved after each iteration is written while other scenes may
+be adding cuts (a data race, so it can crash or be incomplete); a solver
+exception in one scene can abort the run; and a scene whose simulation
+fails only logs a warning, its cells keep the last training solution.
+Use the synchronous path for production runs.
+
+The same rule decides
+the stop (one shared predicate, `decide_iteration_stop` /
+`convergence_stop` in `sddp_convergence_check.hpp`): each aggregated
+iteration (the per-scene bounds of that iteration) is tested exactly as
+the synchronous path tests it — bound stationarity, the gap test when
+stationarity is disabled, the stateless `LB = UB` stop, the statistical
+CI test, `min_iterations`, `aperture_drop_tolerance` and
+`stationary_stop_with_fcuts`.  On top of it,
+and only where the gap is a stop signal (stationarity disabled and risk
+neutral), a scene whose own gap lies in the band stops training on its
+own (same gates, `aperture_drop_tolerance` over the scene's aperture
+solves); the run is converged once every scene has.  With stationarity
+on, or under the nested mean-CVaR, no gap ever stops a scene or the run.
+Until 2026-12-18 the async path stopped scenes on their gap in every
+configuration, ran the aggregate stationary / stateless check only when
+`stationary_tol > 0` and `stationary_window > 0`, had no statistical CI
+test, and its all-scenes gate ignored `aperture_drop_tolerance`.
 
 If no criterion fires, the run ends with a warning naming the live
 criterion and its value, e.g.
@@ -1728,18 +2130,41 @@ redistributed by `share_cuts_for_phase`
   **Validity.**  A cut of S is a cut of D only if the two scenes have the
   same cost-to-go from the next phase on: the same backward apertures
   (gtopt's `Phase.apertures` are common to all scenes) and the same
-  stage data once an aperture is applied.  The solver checks this at
-  start-up — for every phase $t \ge 1$ it applies each backward
-  aperture to each scene's LP and compares bounds, right-hand sides,
-  coefficients and costs (costs up to the probability ratio) — and
-  **refuses** the mode when they differ or when no backward apertures
-  are active (each scene's cuts then describe its own sample path).
-  LPs too large to read entry by entry are compared without their
-  coefficients, with a warning.  Volume-dependent coefficients
-  (`update_lp`) make each scene's LP drift with its own trajectory: a
-  warning is logged, as the shared cuts are then exact only for the
-  scene that built them (PLP has the same approximation).  The broadcast
-  copies are not persisted; a cut file holds the origin cuts only.
+  stage data once an aperture is applied.  The solver checks this before
+  the LP is built (`exchangeability_check = input`, the default): the
+  scene-indexed input of phases $t \ge 1$ that the apertures do not
+  overwrite must coincide, and the groups are written to
+  `Scene.exchange_group`.  `full` / `sample` compare the LPs instead
+  (each backward aperture applied to each scene's LP: bounds,
+  right-hand sides, coefficients and costs up to the probability ratio)
+  and `both` runs the input check and then the LP audit.  Volume-dependent
+  coefficients (`update_lp`: a `ReservoirProductionFactor` with
+  `production_factor_mode` not `fixed`, a hydro `OperatingMap` not
+  `fixed`, `ReservoirSeepage` / `ReservoirDischargeLimit` curves of two
+  or more segments) make each scene's LP drift with its own trajectory,
+  so equal input is not enough (#1006).
+
+  **Under `one_phi` only the cheap checks run, and they never refuse.**
+  Using `one_phi` is the user's decision ("the user must know what they
+  do"): the LP comparison (`full` / `sample`, and the LP part of `both`)
+  is costly and never runs under `one_phi` — a requested `full`,
+  `sample` or `both` is ignored with one WARNING (`both` keeps its input
+  check).  When the scenes form more than one group (input check) or
+  volume-dependent coefficients are present, the validation and the
+  start-up log a WARNING that names the failing check (groups of each
+  scene, the field / scene / phase that differs, or the elements) and
+  says the shared cuts are an approximation; the run then shares every
+  cut across **all** scenes, as PLP does (PLP makes the same
+  approximation).  `exchangeable` keeps every check unchanged.  The converters keep a
+  requested `one_phi` too (warning only).  Such a cut is exact for the
+  scene that built it and may over- or under-estimate another scene's
+  cost-to-go; `exchangeable` or `multicut` keep the cuts exact.  The
+  typical use: the daily CEN case, 18 scenes with the same aperture set
+  in every phase (`forward_sampling_mode = apertures`), whose cost-to-go
+  is scene-independent up to the volume-dependent coefficients.
+  `one_phi` is still refused when no backward apertures are active (each
+  scene's cuts then describe its own sample path).  The broadcast copies
+  are not persisted; a cut file holds the origin cuts only.
 
 - `exchangeable` — the same copy as `one_phi`, restricted to the groups
   of scenes the start-up check proves to have the same future.  The check
@@ -1756,10 +2181,13 @@ redistributed by `share_cuts_for_phase`
   Analysis, proofs and the measurements so far:
   [`docs/formulation/sddp-cut-sharing.md`](../formulation/sddp-cut-sharing.md).
 
-  PLP itself restricts the sharing to hydrologically independent stages:
-  in stages flagged `FDepHidEta` (and under `FSeparaFCF`) a cut stays in
-  its own simulation's LP (`FSeparaCortes`, `plp-agrespd.f`).  gtopt has
-  no per-phase switch: the check must pass for every phase.
+  PLP restricts the sharing to hydrologically independent stages: in
+  stages flagged `FDepHidEta` (and under `FSeparaFCF`) a cut stays in its
+  own simulation's LP (`FSeparaCortes`, `plp-agrespd.f`).  gtopt does the
+  same under `one_phi` with `dependent_hydrology_mode = persistent`: the
+  cuts installed on a phase whose last stage is `dependent_hydrology` are
+  not copied to the other scenes.  With `apertures` or `off` every phase
+  shares its cuts.
 
 The legacy `broadcast_mean`/`expected`, `accumulate`, and `max`
 redistribution branches were **REMOVED 2026-07-08** (invalid — see
@@ -1770,6 +2198,65 @@ Validity of each mode is analyzed in
 `docs/formulation/sddp-cut-validity.md` §7 (mode-by-mode verdicts) and
 §8 (the multicut theorem).  Feasibility cuts are never shared — they
 are scene-local statements.
+
+### 4.6.1 Shared Root Phase (`shared_root_phase`)
+
+A first phase that is deterministic — the same data and the same initial
+state in every scene, the tree opening to the hydrologies only from phase
+1 on — is solved by every scene in every training forward pass, although
+all the scenes solve the same LP.  With `sddp_options.shared_root_phase
+= "auto"` it is solved once:
+
+- **Start-up check.**  After the hot-start and boundary cuts are
+  installed, the phase-0 LPs of the scenes are compared on their own data
+  with the comparator of the `one_phi` check (§4.6, `Validity`): column
+  and row bounds, right-hand sides and coefficients in physical units,
+  costs up to the probability ratio `p_s / p_0`, the initial state (it is
+  data of phase 0); under `multicut` the future-cost columns `varphi_r`
+  too (scene s prices every `varphi_r` at the M4 weight `p_s` and every
+  scene carries the same cut rows, so they agree up to the probability
+  ratio for any scene probabilities).  It also requires `cut_sharing_mode = multicut |
+  one_phi` (the only modes that keep the phase-0 cuts the same in every
+  scene), `cut_audit_oracle = off` and no cut pruning / filtering.  Any
+  `forward_sampling_mode` is accepted: `resampled` and `apertures` never
+  re-draw phase 0 (`forward_sampling_draws_phase`; the scene's own data is
+  the initial draw), so the forward phase-0 LP is each scene's own, the
+  one compared here; the draws of phases 1..T-1 are made by each scene's
+  own tail.  Per cascade level:
+  `cascade_options.level_array.N.sddp_options.shared_root_phase` (or
+  `cascade_options.sddp_options.shared_root_phase` for every level).  Phase-0 LPs too large for an entry by
+  entry comparison are compared on bounds, right-hand sides and costs,
+  with a warning (the `one_phi` rule).  Anything else: a warning naming
+  the reason (first differences) and the run continues as `off`.
+- **Training forward pass.**  Scene 0 (the leader) solves phase 0 in the
+  dispatching thread before any scene driver starts.  Every other scene
+  adopts the leader's result: the outgoing state values (what
+  `propagate_trial_values` hands to phase 1), the source reduced costs,
+  the phase opex, full objective and future cost (objective terms scaled
+  by `p_s / p_0`, each scene keeping its own objective constant; the
+  `one_phi` α value scales by `p_s / p_0` too, the `multicut` `varphi_r`
+  values are the leader's), the
+  agreement rewards and the interior flag; the lower bound of the scene
+  is the adopted objective.  All scenes then run phases 1..T-1 in
+  parallel.  No thread waits for another, so the work pools are
+  untouched.  The leader keeps its basis; the followers solve no phase-0
+  LP (no basis capture, no kappa, no convergence indicators for them).
+- **Fallbacks.**  If the leader's phase 0 is not solved, every scene runs
+  its full pass that iteration.  A follower whose backward step falls
+  back to its own phase 0 (elastic backtrack, aperture feasibility cut)
+  solves it and reports its own LP.  Before each training pass a guard
+  checks that no feasibility cut sits on phase 0 and that the phase-0 row
+  counts agree; a failed guard switches the feature off for the rest of
+  the solve, with a warning.
+- **Backward pass.**  Phase 0 only receives cuts.  The pure-Benders
+  backward step re-solves the source phase after installing its cut; for
+  phase 0 of a follower that re-solve is skipped (nothing reads it).  The
+  aperture backward pass never re-solves phase 0.
+- **Simulation pass and outputs.**  Every scene solves every phase; the
+  outputs are those of `off`.
+
+`log`: `SDDP Forward [iN]: phase 0 solved once (scene 1), adopted by K
+scene(s)`.
 
 ### 4.7 LP Coefficient Updates
 
@@ -1851,6 +2338,10 @@ phases, between apertures): the current pass is abandoned or finished,
 the simulation pass runs, the cuts are saved to the normal cut files
 (loadable by a `--hot-start` rerun), the outputs are written,
 `solver_status.json` says `"stopped"` and the process exits with code 4.
+An iteration whose backward pass the stop cut short is never judged for
+convergence (its aperture counts cover only the cells that ran), so the run
+ends as `"stopped"` and a cascade level stays `in_progress` for
+`--hot-start`.
 A second SIGTERM additionally skips the simulation pass and the solution
 files (exit 5; cuts and status are still saved); a third exits at once
 (exit 6).  The simulation pass ignores the first (graceful) stop, since
@@ -1935,6 +2426,66 @@ and the solver continues with the remaining apertures for that phase.
 
 Set either timeout to `0` to disable the corresponding time limit.
 
+#### Adaptive warm aperture time-out
+
+The warm aperture solves (dual simplex off the resident or seed basis)
+are normally much faster than a cold barrier + crossover of the same
+LP, but now and then the dual simplex stalls: on a saved CEN aperture
+LP (93 458 rows x 73 366 columns, cold) the dual simplex was about seven
+times slower than barrier + crossover.
+Under the fixed 30 s `aperture_timeout` such a solve wastes up to 30 s
+before its rescue.  **`aperture_timeout_barrier_factor`** k ties the
+warm limit to the cold barrier time of the cell instead:
+
+    limit = min(aperture_timeout, max(aperture_timeout_floor, k * T_ref))
+
+- **T_ref** is kept per (scene, phase) cell: wall seconds of a cold
+  barrier + crossover solve of the cell's aperture LP.  A cell without
+  one solves its next chain start cold with barrier + crossover (not
+  from its seed) and times it; every later optimal barrier + crossover
+  aperture solve of the cell (cold anchors, barrier rescues, the
+  elastic retry) moves it halfway, T_ref = (T_ref + t) / 2: the barrier
+  time drifts up as cuts accumulate, and one measurement shares the
+  cores with the other cells' chains, so a weight of 1/2 follows a step
+  within two to three solves and halves an outlier.  Until a cell has
+  T_ref its warm solves keep `aperture_timeout`.  The chunks of a cell
+  share it lock-free (CAS on an atomic); it goes back to the cell after
+  they all joined.
+- **`aperture_timeout_floor`** (default 2 s, 2 x
+  `min_retry_time_slice_s`): far below it the
+  `resolve` fallback cycle has no slice left and the time-out slack is
+  half the window, so small LPs would be stopped by scheduling noise.
+- A warm solve stopped by the adaptive limit is classified against
+  that limit (`timed_out`, not `abandoned`) and takes the time-out
+  rescue: the elastic retry (barrier + crossover, fresh
+  `aperture_timeout` window) under `aperture_timeout_retry = "elastic"`,
+  else one cold barrier + crossover re-solve in what is left of
+  `aperture_timeout`.  Cold solves keep `aperture_timeout`.
+- One INFO line per backward pass: `adaptive aperture time-out (k = ...,
+  cap ...): effective warm limit min / median / max over N cell(s)
+  (M without a barrier reference yet), S warm solve(s) stopped by it,
+  R rescued with a cut, B barrier reference solve(s)`.  The failure
+  sidecars carry `limit_s` (`aperture_timeout`) and
+  `effective_limit_s` (the limit the first solve ran with).
+
+Default `0` = off.  Candidates k = 0.5 or 1; per level:
+`--set cascade_options.level_array.N.sddp_options.aperture_timeout_barrier_factor=0.5`.
+
+**`aperture_barrier_after_timeouts`** N (default `0` = off) stops
+paying for the stalled dual solve in the cells that keep stalling.
+Each (scene, phase) cell counts its warm aperture solves stopped by
+their limit (fixed or adaptive); from the N-th on, already within the
+same backward pass, all its apertures are solved cold with barrier +
+crossover for the rest of the run (of the cascade level).  On a CEN
+case with 12-block months, 88 % of the cells with 3 time-outs stalled
+again in the next iteration, and 12 % did not: with
+`aperture_barrier_reset` (default) the cell tries one warm dual solve at
+the start of each pass and returns to the simplex when it is optimal.
+Replaying that log (an estimate) N = 2 with the reset saves 8 to 10 % of
+the aperture time with a 1.2 s floor, also if the concurrent barriers are
+20 % slower; without the reset N = 2 saves 2 to 9 %.  One INFO line per backward pass
+reports the switched cells and their direct barrier solves.
+
 ```json
 {
   "options": {
@@ -1971,7 +2522,7 @@ The count is per run: under the cascade it restarts at every level (a
 resumed level keeps its count), so a per-level
 `cascade_options.level_array.N.sddp_options.algorithm_switch_iteration`
 means "the first N iterations of that level".  The plp2gtopt cascades
-use 10 on the warm-up level and 2 on the later levels.  One INFO line
+use 2 on every level (10 on the warm-up level until 2026-12-18).  One INFO line
 marks the switch:
 
 ```
@@ -1988,6 +2539,121 @@ compared.  `0` (default) keeps the configured algorithms all run long.
 ```
 
 CLI: `--set sddp_options.algorithm_switch_iteration=10`.
+
+### Warm forward pass
+
+Between iterations the forward LP of a (scene, phase) only changes its
+right-hand side (incoming state, sampled inflows) and gains cut rows, so
+the optimal basis of the previous solve is a good start.  With a basis
+reuse mode that seeds the forward pass (`basis_cross_mode` `warm` /
+`backward_to_forward` / `full_cross`; HiGHS defaults to `full_cross`)
+and the default `forward_param_profile = warm`:
+
+- the first forward solve of each cell has no seed: it solves with the
+  pass method (barrier + crossover by default — the crossover is kept
+  because the basis is captured);
+- every later forward solve installs the cell's saved basis (the
+  backward basis under `full_cross`, which already prices the newest
+  cuts, else the previous forward basis), extended with a basic slack
+  for every cut row appended since, and solves with dual simplex,
+  presolve off and the warm-start sibling;
+- the bases are held per cell in memory (`PhaseStateInfo`), not on the
+  LP, so the seed survives a `low_memory_mode = compress` release and
+  reload;
+- a failed warm solve walks the usual fallback cycle (dual → primal →
+  barrier, cold);
+- the warm forward guard (`forward_warm_fallback_ratio`, off by
+  default) times every warm solve of a cell against its last cold solve;
+  two warm solves in a row slower than that factor make the next forward
+  solve of the cell cold (no seed), which re-captures a fresh basis and
+  reference.  One slow warm solve — typically iteration 2, where the
+  trial states still move a lot — never trips it.  It decides on wall
+  seconds, so with it on two runs of one case can trip it in different
+  iterations, take another vertex of a degenerate phase and end with
+  other cuts and bounds; the default (0, since 2026-12-19; it was 2.0)
+  keeps every run reproducible bit for bit.
+
+Measured on Guatemala `sddp_plp_2025-2026` (36 monthly phases, one
+scene, 4 iterations, one solver thread per LP, HiGHS 1.16.1-dse.3),
+forward solver seconds per iteration, cold barrier + crossover vs warm
+dual:
+
+| Forward | iter 2 | iter 3 | iter 4 | simplex it/solve | lower bound |
+|---------|--------|--------|--------|------------------|-------------|
+| cold (`main`) | 250.5 | 140.4 | 178.4 | crossover | 1.275969 G |
+| warm (default) | 83.0 | 73.5 | 45.1 | 703 / 208 / 236 | 1.275969 G |
+
+The lower bounds are identical; the upper bounds differ in the fifth
+digit (another optimal vertex of a degenerate phase).  CPLEX under
+`full_cross` gains from iteration 3 on; its iteration 2 warm forward was
+slower than the cold one (the trial states still move a lot), which is
+what the guard's patience of two tolerates.
+`solver_options.dse_carry_over = true` (HiGHS fork) left the warm
+simplex iteration counts unchanged on this path, and devex pricing
+(`dual_pricing = devex`) was not consistently faster.
+Since then the HiGHS plugin prices warm solves from a set basis without
+the exact initial dual steepest edge weights by default (one BTRAN per
+row, measured at ~85 % of a seeded backward solve: 0.80 s -> 0.09 s per
+solve, forward warm pass -73 %, identical bounds); `dual_pricing = auto`
+restores them (see `dual_pricing` in planning-options.md).
+
+```json
+{"sddp_options": {"forward_param_profile": "warm",
+                  "forward_warm_fallback_ratio": 0.0}}
+```
+
+`forward_param_profile = main` restores the cold forward pass.
+
+### Warm backward chain start
+
+The backward pass solves the apertures of a (scene, phase) in series on
+one LP clone (`aperture_chunk_mode = per_scene`; `chunked` and
+`per_aperture` cut the list into several chains).  Apertures differ only
+in their stochastic data — inflow column bounds and equality-row
+right-hand sides (`update_aperture`) — which keeps the resident basis
+dual feasible, so every aperture after the first of a chain is a dual
+simplex re-solve with no presolve.  The FIRST solve of a chain has no
+resident basis; `backward_seed_source` picks the saved basis it starts
+from:
+
+| `backward_seed_source` | Seed of the chain's first solve | Iteration 1 |
+|------------------------|---------------------------------|-------------|
+| `auto` (default) | the previous first-aperture basis under `aperture_seed_basis` (unless `basis_cross_mode` is `forward_to_backward` / `full_cross`); else the cell's forward basis of this iteration when the forward solve is a vertex (the default: crossover for the simulation pass, then the warm dual simplex; `auto` never turns the forward crossover on itself) — since 2026-12-19; before, `basis_cross_mode = off` — the CPLEX default — left it unseeded | as the source |
+| `forward` | the cell's forward basis of this iteration, whatever `basis_cross_mode` is (the forward pass captures it and crosses over; the forward solve itself is not seeded unless the mode says so) | seeded |
+| `previous` | the cell's first-aperture basis of the previous iteration (captured every iteration) | barrier + primal crossover (the cold anchor) |
+| `none` | none: the backward pass method (barrier by default) | barrier |
+
+A seeded first solve is a dual simplex with the warm-start sibling
+(`cplex_warmstart.prm`, `highs_warmstart.opts`); the cut rows appended
+since the basis was captured enter it slack basic.  The bases are held
+per cell in memory (`PhaseStateInfo`), so they survive a
+`low_memory_mode = compress` release and reload.  Every chain of a cell
+(`chunked`, `per_aperture`) is seeded from the same basis; the first
+chain captures it.  Backends without basis save/restore (cuOpt) and
+`aperture_solve_mode = reduced_cost` solve every chain start cold.
+
+Measured on Guatemala `sddp_plp_2025-2026` (36 monthly phases, one
+scene, one aperture per phase, 4 iterations): with `basis_cross_mode =
+off` the forward-basis seed made the backward pass several times faster
+from iteration 2 on, with identical bounds, and beat the previous
+first-aperture basis (whose iteration 2 start was about as slow as the
+cold barrier).  Under HiGHS (`full_cross`, already seeded from the
+forward basis) `previous` was slower too.
+
+The backward warm guard (`backward_warm_fallback_ratio`, default 0 =
+off) applies the forward guard's rule to the chain starts: each seeded
+first solve of a cell is timed against the cell's last cold first solve
+(or, while there is none — a cell seeded from iteration 1 by the
+forward basis — the cell's cold forward solve); two seeded starts in a
+row slower than that factor make the cell's next chain start cold.
+The `SDDP Backward [iN]: aperture chains ...` summary reports, per
+iteration, the seeded / unseeded chain starts, their method and their
+wall seconds (`first solve time seeded ... / cold ...`).
+
+```json
+{"sddp_options": {"backward_seed_source": "previous",
+                  "backward_warm_fallback_ratio": 2.0}}
+```
 
 ### 4.12 Single-Phase Fallback
 
@@ -2086,15 +2752,18 @@ annual-only target factor).
 **CSV format** (`future_cost_array[].cuts_file`):
 
 ```
-name,iteration,scene,rhs,Reservoir1,Reservoir2,...
-bc_1_1,1,1,-5000.0,0.25,0.75,...
-bc_1_2,1,2,-4800.0,0.30,0.60,...
-bc_2_1,2,1,-5100.0,0.26,0.74,...
+iteration,scene,rhs,Reservoir1,Reservoir2,...
+1,1,-5000.0,0.25,0.75,...
+1,2,-4800.0,0.30,0.60,...
+2,1,-5100.0,0.26,0.74,...
 ```
+
+The metadata columns come first, in this order, each optional except
+`rhs`: `[phase,][iteration,][scene,][type,]rhs`.  A leading `name`
+column (cut identifier, from older files) is still accepted and ignored.
 
 | Column | Description |
 |--------|-------------|
-| `name` | Cut identifier |
 | `iteration` | SDDP iteration number (PLP: `IPDNumIte`) |
 | `scene` | Scene UID (matches `uid` in `scene_array`; PLP: `ISimul`) |
 | `rhs` | Intercept $\beta_0$ (PLP: $-$`LDPhiPrv`) |
@@ -2108,6 +2777,31 @@ bc_2_1,2,1,-5100.0,0.26,0.74,...
 | `"separated"` (default) | Each cut is assigned to the scene matching its `scene` UID |
 | `"combined"` | All cuts are broadcast to all scenes |
 | `"phi_expectation"` | PLP-literal terminal FCF: the `scene` column is read as PLP's `ISimul` **plane hydrology**; every scene's terminal LP carries NVarPhi φ_j columns priced `p_s/NVarPhi`, each bounded by its hydrology's cuts at FULL magnitude (raw CSV — no `1/NVarPhi` pre-division).  The forward UB carries the terminal `E_j[FCF_j]` at realized volumes (PLP `ZSPFAdd`).  See `docs/formulation/sddp-cut-validity.md` §9 |
+| `"average"` | The NEWAVE/DECOMP average (single) cut: the `scene` column is a plane index (N planes); every source `iteration` that has exactly one cut of every plane gives ONE cut with `rhs = (1/N) Σ_j rhs_j` and coefficients `(1/N) Σ_j coeff_j` (iterations missing a plane or holding one twice are skipped and logged).  Installed like `"combined"`: one α per scene weighted by `p_s`.  A valid lower bound of `(1/N) Σ_j FCF_j`, looser than `"phi_expectation"` (max of the averages ≤ average of the maxima), with one α instead of NVarPhi |
+
+**Cut filter** (`future_cost_array[].cut_filter`): `"none"` (default)
+keeps every cut; `"dominated"` first merges copies (equal within
+`c·eps·M`, `c = 1e3`) and then removes each cut k with
+
+```math
+t^* = \max_{x \in B,\, t} \; t \quad \text{s.t.} \quad
+t \le (a_k - a_o)^\top x + (b_k - b_o) \;\; \forall o \ne k,
+\qquad t^* < -\mathrm{tol},
+```
+
+where $B$ is the box of the terminal state columns (their LP bounds,
+union over scenes) and `tol = c·eps·max_k(|b_k| + Σ_i |a_{k,i}|·max(|lo_i|,|hi_i|))`.
+The test runs within each α target group (per plane under
+`phi_expectation`, per source scene under multicut sharing, per scene
+under `separated`, the whole set under `combined` / `average`), so the
+max-envelope each α sees — and the LP optimum — is unchanged on $B$.
+An LP that is not solved to optimality (e.g. unbounded on an infinite
+bound) keeps the cut.  The auxiliary LPs are solved with the run's
+solver (single thread, no presolve); a midpoint screen and a pairwise
+box test settle most cuts without an LP.  Every group logs its cuts
+before, duplicates merged, dominated removed and kept.  Both methods
+use the one loader, so SDDP's terminal phase and a monolithic case
+(e.g. the UC week importing SDDP cuts) install the same cut set.
 
 **Iteration filtering** (`future_cost_array[].iteration_limit`):
 
@@ -2353,6 +3047,182 @@ iterations: a cut is checked against the LPs of its own iteration.
 The same oracle drives the regression tests of the suite
 `sddp_validity` (`test/source/test_cut_oracle_*.cpp`).
 
+### 4.16.1 Cut Sign Check (`cut_sign_check`)
+
+A cheap companion of the oracle, **on by default**
+(`sddp_options.cut_sign_check = true`; `false` turns it off).  After
+each backward pass it reads the coefficients of the optimality cuts that
+pass just stored (O(nnz) per cut, no solve, no LP access) and checks the
+sign of the future-cost slope on every **volume-like** state: the
+end-of-phase stock `efin` of the StorageLP elements (Reservoir,
+VolumeRight, Battery, LngTerminal, the fuel / carrier storages,
+AllowancePool, EmissionZone, GasPipe line pack).  More stored volume
+should mean a lower or equal future cost.
+
+**Sign convention.**  The cut of §2.3 is stored as the physical row
+
+```math
+1 \cdot \alpha_{t-1} + \sum_i (-\text{rc}_i)\, x_{t-1,i} \;\ge\;
+z_t^* - \sum_i \text{rc}_i \hat{v}_i ,
+```
+
+so the slope is $`d\alpha/dx_i = \text{rc}_i = -a_i / a_\alpha`$ ($a$ the
+stored coefficients, the same arithmetic as the text cut export
+`α ≥ rhs + Σ coef·x`).  Expected: $`d\alpha/dx_i \le 0`$, i.e. a
+non-negative stored coefficient.  A slope counts as positive only above
+the roundoff floor $c \cdot \varepsilon \cdot M$, $c = 10^3$ and $M$ the
+largest |slope| over the volume-like coefficients of the same cut (never
+a bare $\varepsilon$).
+
+**Report.**  Per iteration one line `SDDP cut sign check [iN]: ...`:
+INFO with the counts when every slope is ≤ 0, WARNING otherwise, with the
+top 10 offending states aggregated over the cuts (class, name, purpose,
+number of cuts, largest positive slope).  Slopes are in USD per physical
+state unit at unit scene probability, present value (USD/hm3 for water,
+USD/MWh for energy, USD/m3 for LNG and fuel tanks, USD/t, USD/tCO2).  At
+the end of the solve (each cascade level, or the run) the line
+`SDDP cut sign check [solve]: ...` gives the totals.  Each iteration
+result carries `cut_sign_checked` and `cut_sign_flagged`.
+
+**Spill-cost bound (expected).**  A positive slope no larger than the
+state's own physical spill / forfeit cost per unit is classified
+`spill-cost bound (expected)` and logged on a separate INFO line, not in
+the WARNING list: one more unit of a full stock is spilled at that price.
+Reservoir bound: (`spillway_cost` + spill O&M per spilled flow) /
+`flow_conversion_rate`, in USD per state unit; VolumeRight: 0 (the
+`forfeit` column is free).  The test allows a relative tolerance of
+1e-6 (the slope is a reduced cost, exact only to the solver's dual
+tolerance).  Anything above the bound stays a WARNING.
+
+**Legitimate positive slopes.**  Up-counters are reported anyway, since
+finding them is the point of the check, but they are labelled so the
+reader can tell them from a stock: a VolumeRight with `reset_value`
+shows `[up-counter (reset_value)]`, an EmissionZone cumulative stock
+`[cumulative emissions (up-counter)]`.  A reservoir that must spill at a
+cost through a path that is not its own spillway (a priced bypass
+waterway) has a positive slope above its bound and is reported as a
+WARNING.  Any other positive slope points at degenerate duals or a wrong
+sign in an element's balance row.
+
+Under the asynchronous loop (`max_async_spread > 0`) the scenes keep
+appending cuts while an iteration is aggregated, so the check runs once
+at the end of the solve over the whole cut store, not per iteration; the
+log line says so (`[solve, async: once at the end over the whole cut
+store, not per iteration]`).
+
+### 4.17 Risk-averse SDDP (nested mean-CVaR)
+
+**Experimental (1.5.0).**  `model_options.risk_measure = "cvar"` under
+`method = "sddp"` or `"cascade"` makes the policy risk-averse with the
+nested (stage-wise, time-consistent) mean-CVaR of Shapiro (2011) and
+Philpott & de Matos (2012).  The monolithic method keeps its
+end-of-horizon form (formulation §4.5); the option name is the same, the
+meaning follows the method.
+
+**What changes.**  At each backward cell (scene, phase) the cost-to-go is
+the conditional risk measure of the cell's aperture values,
+
+```math
+\rho(Q) = (1-\lambda)\,\mathbb{E}_p[Q] + \lambda\,\mathrm{CVaR}_\alpha[Q],
+```
+
+with $`\lambda`$ = `cvar_weight` (default 0.5), $`\alpha`$ = `cvar_alpha`
+(default 0.95) and $`p`$ the aperture probabilities normalised over the
+cell.  The per-cell LPs are not changed; only the weights that combine
+the aperture cuts are:
+
+1. evaluate every aperture cut at the trial state $`\hat x`$ (its value
+   $`Q_a(\hat x)`$);
+2. $`q`$: give $`p_a/(1-\alpha)`$ to the apertures with the largest
+   $`Q_a(\hat x)`$ until a mass of 1 is reached, splitting the boundary
+   aperture; ties keep the cell's aperture order;
+3. $`w_a = (1-\lambda)p_a + \lambda q_a`$ (so $`\sum_a w_a = 1`$);
+4. the cell's cut is $`\alpha \ge \sum_a w_a\,(Q_a(\hat x) + g_a^\top(x - \hat x))`$.
+
+This is a valid supporting cut of the risk-adjusted cost-to-go: $`\rho`$
+is the maximum of $`\sum_a w_a Q_a`$ over the CVaR dual set, $`w`$ is in that
+set and attains the maximum at $`\hat x`$, and $`w \ge 0`$ with
+$`c_a \le Q_a`$ keeps the cut below $`\rho(Q(x))`$ everywhere (the proof is
+in formulation §4.5).  `cvar_weight = 0` (or `risk_measure =
+"expected"`, the default) gives exactly the risk-neutral cut, byte for
+byte.  `cvar_alpha = 0` makes CVaR the expectation; `cvar_alpha` → 1 the
+worst aperture.
+
+**Which cells.**  Only a cell whose apertures all solved gets the
+risk-adjusted weights.  Cells with failed apertures — feasibility cuts
+(`aperture_infeasibility`), the probability-preserving floor
+(`aperture_drop_weighting`), `aperture_failure_value` transfers, elastic
+or stale value cuts — keep the risk-neutral cut of §4.4: an expected cut
+is valid for $`\rho`$ too ($`\mathbb{E} \le \rho`$), only looser.
+Feasibility cuts cut infeasible states and are the same under any
+measure.  A cut with a column outside the state links cannot be
+evaluated at $`\hat x`$; the cell then keeps the expected cut (one WARN per
+process).
+
+**Scenes and cut sharing.**  The measure is applied over the apertures of
+each backward cell.  The scenes keep their probability weights: the LB
+is $`\sum_s p_s\,\underline{z}_s`$ as before.  Under `multicut` / `markov`
+the objective's $`\sum_r w_r\varphi_r`$ stays an expectation over the source
+scenes, each $`\varphi_r`$ bounded by scene $`r`$'s risk-adjusted cuts
+(composite measure $`\mathbb{E}_{\text{scene}}\circ\rho_{\text{apertures}}`$).
+Re-weighting that row with risk-adjusted weights was rejected: the
+maximiser depends on the state, so fixed weights would not give valid
+cuts (it would need Rockafellar–Uryasev rows in every phase LP).
+`one_phi` / `exchangeable` copy cuts only between scenes with the same
+future, for which the risk-adjusted cost-to-go is the same function.
+**Without apertures** (pure Benders backward pass) each cell has one
+realization and the measure has no effect: the solver warns at start.
+
+**Bounds and stopping.**  The lower bound is the risk-adjusted value of
+the policy.  The forward pass still simulates its *expected* cost; that
+is not an upper bound of the nested objective and may lie below the LB,
+so the gap means nothing here:
+
+| Signal | Risk-neutral | `risk_measure = "cvar"` |
+|--------|--------------|--------------------------|
+| LB | expected cost-to-go | risk-adjusted value |
+| "UB" | simulated expected cost (bound) | simulated expected cost (not a bound) |
+| gap test, statistical CI test | stop criteria | never stop the run |
+| stationarity | per `stationary_bound` | per `stationary_bound` (default `ub_lb`: the simulated cost and the risk-adjusted LB), no gap floor |
+| negative-gap WARN | yes | no; an INFO line reports both values each iteration |
+
+The simulated cost is not a bound, but it is the policy's own stability
+signal: until 2026-12 the LB alone was watched, and a run whose LB had not
+yet left its first value (the PSR Brazil GEP case: LB flat for five
+iterations while the simulated cost fell 56 % over the window) stopped
+at iteration 6.  `stationary_bound = "lb"` restores that rule.
+With stationarity disabled the run stops at `max_iterations` only.  One
+WARN at start states all this.  `solver_status.json` carries a
+`"risk_measure"` block (`measure`, `alpha`, `weight`, `lower_bound =
+"risk_adjusted"`, `upper_bound = "expected_cost"`, `stop_rule =
+"stationary_or_max_iterations"`) and writes `gap` as `null` (top level
+and history).
+
+**Interactions.**
+
+| Combination | Result |
+|-------------|--------|
+| `risk_measure = "trim"`, `risk_rank_by = "index"` | validation error (monolithic only) |
+| `cascade_options[.level_array[]].model_options.risk_measure` | validation error: set it once at the top level; every level uses it |
+| `FutureCost.use_user_alpha` | validation error (the user future cost is cut by the plain Benders pass) |
+| boundary cuts from a file | warning: the post-horizon value they carry is the source run's, usually risk-neutral |
+| `boundary_cuts_mean_shift` | allowed: the shift is a constant common to the cell's apertures, and $`\rho(Z + c) = \rho(Z) + c`$ |
+| `forward_sampling_mode` | any: the trial points do not affect cut validity |
+| hot-start cuts of a risk-neutral run | valid (looser); cuts of a risk-averse run are NOT valid in a risk-neutral run |
+| aperture solve modes (`reduced_cost`, `dual_shared`, `screened`) | valid; apertures ranked by their cut values at $`\hat x`$ |
+
+**Limitations.**  No inner approximation (Philpott, de Matos and
+Finardi 2013), so there is no deterministic upper bound of the
+risk-adjusted objective; the measure is per cell, not over whole
+scenario paths; the single-phase fallback (one phase, solved by the
+monolithic method) and runs without apertures are risk-neutral.
+
+**Tests.**  `test/source/test_sddp_nested_cvar.cpp`: hand-computed
+weights, cut validity against $`\rho`$, and a 2-phase / 4-aperture hydro toy
+(risk-neutral optimum 165 storing 9, mean-CVaR $`\alpha = \lambda = 0.5`$
+optimum 195 storing 10; $`\alpha = 0`$ gives 165, $`\alpha = 0.99`$ with
+$`\lambda = 1`$ the worst case 320).
+
 ## 5. Configuration
 
 ### 5.1 SDDPOptions
@@ -2401,10 +3271,11 @@ unset; the complete list is in
 | `simulation_mode` | bool | false | Skip training (force `max_iterations=0`), run simulation pass only, disable cut saving |
 | `stationary_tol` | double | 0.005 | ΔUB stationarity tolerance — the sole stop criterion while > 0; `0` disables it and makes `convergence_tol` the stop criterion (§4.5) |
 | `stationary_window` | int | 4 | Look-back window (iterations) for ΔUB stationarity; also the minimum number of the solve's own iterations with cuts before a stationary stop; `<= 0` disables stationarity |
-| `stationary_gap_ceiling` | double | 0.02 | A stationary stop is refused while the signed gap is at or above this value; `1.0` disables (§4.5) |
+| `stationary_lb_tol` | double | 0.02 | LB tolerance of the default `ub_lb` stop: the LB need only be moderately stationary, `lb_change < max(stationary_tol, stationary_lb_tol)`; the UB-LB gap is not a stop criterion (§4.5) |
+| `stationary_stop_with_fcuts` | bool | true | Accept a stationary stop on an iteration that built aperture feasibility cuts (count logged); `false` = they block it like dropped apertures. The gap, statistical and stateless tests always count them |
 | `stationary_gap_floor` | double | -1e30 (off) | Opt-in: a stationary stop is refused while the signed gap is at or below this value, e.g. `-0.05`. LB above UB is expected when the loaded cuts come from a different system (§4.5, §5.9) |
-| `stationary_bound` | string | `"ub_best_lb"` | Signal the stationary stop watches: `ub_best_lb` (default since 2026-12-07: best UB not improving AND LB stalled), `ub_best` (best UB not improving), `ub` (pre-2026-12 \|ΔUB\| rule), `lb`, `either` (UB or LB stalled), `both`, `off` (no stationary stop; `convergence_tol` decides) (§4.5) |
-| `stationary_ub_best_filter` | string | `"none"` | Iterations the best-UB signal ranks: `none` (raw minimum over every iteration) or `clean` (no lost scene, effective gap `<= stationary_ub_best_max_gap`, UB not below the current LB; ranks the effective UB) (§4.5) |
+| `stationary_bound` | string | `"ub_lb"` | Signal the stationary stop watches: `ub_lb` (default since 2026-12-18: current UB stalled AND LB moderately stationary, `stationary_lb_tol`), `ub_best_lb` (best UB not improving AND LB stalled), `ub_best` (best UB not improving), `ub` (pre-2026-12 \|ΔUB\| rule), `lb`, `either` (UB or LB stalled), `both`, `off` (no stationary stop; `convergence_tol` decides) (§4.5) |
+| `stationary_ub_best_filter` | string | `"none"` | Iterations the best-UB signal ranks: `none` (raw minimum over every iteration) or `clean` (no lost scene, effective gap `<= stationary_ub_best_max_gap`, UB not below the current LB; ranks the effective UB).  Unset with a sampled forward pass: `clean` (§4.5) |
 | `stationary_ub_best_max_gap` | number | `0.10` | Largest effective gap of a best-UB eligible iteration under `stationary_ub_best_filter = clean`; `<= 0` disables the clause (§4.5) |
 | `stationary_window_scope` | string | `"cumulative"` | Cascade levels: `cumulative` counts the (UB, LB) pairs seeded from the previous levels toward the `stationary_window` minimum and look-back; `level` counts the level's own iterations only (pre-2026-12-07) (§4.5) |
 
@@ -2451,8 +3322,9 @@ prefix, since the section name already provides the namespace).
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `cut_sharing_mode` | string | `"none"` | Cut sharing: `"none"`, `"multicut"`, or `"markov"` (experimental; the removed `"expected"`/`"broadcast_mean"`/`"accumulate"`/`"max"` names hard-error) |
-| `forward_sampling_mode` | string | `"persistent"` | Forward-pass sampling: `"persistent"` (each scene-driver on its own path) or `"resampled"` (per-phase-boundary probability-weighted re-draw, deterministic seed; matches the multicut LB's resampled process — see §4.2) |
-| `integer_cuts_mode` | string | `"none"` | Backward cuts on integer-bearing cells: `"none"` (legacy — LP cells certified, MIP cells convexified/unsound) or `"strengthened"` (LP-relaxation cut + one-MIP Lagrangian intercept, valid by weak duality and never looser; requires a MIP-capable solver — see `docs/analysis/investigations/sddp/sddip_integer_expansion_2026-07.md`) |
+| `shared_root_phase` | string | `"off"` | `"auto"`: solve a deterministic phase 0 once per training forward pass (scene 0) and let the other scenes adopt it, after a start-up check that the phase-0 LPs are identical (`multicut` / `one_phi` only; otherwise a warning and `off`).  The simulation pass solves every scene.  See §4.6.1 |
+| `forward_sampling_mode` | string | `"persistent"` | Forward-pass sampling: `"persistent"` (each scene-driver on its own path), `"resampled"` (per-phase-boundary probability-weighted re-draw, deterministic seed; matches the multicut LB's resampled process — see §4.2) or `"apertures"` (one aperture of the phase's backward list drawn per phase boundary — the aperture-process forward pass, see §4.2) |
+| `integer_cuts_mode` | string | `"none"` | Backward cuts on integer-bearing cells: `"none"` (an integer-bearing pure-Benders cell still gets the strengthened cut, with one WARNING: the flat cut of the MIP re-solve is not valid) or `"strengthened"` (LP-relaxation cut + one-MIP Lagrangian intercept, valid by weak duality and never looser; requires a MIP-capable solver — see an internal design note) |
 | `strengthened_mip_time_limit` | real (s) | `30` | Time limit of the auxiliary Lagrangian MIP that tightens each strengthened cut's intercept.  Administrative limit on that sub-solve only (on expiry the valid LP-relaxation cut is kept); unset: 30 s or the backward `time_limit` when set; `0`/negative: no limit |
 | `markov_states` | array of int | unset | `markov` only: scene → Markov-state assignment, one entry per scene, each in `[0, M)` (`docs/formulation/sddp-markov.md`) |
 | `markov_transition` | array of double | unset | `markov` only: row-major M×M row-stochastic transition matrix (rows sum to 1) |
@@ -2475,13 +3347,19 @@ prefix, since the section name already provides the namespace).
 | `save_per_iteration` | bool | true | Save cuts to CSV after each iteration |
 | `forward_solver_options` | object | — | Solver options for forward-pass solves; `time_limit` replaces the removed `solve_timeout` |
 | `aperture_timeout` | double | 30.0 | Aperture LP solve timeout in seconds (0 = no timeout) |
+| `aperture_timeout_barrier_factor` | double | 0 | Adaptive warm aperture time-out: k x the cell's cold barrier + crossover time, at least 2 s, at most `aperture_timeout` (0 = off). See [Adaptive warm aperture time-out](#adaptive-warm-aperture-time-out) |
+| `aperture_barrier_after_timeouts` | int | 0 | Warm aperture time-outs of a (scene, phase) cell after which all its apertures are solved directly with barrier + crossover (0 = off) |
+| `aperture_timeout_floor` | float | 2 | Shortest adaptive warm aperture time-out in s: the limit is max(floor, k x T_ref) |
+| `aperture_barrier_reset` | bool | true | A cell on barrier (`aperture_barrier_after_timeouts`) tries one warm dual solve per backward pass and returns to the simplex when it is optimal |
 | `num_apertures` | int | unset | Apertures per backward-pass phase: unset = the phase's full list, 0 = none (Benders), N = first N |
 | `aperture_chunk_mode` | string | `"per_scene"` | How backward apertures are grouped into pool tasks (each task clones the phase LP once and solves its apertures in series): `"per_scene"` (all apertures of a (scene, phase) in one task — warm-start chain, one clone per cell; parallelism capped at the scene count), `"per_aperture"` (one task per aperture, fresh clone, cold solve), `"chunked"` (`aperture_chunk_size` = K per task). See [Aperture task grouping](#aperture-task-grouping). CLI: `--aperture-chunk-mode` |
 | `aperture_chunk_size` | int | unset | K apertures per task for `aperture_chunk_mode = "chunked"` (unset = auto formula). Deprecated as a mode selector when `aperture_chunk_mode` is unset: `-1` → `per_scene`, `1` → `per_aperture`, `K > 1` → `chunked`, `0` → default (warning logged). CLI: `--aperture-chunk-size` |
 | `aperture_solve_mode` | string | `"warm"` | Per-aperture solve / cut recovery: `"cold"` (barrier + crossover, exact vertex duals), `"warm"` (chunk-resident basis re-optimize; engages under `per_scene` / `chunked` K > 1), `"reduced_cost"` (barrier without crossover, ~35% faster per aperture on big LPs), `"dual_shared"` (representative solve + Lemma AP2 synthesis; see §4.4), `"screened"` (`dual_shared` + top-\|corr\| exact re-solves) |
 | `aperture_screen_count` | int | 2 | Synthesized cuts re-solved exactly under `aperture_solve_mode = "screened"` (picked by largest \|intercept correction\|); ignored by every other mode |
 | `aperture_cut_resolve` | bool | false | Re-solve the source phase LP after installing each aperture-built cut, as an optimality check (non-optimal → revert and install the forward-data cut). Off by default: nothing reads the post-cut solution and the check costs one extra LP solve per backward step (PLP has no such step) |
-| `aperture_seed_basis` | bool | false | Seed each iteration's first backward aperture from the previous iteration's basis (dual warm start; acts only under `cold`/`warm` modes) |
+| `aperture_seed_basis` | bool | false | Seed each iteration's first backward aperture from the previous iteration's basis (dual warm start; acts only under `cold`/`warm` modes; read by `backward_seed_source = auto`) |
+| `backward_seed_source` | string | `auto` | Seed basis of the first solve of each backward aperture chain: `auto`, `forward`, `previous`, `none` ([Warm backward chain start](#warm-backward-chain-start)) |
+| `backward_warm_fallback_ratio` | real | 0 | Backward warm guard: two seeded chain starts in a row slower than this factor times the cell's cold one make the next one cold (0 = off) |
 | `aperture_warm_presolve` | bool | false | Keep presolve on for the warm aperture re-solves (CPLEX keeps the advanced basis through presolve, as PLP does; leave off on HiGHS) |
 | `aperture_infeasibility` | string | `"feasibility_cut"` | Proven-infeasible aperture: `"feasibility_cut"` (alias `"fcut"`: elastic feasibility cut on phase s-1, active from the next forward pass; the cell's optimality cut follows `aperture_fcut_cell_cut`: default `lower_bound` installs the probability-preserving cut with the cut apertures at the floor, `skip` skips it that iteration; falls back to drop with a WARNING when the cut cannot be built) `"feasibility_cut_reforward"` (alias `"reforward"`: PLP fasedual — the cut is installed at once on the own scene, the forward is re-run and the apertures re-solved in the same iteration; see [PLP re-forward mode](#plp-re-forward-mode-aperture_infeasibility--feasibility_cut_reforward)) or `"drop"` (drop the aperture; the expected cut follows `aperture_drop_weighting`; the 1.2.0 behaviour renormalised it). See §4.4 |
 | `aperture_fcut_reduced_iterations` | int | 10 | With `feasibility_cut_reforward`: iterations (0-based, from the solve's first) whose re-forward covers phases s-1..s only (PLP DualFactIter); later iterations re-forward s-1..T and restart the backward at T; `0` = always full |
@@ -2491,22 +3369,23 @@ prefix, since the section name already provides the namespace).
 | `aperture_failure_value` | string | `"wettest"` | Value of an aperture that stays failed: `"wettest"` (default since 1.4, alias `"cheapest"`: a proven-infeasible aperture transfers its whole probability onto the per-aperture cut of the nearest feasible aperture on the wet side of the ordered wetness list — the feasible aperture with the greatest rank strictly smaller than the failed one's in the wettest → driest `Phase.apertures` list — adding it to that cut's weight, no new row, next to its feasibility cut; valid under-estimator (cost-to-go non-increasing in the inflow), tighter than the 1.4.0 global wet fill; when no feasible aperture is wetter: stale, else drop), `"drop_weighting"` (dropped, cut per `aperture_drop_weighting`), `"elastic"` (every failure without a feasibility cut — past the `aperture_fcut_max_repeats` cap, unbuildable cut, soft window, timeout, abandoned — gets an elastic value cut — slacks priced in money at VOLL = `max(1 USD/MWh, system VOLL)` × energy factor, objective kept — else stale, else drop) or `"stale"` (last per-aperture cut, else drop); a valued aperture keeps its probability and is not a drop |
 | `aperture_drop_weighting` | string | `"lower_bound"` | Expected cut of a cell with dropped apertures: `"lower_bound"` (keep the probability mass, dropped apertures at the per-aperture floor: 0 under the `alpha_floor_mode = "auto"` proof, `alpha_min` only with `aperture_drop_floor_alpha_min`; no cut without a floor), `"skip_cut"` (no optimality cut) or `"renormalise"` (the pre-2026-12 cut, possibly invalid; tagged `rcut`, counted, WARNING once per run). See [Expected cut with dropped apertures](#expected-cut-with-dropped-apertures-aperture_drop_weighting) |
 | `aperture_fcut_cell_cut` | string | `"lower_bound"` | Optimality cut of a cell whose infeasible apertures produced feasibility cuts: `"lower_bound"` (with `aperture_drop_weighting = "lower_bound"`: the probability-preserving cut next to the feasibility cuts, failed apertures at the floor) or `"skip"` (feasibility cuts only, the L-shaped rule) |
-| `aperture_fcut_eps` | real | 0 | Outward margin of a repeated aperture feasibility cut: the k-th consecutive repeat of the same cut (`aperture_fcut_repeat_tol`) raises the rhs by k·eps·max(1, \|rhs\|) + \|repair distance\| (PLP `FactEPS` style); a changed cut gets none; 0 = off |
+| `aperture_fcut_eps` | real | 0 | Outward margin of a repeated aperture feasibility cut: the k-th consecutive repeat of the same cut (`aperture_fcut_repeat_tol`) raises the rhs by k·eps·max(1, \|rhs\|) (PLP `FactEPS` style; the rhs already holds the repair); a changed cut gets none; 0 = off |
 | `aperture_fcut_repeat_tol` | real | 1e-4 | Normalised distance (coefficients and rhs, each row scaled by its largest \|coefficient\|) under which a new aperture feasibility cut repeats the previous one |
 | `aperture_fcut_dump_after` | int | -1 | Proven infeasibilities of an aperture from which its LP + trial state are dumped, up to the cap; -1 = auto = floor(state variables / 2) + 1, 0 = off |
 | `aperture_fcut_max_repeats` | int | -1 | Feasibility cuts per (scene, phase, aperture) under `aperture_fcut_eps > 0`, then drop; -1 = auto = 2·(state variables) |
 | `aperture_drop_tolerance` | real | 0 | Largest share of an iteration's aperture solves that may be infeasible (dropped or cut) and still let a convergence stop through; 0 = strict |
 | `aperture_drop_floor_alpha_min` | bool | false | Use `alpha_min` as the per-aperture floor L of the probability-preserving cut.  Off by default: `alpha_min` bounds the expected cost-to-go, not each aperture's; set it only when `alpha_min` ≤ Qₖ(x) for every aperture and state |
-| `aperture_fcut_sharing` | bool | false | Install each aperture feasibility cut on every scene (sync path only; valid when scenes differ only in aperture-overwritten data) |
+| `aperture_fcut_sharing` | bool | false | Install each aperture feasibility cut on the scenes of its exchange group (sync path only; groups from the exchangeability check, switched off with a warning when no two scenes share one) |
 | `aperture_rescue` | string | `"numerics"` | Retry of an abandoned / non-optimal aperture (see *Aperture failures, rescue and dumps*); `"none"` = legacy cold barrier retry |
-| `aperture_failure_dump` | string | `"no_cut"` | Save the clone LP of failed apertures (`"no_cut"`, `"all"`, `"none"`) to `log_directory/aperture_failures/` |
+| `aperture_timeout_retry` | string | `"elastic"` | A timed-out aperture goes to the elastic filter (barrier + crossover, fresh `aperture_timeout` window): zero slack = value cut, positive slack = under-estimating value cut (feasibility-cut path on the staged fcut route), failure = dropped (`timed_out_after_elastic`); `"none"` = dropped (legacy).  CLI `--aperture-timeout-retry` |
+| `aperture_failure_dump` | string | `"no_cut"` | Save the clone LP of failed apertures (`"no_cut"`, `"all"`, `"timed_out"` = only time-outs, `"none"`) to `log_directory/aperture_failures/` |
 | `aperture_failure_dump_max` | int | 20 | Aperture-failure dumps per run (also the loop-dump count cap) |
 | `infeasibility_dump_after` | int | -1 (auto) | Infeasibility-loop dump threshold T (auto = ceil(k x M); 0 = off) |
 | `infeasibility_dump_factor` | float | 1.0 | k of the auto threshold |
 | `infeasibility_dump_keep` | int | 3 | Loop dumps kept per key (first + latest K-1) |
 | `infeasibility_dump_max_mb` | int | 2048 | Size cap of all loop dumps, MiB |
 | `infeasibility_dump_iis` | bool | true | Conflict refiner rows in loop dumps (CPLEX) |
-| `basis_cross_mode` | string | `"off"` | Cross-pass basis reuse between forward and backward solves of the same (scene, phase); correctness-neutral, CPLEX/HiGHS only |
+| `basis_cross_mode` | string | `"off"` (unset: `"full_cross"` on HiGHS and CPLEX) | Cross-pass basis reuse between forward and backward solves of the same (scene, phase); correctness-neutral, CPLEX/HiGHS only |
 | `aperture_directory` | string | `""` | Directory for aperture-specific scenario data |
 | `api_enabled` | bool | true | Enable SDDP monitoring API (JSON status file) |
 | `update_lp_skip` | int | 0 | Iterations to skip between LP coefficient updates (0 = every iteration) |
@@ -2519,10 +3398,11 @@ prefix, since the section name already provides the namespace).
 | `simulation_mode` | bool | `false` | Skip training, run simulation pass only (S4.5.1) |
 | `stationary_tol` | double | 0.005 | ΔUB stationarity tolerance — the sole stop criterion while > 0; `0` disables it and makes `convergence_tol` the stop criterion (§4.5) |
 | `stationary_window` | int | 4 | Look-back window (iterations) for ΔUB stationarity; also the minimum number of the solve's own iterations with cuts before a stationary stop; `<= 0` disables stationarity |
-| `stationary_gap_ceiling` | double | 0.02 | A stationary stop is refused while the signed gap is at or above this value; `1.0` disables (§4.5) |
+| `stationary_lb_tol` | double | 0.02 | LB tolerance of the default `ub_lb` stop: the LB need only be moderately stationary, `lb_change < max(stationary_tol, stationary_lb_tol)`; the UB-LB gap is not a stop criterion (§4.5) |
+| `stationary_stop_with_fcuts` | bool | true | Accept a stationary stop on an iteration that built aperture feasibility cuts (count logged); `false` = they block it like dropped apertures. The gap, statistical and stateless tests always count them |
 | `stationary_gap_floor` | double | -1e30 (off) | Opt-in: a stationary stop is refused while the signed gap is at or below this value, e.g. `-0.05`. LB above UB is expected when the loaded cuts come from a different system (§4.5, §5.9) |
-| `stationary_bound` | string | `"ub_best_lb"` | Signal the stationary stop watches: `ub_best_lb` (default since 2026-12-07: best UB not improving AND LB stalled), `ub_best` (best UB not improving), `ub` (pre-2026-12 \|ΔUB\| rule), `lb`, `either` (UB or LB stalled), `both`, `off` (no stationary stop; `convergence_tol` decides) (§4.5) |
-| `stationary_ub_best_filter` | string | `"none"` | Iterations the best-UB signal ranks: `none` (raw minimum over every iteration) or `clean` (no lost scene, effective gap `<= stationary_ub_best_max_gap`, UB not below the current LB; ranks the effective UB) (§4.5) |
+| `stationary_bound` | string | `"ub_lb"` | Signal the stationary stop watches: `ub_lb` (default since 2026-12-18: current UB stalled AND LB moderately stationary, `stationary_lb_tol`), `ub_best_lb` (best UB not improving AND LB stalled), `ub_best` (best UB not improving), `ub` (pre-2026-12 \|ΔUB\| rule), `lb`, `either` (UB or LB stalled), `both`, `off` (no stationary stop; `convergence_tol` decides) (§4.5) |
+| `stationary_ub_best_filter` | string | `"none"` | Iterations the best-UB signal ranks: `none` (raw minimum over every iteration) or `clean` (no lost scene, effective gap `<= stationary_ub_best_max_gap`, UB not below the current LB; ranks the effective UB).  Unset with a sampled forward pass: `clean` (§4.5) |
 | `stationary_ub_best_max_gap` | number | `0.10` | Largest effective gap of a best-UB eligible iteration under `stationary_ub_best_filter = clean`; `<= 0` disables the clause (§4.5) |
 | `stationary_window_scope` | string | `"cumulative"` | Cascade levels: `cumulative` counts the (UB, LB) pairs seeded from the previous levels toward the `stationary_window` minimum and look-back; `level` counts the level's own iterations only (pre-2026-12-07) (§4.5) |
 
@@ -2941,24 +3821,51 @@ When one or more scenes are infeasible during the forward pass:
    re-solve continues the pass and re-arms the snap of that phase; a
    failed one falls through to the no-progress stop.  `0` disables it.
 
-   **Tolerance accept** (`forward_tolerance_factor` k, default `10`;
-   `forward_roundoff_factor` c, default `1000`): right after the elastic
-   clone solves, its repair V is measured in the units of the
-   feasibility cut it would emit (clone objective ÷ κ) against
+   **Numerical accept** (`forward_tolerance_factor` k, default `10`;
+   `forward_roundoff_factor` c, default `1000`; the `forward_` names are
+   kept although the same factors govern the backward apertures): right
+   after the elastic clone solves, its repair V is measured in the units
+   of the feasibility cut it would emit, V_unit = (clone objective −
+   objective constant) ÷ κ, against the floor
    `max(c · eps · |rhs|, k · feasible_eps)`, |rhs| = |σ·v̂ + V| of that
-   cut.  Below it the infeasibility is roundoff of the cut itself (the
-   cut cannot separate its own trial) or the solver's feasibility
-   tolerance, not a missing state: no feasibility cut, no backtrack.  p
-   is re-solved once, cold, at the elastic solution — each incoming
-   state free within ±k·feasible_eps of the clone's value, intersected
-   with the source box, and installed cut rows relaxed by the clone's z
-   if it used any — logged as `TOLERANCE_ACCEPT` (fcut log: V, raw
-   clone objective, |rhs|, floor, state move).  A failed re-solve falls
-   through to the regular fcut path.  Colombia s3 (CPLEX, 248 events):
-   p34 had V = 2.6e-13 at |rhs| = 2569 (relative 1e-16, roundoff), two
-   events V ≈ 1e-8 (tolerance), the smallest real one V = 4.9e-3, five
-   decades above the k = 10 floor of 1e-5.  Both factors `0` restore the
-   legacy path.
+   cut, eps the machine epsilon and feasible_eps the solver option
+   (1e-6 when unset).  Below it the infeasibility is roundoff of the cut
+   itself (the cut cannot separate its own trial) or the solver's
+   feasibility tolerance, not a missing state: the LP is feasible and
+   was only flagged numerically (NUMERICAL_ACCEPT).  No feasibility cut,
+   no backtrack, no re-solve and no other algorithm: the real-cost
+   elastic clone (`elastic_value_solve`: the original objective plus the
+   state slacks priced at the elastic energy value) is solved once and
+   its solution is installed as p's solution — primal, the LP's row
+   duals, the reduced costs c − Aᵀy of the LP (the fixing row's dual
+   moves onto the fixed state column) and the objective without the
+   priced repair.  Each state may move from its trial by what the
+   elastic repair needed plus the solver tolerance,
+   not more: a state worth more than its slack price, through the future
+   cost for instance, would otherwise be moved by whole hm³ for a repair
+   of 1e-4 hm³.  p then finishes like an optimal solve (state capture,
+   UB, output), including the forward basis the backward pass seeds
+   from: the clone's vertex basis projected onto the LP (each fixing row
+   dropped with one basic variable, its slack or logical when basic,
+   else the fixed state column; `elastic_accept_basis`), not the
+   backend's basis of the solve declared infeasible.  Without it the
+   backward re-solve of p ran unseeded and, on a degenerate LP, could
+   reach another optimal vertex than after a normal solve.  The same
+   solve values a NUMERICAL_ACCEPT aperture in the
+   backward pass (its value cut, no feasibility cut), without the move
+   limit: the cut is then lower, still valid.  Logged as
+   `NUMERICAL_ACCEPT` (V_unit, floor, |rhs|; fcut log: V, raw clone
+   objective, |rhs|, floor, state move, repair cost), counted as
+   `numerical_accepted=<forward> (forward) <apertures> (apertures)` in the
+   iteration line.  When the real-cost solve fails the phase takes the
+   regular fcut path.  Colombia s3 (CPLEX, 248 events): p34 had
+   V = 2.6e-13 at |rhs| = 2569 (relative 1e-16, roundoff), two events
+   V ≈ 1e-8 (tolerance), the smallest real one V = 4.9e-3, five decades
+   above the k = 10 floor of 1e-5.  Both factors `0` disable the accept.
+   The former TOLERANCE_ACCEPT re-solved p cold at the elastic state
+   instead; a re-solve declared infeasible again fell into the fcut /
+   no-progress path and the scene was declared infeasible although it
+   was feasible.
 
    **Valid multi_cut bounds** (`multi_cut_projection`, default `true`):
    a `multi_cut` row bounds ONE state at the value the elastic repair
@@ -3185,6 +4092,25 @@ When one or more scenes are infeasible during the forward pass:
    and an unbounded column is never dropped.  A later bound write that
    widens a column past the box of one of its dropped terms is logged once
    per column (WARN `cut coefficient filter: column ... widens`).
+
+   **After scaling** (`lp_matrix_options.cut_coeff_raw_rel_eps`, default
+   `1e-9`, `0` = off): the same safe drop for a term whose scaled
+   coefficient $|a_i s_i|$ ($s_i$ the column scale) is below that fraction
+   of the row's largest scaled coefficient.  The installed row is
+   $(a_j s_j)/c$ with one row factor $c$, so this is the coefficient range
+   the solver sees.  The box-weighted relative rule cannot catch it: it is
+   invariant under column scaling.  On the CEN daily UC week the loaded
+   boundary cuts' gas-tank terms (1e-7..1e-4 USD/unit) landed at
+   7e-15..7e-11 of the row maximum under the 1e6 $\alpha$ scale (row ratio
+   1.4e14); the rule removes them for a worst-case relaxation of at most a
+   few USD.  It runs in `filter_cut_row` on the physical row, so the
+   recorded replay row is the installed row, and covers every cut install
+   (loaded boundary / hot-start, generated, shared), SDDP and monolithic.
+   After the boundary cuts are installed the log carries `LP coefficient
+   analysis with boundary cuts` (cut rows' LP-raw range and the global range
+   with them; the flatten-time analysis never sees cut rows) and `cut
+   coefficient filter (boundary cuts)` (terms dropped by rule, worst rhs
+   relaxation in USD).
 6. **Error**: if **all** scenes are infeasible, the solver returns an error
    and `gtopt_main` exits with a non-zero exit code.
 
@@ -3249,8 +4175,8 @@ With a new unit the overestimate shows up as:
 
 * **LB > UB** (negative gap) that never closes — gtopt warns `SIGNIFICANT
   negative gap` and the gap test never converges.  By default the
-  ΔUB-stationary test still stops it (a signed gap below
-  `stationary_gap_ceiling` passes; the demo below "converges" at −15 %)
+  ΔUB-stationary test still stops it (the gap is not a stop criterion;
+  the demo below "converges" at −15 %)
   and notes `LB above UB by 15%: expected when the loaded cuts come
   from a different system`; the opt-in `stationary_gap_floor = -0.05`
   refuses such a stop.  This is expected, not a solver fault: read the
@@ -3413,7 +4339,9 @@ discounted CAPEX + OPEX.
 - Convergence behaviour with a longer planning horizon
 
 **Expected behaviour:**
-The monolithic solver solves all 12 phases jointly in one LP.  The SDDP
+With the 12 stages in one phase the monolithic solver solves them jointly in
+one LP (with 12 phases it solves them in sequence, see
+[Monolithic Solver](monolithic.md#21-monolithic-default)).  The SDDP
 solver decomposes the problem into 12 monthly subproblems, building
 Benders cuts to approximate the future cost of water.  Both should produce
 the same total cost (within 5% tolerance due to cut approximation).
@@ -3524,7 +4452,8 @@ Both SDDP and monolithic methods write to the same `solver_status.json` file.
 `"status"` is `initializing` / `running` / `converged` while the solve is
 live.  When an SDDP solve ends, one last write records the terminal state:
 `converged`, `max_iterations` (iteration budget exhausted without
-converging), `stopped` (stop request, sentinel file or callback) or
+converging), `stalled` (stationary, but dropped apertures refused the stop,
+§4.4), `stopped` (stop request, sentinel file or callback) or
 `error` (a forward pass failed).  The periodic monitor refresh never
 overwrites that final document.  A simulation-only run
 (`max_iterations = 0`) writes no status file.  Monolithic solves end
@@ -3671,6 +4600,37 @@ mitigate this:
    keeps it, as before).  With names on, the `LinearInterface` and the
    retained flat LP share one copy instead of two
    (`lp_matrix_options.share_label_meta = false` restores the copy).
+
+   Under `compress` the other per-cell residents are packed too
+   (since 1.5.0; each one reachable unpacked with an explicit `memory`):
+   the aperture state of the aperture-resident element types
+   (`lp_matrix_options.aperture_resident_storage`), the solution cache
+   of a released backend (`solution_cache_storage`) and the saved
+   forward / backward / first-aperture simplex bases (`basis_storage`:
+   two bits per status + `memory_codec` + XXH3-64; a basis equal to the
+   forward basis shares its payload).  On CEN that is about 0.8 MB,
+   1.2 MB and 175 KB per cell that used to stay unpacked.  A packed
+   aperture state also drops the element objects (`FlowLP`, the
+   profiles): between visits a cell holds only the packed bytes, and
+   each aperture visit, sampled realization or write-out rebuilds the
+   objects from the `System` input, reads the packed state back and
+   drops them afterwards.  The `aperture_directory` data is loaded once
+   per process and shared by the validation, the aperture ordering and
+   every SDDP / cascade level, one value per cell of a
+   scenarios x (stage, block) grid shared between elements (8 B per
+   entry, 4 B when the element's values are exact floats).
+
+   `GTOPT_LOG_LP_MEMORY=1` prints the resident bytes per item (MB and
+   KB per cell, largest first) after the LP build, after every forward
+   pass and after iteration 1: compressed LP, solution cache, its clamp
+   bounds, the scale vectors, the label store, the aperture state, the
+   flat-LP side arrays the codec does not pack, the cut replay journal,
+   the element collections (objects plus their reported heap; the eight
+   largest classes are listed), the state-variable registry, the LP
+   fingerprints, the saved bases (with their plain `Basis` size for
+   reference) and the aperture data, against the process RSS; the rest
+   is the solver backends (cells with one are counted), the input data,
+   the heap and the allocator.
 
    Two more switches keep the previous behaviour reachable:
    `sddp_options.release_after_alpha` (default `true`: each low-memory

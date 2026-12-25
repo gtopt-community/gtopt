@@ -26,6 +26,7 @@
 #include <doctest/doctest.h>
 #include <gtopt/gtopt_json_io.hpp>
 #include <gtopt/gtopt_main.hpp>
+#include <gtopt/main_options.hpp>
 #include <gtopt/planning.hpp>
 #include <gtopt/validate_planning.hpp>
 
@@ -295,4 +296,105 @@ TEST_CASE(
             "Error during LP creation or solving: Invalid case for the "
             "configured limits: rows = 9 exceeds the limit 1")
         == 2);
+}
+
+// `state_variable_lookup_mode` was documented and parsed but no code read it:
+// the lookup of the previous phase's final volume is unconditional.  The
+// option is gone, so a case that sets it is told so instead of being ignored.
+TEST_CASE("sddp_options.state_variable_lookup_mode no longer exists")  // NOLINT
+{
+  optinerr_expect_exit2(
+      optinerr_write_case(
+          "optinerr_svlm",
+          R"(, "sddp_options": {"state_variable_lookup_mode": "warm_start"})"),
+      {},
+      {
+          "state_variable_lookup_mode",
+      });
+}
+
+// The CLI flags kept the enum's own exception, which ended as "Unexpected
+// critical error" (exit code 3); docs/usage.md promises 2 for a bad option.
+TEST_CASE(
+    "gtopt_main: an unknown enum name in a flag is exit code 2")  // NOLINT
+{
+  const auto stem = optinerr_write_case("optinerr_flag").string();
+  const auto out = gtopt::test::unique_test_path("optinerr_flag_out").string();
+
+  const auto check = [](const MainOptions& opts,
+                        std::string_view value,
+                        std::string_view valid_name)
+  {
+    const auto result = gtopt_main(opts);
+    REQUIRE_FALSE(result.has_value());
+    INFO(result.error());
+    CHECK(result.error().starts_with("Invalid command-line flag: "));
+    CHECK(result.error().contains(value));
+    CHECK(result.error().contains(valid_name));
+    CHECK(classify_error_exit_code(result.error()) == 2);
+  };
+
+  check(
+      MainOptions {
+          .planning_files = {stem},
+          .output_directory = out,
+          .memory_saving = "dup",
+      },
+      "'dup'",
+      "compress");
+  check(
+      MainOptions {
+          .planning_files = {stem},
+          .output_directory = out,
+          .sddp_aperture_chunk_mode = "COM1",
+      },
+      "'COM1'",
+      "per_scene");
+  check(
+      MainOptions {
+          .planning_files = {stem},
+          .output_directory = out,
+          .build_mode = "foo",
+      },
+      "'foo'",
+      "full-parallel");
+  check(
+      MainOptions {
+          .planning_files = {stem},
+          .output_directory = out,
+          .lp_scales = "bogus",
+      },
+      "'bogus'",
+      "summary");
+}
+
+TEST_CASE(  // NOLINT
+    "gtopt_main: an unknown enum name in .gtopt.conf is exit code 2")
+{
+  MainOptions conf;
+  conf.build_mode = "foo";
+  MainOptions opts;
+  opts.planning_files = {optinerr_write_case("optinerr_conf").string()};
+  opts.output_directory =
+      gtopt::test::unique_test_path("optinerr_conf_out").string();
+  split_config_defaults(opts, conf);
+
+  const auto result = gtopt_main(opts);
+  REQUIRE_FALSE(result.has_value());
+  INFO(result.error());
+  CHECK(result.error().starts_with("Invalid config file value: "));
+  CHECK(classify_error_exit_code(result.error()) == 2);
+}
+
+TEST_CASE(  // NOLINT
+    "classify_error_exit_code - a bad option value is an input error")
+{
+  CHECK(classify_error_exit_code(
+            "invalid value 'zz' for option 'build-mode' (expected: serial)")
+        == exit_code::input_error);
+  CHECK(classify_error_exit_code("value '9999' out of range for option '--x'")
+        == exit_code::input_error);
+  // An unrelated message with the word "value" stays internal.
+  CHECK(classify_error_exit_code("bad value in the factorization")
+        == exit_code::internal_error);
 }

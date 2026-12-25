@@ -98,6 +98,8 @@ public:
   /// @}
 
 private:
+  /// `model_options.lossless` (read before the schedules are built).
+  bool m_lossless_ {false};
   OptTBRealSched input_efficiency;
   OptTBRealSched output_efficiency;
 

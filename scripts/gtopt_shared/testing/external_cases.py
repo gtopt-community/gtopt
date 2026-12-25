@@ -1,12 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
-"""Locate optional external study cases that are not shipped with gtopt.
+"""Locate large study cases that live outside the gtopt repository.
 
-Some large reference cases (for example the 2-year SEN cases
-``gtopt_case_2y`` / ``gtopt_case_2y_fs`` or the PLP source case
-``plp_case_2y``) live outside the gtopt repository.  Point the
-``GTOPT_CASES_DIR`` environment variable at the directory that contains
-them to enable the tests that use them; when the case cannot be found
-those tests skip.
+The large reference data sets (CEN PLP cases, CEN PCP PLEXOS bundles,
+the 2-year ``gtopt_case_2y*`` cases, LP dumps, ...) are kept in the
+separate case repository ``the internal case repository``, laid out as
+``<country>/<application>/<case>/{case/, source/, README.md}``.  Point
+``GTOPT_CASES_DIR`` at a checkout of it (``tools/get_cases.sh`` clones
+it at the commit pinned in ``tools/cases.lock``) to enable the tests
+that need those data; without it they skip with a message saying so.
+
+Relative paths are given from the case-repository root, e.g.
+``chile/medium_long_term/plp_2y/source``.  For compatibility with
+checkouts where ``GTOPT_CASES_DIR`` points at a single application
+folder (``<repo>/chile/medium_long_term``), the last path components are
+also tried below ``GTOPT_CASES_DIR``.
 """
 
 from __future__ import annotations
@@ -42,31 +49,6 @@ def external_case_path(relpath: str) -> Path | None:
     for start in range(len(parts)):
         candidate = root.joinpath(*parts[start:])
         if candidate.exists():
-            return candidate
-    return None
-
-
-_SCRIPTS_DIR = Path(__file__).resolve().parents[2]
-_REPO_DIR = _SCRIPTS_DIR.parent
-
-
-def external_case_dir(name: str) -> Path | None:
-    """Return the directory of external case *name*, or ``None``.
-
-    Compatibility lookup by bare case name.  Search order:
-    ``$GTOPT_CASES_DIR/<name>``, then ``$GTOPT_CASES_DIR/*/*/<name>``
-    (the ``<country>/<application>/<case>`` layout of gtopt-cases),
-    then the in-repo ``cases/<name>`` and ``scripts/cases/<name>``.
-    """
-    candidates: list[Path] = []
-    root = cases_root()
-    if root is not None:
-        candidates.append(root / name)
-        candidates.extend(sorted(root.glob(f"*/*/{name}")))
-    candidates.append(_REPO_DIR / "cases" / name)
-    candidates.append(_SCRIPTS_DIR / "cases" / name)
-    for candidate in candidates:
-        if candidate.is_dir():
             return candidate
     return None
 

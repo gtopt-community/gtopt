@@ -590,8 +590,8 @@ def test_extract_commitments_reads_csvs(tmp_path: Path) -> None:
     assert c.initial_hours == 24.0
 
 
-def test_extract_commitments_signs_initial_hours_down(tmp_path: Path) -> None:
-    """Gen_IniHoursDown → negative initial_hours."""
+def test_extract_commitments_initial_hours_down(tmp_path: Path) -> None:
+    """OFF unit: Gen_IniHoursDown → initial_hours = the hours OFF (>= 0)."""
     xml = tmp_path / "DBSEN_PRGDIARIO.xml"
     xml.write_text(_UC_XML)
     bundle = PlexosBundle(root=tmp_path, source=tmp_path)
@@ -604,7 +604,7 @@ def test_extract_commitments_signs_initial_hours_down(tmp_path: Path) -> None:
     db = load_xml(xml)
     gens = (GeneratorSpec(object_id=10, name="GEN_A", bus_name="b"),)
     out = extract_commitments(db, bundle, gens)
-    assert out[0].initial_hours == -12.0
+    assert out[0].initial_hours == 12.0
     assert out[0].initial_status == 0.0
 
 

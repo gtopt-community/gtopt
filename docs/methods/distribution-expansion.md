@@ -290,7 +290,7 @@ not used in VAD cases; see the single-rate rule below),
 | BESS non-wires alternative | candidate `Battery` (energy expansion, fixed power) | active balance (unity pf) | yes; reactive output of the BESS: no |
 | Demand response | `Demand` with `fail_segments` / elastic demand | active and reactive balance | yes (no dedicated DR candidate) |
 | Switches, reconfiguration, radiality | `Line.switchable` (binary status per stage) and `model_options.ldf_radiality` | open: drop relaxed, polygon at zero; spanning-forest rows (single-commodity flow) | yes |
-| Reliability (SAIDI/ENS) | unserved energy at `demand_fail_cost` | — | proxy only (no outage simulation) |
+| Reliability (EENS/SAIDI/SAIFI) | `model_options.reliability_mode = "radial_flow"`, Line `failure_rate`/`length`/`repair_time`/`switching_time`, Demand `customers`, one `ReliabilityZone` (EENS cost, linear or five-zone incentive) | linear FMEA of the radial topology (Jooshaki et al. TSG 2020): fictitious load/customer flows on the spanning-tree parent binaries; no back-feeding through tie lines yet | yes (radial networks; switch placement later) |
 | Losses valuation | active-power loss modes of `use_line_losses` at the energy price | not in the voltage/Q rows | yes (P losses only) |
 
 ### Numerics: per-area power base
@@ -794,8 +794,9 @@ the base case: a final MIP level that does not restate
 `line_losses_mode` keeps the `"none"` of a lossless level before it
 (observed: IEEE 123 then solves 1.6 % below the lossy monolithic
 optimum).  The `vad_cascade` presets restate `network_model`,
-`use_kirchhoff`, `line_losses_mode` and `continuous_phases` on every
-level.
+`use_kirchhoff`, `line_losses_mode`, `continuous_phases` and `lossless`
+on every level (`lossless = true` on the lossless LP levels, the case's
+value, `false` by default, on `ldf_lp` and `mip`).
 
 **Integer builds in the cuts.**  The SDDP backward pass on a cell with
 integer columns gives an uncertified cut unless
@@ -1792,10 +1793,8 @@ per-scenario multipliers**:
 
 - **On `Demand.lmax`:** heating and cooling, or irrigation
   `1 + β·max(0, −SPEI)·season·daytime`.
-  - `lmax` becomes `L·max_s m_s`, and a `DemandProfile` caps the
-    served load at `L·m_s`.
-  - gtopt charges the gap as unserved energy. That cost is a constant
-    (`climate_offset`), and the reports remove it.
+  - `lmax` becomes `L·max_s m_s`, and a `DemandProfile` sets the
+    load at `L·m_s`; only what is missing from it is unserved energy.
 - **On a `GeneratorProfile`:** run-of-river PMGD `Q(h)/Q_mean`, or
   smoke on PV.
 - **On line ratings:** `Line.dlr` with one critical span.
@@ -1881,7 +1880,7 @@ monolithically. CVaR of ENS alone is not available.
 
 1. **A scenario-indexed `Demand.lmax`.** Alternatively, a
    `DemandProfile` mode that scales `lmax` instead of capping the
-   served load. This would remove the offset and the inflated `lmax`.
+   served load. This would remove the inflated `lmax`.
 2. **A per-scenario rating *factor* on the installed line capacity.**
    This would make derating and PSPS apply to expandable lines too.
 3. **A scenario-indexed `Generator.gcost`.** One import generator
@@ -2252,6 +2251,66 @@ bug was found.
   circuits and the quoted DG sizes are reproduced.  It uses CPLEX when
   available, else HiGHS.
 
+### Benchmark: multistage DEP of Jooshaki et al. [37]
+
+[37] plans the radial expansion of four distribution systems (24, 54,
+86 and 138 nodes) over yearly stages: feeder replacement or new
+feeders with several conductor options, substation expansion with
+transformer alternatives, energy bought at the substations, a
+lossless linearised voltage drop and radial operation with switchable
+sections.  Its proposed model adds the expected interruption cost
+(reliability); the "simplified" variant of its Table II (24-node)
+drops it.  The input workbooks are on IEEE DataPort
+(doi:10.21227/81n1-zp95, CC BY 4.0).  The builder is
+`scripts/opendss2gtopt/bench_dep.py` (`opendss2gtopt-bench-dep`):
+
+```bash
+opendss2gtopt-bench-dep "Input Data (24 node).xlsx" -o dep24 --system 24 \
+  --alternatives 2
+gtopt dep24/dep.json -d out --solver highs --set solver_options.mip_gap=0.001
+opendss2gtopt-bench-dep "Input Data (24 node).xlsx" -o dep24 --system 24 \
+  --summarize out                                   # Table II split
+```
+
+**Mapping.**
+
+| [37] | gtopt |
+|------|-------|
+| yearly stages, 3 load levels | one stage per year, one block per level (hours as duration) |
+| eq. (1): investment Inv_t/(r(1+r)^t), operation Op_t/(1+r)^t, last stage as a perpetuity | stage `discount_factor` (1+r)^-t for t < T and (1+r)^-(T-1)/r at T; the investment annuity entered as rr·C/(1+r) per year from the build year on (exact) |
+| feeder replacement / new feeder, one of K conductors | candidates with `Line.replaces` / plain candidates, binary (`integer_expmod`); one raw user constraint per corridor (at most one option) |
+| substation expansion + transformer alternatives | expandable generators at the substation bus; the substation cost merged into each alternative's annuity; one option per substation |
+| energy cost pf·Δ·price on the MVA flow | generator `gcost` = pf × price per level (per substation in the 54/86/138 workbooks) |
+| lossless drop V_i − V_j = αZf/V_b | LinDistFlow with r = Z·length, x = 0, Q = 0, substations at v_max; band 0.95-1.05 p.u. (not given in the data) |
+| radiality (30)-(36), switchable sections (18)-(19) | `ldf_radiality`; built or replaced switchable sections as a candidate to an auxiliary bus plus an existing switchable line (gtopt switches only existing fixed lines); load-free nodes tied to a powerless root by a switchable line (gtopt's forest spans every bus, [37] counts only the connected nodes) |
+| reliability terms | not modelled (feature F-REL) |
+
+**Status (2026-12-14, upstream HiGHS 1.16.1; to be rerun with the HiGHS fork dse.3).**  The paper's values are Table II
+(24-node simplified model: investment 4.339 M$, operation 191.736 M$)
+and Table III (proposed model with reliability; 54-node 2.079 /
+27.988 M$, 86-node 2.760 / 440.477 M$, 138-node 3.271 / 419.820 M$).
+
+- A first 24-node build joined each load node to the forest from its
+  first stage with load (`Bus.active`) and left built sections
+  unswitchable.  It solved to gap 0 but kept 19 725 MWh unserved in
+  stage 3: gtopt's forest must reach every active bus, and a built
+  candidate cannot be opened, while [37] may open any switchable
+  section, eqs. (18)-(19).  Excluding the unserved energy it gave
+  4.200 / 181.019 M$.  The same schedule made the 54-node case
+  infeasible: in stages 1-2 node 10, and in stages 5-6 node 32, has
+  load but is reachable only through load-free (inactive) nodes.
+  Both are model differences, not gtopt bugs, and led to the switch
+  emulation and the optional-node roots of the mapping above.
+- The emulated builds (more binaries) are much slower; their runs are
+  pending.
+- Not modelled: the reliability terms of the proposed model, so the
+  54/86/138-node comparisons with Table III are bounds only (gtopt's
+  Inv + Op should not exceed the paper's).
+- The 54-node workbook does not mark existing branches; the 17
+  existing ones are read from Fig. 2 (stage 1) of the results PDF, and
+  which 8 are replaceable is unknown (`--replaceable all` relaxes it).
+
+
 ### Open, auditable tools for a VAD study
 
 To our knowledge, no open-source, auditable tool plans distribution
@@ -2514,3 +2573,10 @@ electronic companion of *Privacy-preserving coordinated expansion
 planning of transmission and distribution systems* (36- and 334-node
 input data, CC BY 4.0), Zenodo, 2025.
 https://doi.org/10.5281/zenodo.16452440
+
+[37] M. Jooshaki, A. Abbaspour, M. Fotuhi-Firuzabad, G. Muñoz-Delgado,
+J. Contreras, M. Lehtonen, J. M. Arroyo, *An enhanced MILP model for
+multistage reliability-constrained distribution network expansion
+planning*, IEEE Transactions on Power Systems 37(1) (2022) 118-131.
+https://doi.org/10.1109/TPWRS.2021.3098065 (data: IEEE DataPort,
+https://doi.org/10.21227/81n1-zp95)

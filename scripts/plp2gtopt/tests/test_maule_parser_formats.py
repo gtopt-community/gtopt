@@ -25,6 +25,8 @@ from pathlib import Path
 
 import pytest
 
+from gtopt_shared.testing.planning_json import load_case_system
+
 from plp2gtopt.maule_parser import MauleParser, _fortran_bool
 from plp2gtopt.maule_writer import MauleWriter
 from plp2gtopt.plp_parser import PLPParser
@@ -495,8 +497,8 @@ class TestEndToEnd2026:
 
     def test_maule_entities_use_2026_values(self, converted_2026) -> None:
         out, _ = converted_2026
-        planning = json.loads((out / f"{out.name}.json").read_text("utf-8"))
-        system = planning["system"]
+        # gtopt's view: the agreements live in their own fragments
+        system = load_case_system(out / f"{out.name}.json")
         names = {fr["name"] for fr in system.get("flow_right_array", [])}
         assert "maule_resolucion_105" in names
         vrights = {vr["name"]: vr for vr in system.get("volume_right_array", [])}

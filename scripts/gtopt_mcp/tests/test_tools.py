@@ -323,6 +323,43 @@ def test_summarize_expansion_case(make_tools) -> None:
     assert "Bus/balance_dual" in res["tables"]
 
 
+def test_summarize_investments_of_several_scenes(make_tools, ws: Path) -> None:
+    """[regresión] The capacity of the last scene (80 MW) was reported.
+
+    Scenes of probability 0.25 and 0.75 build 40 and 80 MW in the last
+    stage: 0.25 x 40 + 0.75 x 80 = 70 MW.
+    """
+    out = ws / "out"
+    (out / "Generator").mkdir(parents=True)
+    for scene, mw in ((1, 40), (2, 80)):
+        (out / "Generator" / f"capainst_sol_s{scene}.csv").write_text(
+            '"scenario","stage","block","uid","value","phase"\n'
+            f"0,1,0,1,{mw / 2},1\n0,2,0,1,{mw},2\n"
+        )
+    planning = {
+        "simulation": {
+            "scenario_array": [
+                {"uid": 10, "probability_factor": 1},
+                {"uid": 20, "probability_factor": 3},
+            ],
+            "scene_array": [
+                {"uid": 1, "first_scenario": 0, "count_scenario": 1},
+                {"uid": 2, "first_scenario": 1, "count_scenario": 1},
+            ],
+        },
+        "system": {"generator_array": [{"uid": 1, "name": "g1"}]},
+    }
+    (out / "planning.json").write_text(json.dumps(planning))
+    res = make_tools().summarize_results("out")
+    (inv,) = res["investments"]
+    assert inv["installed"] == pytest.approx(70.0)
+    assert (inv["name"], inv["last_stage"]) == ("g1", 2)
+    assert any("means over the scenes" in n for n in res["notes"])
+    (out / "planning.json").unlink()
+    res = make_tools().summarize_results("out")
+    assert any("no planning found" in n for n in res["notes"])
+
+
 def test_summarize_emissions_top_and_planning_json(make_tools, ws: Path) -> None:
     out = ws / "out"
     shutil.copytree(CASES / "ieee_4b_ori" / "output", out)
@@ -374,6 +411,27 @@ def test_export_excel(make_tools, ws: Path) -> None:
         tools.export_excel(out, str(CASES / "x.xlsx"))
     with pytest.raises(PolicyError, match="--allow-run"):
         make_tools().export_excel(out, "y.xlsx")
+
+
+def test_unit_economics_of_a_cvar_run(make_tools, ws: Path) -> None:
+    """[regresión] The capture price used the risk-weighted duals.
+
+    Risk weight pi / p = 2 on the only scenario: half of the 20.114155
+    USD/MWh written, and capture price x energy is still the revenue.
+    """
+    out = ws / "out"
+    shutil.copytree(CASES / "exp_gen_4b" / "output", out)
+    shutil.copy(CASES / "exp_gen_4b" / "exp_gen_4b.json", out / "planning.json")
+    (out / "risk_measure.csv").write_text(
+        "scene,phase,scenario,probability,cost,eta,excess,dual,"
+        "risk_probability,risk_factor,alpha,weight\n"
+        "0,0,1,0.5,1,1,0,0.5,1,2,0.5,1\n"
+    )
+    res = make_tools().unit_economics("out", "g1")
+    assert res["capture_price"] == pytest.approx(20.114155 / 2)
+    assert res["capture_price"] * res["energy_mwh"] == pytest.approx(
+        res["unit"]["revenue"]
+    )
 
 
 def test_unit_economics_generator(make_tools) -> None:

@@ -12,7 +12,9 @@
 #include <limits>
 #include <numeric>
 #include <ranges>
+#include <span>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -164,7 +166,9 @@ ApertureDropRecord ApertureDropTracker::record(
   const std::scoped_lock lock(m_mutex_);
   auto& counts = m_iteration_counts_[iter];
   counts.iteration_index = iteration_index;
-  counts.solves += std::max(n_solves, static_cast<int>(drops.size()));
+  const int cell_solves = std::max(n_solves, static_cast<int>(drops.size()));
+  counts.solves += cell_solves;
+  m_scene_iteration_solves_[SceneIterKey {scene, iter}] += cell_solves;
 
   bool all_escalated = std::ranges::any_of(
       drops, [](const ApertureDrop& d) { return !d.feasibility_cut; });
@@ -236,8 +240,9 @@ ApertureDropRecord ApertureDropTracker::record(
       continue;
     }
     const bool was_escalated = streak.escalated;
-    streak.consecutive =
-        (streak.last_iteration == iter - 1) ? streak.consecutive + 1 : 1;
+    const bool continues = streak.last_iteration == iter - 1;
+    streak.consecutive = continues ? streak.consecutive + 1 : 1;
+    streak.infeasible = (continues && streak.infeasible) || drop.infeasible;
     streak.last_iteration = iter;
     ++counted;
     if (drop.infeasible) {
@@ -265,6 +270,7 @@ ApertureDropRecord ApertureDropTracker::record(
       out.newly_persistent.push_back(PersistentApertureDrop {
           .aperture_uid = drop.aperture_uid,
           .consecutive = streak.consecutive,
+          .infeasible = streak.infeasible,
       });
     }
     all_escalated = all_escalated && was_escalated;
@@ -305,6 +311,22 @@ int ApertureDropTracker::drops_in_iteration(
   const std::scoped_lock lock(m_mutex_);
   const auto it = m_iteration_counts_.find(static_cast<int>(iteration_index));
   return it == m_iteration_counts_.end() ? 0 : it->second.dropped();
+}
+
+std::vector<std::pair<uid_t, uid_t>> ApertureDropTracker::dropped_cells(
+    IterationIndex iteration_index) const
+{
+  const auto iter = static_cast<int>(iteration_index);
+  const std::scoped_lock lock(m_mutex_);
+  std::vector<std::pair<uid_t, uid_t>> out;
+  // The keys are sorted by (scene, phase, aperture): equal cells adjoin.
+  for (const auto& [key, streak] : m_streaks_) {
+    const std::pair cell {std::get<0>(key), std::get<1>(key)};
+    if (streak.last_iteration == iter && (out.empty() || out.back() != cell)) {
+      out.push_back(cell);
+    }
+  }
+  return out;
 }
 
 int ApertureDropTracker::fcuts_in_iteration(
@@ -526,6 +548,17 @@ int ApertureDropTracker::scene_fcuts_in_iteration(
   return it == m_scene_iteration_fcuts_.end() ? 0 : it->second;
 }
 
+int ApertureDropTracker::scene_solves_in_iteration(
+    SceneUid scene_uid, IterationIndex iteration_index) const
+{
+  const std::scoped_lock lock(m_mutex_);
+  const auto it = m_scene_iteration_solves_.find(SceneIterKey {
+      static_cast<uid_t>(scene_uid),
+      static_cast<int>(iteration_index),
+  });
+  return it == m_scene_iteration_solves_.end() ? 0 : it->second;
+}
+
 int ApertureDropTracker::persistent_count() const
 {
   const std::scoped_lock lock(m_mutex_);
@@ -591,6 +624,7 @@ void ApertureDropTracker::reset()
   m_iteration_counts_.clear();
   m_scene_iteration_drops_.clear();
   m_scene_iteration_fcuts_.clear();
+  m_scene_iteration_solves_.clear();
   m_phase_drops_.clear();
   m_aperture_drops_.clear();
   m_persistent_count_ = 0;
@@ -603,13 +637,53 @@ void ApertureDropTracker::reset()
   m_renormalised_warned_ = false;
 }
 
-std::string aperture_blocked_text(int dropped, int fcuts)
+std::string aperture_drop_cuts_text(const ApertureDropCuts& cuts)
 {
-  return std::format(
-      "{} dropped, {} aperture fcut(s){}",
-      dropped,
-      fcuts,
-      dropped > 0 ? ", the LB is over a rescaled distribution" : "");
+  if (cuts == ApertureDropCuts {}) {
+    return "no expected cut affected";
+  }
+  std::string out {"expected cuts:"};
+  std::string_view sep {" "};
+  const auto add = [&](int n, std::string_view what)
+  {
+    if (n > 0) {
+      out += std::format("{}{} {}", sep, n, what);
+      sep = ", ";
+    }
+  };
+  add(cuts.skipped, "skipped (no cut for those cells)");
+  add(cuts.lower_bound, "completed with the per-aperture lower bound");
+  add(cuts.renormalised, "renormalised (the LB may be inflated)");
+  return out;
+}
+
+std::string aperture_blocked_text(int dropped,
+                                  int fcuts,
+                                  const ApertureDropCuts& cuts)
+{
+  auto out = std::format("{} dropped, {} aperture fcut(s)", dropped, fcuts);
+  if (cuts != ApertureDropCuts {}) {
+    out += std::format("; {}", aperture_drop_cuts_text(cuts));
+  }
+  return out;
+}
+
+std::string aperture_cells_text(std::span<const std::pair<uid_t, uid_t>> cells,
+                                std::size_t max_cells)
+{
+  if (cells.empty()) {
+    return "-";
+  }
+  std::string out;
+  for (const auto& [scene, phase] :
+       cells.first(std::min(max_cells, cells.size())))
+  {
+    out += std::format("{}s{} p{}", out.empty() ? "" : ", ", scene, phase);
+  }
+  if (cells.size() > max_cells) {
+    out += std::format(" (+{} more)", cells.size() - max_cells);
+  }
+  return out;
 }
 
 std::string aperture_drop_kinds_text(const ApertureIterationCounts& counts)

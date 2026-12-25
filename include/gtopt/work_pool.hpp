@@ -414,6 +414,43 @@ inline void get_all_futures(std::span<std::future<void>> futures)
   }
 }
 
+/// Scope barrier for a fan-out whose tasks capture caller locals by
+/// reference and whose results are consumed one by one (so
+/// `get_all_futures` does not fit): on scope exit — normal or by an
+/// exception, e.g. the first `fut.get()` rethrowing a task failure, or a
+/// later submission throwing — it waits for EVERY still-valid future of
+/// @p futures.  Declare it right after the futures vector, after every
+/// local the tasks capture: it is destroyed first, so no task from the
+/// fan-out is still running when those locals die.  Pool futures (unlike
+/// `std::async` ones) do not block in their destructor, so without it a
+/// rethrow mid-collection is a use-after-scope in the sibling tasks.
+template<typename T>
+class FutureJoinGuard
+{
+public:
+  explicit FutureJoinGuard(std::vector<std::future<T>>& futures) noexcept
+      : m_futures_(&futures)
+  {
+  }
+
+  ~FutureJoinGuard()
+  {
+    for (auto& fut : *m_futures_) {
+      if (fut.valid()) {
+        fut.wait();
+      }
+    }
+  }
+
+  FutureJoinGuard(const FutureJoinGuard&) = delete;
+  FutureJoinGuard& operator=(const FutureJoinGuard&) = delete;
+  FutureJoinGuard(FutureJoinGuard&&) = delete;
+  FutureJoinGuard& operator=(FutureJoinGuard&&) = delete;
+
+private:
+  std::vector<std::future<T>>* m_futures_;
+};
+
 /// Submit @p func to @p pool; when the pool refuses it (shutdown or
 /// enqueue failure) run it inline on the calling thread instead, so no
 /// unit of work is silently dropped and the caller always holds a valid
@@ -2170,5 +2207,26 @@ class AdaptiveWorkPool final : public BasicWorkPool<>
 public:
   using BasicWorkPool::BasicWorkPool;
 };
+
+/// `get_all_futures` for a fan-out on @p pool that may wait a long time
+/// for workers (#1196).  The pool's dispatch gates (process RSS budget,
+/// free memory, CPU, swap) and its paced growth can hold queued tasks
+/// back for minutes with no output, which looks like a hang.  While
+/// waiting this logs, at INFO and on the calling thread only:
+///  - once, when the first task runs: "pool grew to N workers after T s";
+///  - every @p report_every while tasks are still QUEUED (pending > 0):
+///    done / running / pending counts, workers / ceiling, free memory,
+///    process RSS (and its budget), CPU load, and the gates that held
+///    work back since the previous line;
+///  - once at the end, if the worker count grew after the first line.
+/// Nothing is logged when everything finishes within one @p poll.  The
+/// futures are joined exactly like `get_all_futures` (first exception
+/// rethrown after every future completed).  @p label names the pool.
+void get_all_futures_logged(
+    std::span<std::future<void>> futures,
+    const BasicWorkPool<>& pool,
+    std::string_view label,
+    std::chrono::milliseconds report_every = std::chrono::seconds {60},
+    std::chrono::milliseconds poll = std::chrono::seconds {1});
 
 }  // namespace gtopt

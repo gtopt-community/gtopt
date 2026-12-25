@@ -42,8 +42,9 @@ overnight capex; NPV and IRR are computed on these pre-tax flows at the
 project's **pre-tax** private WACC.  There is no income tax and no tax
 shield.  This is deliberate: gtopt's annuities are pre-tax too, so the
 private NPV and the planning annuity are directly comparable — with no
-fixed O&M, insurance or guarantees, the energy-only market and the private WACC equal to the
-planning rate, every project the LP builds has NPV = 0 and IRR = WACC
+fixed O&M, insurance or guarantees, the energy-only market and the
+private WACC equal to the planning rate, every project the LP builds has
+NPV = 0 and IRR = WACC
 (checked on every `invest_*` golden, `test_goldens.py`).  Optional
 layers — after tax (§1.6), with debt (§1.7), lifecycle costs (§1.8) —
 are reported next to the pre-tax figures and are all off by default.
@@ -200,7 +201,8 @@ scenarios at the sensitivity year (default 2030) is in the report.
 Fuel costs enter as **projections** over the project life, by the same
 method as capex: a local base × a dimensionless international index,
 
-$$c_{\text{var}}(y) = c_{\text{nonfuel}} + c_{\text{fuel}} \cdot \frac{P_f(y)}{P_f(y_0)} ,$$
+$$c_{\text{var}}(y) = c_{\text{nonfuel}} +
+  c_{\text{fuel}} \cdot \frac{P_f(y)}{P_f(y_0)} ,$$
 
 where $y_0$ is the year of the base cost.
 
@@ -642,8 +644,9 @@ inconsistently:
   mode;
 * `finance.risk_adjusted_prices: true` while any rate or haircut is
   above risk-free.  Set this flag when the prices already carry risk
-  aversion (risk-adjusted probabilities, stressed scenarios).  gtopt has
-  no risk-averse planner today, so the user declares it;
+  aversion (risk-adjusted probabilities, stressed scenarios).  The duals
+  of a gtopt mean-CVaR run do not need it: the tool divides them by the
+  risk weights of `risk_measure.csv` and reads physical prices;
 * a `map` entry names an unknown component.
 
 **Battery, contract vs merchant** (`invest_bat_1b` LP golden,
@@ -799,6 +802,62 @@ beats the volume effect, so a "hydro fears dry years" rule would pick
 the wrong tail.  The CCGT earns only in the dry year.  It is viable in
 expectation but fails the private CVaR, which is the case for a contract
 or a sufficiency payment.
+
+### 2.5 Exogenous price scenarios (price-taker cases)
+
+A merchant project too small to move the price is evaluated against
+external price scenarios (a forecaster's, an SDDP study's) instead of
+the prices of a gtopt expansion plan.  `gtopt_private_eval price-taker`
+([options](../scripts/gtopt_private_eval.md)) writes a gtopt case whose
+bus price **is** the given price, so the evaluation below reads the
+usual `Bus/balance_dual`:
+
+- per bus a load `L` (project capacity + 1 MW) and a `market` unit of
+  capacity `2 L` priced at the scenario price: the unit never reaches a
+  bound, so it is marginal in every (scenario, block) and the dual equals
+  the price;
+- each project is a generator with an hourly `GeneratorProfile` (one per
+  scenario) and a spillover cost above the most negative price
+  (must-take);
+- time: one block per (month, hour of day), duration = hours averaged.
+  With `--pricing capture` (default) each project gets its own bus whose
+  price is the generation-weighted price of the cell, so the yearly
+  energy **and** revenue of every project equal the hourly data exactly.
+  `--pricing spot` (one bus at the mean price) loses the price–output
+  covariance inside a cell.
+
+**Example: Brazil Northeast 2025, IEEE DataPort hpne-gs66.**  These are
+200 hourly price scenarios for 2025 simulated with **SDDP (PSR)**, in
+BRL/MWh, coupled with the output of 1 MW wind and solar plants.  They
+are simulated prices, not market outcomes.  Source:
+<https://ieee-dataport.org/> (doi:10.21227/hpne-gs66), CC BY 4.0; the
+data are read in memory from the zip and not redistributed.  Data
+summary over 8760 h × 200 scenarios:
+
+- mean price 83.77 BRL/MWh, median 35.16 BRL/MWh, range −0.47 to
+  6524 BRL/MWh;
+- 20.5 % of the hours are below 1 BRL/MWh;
+- scenario means span 7.4 to 1442.4 BRL/MWh.
+
+The reduced case has 288 blocks, 200 scenarios and two buses.  gtopt
+1.4.0 with HiGHS solves it in 20 s.  The bus duals equal the input
+prices within 4.5e-4 BRL/MWh, the rounding of the written gcost.
+
+| Project (1 MW) | Energy MWh/yr | Capture price BRL/MWh | Capture error |
+|----------------|---------------|-----------------------|---------------|
+| wind | 4 042 | 83.98 | 0.000 % (`spot`: +0.61 %) |
+| solar | 2 459 | 87.48 | 0.000 % (`spot`: −0.76 %) |
+
+The capture price is the mean over the scenarios.  Per scenario it spans
+7.8 to 1584 BRL/MWh (wind) and 8.9 to 1459 BRL/MWh (solar).
+
+With illustrative finance inputs, NPV is about −4.1 M (wind) and
+−2.9 M (solar).  The inputs: capex 6.0 M (wind) and 4.0 M (solar) per
+MW, fixed O&M 120 k (wind) and 80 k (solar) per MW-year, 25 years,
+WACC 10 %; all money in BRL.  These inputs are assumptions, not data of
+the dataset.  The result shows the method; it is no investment
+conclusion.  Prices stay in BRL; `--price-scale` converts them when the
+capex is in another currency.
 
 ## 3. Results on the investment cases
 

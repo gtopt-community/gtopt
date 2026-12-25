@@ -248,7 +248,9 @@ TEST_CASE(  // NOLINT
 // ``CostHelper::stage_ecost(stage, cost, prob=1.0)`` — folding ONLY
 // ``discount × duration_stage`` into the LP coefficient — and the
 // matching ``stage_icost_factors = 1/(discount × duration_stage)``
-// inverse contains NO probability.
+// inverse contains NO probability.  The scene probability the capacity
+// columns do carry is divided out by ``OutputContext`` (which knows the
+// scene; see test_capacity_dual_scene_probability.cpp), not here.
 //
 // Symmetry ledger: column-side fold = `× discount × duration_stage`
 // (1 multiply); read-side inverse = `× 1/(discount × duration_stage)`

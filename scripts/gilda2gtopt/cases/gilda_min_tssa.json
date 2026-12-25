@@ -1,0 +1,31 @@
+{
+    "name": "gilda_min_tssa",
+    "uid": 1,
+    "blocks": [
+        {"duration": 1},
+        {"duration": 1}
+    ],
+    "buses": [
+        {
+            "uid": 1,
+            "name": "home"
+        }
+    ],
+    "demands": [
+        {
+            "name": "d1",
+            "uid": 1,
+            "bus_uid": 1,
+            "load_sched": [1, 2]
+        }
+    ],
+    "tssas": [
+        {
+            "uid": 1,
+            "name": "lavado",
+            "bus_uid": 1,
+            "load": 1,
+            "on_period": 1
+        }
+    ]
+}

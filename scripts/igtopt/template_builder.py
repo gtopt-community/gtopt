@@ -76,6 +76,9 @@ TEMPLATE_EXCLUDED_ARRAYS = frozenset(
         "user_model_array",
         "reserve_market_array",
         "carrier_process_array",
+        "operating_map_array",
+        "user_set_array",
+        "user_table_array",
         "datacenter_array",
     }
 )
@@ -92,6 +95,7 @@ _KIND_TYPE = {
     "variant": "number | array | filename",
     "array": "JSON array",
     "class": "JSON object",
+    "key_value": "JSON object",
 }
 
 FieldRow = tuple[str, str, bool, str, Any]

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
-"""Residual loss_cost_eps exposure check, synthetic outputs."""
+"""Residual loss_thermal_cost exposure check, synthetic outputs."""
 
 from __future__ import annotations
 
@@ -10,11 +10,11 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from gtopt_check_output._checks import check_loss_eps_exposure, run_all_checks
+from gtopt_check_output._checks import check_loss_thermal_cost_exposure, run_all_checks
 from gtopt_check_output._loss_exposure import (
     LOSS_NA,
     SOS2_LABEL,
-    compute_loss_eps_exposure,
+    compute_loss_thermal_cost_exposure,
     format_exposure_lines,
     resolve_line_specs,
 )
@@ -121,7 +121,7 @@ def test_resolve_line_specs_modes_eps_and_allowance() -> None:
             "line_losses_mode": "tangent_signed_flow",
             "loss_use_sos2": True,
             "loss_secant_segments": 2,
-            "loss_cost_eps": 7.0,
+            "loss_thermal_cost": 7.0,
         }
     )
     lines.append({"uid": 5, "bus_a": 1, "bus_b": 2, "resistance": 0.01})
@@ -143,15 +143,15 @@ def test_resolve_line_specs_modes_eps_and_allowance() -> None:
     specs = resolve_line_specs(planning)
     assert set(specs) == {1, 2, 4, 5, 6, 9, 10}
     assert specs[1].mode == "tangent_signed_flow"
-    assert specs[1].eps == pytest.approx(0.1)
+    assert specs[1].thermal_cost == pytest.approx(0.1)
     assert specs[1].allowance == 0.0
     assert specs[2].allowance == pytest.approx(0.01 * 25.0**2 / 4.0)
     assert specs[4].mode == SOS2_LABEL
-    assert specs[4].eps == 7.0
+    assert specs[4].thermal_cost == 7.0
     assert specs[5].mode == "adaptive"
-    assert specs[6].eps == 0.0  # no loss column: unguarded
+    assert specs[6].thermal_cost == 0.0  # no loss column: unguarded
     assert specs[9].mode == "linear"
-    assert specs[9].eps == 0.0
+    assert specs[9].thermal_cost == 0.0
     assert specs[10].bus_a is None and specs[10].bus_b is None
 
 
@@ -172,12 +172,12 @@ def test_resolve_mode_global_switches() -> None:
     none_mode = copy.deepcopy(off)
     none_mode["options"]["model_options"] = {
         "line_losses_mode": "none",
-        "loss_cost_eps": 0.5,
+        "loss_thermal_cost": 0.5,
     }
     specs = resolve_line_specs(none_mode)
     assert set(specs) == {2}
     assert specs[2].mode == "adaptive"
-    assert specs[2].eps == 0.5
+    assert specs[2].thermal_cost == 0.5
     tsf = copy.deepcopy(off)
     tsf["options"]["model_options"] = {"line_losses_mode": "tangent_signed_flow"}
     specs = resolve_line_specs(tsf)
@@ -195,7 +195,7 @@ def test_exposed_negative_lmp_is_flagged_with_realised_loss(tmp_path: Path) -> N
         (1, 1, 2, 3, -50.0),  # L2 block 2: Σλ = -50 → exposed
     ]
     res = _results(tmp_path, duals, flow=_FLOW, loss=_LOSS)
-    stats = compute_loss_eps_exposure(res, _PLANNING)
+    stats = compute_loss_thermal_cost_exposure(res, _PLANNING)
     assert stats["status"] == "WARN"
     assert stats["cells"] == 4
     assert stats["hours"] == pytest.approx(8.0)
@@ -215,11 +215,11 @@ def test_exposed_negative_lmp_is_flagged_with_realised_loss(tmp_path: Path) -> N
     worst = stats["top_lines"][0]
     assert worst["name"] == "L1"
     assert worst["worst_pair_sum"] == pytest.approx(-20.0)
-    assert worst["eps_needed"] == pytest.approx(10.0)
-    findings, indicator = check_loss_eps_exposure(res, _PLANNING)
+    assert worst["thermal_cost_needed"] == pytest.approx(10.0)
+    findings, indicator = check_loss_thermal_cost_exposure(res, _PLANNING)
     assert indicator is not None
     assert findings[0].severity == "WARNING"
-    assert findings[0].message.startswith("loss eps exposure: WARN")
+    assert findings[0].message.startswith("loss thermal cost exposure: WARN")
     text = "\n".join(f.message for f in findings)
     assert "tangent_signed_flow" in text
     assert "phantom bidirectional flow: not available" in text
@@ -230,7 +230,7 @@ def test_safe_case_is_not_flagged(tmp_path: Path) -> None:
     """Negative LMPs with ε ≥ ½|Σλ|, or a positive sum with all
     non-negative prices → OK."""
     planning = copy.deepcopy(_PLANNING)
-    planning["options"]["model_options"]["loss_cost_eps"] = 20.0
+    planning["options"]["model_options"]["loss_thermal_cost"] = 20.0
     duals = [
         (1, 1, 1, 1, -30.0),  # Σλ = -20, ½·20 = 10 ≤ ε = 20
         (1, 1, 1, 2, 10.0),
@@ -239,12 +239,12 @@ def test_safe_case_is_not_flagged(tmp_path: Path) -> None:
         (1, 1, 2, 2, 30.0),
     ]
     res = _results(tmp_path, duals, flow=_FLOW, loss=_LOSS)
-    stats = compute_loss_eps_exposure(res, planning)
+    stats = compute_loss_thermal_cost_exposure(res, planning)
     assert stats["status"] == "OK"
     assert stats["exposed_cells"] == 0
     assert stats["top_lines"] == []
     assert not format_exposure_lines(stats)
-    (finding,) = check_loss_eps_exposure(res, planning)[0][:1]
+    (finding,) = check_loss_thermal_cost_exposure(res, planning)[0][:1]
     assert finding.severity == "INFO"
     assert "OK" in finding.message
 
@@ -252,7 +252,7 @@ def test_safe_case_is_not_flagged(tmp_path: Path) -> None:
 def test_exposed_without_realised_loss(tmp_path: Path) -> None:
     duals = [(1, 1, 2, 3, -50.0)]  # only L2 block 2, clean secant loss
     res = _results(tmp_path, duals, flow=_FLOW, loss=_LOSS)
-    stats = compute_loss_eps_exposure(res, _PLANNING)
+    stats = compute_loss_thermal_cost_exposure(res, _PLANNING)
     assert stats["status"] == "EXPOSED"
     assert "no fictitious loss realised" in stats["message"]
     assert stats["exposed_cells"] == 1
@@ -265,7 +265,7 @@ def test_sos2_lambda_form_is_never_exposed(tmp_path: Path) -> None:
     )
     planning["system"]["line_array"] = planning["system"]["line_array"][:1]
     res = _results(tmp_path, [(1, 1, 1, 1, -30.0)], flow=_FLOW, loss=_LOSS)
-    stats = compute_loss_eps_exposure(res, planning)
+    stats = compute_loss_thermal_cost_exposure(res, planning)
     assert stats["status"] == "OK"
     assert stats["by_mode"][0]["mode"] == SOS2_LABEL
 
@@ -274,7 +274,7 @@ def test_phantom_bidirectional_flow(tmp_path: Path) -> None:
     duals = [(1, 1, 1, 3, -50.0)]  # L2 block 1 exposed
     flown = [(1, 1, 1, 2, 5.0)]  # flow_p = 25, flow_n = 5
     res = _results(tmp_path, duals, flow=_FLOW, loss=_LOSS, flown=flown)
-    stats = compute_loss_eps_exposure(res, _PLANNING)
+    stats = compute_loss_thermal_cost_exposure(res, _PLANNING)
     assert stats["phantom"] == {"available": True, "cells": 1}
     assert stats["status"] == "WARN"
     assert stats["top_lines"][0]["phantom_cells"] == 1
@@ -284,7 +284,7 @@ def test_phantom_bidirectional_flow(tmp_path: Path) -> None:
 
 def test_missing_loss_reports_not_available(tmp_path: Path) -> None:
     res = _results(tmp_path, [(1, 1, 1, 1, -30.0)], flow=_FLOW)
-    stats = compute_loss_eps_exposure(res, _PLANNING)
+    stats = compute_loss_thermal_cost_exposure(res, _PLANNING)
     assert stats["status"] == "EXPOSED"
     assert stats["realised"] == {
         "available": False,
@@ -306,12 +306,12 @@ def test_missing_columns_report_not_available(tmp_path: Path, missing: str) -> N
         else:
             path.rmdir()
     target.rmdir()
-    stats = compute_loss_eps_exposure(res, _PLANNING)
+    stats = compute_loss_thermal_cost_exposure(res, _PLANNING)
     assert stats["status"] == "N/A"
-    assert stats["message"].startswith("loss eps exposure: not available")
+    assert stats["message"].startswith("loss thermal cost exposure: not available")
     assert missing in stats["message"]
     assert "--write-out" in stats["message"]
-    findings, _ = check_loss_eps_exposure(res, _PLANNING)
+    findings, _ = check_loss_thermal_cost_exposure(res, _PLANNING)
     assert [f.severity for f in findings] == ["INFO"]
 
 
@@ -319,7 +319,7 @@ def test_no_lossy_line_is_not_available(tmp_path: Path) -> None:
     planning = copy.deepcopy(_PLANNING)
     planning["system"]["line_array"] = planning["system"]["line_array"][2:]
     res = _results(tmp_path, [(1, 1, 1, 1, -30.0)], flow=_FLOW)
-    stats = compute_loss_eps_exposure(res, planning)
+    stats = compute_loss_thermal_cost_exposure(res, planning)
     assert stats["status"] == "N/A"
     assert "no lossy line" in stats["message"]
 
@@ -328,7 +328,7 @@ def test_no_matching_partition_is_not_available(tmp_path: Path) -> None:
     res = tmp_path / "results"
     _write(res / "Bus" / "balance_dual", [(1, 1, 1, 1, -30.0)], scene=1)
     _write(res / "Line" / "flow_sol", _FLOW, scene=0)
-    stats = compute_loss_eps_exposure(res, _PLANNING)
+    stats = compute_loss_thermal_cost_exposure(res, _PLANNING)
     assert stats["status"] == "N/A"
     assert "no (line, block) cell" in stats["message"]
 
@@ -359,7 +359,7 @@ def test_wide_layout_and_unweighted(tmp_path: Path) -> None:
         res / "Line" / "loss_sol",
         pd.DataFrame({"block": [1, 2], "uid:1": [1.0, 1.0], "uid:2": [0.0, 0.0]}),
     )
-    stats = compute_loss_eps_exposure(res, planning)
+    stats = compute_loss_thermal_cost_exposure(res, planning)
     assert not stats["weighted"]
     assert stats["status"] == "EXPOSED"
     assert stats["exposed_cells"] == 1
@@ -370,7 +370,7 @@ def test_wide_without_line_columns(tmp_path: Path) -> None:
     res = tmp_path / "results"
     _write(res / "Bus" / "balance_dual", [(1, 1, 1, 1, -30.0)])
     _write_wide(res / "Line" / "flow_sol", pd.DataFrame({"block": [1], "uid:77": [1]}))
-    stats = compute_loss_eps_exposure(res, _PLANNING)
+    stats = compute_loss_thermal_cost_exposure(res, _PLANNING)
     assert stats["status"] == "N/A"
 
 
@@ -386,7 +386,7 @@ def test_csv_shards_are_matched(tmp_path: Path) -> None:
         pd.DataFrame(
             rows, columns=["scenario", "stage", "block", "uid", "value"]
         ).to_csv(path, index=False)
-    stats = compute_loss_eps_exposure(res, _PLANNING)
+    stats = compute_loss_thermal_cost_exposure(res, _PLANNING)
     assert stats["status"] == "WARN"
     assert stats["exposed_cells"] == 1
 
@@ -394,10 +394,10 @@ def test_csv_shards_are_matched(tmp_path: Path) -> None:
 def test_run_all_checks_and_cli_summary(tmp_path: Path) -> None:
     res = _results(tmp_path, [(1, 1, 1, 1, -30.0)], flow=_FLOW, loss=_LOSS)
     report = run_all_checks(res, _PLANNING)
-    assert report.indicators["loss_eps_exposure"]["status"] == "WARN"
-    assert summary_dict(report)["loss_eps_exposure"]["exposed_cells"] == 1
-    off = run_all_checks(res, _PLANNING, loss_eps_exposure=False)
-    assert "loss_eps_exposure" not in off.indicators
+    assert report.indicators["loss_thermal_cost_exposure"]["status"] == "WARN"
+    assert summary_dict(report)["loss_thermal_cost_exposure"]["exposed_cells"] == 1
+    off = run_all_checks(res, _PLANNING, loss_thermal_cost_exposure=False)
+    assert "loss_thermal_cost_exposure" not in off.indicators
 
     case = tmp_path / "case.json"
     case.write_text(json.dumps(_PLANNING), encoding="utf-8")
@@ -405,7 +405,7 @@ def test_run_all_checks_and_cli_summary(tmp_path: Path) -> None:
     args = ["-r", str(res), "-j", str(case), "--no-color", "--summary-json", str(out)]
     with pytest.raises(SystemExit):
         main(args)
-    assert json.loads(out.read_text())["loss_eps_exposure"]["status"] == "WARN"
+    assert json.loads(out.read_text())["loss_thermal_cost_exposure"]["status"] == "WARN"
     with pytest.raises(SystemExit):
-        main([*args, "--no-loss-eps-exposure"])
-    assert "loss_eps_exposure" not in json.loads(out.read_text())
+        main([*args, "--no-loss-thermal-cost-exposure"])
+    assert "loss_thermal_cost_exposure" not in json.loads(out.read_text())

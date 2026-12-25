@@ -22,6 +22,9 @@ Usage
 
     # Verbose output
     gtopt_check_solvers --verbose
+
+    # Solver corpus: case x solver matrix (docs/solver-corpus.md)
+    gtopt_check_solvers --corpus --solver all --json-out matrix.json
 """
 
 from __future__ import annotations
@@ -38,7 +41,9 @@ from gtopt_check_json._terminal import (
 )
 from gtopt_config import configure_logging, get_version
 from gtopt_shared.gtopt_binary import find_gtopt_binary
+from gtopt_shared.check_options import parse_args_checked
 
+from ._corpus_cli import add_corpus_arguments, run_corpus_cli
 from ._solver_tests import (
     BUILTIN_TESTS,
     SolverListing,
@@ -68,6 +73,7 @@ Examples:
   gtopt_check_solvers --solver clp          # check CLP only
   gtopt_check_solvers --solver clp --solver highs
   gtopt_check_solvers --gtopt-bin /usr/local/bin/gtopt
+  gtopt_check_solvers --corpus --solver all     # solver corpus matrix
 """
 
 
@@ -147,6 +153,7 @@ def _make_parser() -> argparse.ArgumentParser:
         help="logging verbosity (default: WARNING)",
         metavar="LEVEL",
     )
+    add_corpus_arguments(parser)
     parser.add_argument(
         "-V",
         "--version",
@@ -302,7 +309,7 @@ def check_solvers(
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point for gtopt_check_solvers."""
     parser = _make_parser()
-    args = parser.parse_args(argv)
+    args = parse_args_checked(parser, argv)
 
     # Logging: --verbose overrides default log-level to DEBUG
     if args.verbose and args.log_level == "WARNING":
@@ -340,6 +347,9 @@ def main(argv: list[str] | None = None) -> int:
         _print_solver_list(available, gtopt_bin)
         _print_problems(listing.problems)
         return 0
+
+    if args.corpus is not None:
+        return run_corpus_cli(args, gtopt_bin, listing)
 
     # Resolve which solvers to test
     if args.solvers:

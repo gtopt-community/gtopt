@@ -63,9 +63,16 @@ class Terminal:  # pylint: disable=too-many-instance-attributes
     surplus_mode: str = "hard"
     diversion_cost: float | None = None
     diversion_value: float = 0.0
-    spillway_cost: float | None = None
-    spillway_capacity: float | None = None
+    #: Flare O&M [USD/m³ LNG]; None = gtopt's default (1.1).
+    flare_om: float | None = None
+    #: Flare rate cap [m³ LNG/h] (default 1000, written explicitly: the
+    #: cells are sized for it, gtopt's own default is the 20 m³/h BOG
+    #: scale).
+    flare_rate_max: float | None = None
     annual_standing_loss: float = 0.0
+    #: Boil-off handling cost [USD/m³ LNG lost]; None = gtopt's default,
+    #: the flare O&M (1.1).
+    boil_off_cost: float | None = None
     sendout_max: float | None = None
     gas_node: str | None = None
     regas_factor: float = 0.6
@@ -77,14 +84,25 @@ class Terminal:  # pylint: disable=too-many-instance-attributes
     ecost: float = 0.0
     room_bound: bool = True
     as_reservoir: bool = False
+    #: Probe inflow [m³] per stage, at its first block (the λ finite
+    #: difference of :mod:`gtopt_lng_econ.marginal`; never written).
+    probe_inflow: dict[int, float] = field(default_factory=dict)
 
     def flare_cost(self) -> float:
-        """Flare O&M [USD/m³] of the flare outlet (default 1.1)."""
-        return 1.1 if self.spillway_cost is None else self.spillway_cost
+        """Flare O&M [USD/m³ LNG] of the flare outlet (default 1.1)."""
+        return 1.1 if self.flare_om is None else self.flare_om
 
     def flare_capacity(self) -> float:
-        """Flare rate cap [m³/h] (default 1000)."""
-        return 1000.0 if self.spillway_capacity is None else self.spillway_capacity
+        """Flare rate cap [m³ LNG/h] (default 1000)."""
+        return 1000.0 if self.flare_rate_max is None else self.flare_rate_max
+
+    def bog_cost(self) -> float:
+        """Boil-off handling cost [USD/m³ LNG lost] (default: flare O&M)."""
+        return self.flare_cost() if self.boil_off_cost is None else self.boil_off_cost
+
+    def flare_node(self) -> str:
+        """Gas node of the flare: ``gas_node``, else ``<name>_gas``."""
+        return self.gas_node if self.gas_node is not None else f"{self.name}_gas"
 
     def reroute_cost(self) -> float:
         """Net release cost [USD/m³]: diversion_cost (3.21) − value."""
@@ -290,30 +308,37 @@ def _terminal_json(case: Case, t: Terminal, uid: int) -> dict[str, Any]:
     if not t.room_bound:
         js["room_bound"] = False
     if t.surplus_mode == "reroute":
+        # gtopt needs the net-back (diversion_value ≥ diversion_cost).
         if t.diversion_cost is not None:
             js["diversion_cost"] = t.diversion_cost
-        if t.diversion_value:
-            js["diversion_value"] = t.diversion_value
-    if t.surplus_mode == "flare":
-        if t.spillway_cost is not None:
-            js["spillway_cost"] = t.spillway_cost
-        if t.spillway_capacity is not None:
-            js["spillway_capacity"] = t.spillway_capacity
+        js["diversion_value"] = t.diversion_value
     if t.sendout_max is not None:
         js["sendout_max"] = t.sendout_max
-    if t.gas_node is not None:
-        js["gas_node"] = t.gas_node
+    if t.gas_node is not None or t.surplus_mode == "flare":
+        js["gas_node"] = t.flare_node()
         js["regas_factor"] = t.regas_factor
+    if t.surplus_mode == "flare":
+        # Gas-side flare at the gas node, in km³ of gas (ρ km³/m³ LNG).
+        if t.flare_om is not None:
+            js["flare_cost"] = t.flare_om / t.regas_factor
+        js["flare_capacity"] = t.flare_capacity() * t.regas_factor
     if t.spot_volume > 0 and t.spot_max is not None:
         js["spot_cargo_volume"] = t.spot_volume
         js["spot_cargo_max"] = t.spot_max
         js["spot_cost"] = t.spot_cost
     if t.efin is not None:
         js["efin"] = t.efin
-        if t.efin_cost is not None:
+        # A 0 cost keeps `efin` hard: a bare `efin_cost: 0` is an input
+        # error in gtopt (#1104).
+        if t.efin_cost is not None and t.efin_cost > 0.0:
             js["efin_cost"] = t.efin_cost
     if t.ecost:
         js["ecost"] = t.ecost
+    if t.boil_off_cost is not None:
+        js["boil_off_handling_cost"] = t.boil_off_cost
+    elif t.flare_om is not None and t.annual_standing_loss:
+        # gtopt's default follows its flare_cost; the model's 1.1.
+        js["boil_off_handling_cost"] = t.bog_cost()
     del case  # the stage count is implied by `delivery`
     return js
 
@@ -387,12 +412,22 @@ def _reservoir_twin(case: Case, t: Terminal, uid: int, system: dict[str, Any]) -
 
 
 def _gas_json(case: Case, system: dict[str, Any]) -> None:
-    if not case.gas_nodes:
+    nodes = [n.name for n in case.gas_nodes]
+    # The flare of a terminal without a gas network sits on its own node.
+    nodes += [
+        t.flare_node()
+        for t in case.terminals
+        if t.surplus_mode == "flare"
+        and not t.as_reservoir
+        and t.flare_node() not in nodes
+    ]
+    if not nodes:
         return
     system["gas_node_array"] = [
-        {"uid": i + 1, "name": n.name, "pmin": 30, "pmax": 70}
-        for i, n in enumerate(case.gas_nodes)
+        {"uid": i + 1, "name": n, "pmin": 30, "pmax": 70} for i, n in enumerate(nodes)
     ]
+    if not case.gas_nodes:
+        return
     system["gas_pipe_array"] = [
         {
             "uid": i + 1,

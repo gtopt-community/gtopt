@@ -11,7 +11,6 @@
   "CTransporte",
   "CVU",
   "CVar",
-  "CVer",
   "Capac",
   "CapacRev",
   "Carbon Capture Rate",
@@ -327,6 +326,7 @@
     "eini",
     "efin",
     "efin_cost",
+    "efin_mode",
     "soft_emin",
     "soft_emin_cost",
     "delivery",
@@ -357,6 +357,7 @@
     "ecost": "variant",
     "efin": "number",
     "efin_cost": "number",
+    "efin_mode": "string",
     "eini": "number",
     "emax": "variant",
     "emin": "variant",
@@ -411,6 +412,7 @@
     "eini",
     "efin",
     "efin_cost",
+    "efin_mode",
     "soft_emin",
     "soft_emin_cost",
     "capacity",
@@ -437,6 +439,7 @@
     "ecost": "variant",
     "efin": "number",
     "efin_cost": "number",
+    "efin_mode": "string",
     "eini": "number",
     "emax": "variant",
     "emin": "variant",
@@ -488,12 +491,16 @@
     "status",
     "solve_s",
     "limit_s",
+    "effective_limit_s",
     "iteration",
     "scene",
     "phase",
     "aperture",
     "rescue",
     "fcut_failure",
+    "elastic_retry",
+    "elastic_retry_s",
+    "elastic_retry_solves",
     "lp_file",
     "solver_options",
     "trial_state",
@@ -502,6 +509,10 @@
    "header": "json_sddp_failure_dump.hpp",
    "kinds": {
     "aperture": "number",
+    "effective_limit_s": "number",
+    "elastic_retry": "string",
+    "elastic_retry_s": "number",
+    "elastic_retry_solves": "number",
     "fcut_failure": "string",
     "infeasible_repeats": "number",
     "iteration": "number",
@@ -527,12 +538,16 @@
     "status",
     "solve_s",
     "limit_s",
+    "effective_limit_s",
     "iteration",
     "scene",
     "phase",
     "aperture",
     "rescue",
     "fcut_failure",
+    "elastic_retry",
+    "elastic_retry_s",
+    "elastic_retry_solves",
     "lp_file",
     "solver_options",
     "trial_state",
@@ -547,7 +562,9 @@
     "type",
     "description",
     "bus",
+    "pricing_node",
     "source_generator",
+    "charge_source",
     "input_efficiency",
     "output_efficiency",
     "annual_standing_loss",
@@ -557,6 +574,7 @@
     "eini",
     "efin",
     "efin_cost",
+    "efin_mode",
     "soft_emin",
     "soft_emin_cost",
     "pmax_charge",
@@ -583,6 +601,7 @@
     "max_cycles_day",
     "commitment",
     "exclusive_charge_discharge",
+    "mode_binary",
     "reserve_sustain_hours",
     "reserve_discharge_credit",
     "reserve_energy_usage_up",
@@ -614,6 +633,7 @@
     "capacity": "variant",
     "capmax": "variant",
     "charge_cost": "variant",
+    "charge_source": "variant",
     "commitment": "bool",
     "cost_eps": "number",
     "cycle_close": "variant",
@@ -625,6 +645,7 @@
     "ecost": "variant",
     "efin": "number",
     "efin_cost": "number",
+    "efin_mode": "string",
     "eini": "number",
     "emax": "variant",
     "emin": "variant",
@@ -640,6 +661,7 @@
     "lat": "number",
     "lon": "number",
     "max_cycles_day": "number",
+    "mode_binary": "bool",
     "name": "string",
     "offtake": "variant",
     "output_efficiency": "variant",
@@ -656,6 +678,7 @@
     "power_expmod": "variant",
     "power_fixed_om_cost": "variant",
     "power_overnight_capcost": "variant",
+    "pricing_node": "variant",
     "reserve_discharge_credit": "bool",
     "reserve_energy_usage_down": "number",
     "reserve_energy_usage_up": "number",
@@ -715,7 +738,9 @@
     "ldf_radial",
     "network_model",
     "lat",
-    "lon"
+    "lon",
+    "pricing_node",
+    "pricing_node_key"
    ],
    "header": "json_bus.hpp",
    "kinds": {
@@ -726,6 +751,8 @@
     "lon": "number",
     "name": "string",
     "network_model": "string",
+    "pricing_node": "bool",
+    "pricing_node_key": "string",
     "reference_theta": "number",
     "reference_voltage": "number",
     "shunt_p": "number",
@@ -821,6 +848,52 @@
     "owner_kind",
     "owner",
     "profile"
+   ]
+  },
+  "CargoArrival": {
+   "fields": [
+    "name",
+    "cargo",
+    "arrival",
+    "unloading_rate",
+    "berth",
+    "price",
+    "delay",
+    "cancelled"
+   ],
+   "header": "json_cargo_arrival.hpp",
+   "kinds": {
+    "arrival": "number",
+    "berth": "string",
+    "cancelled": "array",
+    "cargo": "number",
+    "delay": "array",
+    "name": "string",
+    "price": "number",
+    "unloading_rate": "number"
+   },
+   "nested": {
+    "delay": "CargoDelay"
+   },
+   "required": [
+    "cargo",
+    "arrival"
+   ]
+  },
+  "CargoDelay": {
+   "fields": [
+    "scenario",
+    "hours"
+   ],
+   "header": "json_cargo_arrival.hpp",
+   "kinds": {
+    "hours": "number",
+    "scenario": "number"
+   },
+   "nested": {},
+   "required": [
+    "scenario",
+    "hours"
    ]
   },
   "CarrierConverter": {
@@ -947,16 +1020,22 @@
     "model_options_inherit",
     "system_file",
     "aperture_system_file",
+    "exclude_files",
+    "only_files",
+    "ampl",
     "sddp_options",
     "transition"
    ],
    "header": "json_cascade_options.hpp",
    "kinds": {
     "active": "bool",
+    "ampl": "class",
     "aperture_system_file": "string",
+    "exclude_files": "array",
     "model_options": "class",
     "model_options_inherit": "string",
     "name": "string",
+    "only_files": "array",
     "sddp_options": "class",
     "system_file": "string",
     "transition": "class",
@@ -976,6 +1055,8 @@
     "apertures",
     "num_apertures",
     "aperture_selection_mode",
+    "aperture_quantile",
+    "forward_scenes",
     "aperture_solve_mode",
     "aperture_chunk_mode",
     "aperture_chunk_size",
@@ -985,9 +1066,15 @@
     "aperture_fcut_sharing",
     "aperture_fcut_after_drops",
     "aperture_fcut_reduced_iterations",
+    "aperture_timeout_retry",
+    "aperture_timeout_barrier_factor",
+    "aperture_barrier_after_timeouts",
+    "aperture_timeout_floor",
+    "aperture_barrier_reset",
     "convergence_tol",
     "stationary_tol",
-    "stationary_gap_ceiling",
+    "stationary_lb_tol",
+    "stationary_stop_with_fcuts",
     "stationary_window",
     "stationary_bound",
     "stationary_ub_best_filter",
@@ -1000,35 +1087,45 @@
     "cuts_input_file",
     "simulation_mode",
     "algorithm_switch_iteration",
-    "algorithm_after_switch"
+    "algorithm_after_switch",
+    "shared_root_phase"
    ],
    "header": "json_cascade_options.hpp",
    "kinds": {
     "algorithm_after_switch": "string",
     "algorithm_switch_iteration": "number",
+    "aperture_barrier_after_timeouts": "number",
+    "aperture_barrier_reset": "bool",
     "aperture_chunk_mode": "string",
     "aperture_chunk_size": "number",
     "aperture_fcut_after_drops": "number",
     "aperture_fcut_reduced_iterations": "number",
     "aperture_fcut_sharing": "bool",
     "aperture_infeasibility": "string",
+    "aperture_quantile": "number",
     "aperture_screen_count": "number",
     "aperture_seed_basis": "bool",
     "aperture_selection_mode": "string",
     "aperture_solve_mode": "string",
+    "aperture_timeout_barrier_factor": "number",
+    "aperture_timeout_floor": "number",
+    "aperture_timeout_retry": "string",
     "apertures": "array",
     "backward_solver_options": "class",
     "convergence_tol": "number",
     "cuts_input_file": "string",
     "elastic_mode": "string",
     "elastic_penalty": "number",
+    "forward_scenes": "number",
     "forward_solver_options": "class",
     "max_iterations": "number",
     "min_iterations": "number",
     "num_apertures": "number",
+    "shared_root_phase": "string",
     "simulation_mode": "bool",
     "stationary_bound": "string",
-    "stationary_gap_ceiling": "number",
+    "stationary_lb_tol": "number",
+    "stationary_stop_with_fcuts": "bool",
     "stationary_tol": "number",
     "stationary_ub_best_filter": "string",
     "stationary_ub_best_max_gap": "number",
@@ -1078,10 +1175,14 @@
     "inherit_cuts_state_map_file",
     "inherit_cuts_max_loss",
     "inherit_cuts_lb_tol",
-    "inherit_cuts_lb_failed"
+    "inherit_cuts_lb_failed",
+    "demand_loss_estimate",
+    "demand_loss_scale"
    ],
    "header": "json_cascade_options.hpp",
    "kinds": {
+    "demand_loss_estimate": "string",
+    "demand_loss_scale": "number",
     "inherit_cuts_key_match": "string",
     "inherit_cuts_key_mismatch": "string",
     "inherit_cuts_lb_failed": "string",
@@ -1095,6 +1196,284 @@
    "nested": {},
    "required": []
   },
+  "CoalBlendShare": {
+   "fields": [
+    "coal_node",
+    "min_share",
+    "max_share"
+   ],
+   "header": "json_coal_network.hpp",
+   "kinds": {
+    "coal_node": "variant",
+    "max_share": "number",
+    "min_share": "number"
+   },
+   "nested": {},
+   "required": [
+    "coal_node"
+   ]
+  },
+  "CoalDemand": {
+   "fields": [
+    "uid",
+    "name",
+    "active",
+    "type",
+    "coal_node",
+    "load",
+    "fail_cost"
+   ],
+   "header": "json_coal_network.hpp",
+   "kinds": {
+    "active": "variant",
+    "coal_node": "variant",
+    "fail_cost": "variant",
+    "load": "variant",
+    "name": "string",
+    "type": "string",
+    "uid": "number"
+   },
+   "nested": {},
+   "required": [
+    "uid",
+    "name",
+    "coal_node"
+   ]
+  },
+  "CoalGeneratorLink": {
+   "fields": [
+    "uid",
+    "name",
+    "active",
+    "type",
+    "generator",
+    "coal_node",
+    "blend",
+    "heat_rate",
+    "max_sulfur",
+    "min_heating_value",
+    "fuel"
+   ],
+   "header": "json_coal_network.hpp",
+   "kinds": {
+    "active": "variant",
+    "blend": "array",
+    "coal_node": "variant",
+    "fuel": "variant",
+    "generator": "variant",
+    "heat_rate": "number",
+    "max_sulfur": "number",
+    "min_heating_value": "number",
+    "name": "string",
+    "type": "string",
+    "uid": "number"
+   },
+   "nested": {
+    "blend": "CoalBlendShare"
+   },
+   "required": [
+    "uid",
+    "name",
+    "generator"
+   ]
+  },
+  "CoalGrade": {
+   "fields": [
+    "uid",
+    "name",
+    "active",
+    "type",
+    "heating_value",
+    "sulfur",
+    "emission_factors"
+   ],
+   "header": "json_coal_network.hpp",
+   "kinds": {
+    "active": "variant",
+    "emission_factors": "array",
+    "heating_value": "number",
+    "name": "string",
+    "sulfur": "number",
+    "type": "string",
+    "uid": "number"
+   },
+   "nested": {
+    "emission_factors": "FuelEmissionFactor"
+   },
+   "required": [
+    "uid",
+    "name"
+   ]
+  },
+  "CoalNode": {
+   "fields": [
+    "uid",
+    "name",
+    "active",
+    "grade"
+   ],
+   "header": "json_coal_network.hpp",
+   "kinds": {
+    "active": "variant",
+    "grade": "variant",
+    "name": "string",
+    "uid": "number"
+   },
+   "nested": {},
+   "required": [
+    "uid",
+    "name"
+   ]
+  },
+  "CoalRoute": {
+   "fields": [
+    "uid",
+    "name",
+    "active",
+    "type",
+    "coal_node_a",
+    "coal_node_b",
+    "fmin",
+    "fmax",
+    "cost",
+    "efficiency",
+    "capacity",
+    "expcap",
+    "expmod",
+    "capmax",
+    "annual_capcost",
+    "annual_derating",
+    "integer_expmod"
+   ],
+   "header": "json_coal_network.hpp",
+   "kinds": {
+    "active": "variant",
+    "annual_capcost": "variant",
+    "annual_derating": "variant",
+    "capacity": "variant",
+    "capmax": "variant",
+    "coal_node_a": "variant",
+    "coal_node_b": "variant",
+    "cost": "variant",
+    "efficiency": "variant",
+    "expcap": "variant",
+    "expmod": "variant",
+    "fmax": "variant",
+    "fmin": "variant",
+    "integer_expmod": "bool",
+    "name": "string",
+    "type": "string",
+    "uid": "number"
+   },
+   "nested": {},
+   "required": [
+    "uid",
+    "name",
+    "coal_node_a",
+    "coal_node_b"
+   ]
+  },
+  "CoalStockpile": {
+   "fields": [
+    "uid",
+    "name",
+    "active",
+    "type",
+    "coal_node",
+    "input_efficiency",
+    "output_efficiency",
+    "annual_standing_loss",
+    "emin",
+    "emax",
+    "ecost",
+    "eini",
+    "efin",
+    "efin_cost",
+    "efin_mode",
+    "soft_emin",
+    "soft_emin_cost",
+    "capacity",
+    "expcap",
+    "expmod",
+    "capmax",
+    "annual_capcost",
+    "annual_derating",
+    "integer_expmod",
+    "use_state_variable",
+    "daily_cycle",
+    "energy_equivalent_factor"
+   ],
+   "header": "json_coal_network.hpp",
+   "kinds": {
+    "active": "variant",
+    "annual_capcost": "variant",
+    "annual_derating": "variant",
+    "annual_standing_loss": "variant",
+    "capacity": "variant",
+    "capmax": "variant",
+    "coal_node": "variant",
+    "daily_cycle": "bool",
+    "ecost": "variant",
+    "efin": "number",
+    "efin_cost": "number",
+    "efin_mode": "string",
+    "eini": "number",
+    "emax": "variant",
+    "emin": "variant",
+    "energy_equivalent_factor": "number",
+    "expcap": "variant",
+    "expmod": "variant",
+    "input_efficiency": "variant",
+    "integer_expmod": "bool",
+    "name": "string",
+    "output_efficiency": "variant",
+    "soft_emin": "variant",
+    "soft_emin_cost": "variant",
+    "type": "string",
+    "uid": "number",
+    "use_state_variable": "bool"
+   },
+   "nested": {},
+   "required": [
+    "uid",
+    "name"
+   ]
+  },
+  "CoalSupply": {
+   "fields": [
+    "uid",
+    "name",
+    "active",
+    "type",
+    "coal_node",
+    "fmin",
+    "fmax",
+    "cost",
+    "volume",
+    "arrivals"
+   ],
+   "header": "json_coal_network.hpp",
+   "kinds": {
+    "active": "variant",
+    "arrivals": "array",
+    "coal_node": "variant",
+    "cost": "variant",
+    "fmax": "variant",
+    "fmin": "variant",
+    "name": "string",
+    "type": "string",
+    "uid": "number",
+    "volume": "number"
+   },
+   "nested": {
+    "arrivals": "CargoArrival"
+   },
+   "required": [
+    "uid",
+    "name",
+    "coal_node"
+   ]
+  },
   "Commitment": {
    "fields": [
     "uid",
@@ -1106,6 +1485,7 @@
     "demand",
     "battery",
     "mode",
+    "members",
     "startup_cost",
     "shutdown_cost",
     "noload_cost",
@@ -1150,7 +1530,9 @@
     "trajectory_step",
     "startup_wear_cost",
     "wear_hour_cost",
-    "wear_load_cost"
+    "wear_load_cost",
+    "startup_cost_mode",
+    "prohibited_zones"
    ],
    "header": "json_commitment.hpp",
    "kinds": {
@@ -1177,6 +1559,7 @@
     "long_transition": "string",
     "long_transition_schedule": "array",
     "max_starts": "number",
+    "members": "array",
     "min_down_time": "number",
     "min_starts": "number",
     "min_up_time": "number",
@@ -1186,6 +1569,7 @@
     "noload_cost": "number",
     "noload_fuel": "number",
     "pmin": "variant",
+    "prohibited_zones": "array",
     "ramp_allowance": "string",
     "ramp_down": "variant",
     "ramp_up": "variant",
@@ -1195,6 +1579,7 @@
     "shutdown_trajectory": "array",
     "starts_scope": "variant",
     "startup_cost": "variant",
+    "startup_cost_mode": "string",
     "startup_ramp": "variant",
     "startup_tier_integrality": "string",
     "startup_trajectory": "array",
@@ -1209,10 +1594,34 @@
     "wear_hour_cost": "variant",
     "wear_load_cost": "variant"
    },
-   "nested": {},
+   "nested": {
+    "members": "CommitmentMember",
+    "prohibited_zones": "ProhibitedZone"
+   },
    "required": [
     "uid",
     "name"
+   ]
+  },
+  "CommitmentMember": {
+   "fields": [
+    "generator",
+    "name",
+    "pmin",
+    "noload_cost",
+    "startup_cost"
+   ],
+   "header": "json_commitment.hpp",
+   "kinds": {
+    "generator": "variant",
+    "name": "string",
+    "noload_cost": "number",
+    "pmin": "variant",
+    "startup_cost": "variant"
+   },
+   "nested": {},
+   "required": [
+    "generator"
    ]
   },
   "CommodityDemand": {
@@ -1285,6 +1694,7 @@
     "eini",
     "efin",
     "efin_cost",
+    "efin_mode",
     "soft_emin",
     "soft_emin_cost",
     "capacity",
@@ -1311,6 +1721,7 @@
     "ecost": "variant",
     "efin": "number",
     "efin_cost": "number",
+    "efin_mode": "string",
     "eini": "number",
     "emax": "variant",
     "emin": "variant",
@@ -1406,6 +1817,7 @@
     "fixed_om_cost",
     "commitment",
     "exclusive_charge_discharge",
+    "mode_binary",
     "energy_power_ratio"
    ],
    "header": "json_converter.hpp",
@@ -1427,6 +1839,7 @@
     "fixed_om_cost": "variant",
     "generator": "variant",
     "integer_expmod": "bool",
+    "mode_binary": "bool",
     "name": "string",
     "overnight_capcost": "variant",
     "uid": "number",
@@ -1483,6 +1896,7 @@
     "active",
     "type",
     "bus",
+    "pricing_node",
     "cohort_array",
     "token_tranches",
     "firm_share",
@@ -1523,6 +1937,7 @@
     "lifetime": "number",
     "name": "string",
     "overnight_capcost": "variant",
+    "pricing_node": "variant",
     "shift_array": "array",
     "token_tranches": "array",
     "type": "string",
@@ -1658,6 +2073,7 @@
     "type",
     "description",
     "bus",
+    "pricing_node",
     "lmax",
     "lmin",
     "lossfactor",
@@ -1685,7 +2101,8 @@
     "emin_mode",
     "emin_period",
     "lat",
-    "lon"
+    "lon",
+    "customers"
    ],
    "header": "json_demand.hpp",
    "kinds": {
@@ -1695,6 +2112,7 @@
     "bus": "variant",
     "capacity": "variant",
     "capmax": "variant",
+    "customers": "variant",
     "description": "string",
     "economic_life": "variant",
     "ecost": "variant",
@@ -1717,6 +2135,7 @@
     "name": "string",
     "overnight_capcost": "variant",
     "power_factor": "number",
+    "pricing_node": "variant",
     "qload": "variant",
     "sink_price": "variant",
     "type": "string",
@@ -1809,6 +2228,234 @@
     "profile"
    ]
   },
+  "DieselDemand": {
+   "fields": [
+    "uid",
+    "name",
+    "active",
+    "type",
+    "diesel_node",
+    "load",
+    "fail_cost",
+    "elastic"
+   ],
+   "header": "json_diesel_network.hpp",
+   "kinds": {
+    "active": "variant",
+    "diesel_node": "variant",
+    "elastic": "class",
+    "fail_cost": "variant",
+    "load": "variant",
+    "name": "string",
+    "type": "string",
+    "uid": "number"
+   },
+   "nested": {
+    "elastic": "ElasticDemand"
+   },
+   "required": [
+    "uid",
+    "name",
+    "diesel_node"
+   ]
+  },
+  "DieselGeneratorLink": {
+   "fields": [
+    "uid",
+    "name",
+    "active",
+    "type",
+    "generator",
+    "diesel_node",
+    "heat_rate",
+    "fuel"
+   ],
+   "header": "json_diesel_network.hpp",
+   "kinds": {
+    "active": "variant",
+    "diesel_node": "variant",
+    "fuel": "variant",
+    "generator": "variant",
+    "heat_rate": "number",
+    "name": "string",
+    "type": "string",
+    "uid": "number"
+   },
+   "nested": {},
+   "required": [
+    "uid",
+    "name",
+    "generator",
+    "diesel_node"
+   ]
+  },
+  "DieselNode": {
+   "fields": [
+    "uid",
+    "name",
+    "active"
+   ],
+   "header": "json_diesel_network.hpp",
+   "kinds": {
+    "active": "variant",
+    "name": "string",
+    "uid": "number"
+   },
+   "nested": {},
+   "required": [
+    "uid",
+    "name"
+   ]
+  },
+  "DieselRoute": {
+   "fields": [
+    "uid",
+    "name",
+    "active",
+    "type",
+    "diesel_node_a",
+    "diesel_node_b",
+    "fmin",
+    "fmax",
+    "cost",
+    "efficiency",
+    "capacity",
+    "expcap",
+    "expmod",
+    "capmax",
+    "annual_capcost",
+    "annual_derating",
+    "integer_expmod"
+   ],
+   "header": "json_diesel_network.hpp",
+   "kinds": {
+    "active": "variant",
+    "annual_capcost": "variant",
+    "annual_derating": "variant",
+    "capacity": "variant",
+    "capmax": "variant",
+    "cost": "variant",
+    "diesel_node_a": "variant",
+    "diesel_node_b": "variant",
+    "efficiency": "variant",
+    "expcap": "variant",
+    "expmod": "variant",
+    "fmax": "variant",
+    "fmin": "variant",
+    "integer_expmod": "bool",
+    "name": "string",
+    "type": "string",
+    "uid": "number"
+   },
+   "nested": {},
+   "required": [
+    "uid",
+    "name",
+    "diesel_node_a",
+    "diesel_node_b"
+   ]
+  },
+  "DieselSupply": {
+   "fields": [
+    "uid",
+    "name",
+    "active",
+    "type",
+    "diesel_node",
+    "fmin",
+    "fmax",
+    "cost",
+    "volume",
+    "arrivals"
+   ],
+   "header": "json_diesel_network.hpp",
+   "kinds": {
+    "active": "variant",
+    "arrivals": "array",
+    "cost": "variant",
+    "diesel_node": "variant",
+    "fmax": "variant",
+    "fmin": "variant",
+    "name": "string",
+    "type": "string",
+    "uid": "number",
+    "volume": "number"
+   },
+   "nested": {
+    "arrivals": "CargoArrival"
+   },
+   "required": [
+    "uid",
+    "name",
+    "diesel_node"
+   ]
+  },
+  "DieselTank": {
+   "fields": [
+    "uid",
+    "name",
+    "active",
+    "type",
+    "diesel_node",
+    "input_efficiency",
+    "output_efficiency",
+    "annual_standing_loss",
+    "emin",
+    "emax",
+    "ecost",
+    "eini",
+    "efin",
+    "efin_cost",
+    "efin_mode",
+    "soft_emin",
+    "soft_emin_cost",
+    "capacity",
+    "expcap",
+    "expmod",
+    "capmax",
+    "annual_capcost",
+    "annual_derating",
+    "integer_expmod",
+    "use_state_variable",
+    "daily_cycle",
+    "energy_equivalent_factor"
+   ],
+   "header": "json_diesel_network.hpp",
+   "kinds": {
+    "active": "variant",
+    "annual_capcost": "variant",
+    "annual_derating": "variant",
+    "annual_standing_loss": "variant",
+    "capacity": "variant",
+    "capmax": "variant",
+    "daily_cycle": "bool",
+    "diesel_node": "variant",
+    "ecost": "variant",
+    "efin": "number",
+    "efin_cost": "number",
+    "efin_mode": "string",
+    "eini": "number",
+    "emax": "variant",
+    "emin": "variant",
+    "energy_equivalent_factor": "number",
+    "expcap": "variant",
+    "expmod": "variant",
+    "input_efficiency": "variant",
+    "integer_expmod": "bool",
+    "name": "string",
+    "output_efficiency": "variant",
+    "soft_emin": "variant",
+    "soft_emin_cost": "variant",
+    "type": "string",
+    "uid": "number",
+    "use_state_variable": "bool"
+   },
+   "nested": {},
+   "required": [
+    "uid",
+    "name"
+   ]
+  },
   "DlrConductor": {
    "fields": [
     "diameter",
@@ -1835,6 +2482,56 @@
    },
    "nested": {},
    "required": []
+  },
+  "ElasticDemand": {
+   "fields": [
+    "reference_price",
+    "elasticity",
+    "elasticity_up",
+    "steps",
+    "steps_up",
+    "max_down",
+    "max_up",
+    "down_shares",
+    "down_prices",
+    "up_shares",
+    "up_prices"
+   ],
+   "header": "json_elastic_demand.hpp",
+   "kinds": {
+    "down_prices": "array",
+    "down_shares": "array",
+    "elasticity": "number",
+    "elasticity_up": "number",
+    "max_down": "number",
+    "max_up": "number",
+    "reference_price": "number",
+    "steps": "number",
+    "steps_up": "number",
+    "up_prices": "array",
+    "up_shares": "array"
+   },
+   "nested": {},
+   "required": []
+  },
+  "ElementOriginRecord": {
+   "fields": [
+    "array",
+    "uid",
+    "name",
+    "files"
+   ],
+   "header": "json_planning.hpp",
+   "kinds": {
+    "array": "string",
+    "files": "array",
+    "name": "string",
+    "uid": "number"
+   },
+   "nested": {},
+   "required": [
+    "array"
+   ]
   },
   "Emission": {
    "fields": [
@@ -1882,12 +2579,20 @@
     "rate",
     "upstream_rate",
     "fuel_rate",
-    "upstream_fuel_rate"
+    "upstream_fuel_rate",
+    "diesel_generator_link",
+    "fuel_oil_generator_link",
+    "coal_generator_link",
+    "firewood_generator_link"
    ],
    "header": "json_emission_source.hpp",
    "kinds": {
     "active": "variant",
+    "coal_generator_link": "variant",
+    "diesel_generator_link": "variant",
     "emission": "variant",
+    "firewood_generator_link": "variant",
+    "fuel_oil_generator_link": "variant",
     "fuel_rate": "variant",
     "generator": "variant",
     "name": "string",
@@ -1967,6 +2672,116 @@
    "nested": {},
    "required": []
   },
+  "FirewoodDemand": {
+   "fields": [
+    "uid",
+    "name",
+    "active",
+    "type",
+    "firewood_node",
+    "load",
+    "fail_cost",
+    "elastic"
+   ],
+   "header": "json_thermal_fuels.hpp",
+   "kinds": {
+    "active": "variant",
+    "elastic": "class",
+    "fail_cost": "variant",
+    "firewood_node": "variant",
+    "load": "variant",
+    "name": "string",
+    "type": "string",
+    "uid": "number"
+   },
+   "nested": {
+    "elastic": "ElasticDemand"
+   },
+   "required": [
+    "uid",
+    "name",
+    "firewood_node"
+   ]
+  },
+  "FirewoodGeneratorLink": {
+   "fields": [
+    "uid",
+    "name",
+    "active",
+    "type",
+    "generator",
+    "firewood_node",
+    "heat_rate",
+    "fuel"
+   ],
+   "header": "json_thermal_fuels.hpp",
+   "kinds": {
+    "active": "variant",
+    "firewood_node": "variant",
+    "fuel": "variant",
+    "generator": "variant",
+    "heat_rate": "number",
+    "name": "string",
+    "type": "string",
+    "uid": "number"
+   },
+   "nested": {},
+   "required": [
+    "uid",
+    "name",
+    "generator",
+    "firewood_node"
+   ]
+  },
+  "FirewoodNode": {
+   "fields": [
+    "uid",
+    "name",
+    "active"
+   ],
+   "header": "json_thermal_fuels.hpp",
+   "kinds": {
+    "active": "variant",
+    "name": "string",
+    "uid": "number"
+   },
+   "nested": {},
+   "required": [
+    "uid",
+    "name"
+   ]
+  },
+  "FirewoodSupply": {
+   "fields": [
+    "uid",
+    "name",
+    "active",
+    "type",
+    "firewood_node",
+    "fmin",
+    "fmax",
+    "cost",
+    "volume"
+   ],
+   "header": "json_thermal_fuels.hpp",
+   "kinds": {
+    "active": "variant",
+    "cost": "variant",
+    "firewood_node": "variant",
+    "fmax": "variant",
+    "fmin": "variant",
+    "name": "string",
+    "type": "string",
+    "uid": "number",
+    "volume": "number"
+   },
+   "nested": {},
+   "required": [
+    "uid",
+    "name",
+    "firewood_node"
+   ]
+  },
   "Flow": {
    "fields": [
     "uid",
@@ -2003,6 +2818,29 @@
     "name"
    ]
   },
+  "FlowRamp": {
+   "fields": [
+    "ramp_up",
+    "ramp_down",
+    "daily_band",
+    "initial_flow",
+    "soft",
+    "penalty",
+    "energy_factor"
+   ],
+   "header": "json_flow_ramp.hpp",
+   "kinds": {
+    "daily_band": "number",
+    "energy_factor": "number",
+    "initial_flow": "number",
+    "penalty": "number",
+    "ramp_down": "number",
+    "ramp_up": "number",
+    "soft": "bool"
+   },
+   "nested": {},
+   "required": []
+  },
   "FlowRight": {
    "fields": [
     "uid",
@@ -2030,7 +2868,10 @@
     "travel_mode",
     "travel_buffers",
     "initial_transit_flow",
-    "fmin_rule"
+    "fmin_rule",
+    "fmax_rule",
+    "fmin_table",
+    "fmax_table"
    ],
    "header": "json_flow_right.hpp",
    "kinds": {
@@ -2044,8 +2885,11 @@
     "fcost": "variant",
     "flow_mode": "string",
     "fmax": "variant",
+    "fmax_rule": "class",
+    "fmax_table": "string",
     "fmin": "variant",
     "fmin_rule": "class",
+    "fmin_table": "string",
     "initial_transit_flow": "number",
     "junction_a": "variant",
     "junction_b": "variant",
@@ -2063,6 +2907,7 @@
    },
    "nested": {
     "bound_rule": "RightBoundRule",
+    "fmax_rule": "RightBoundRule",
     "fmin_rule": "RightBoundRule"
    },
    "required": [
@@ -2135,6 +2980,252 @@
     "emission"
    ]
   },
+  "FuelOilDemand": {
+   "fields": [
+    "uid",
+    "name",
+    "active",
+    "type",
+    "fuel_oil_node",
+    "load",
+    "fail_cost",
+    "elastic"
+   ],
+   "header": "json_fuel_oil_network.hpp",
+   "kinds": {
+    "active": "variant",
+    "elastic": "class",
+    "fail_cost": "variant",
+    "fuel_oil_node": "variant",
+    "load": "variant",
+    "name": "string",
+    "type": "string",
+    "uid": "number"
+   },
+   "nested": {
+    "elastic": "ElasticDemand"
+   },
+   "required": [
+    "uid",
+    "name",
+    "fuel_oil_node"
+   ]
+  },
+  "FuelOilGeneratorLink": {
+   "fields": [
+    "uid",
+    "name",
+    "active",
+    "type",
+    "generator",
+    "fuel_oil_node",
+    "heat_rate",
+    "fuel"
+   ],
+   "header": "json_fuel_oil_network.hpp",
+   "kinds": {
+    "active": "variant",
+    "fuel": "variant",
+    "fuel_oil_node": "variant",
+    "generator": "variant",
+    "heat_rate": "number",
+    "name": "string",
+    "type": "string",
+    "uid": "number"
+   },
+   "nested": {},
+   "required": [
+    "uid",
+    "name",
+    "generator",
+    "fuel_oil_node"
+   ]
+  },
+  "FuelOilNode": {
+   "fields": [
+    "uid",
+    "name",
+    "active"
+   ],
+   "header": "json_fuel_oil_network.hpp",
+   "kinds": {
+    "active": "variant",
+    "name": "string",
+    "uid": "number"
+   },
+   "nested": {},
+   "required": [
+    "uid",
+    "name"
+   ]
+  },
+  "FuelOilRoute": {
+   "fields": [
+    "uid",
+    "name",
+    "active",
+    "type",
+    "fuel_oil_node_a",
+    "fuel_oil_node_b",
+    "fmin",
+    "fmax",
+    "cost",
+    "efficiency",
+    "capacity",
+    "expcap",
+    "expmod",
+    "capmax",
+    "annual_capcost",
+    "annual_derating",
+    "integer_expmod"
+   ],
+   "header": "json_fuel_oil_network.hpp",
+   "kinds": {
+    "active": "variant",
+    "annual_capcost": "variant",
+    "annual_derating": "variant",
+    "capacity": "variant",
+    "capmax": "variant",
+    "cost": "variant",
+    "efficiency": "variant",
+    "expcap": "variant",
+    "expmod": "variant",
+    "fmax": "variant",
+    "fmin": "variant",
+    "fuel_oil_node_a": "variant",
+    "fuel_oil_node_b": "variant",
+    "integer_expmod": "bool",
+    "name": "string",
+    "type": "string",
+    "uid": "number"
+   },
+   "nested": {},
+   "required": [
+    "uid",
+    "name",
+    "fuel_oil_node_a",
+    "fuel_oil_node_b"
+   ]
+  },
+  "FuelOilSupply": {
+   "fields": [
+    "uid",
+    "name",
+    "active",
+    "type",
+    "fuel_oil_node",
+    "fmin",
+    "fmax",
+    "cost",
+    "volume",
+    "arrivals"
+   ],
+   "header": "json_fuel_oil_network.hpp",
+   "kinds": {
+    "active": "variant",
+    "arrivals": "array",
+    "cost": "variant",
+    "fmax": "variant",
+    "fmin": "variant",
+    "fuel_oil_node": "variant",
+    "name": "string",
+    "type": "string",
+    "uid": "number",
+    "volume": "number"
+   },
+   "nested": {
+    "arrivals": "CargoArrival"
+   },
+   "required": [
+    "uid",
+    "name",
+    "fuel_oil_node"
+   ]
+  },
+  "FuelOilTank": {
+   "fields": [
+    "uid",
+    "name",
+    "active",
+    "type",
+    "fuel_oil_node",
+    "input_efficiency",
+    "output_efficiency",
+    "annual_standing_loss",
+    "emin",
+    "emax",
+    "ecost",
+    "eini",
+    "efin",
+    "efin_cost",
+    "efin_mode",
+    "soft_emin",
+    "soft_emin_cost",
+    "capacity",
+    "expcap",
+    "expmod",
+    "capmax",
+    "annual_capcost",
+    "annual_derating",
+    "integer_expmod",
+    "use_state_variable",
+    "daily_cycle",
+    "energy_equivalent_factor"
+   ],
+   "header": "json_fuel_oil_network.hpp",
+   "kinds": {
+    "active": "variant",
+    "annual_capcost": "variant",
+    "annual_derating": "variant",
+    "annual_standing_loss": "variant",
+    "capacity": "variant",
+    "capmax": "variant",
+    "daily_cycle": "bool",
+    "ecost": "variant",
+    "efin": "number",
+    "efin_cost": "number",
+    "efin_mode": "string",
+    "eini": "number",
+    "emax": "variant",
+    "emin": "variant",
+    "energy_equivalent_factor": "number",
+    "expcap": "variant",
+    "expmod": "variant",
+    "fuel_oil_node": "variant",
+    "input_efficiency": "variant",
+    "integer_expmod": "bool",
+    "name": "string",
+    "output_efficiency": "variant",
+    "soft_emin": "variant",
+    "soft_emin_cost": "variant",
+    "type": "string",
+    "uid": "number",
+    "use_state_variable": "bool"
+   },
+   "nested": {},
+   "required": [
+    "uid",
+    "name"
+   ]
+  },
+  "FuelPeriod": {
+   "fields": [
+    "stage",
+    "block",
+    "fuel_carrier"
+   ],
+   "header": "json_fuel_period.hpp",
+   "kinds": {
+    "block": "number",
+    "fuel_carrier": "string",
+    "stage": "number"
+   },
+   "nested": {},
+   "required": [
+    "stage",
+    "fuel_carrier"
+   ]
+  },
   "FutureCost": {
    "fields": [
     "uid",
@@ -2160,11 +3251,13 @@
     "cut_pv_offset_hours",
     "cut_missing_state",
     "cut_target_discount",
-    "load_feasibility_cuts"
+    "load_feasibility_cuts",
+    "cut_filter"
    ],
    "header": "json_future_cost.hpp",
    "kinds": {
     "active": "variant",
+    "cut_filter": "string",
     "cut_missing_state": "string",
     "cut_phase_map": "string",
     "cut_pv_offset_hours": "number",
@@ -2219,7 +3312,8 @@
     "drive",
     "bus",
     "motor_efficiency",
-    "power_max"
+    "power_max",
+    "vom_cost"
    ],
    "header": "json_gas_network.hpp",
    "kinds": {
@@ -2245,7 +3339,8 @@
     "op_suction_pressure": "number",
     "power_max": "number",
     "type": "string",
-    "uid": "number"
+    "uid": "number",
+    "vom_cost": "variant"
    },
    "nested": {},
    "required": [
@@ -2363,19 +3458,23 @@
     "segments",
     "tangent_layout",
     "weymouth_mode",
+    "bidirectional",
     "linearization",
     "reference_flow",
     "linepack",
     "linepack_coeff",
     "linepack_pressure_ref",
-    "linepack_ini"
+    "linepack_ini",
+    "energy_equivalent_factor"
    ],
    "header": "json_gas_network.hpp",
    "kinds": {
     "active": "variant",
+    "bidirectional": "bool",
     "diameter": "number",
     "efficiency": "number",
     "elevation_exponent": "number",
+    "energy_equivalent_factor": "number",
     "fmax": "variant",
     "gas_node_a": "variant",
     "gas_node_b": "variant",
@@ -2480,6 +3579,7 @@
     "type",
     "description",
     "bus",
+    "pricing_node",
     "pmin",
     "pmax",
     "lossfactor",
@@ -2507,6 +3607,7 @@
     "emission_rate",
     "emissions",
     "emission_captures",
+    "fuel_schedule",
     "outage_fraction",
     "qmin",
     "qmax",
@@ -2542,6 +3643,7 @@
     "fixed_om_cost": "variant",
     "fuel": "variant",
     "fuel_per_block": "variant",
+    "fuel_schedule": "array",
     "gcost": "variant",
     "heat_rate": "variant",
     "heat_rate_segments": "array",
@@ -2559,6 +3661,7 @@
     "pmin": "variant",
     "pmin_fcost": "variant",
     "power_factor": "number",
+    "pricing_node": "variant",
     "q_capability_pu": "number",
     "qmax": "number",
     "qmin": "number",
@@ -2577,6 +3680,7 @@
    "nested": {
     "emission_captures": "EmissionCapture",
     "emissions": "EmissionSource",
+    "fuel_schedule": "FuelPeriod",
     "volt_var": "VoltVar"
    },
    "required": [
@@ -2779,6 +3883,7 @@
     "eini",
     "efin",
     "efin_cost",
+    "efin_mode",
     "soft_emin",
     "soft_emin_cost",
     "capacity",
@@ -2804,6 +3909,7 @@
     "ecost": "variant",
     "efin": "number",
     "efin_cost": "number",
+    "efin_mode": "string",
     "eini": "number",
     "emax": "variant",
     "emin": "variant",
@@ -3118,6 +4224,86 @@
     "name"
    ]
   },
+  "KeroseneDemand": {
+   "fields": [
+    "uid",
+    "name",
+    "active",
+    "type",
+    "kerosene_node",
+    "load",
+    "fail_cost",
+    "elastic"
+   ],
+   "header": "json_thermal_fuels.hpp",
+   "kinds": {
+    "active": "variant",
+    "elastic": "class",
+    "fail_cost": "variant",
+    "kerosene_node": "variant",
+    "load": "variant",
+    "name": "string",
+    "type": "string",
+    "uid": "number"
+   },
+   "nested": {
+    "elastic": "ElasticDemand"
+   },
+   "required": [
+    "uid",
+    "name",
+    "kerosene_node"
+   ]
+  },
+  "KeroseneNode": {
+   "fields": [
+    "uid",
+    "name",
+    "active"
+   ],
+   "header": "json_thermal_fuels.hpp",
+   "kinds": {
+    "active": "variant",
+    "name": "string",
+    "uid": "number"
+   },
+   "nested": {},
+   "required": [
+    "uid",
+    "name"
+   ]
+  },
+  "KeroseneSupply": {
+   "fields": [
+    "uid",
+    "name",
+    "active",
+    "type",
+    "kerosene_node",
+    "fmin",
+    "fmax",
+    "cost",
+    "volume"
+   ],
+   "header": "json_thermal_fuels.hpp",
+   "kinds": {
+    "active": "variant",
+    "cost": "variant",
+    "fmax": "variant",
+    "fmin": "variant",
+    "kerosene_node": "variant",
+    "name": "string",
+    "type": "string",
+    "uid": "number",
+    "volume": "number"
+   },
+   "nested": {},
+   "required": [
+    "uid",
+    "name",
+    "kerosene_node"
+   ]
+  },
   "Line": {
    "fields": [
     "uid",
@@ -3143,7 +4329,7 @@
     "scenario_in_service",
     "enforce_level",
     "tcost",
-    "loss_cost_eps",
+    "loss_thermal_cost",
     "loss_flow_abs_cost",
     "loss_overflow_cost",
     "tmax_normal_ba",
@@ -3171,6 +4357,7 @@
     "line_thermal_limit_mode",
     "line_losses_pwl",
     "line_losses_tangent_points",
+    "line_losses_secant_nodes",
     "flow_direction",
     "dlr",
     "overload_slack_bound",
@@ -3203,6 +4390,10 @@
     "switchable",
     "ldf_v0_pu",
     "kvl_big_m",
+    "ldf_phase",
+    "ldf_mutual_lines",
+    "ldf_mutual_resistance",
+    "ldf_mutual_reactance",
     "ldf_drop_offset",
     "ldf_ploss_a",
     "ldf_ploss_b",
@@ -3212,7 +4403,11 @@
     "smax",
     "angle_max_deg",
     "ldf_rating_factor",
-    "waypoints"
+    "waypoints",
+    "length",
+    "failure_rate",
+    "repair_time",
+    "switching_time"
    ],
    "header": "json_line.hpp",
    "kinds": {
@@ -3234,31 +4429,38 @@
     "equipment_rating_ba": "variant",
     "expcap": "variant",
     "expmod": "variant",
+    "failure_rate": "variant",
     "fixed_om_cost": "variant",
     "flow_direction": "string",
     "in_service": "variant",
     "integer_expmod": "bool",
     "kvl_big_m": "number",
     "ldf_drop_offset": "variant",
+    "ldf_mutual_lines": "array",
+    "ldf_mutual_reactance": "array",
+    "ldf_mutual_resistance": "array",
+    "ldf_phase": "string",
     "ldf_ploss_a": "variant",
     "ldf_ploss_b": "variant",
     "ldf_qloss_a": "variant",
     "ldf_qloss_b": "variant",
     "ldf_rating_factor": "variant",
     "ldf_v0_pu": "number",
+    "length": "number",
     "limit_penalty": "variant",
     "line_losses_mode": "string",
     "line_losses_pwl": "string",
+    "line_losses_secant_nodes": "string",
     "line_losses_tangent_points": "string",
     "line_thermal_limit_mode": "string",
     "loss_allocation_mode": "string",
-    "loss_cost_eps": "number",
     "loss_envelope": "variant",
     "loss_flow_abs_cost": "number",
     "loss_overflow_cost": "number",
     "loss_pwl_layout": "string",
     "loss_secant_segments": "number",
     "loss_segments": "number",
+    "loss_thermal_cost": "number",
     "loss_use_sos2": "bool",
     "lossfactor": "variant",
     "lte_rating_ab": "variant",
@@ -3283,6 +4485,7 @@
     "phase_shift_min_deg": "variant",
     "phase_shift_mode": "string",
     "reactance": "variant",
+    "repair_time": "variant",
     "replaces": "variant",
     "resistance": "variant",
     "scenario_in_service": "variant",
@@ -3293,6 +4496,7 @@
     "ste_rating_ab": "variant",
     "ste_rating_ba": "variant",
     "switchable": "bool",
+    "switching_time": "variant",
     "tap_ratio": "variant",
     "tap_ratio_max": "number",
     "tap_ratio_min": "number",
@@ -3453,6 +4657,7 @@
     "eini",
     "efin",
     "efin_cost",
+    "efin_mode",
     "annual_standing_loss",
     "sendout_max",
     "sendout_min",
@@ -3474,8 +4679,8 @@
     "spot_cost",
     "spot_integer",
     "spot_annual_max",
-    "spillway_cost",
-    "spillway_capacity",
+    "flare_cost",
+    "flare_capacity",
     "flare_co2_factor",
     "flare_ch4_factor",
     "use_state_variable",
@@ -3487,12 +4692,18 @@
     "gas_node",
     "regas_factor",
     "combustion_co2_factor",
+    "regas_fuel_share",
+    "regas_co2_factor",
+    "regas_ch4_factor",
+    "regas_fugitive_factor",
+    "boil_off_handling_cost",
     "mean_production_factor"
    ],
    "header": "json_lng_terminal.hpp",
    "kinds": {
     "active": "variant",
     "annual_standing_loss": "variant",
+    "boil_off_handling_cost": "number",
     "combustion_co2_factor": "number",
     "delivery": "variant",
     "delivery_cost": "variant",
@@ -3504,19 +4715,26 @@
     "ecost": "variant",
     "efin": "number",
     "efin_cost": "number",
+    "efin_mode": "string",
     "eini": "number",
     "emax": "variant",
     "emin": "variant",
     "energy_equivalent_factor": "number",
     "enforce_sendout": "bool",
+    "flare_capacity": "number",
     "flare_ch4_factor": "number",
     "flare_co2_factor": "number",
+    "flare_cost": "number",
     "flow_conversion_rate": "number",
     "gas_node": "variant",
     "generators": "array",
     "mean_production_factor": "number",
     "name": "string",
+    "regas_ch4_factor": "number",
+    "regas_co2_factor": "number",
     "regas_factor": "number",
+    "regas_fuel_share": "number",
+    "regas_fugitive_factor": "number",
     "reserve_gas_usage": "number",
     "reserve_sustain_hours": "number",
     "room_bound": "bool",
@@ -3524,8 +4742,6 @@
     "sendout_min": "number",
     "soft_emin": "variant",
     "soft_emin_cost": "variant",
-    "spillway_capacity": "number",
-    "spillway_cost": "number",
     "spot_annual_max": "number",
     "spot_cargo_max": "variant",
     "spot_cargo_volume": "number",
@@ -3633,6 +4849,7 @@
     "ruiz_tolerance",
     "pin_logic_rows",
     "drop_tiny_cut_coeffs",
+    "cut_coeff_raw_rel_eps",
     "water_dual_target",
     "water_dual_clamp",
     "kvl_row_scale",
@@ -3650,6 +4867,7 @@
     "output_plan_storage",
     "aperture_resident_storage",
     "solution_cache_storage",
+    "basis_storage",
     "aperture_resident_collections",
     "validation",
     "solver_name"
@@ -3658,7 +4876,9 @@
    "kinds": {
     "aperture_resident_collections": "bool",
     "aperture_resident_storage": "string",
+    "basis_storage": "string",
     "compute_stats": "bool",
+    "cut_coeff_raw_rel_eps": "number",
     "deferred_label_check": "bool",
     "drop_element_collections": "bool",
     "drop_tiny_cut_coeffs": "bool",
@@ -3970,6 +5190,146 @@
    "nested": {},
    "required": []
   },
+  "LpgDemand": {
+   "fields": [
+    "uid",
+    "name",
+    "active",
+    "type",
+    "lpg_node",
+    "load",
+    "fail_cost",
+    "elastic"
+   ],
+   "header": "json_thermal_fuels.hpp",
+   "kinds": {
+    "active": "variant",
+    "elastic": "class",
+    "fail_cost": "variant",
+    "load": "variant",
+    "lpg_node": "variant",
+    "name": "string",
+    "type": "string",
+    "uid": "number"
+   },
+   "nested": {
+    "elastic": "ElasticDemand"
+   },
+   "required": [
+    "uid",
+    "name",
+    "lpg_node"
+   ]
+  },
+  "LpgNode": {
+   "fields": [
+    "uid",
+    "name",
+    "active"
+   ],
+   "header": "json_thermal_fuels.hpp",
+   "kinds": {
+    "active": "variant",
+    "name": "string",
+    "uid": "number"
+   },
+   "nested": {},
+   "required": [
+    "uid",
+    "name"
+   ]
+  },
+  "LpgSupply": {
+   "fields": [
+    "uid",
+    "name",
+    "active",
+    "type",
+    "lpg_node",
+    "fmin",
+    "fmax",
+    "cost",
+    "volume"
+   ],
+   "header": "json_thermal_fuels.hpp",
+   "kinds": {
+    "active": "variant",
+    "cost": "variant",
+    "fmax": "variant",
+    "fmin": "variant",
+    "lpg_node": "variant",
+    "name": "string",
+    "type": "string",
+    "uid": "number",
+    "volume": "number"
+   },
+   "nested": {},
+   "required": [
+    "uid",
+    "name",
+    "lpg_node"
+   ]
+  },
+  "MapAxis": {
+   "fields": [
+    "name",
+    "source",
+    "unit",
+    "value",
+    "grid",
+    "reference",
+    "ref"
+   ],
+   "header": "json_operating_map.hpp",
+   "kinds": {
+    "grid": "string",
+    "name": "string",
+    "ref": "string",
+    "reference": "number",
+    "source": "string",
+    "unit": "string",
+    "value": "variant"
+   },
+   "nested": {},
+   "required": [
+    "name"
+   ]
+  },
+  "MapFlowBinding": {
+   "fields": [
+    "flow",
+    "value",
+    "factor"
+   ],
+   "header": "json_operating_map.hpp",
+   "kinds": {
+    "factor": "number",
+    "flow": "string",
+    "value": "string"
+   },
+   "nested": {},
+   "required": [
+    "flow",
+    "value"
+   ]
+  },
+  "MapValue": {
+   "fields": [
+    "name",
+    "unit",
+    "param"
+   ],
+   "header": "json_operating_map.hpp",
+   "kinds": {
+    "name": "string",
+    "param": "string",
+    "unit": "string"
+   },
+   "nested": {},
+   "required": [
+    "name"
+   ]
+  },
   "MipStartDive": {
    "fields": [
     "enabled",
@@ -3978,17 +5338,37 @@
     "repair_rounds",
     "sub_mip",
     "sub_mip_time_limit",
-    "penalty"
+    "penalty",
+    "elastic_algorithm",
+    "verify_crossover",
+    "elastic_crossover",
+    "polish_vertex",
+    "polish_algorithm",
+    "elastic_time_limit",
+    "verify_unclear_retry",
+    "repair_by_unit",
+    "verify_accept_tol",
+    "repair_move_tol"
    ],
    "header": "json_monolithic_options.hpp",
    "kinds": {
+    "elastic_algorithm": "string",
+    "elastic_crossover": "bool",
+    "elastic_time_limit": "number",
     "enabled": "bool",
     "penalty": "number",
+    "polish_algorithm": "string",
+    "polish_vertex": "bool",
     "propagate": "bool",
+    "repair_by_unit": "bool",
+    "repair_move_tol": "number",
     "repair_rounds": "number",
     "sub_mip": "bool",
     "sub_mip_time_limit": "number",
-    "verify": "bool"
+    "verify": "bool",
+    "verify_accept_tol": "number",
+    "verify_crossover": "bool",
+    "verify_unclear_retry": "bool"
    },
    "nested": {},
    "required": []
@@ -4012,11 +5392,13 @@
   },
   "MipStartInject": {
    "fields": [
-    "effort"
+    "effort",
+    "root_basis"
    ],
    "header": "json_monolithic_options.hpp",
    "kinds": {
-    "effort": "string"
+    "effort": "string",
+    "root_basis": "bool"
    },
    "nested": {},
    "required": []
@@ -4038,7 +5420,10 @@
     "skip_relaxation",
     "root_basis_cache_file",
     "root_basis_cache_refresh",
-    "root_basis_cache_algorithm"
+    "root_basis_cache_algorithm",
+    "skip_proven",
+    "reuse_verify_basis",
+    "reuse_verify_solution"
    ],
    "header": "json_monolithic_options.hpp",
    "kinds": {
@@ -4049,12 +5434,15 @@
     "from_file": "string",
     "inject": "class",
     "relax": "class",
+    "reuse_verify_basis": "bool",
+    "reuse_verify_solution": "bool",
     "root_basis_cache_algorithm": "string",
     "root_basis_cache_file": "string",
     "root_basis_cache_refresh": "bool",
     "round": "class",
     "scip_repair": "class",
     "seed_solution_file": "string",
+    "skip_proven": "class",
     "skip_relaxation": "bool",
     "unserved_check": "class",
     "unserved_guard": "class"
@@ -4066,6 +5454,7 @@
     "relax": "MipStartRelax",
     "round": "MipStartRound",
     "scip_repair": "MipStartScipRepair",
+    "skip_proven": "MipStartSkipProven",
     "unserved_check": "MipUnservedCheck",
     "unserved_guard": "MipStartUnservedGuard"
    },
@@ -4130,18 +5519,33 @@
    "nested": {},
    "required": []
   },
+  "MipStartSkipProven": {
+   "fields": [
+    "enabled",
+    "gap_factor"
+   ],
+   "header": "json_monolithic_options.hpp",
+   "kinds": {
+    "enabled": "bool",
+    "gap_factor": "number"
+   },
+   "nested": {},
+   "required": []
+  },
   "MipStartUnservedGuard": {
    "fields": [
     "enabled",
     "drop_on_fail",
     "tolerance",
-    "repair_rounds"
+    "repair_rounds",
+    "rerun_unguarded"
    ],
    "header": "json_monolithic_options.hpp",
    "kinds": {
     "drop_on_fail": "bool",
     "enabled": "bool",
     "repair_rounds": "number",
+    "rerun_unguarded": "bool",
     "tolerance": "number"
    },
    "nested": {},
@@ -4191,6 +5595,7 @@
     "use_line_losses",
     "line_losses_mode",
     "line_losses_override",
+    "lossless",
     "kirchhoff_threshold",
     "dc_line_reactance_threshold",
     "tiny_reactance_mode",
@@ -4204,7 +5609,7 @@
     "scale_objective",
     "scale_theta",
     "scale_loss_link",
-    "loss_cost_eps",
+    "loss_thermal_cost",
     "loss_flow_abs_cost",
     "loss_overflow_cost",
     "loss_secant_segments",
@@ -4225,12 +5630,15 @@
     "elastic_cost_model",
     "demand_fail_rhs_shift",
     "continuous_phases",
+    "skip_commitment",
+    "use_flow_ramp",
     "naming_dialect",
     "units_mode",
     "objective_mode",
     "emission_slack_zone",
     "strict_storage_emin",
     "use_water_travel_time",
+    "periodic_water_travel",
     "regulation_ponds",
     "regulation_pond_min_mwh",
     "emin_ramp",
@@ -4241,22 +5649,27 @@
     "battery_power_envelope",
     "battery_energy_envelope",
     "battery_simultaneity_check",
+    "battery_mode_binary",
     "battery_simultaneity_tol",
     "battery_flow_mode",
     "battery_spill_check",
     "battery_spill_tol",
     "demand_emin_mode",
     "reserve_coupling",
+    "uc_nonchronological_data",
     "pricing_mode",
     "price_convention",
     "fast_start_max_hours",
     "ramp_formula",
     "ramp_wrap",
     "commitment_cross_stage",
+    "use_prohibited_zones",
     "uc_formulation",
     "storage_integration",
     "reservoir_storage_integration",
     "reservoir_spill_mode",
+    "reservoir_spill_profile",
+    "storage_cap_margin",
     "battery_storage_integration",
     "long_transition",
     "battery_commitment_model",
@@ -4270,6 +5683,7 @@
     "unlimited_line_losses",
     "line_losses_pwl",
     "line_losses_tangent_points",
+    "line_losses_secant_nodes",
     "line_direction_mode",
     "seepage_mode",
     "seepage_mode_reservoirs",
@@ -4287,6 +5701,11 @@
     "ldf_boundary_q",
     "ldf_boundary_pf",
     "ldf_boundary_q_cost",
+    "ldf_boundary_export_q",
+    "ldf_boundary_pf_ind",
+    "ldf_boundary_pf_cap",
+    "ldf_boundary_export_guard",
+    "ldf_phase_model",
     "ldf_ac_check",
     "ldf_ac_method",
     "ldf_ac_tolerance",
@@ -4308,6 +5727,8 @@
     "ldf_q_loss_segments",
     "ldf_q_loss_guard",
     "ldf_radiality_form",
+    "reliability_mode",
+    "reliability_upstream_form",
     "ldf_use_smax",
     "ldf_use_vset",
     "ac_check",
@@ -4346,6 +5767,7 @@
     "ac_check_linear_solver",
     "ac_check_lu_pivot_mode",
     "ac_check_lu_growth_limit",
+    "ac_check_lu_threshold_fallback",
     "ac_check_tie_mode",
     "ac_check_cold_start",
     "ac_check_lindistflow",
@@ -4377,6 +5799,9 @@
     "contingency_max_rounds",
     "contingency_lodf_threshold",
     "contingency_islanding",
+    "contingency_corrective_minutes",
+    "contingency_post_rating",
+    "contingency_copy",
     "ac_opf_mode",
     "ac_opf_solver",
     "ac_opf_blocks",
@@ -4407,6 +5832,8 @@
     "risk_rank_by",
     "risk_tail",
     "datacenter_priority",
+    "operating_map_mode",
+    "process_max_modes",
     "periodic_storage",
     "auto_relax_unchargeable_close",
     "lp_label_style"
@@ -4438,6 +5865,7 @@
     "ac_check_loss_update": "string",
     "ac_check_lu_growth_limit": "number",
     "ac_check_lu_pivot_mode": "string",
+    "ac_check_lu_threshold_fallback": "bool",
     "ac_check_max_mip_resolves": "number",
     "ac_check_mva_update": "string",
     "ac_check_pv_dispatched": "bool",
@@ -4490,6 +5918,7 @@
     "battery_cost_eps": "number",
     "battery_energy_envelope": "bool",
     "battery_flow_mode": "string",
+    "battery_mode_binary": "bool",
     "battery_power_envelope": "bool",
     "battery_simultaneity_check": "bool",
     "battery_simultaneity_tol": "number",
@@ -4501,6 +5930,8 @@
     "commitment_breaks": "array",
     "commitment_cross_stage": "bool",
     "contingency_auto": "string",
+    "contingency_copy": "string",
+    "contingency_corrective_minutes": "number",
     "contingency_islanding": "string",
     "contingency_lodf_threshold": "number",
     "contingency_max_rounds": "number",
@@ -4509,6 +5940,7 @@
     "contingency_mode": "string",
     "contingency_penalty": "number",
     "contingency_phases": "string",
+    "contingency_post_rating": "string",
     "contingency_rating": "string",
     "contingency_screening": "string",
     "contingency_tolerance": "number",
@@ -4544,7 +5976,11 @@
     "ldf_ac_threads": "number",
     "ldf_ac_tolerance": "number",
     "ldf_big_m": "string",
+    "ldf_boundary_export_guard": "bool",
+    "ldf_boundary_export_q": "string",
     "ldf_boundary_pf": "number",
+    "ldf_boundary_pf_cap": "number",
+    "ldf_boundary_pf_ind": "number",
     "ldf_boundary_q": "string",
     "ldf_boundary_q_cost": "number",
     "ldf_calibrate": "bool",
@@ -4552,6 +5988,7 @@
     "ldf_isolated_bus_mode": "string",
     "ldf_loop_rows": "string",
     "ldf_mesh_form": "string",
+    "ldf_phase_model": "string",
     "ldf_q_loss_guard": "bool",
     "ldf_q_loss_segments": "number",
     "ldf_qflow_bound": "string",
@@ -4574,17 +6011,19 @@
     "line_losses_mode": "string",
     "line_losses_override": "bool",
     "line_losses_pwl": "string",
+    "line_losses_secant_nodes": "string",
     "line_losses_tangent_points": "string",
     "line_thermal_limit_mode": "string",
     "long_transition": "string",
     "loss_allocation_mode": "string",
-    "loss_cost_eps": "number",
     "loss_flow_abs_cost": "number",
     "loss_overflow_cost": "number",
     "loss_secant_segments": "number",
     "loss_segment_bound": "bool",
     "loss_segments": "number",
+    "loss_thermal_cost": "number",
     "loss_use_sos2": "bool",
+    "lossless": "bool",
     "lp_label_style": "string",
     "lp_reduction": "bool",
     "max_overload_ratio": "number",
@@ -4593,21 +6032,27 @@
     "naming_dialect": "string",
     "network_model": "string",
     "objective_mode": "string",
+    "operating_map_mode": "string",
     "outage_reserve_mode": "string",
     "overload_slack_bound": "string",
     "periodic_storage": "bool",
+    "periodic_water_travel": "bool",
     "power_scale_mode": "string",
     "prev_stage_link": "string",
     "price_convention": "string",
     "pricing_mode": "string",
+    "process_max_modes": "number",
     "production_factor_mode": "string",
     "ramp_formula": "string",
     "ramp_wrap": "bool",
     "regulation_pond_min_mwh": "number",
     "regulation_ponds": "string",
+    "reliability_mode": "string",
+    "reliability_upstream_form": "string",
     "reserve_coupling": "string",
     "reserve_shortage_cost": "number",
     "reservoir_spill_mode": "string",
+    "reservoir_spill_profile": "string",
     "reservoir_storage_integration": "string",
     "risk_measure": "string",
     "risk_rank_by": "string",
@@ -4617,9 +6062,11 @@
     "scale_theta": "number",
     "seepage_mode": "string",
     "seepage_mode_reservoirs": "array",
+    "skip_commitment": "bool",
     "sos2_fallback": "string",
     "spill_om_cost": "number",
     "startup_tier_integrality": "string",
+    "storage_cap_margin": "number",
     "storage_integration": "string",
     "strict_storage_emin": "bool",
     "theta_max": "number",
@@ -4631,11 +6078,14 @@
     "transition_integrality": "string",
     "transition_status_rows": "variant",
     "uc_formulation": "string",
+    "uc_nonchronological_data": "string",
     "units_mode": "string",
     "unlimited_line_losses": "string",
+    "use_flow_ramp": "bool",
     "use_kirchhoff": "bool",
     "use_line_dlr": "bool",
     "use_line_losses": "bool",
+    "use_prohibited_zones": "bool",
     "use_single_bus": "bool",
     "use_water_travel_time": "bool"
    },
@@ -4669,6 +6119,212 @@
     "solver_options": "SolverOptions"
    },
    "required": []
+  },
+  "OperatingMap": {
+   "fields": [
+    "uid",
+    "name",
+    "active",
+    "type",
+    "host",
+    "host_class",
+    "axes",
+    "values",
+    "points",
+    "flows",
+    "formulation",
+    "extrapolate",
+    "capacity_value"
+   ],
+   "header": "json_operating_map.hpp",
+   "kinds": {
+    "active": "variant",
+    "axes": "array",
+    "capacity_value": "string",
+    "extrapolate": "string",
+    "flows": "array",
+    "formulation": "string",
+    "host": "variant",
+    "host_class": "string",
+    "name": "string",
+    "points": "array",
+    "type": "string",
+    "uid": "number",
+    "values": "array"
+   },
+   "nested": {
+    "axes": "MapAxis",
+    "flows": "MapFlowBinding",
+    "values": "MapValue"
+   },
+   "required": [
+    "uid",
+    "name",
+    "host"
+   ]
+  },
+  "OperationInput": {
+   "fields": [
+    "name",
+    "volume",
+    "seepage",
+    "segments",
+    "inflow",
+    "right_in",
+    "prev_sol",
+    "aggregate",
+    "prev",
+    "initial"
+   ],
+   "header": "json_operation_table.hpp",
+   "kinds": {
+    "aggregate": "string",
+    "inflow": "array",
+    "initial": "number",
+    "name": "string",
+    "prev": "string",
+    "prev_sol": "string",
+    "right_in": "string",
+    "seepage": "string",
+    "segments": "array",
+    "volume": "string"
+   },
+   "nested": {
+    "segments": "OperationSeepageSegment"
+   },
+   "required": [
+    "name"
+   ]
+  },
+  "OperationOutput": {
+   "fields": [
+    "name",
+    "expr"
+   ],
+   "header": "json_operation_table.hpp",
+   "kinds": {
+    "expr": "string",
+    "name": "string"
+   },
+   "nested": {},
+   "required": [
+    "name",
+    "expr"
+   ]
+  },
+  "OperationSeepageSegment": {
+   "fields": [
+    "volume",
+    "slope",
+    "constant"
+   ],
+   "header": "json_operation_table.hpp",
+   "kinds": {
+    "constant": "number",
+    "slope": "number",
+    "volume": "number"
+   },
+   "nested": {},
+   "required": [
+    "volume",
+    "slope",
+    "constant"
+   ]
+  },
+  "OperationTable": {
+   "fields": [
+    "uid",
+    "name",
+    "params",
+    "per_stage",
+    "inputs",
+    "outputs"
+   ],
+   "header": "json_operation_table.hpp",
+   "kinds": {
+    "inputs": "array",
+    "name": "string",
+    "outputs": "array",
+    "params": "class",
+    "per_stage": "class",
+    "uid": "number"
+   },
+   "nested": {
+    "inputs": "OperationInput",
+    "outputs": "OperationOutput"
+   },
+   "required": [
+    "uid",
+    "name"
+   ]
+  },
+  "OptionRegistry": {
+   "fields": [
+    "schema_version",
+    "defaults_sha256",
+    "options"
+   ],
+   "header": "json_option_registry.hpp",
+   "kinds": {
+    "defaults_sha256": "string",
+    "options": "array",
+    "schema_version": "number"
+   },
+   "nested": {
+    "options": "OptionRegistryEntry"
+   },
+   "required": [
+    "schema_version",
+    "defaults_sha256",
+    "options"
+   ]
+  },
+  "OptionRegistryEntry": {
+   "fields": [
+    "section",
+    "key",
+    "json_path",
+    "type",
+    "class",
+    "default",
+    "min",
+    "max",
+    "min_open",
+    "max_open",
+    "choices",
+    "unit",
+    "doc"
+   ],
+   "header": "json_option_registry.hpp",
+   "kinds": {
+    "choices": "array",
+    "class": "string",
+    "default": "string",
+    "doc": "string",
+    "json_path": "string",
+    "key": "string",
+    "max": "number",
+    "max_open": "bool",
+    "min": "number",
+    "min_open": "bool",
+    "section": "string",
+    "type": "string",
+    "unit": "string"
+   },
+   "nested": {},
+   "required": [
+    "section",
+    "key",
+    "json_path",
+    "type",
+    "class",
+    "default",
+    "min_open",
+    "max_open",
+    "choices",
+    "unit",
+    "doc"
+   ]
   },
   "PamplLimits": {
    "fields": [
@@ -4742,10 +6398,12 @@
     "simulation",
     "system",
     "hour_block_map",
-    "provenance"
+    "provenance",
+    "element_origins"
    ],
    "header": "json_planning.hpp",
    "kinds": {
+    "element_origins": "array",
     "hour_block_map": "array",
     "options": "class",
     "provenance": "class",
@@ -4753,6 +6411,7 @@
     "system": "class"
    },
    "nested": {
+    "element_origins": "ElementOriginRecord",
     "hour_block_map": "HourBlockEntry",
     "options": "PlanningOptions",
     "provenance": "Provenance",
@@ -4819,10 +6478,12 @@
     "integrity_options",
     "variable_scales",
     "constraint_mode",
-    "write_out"
+    "write_out",
+    "ampl"
    ],
    "header": "json_options.hpp",
    "kinds": {
+    "ampl": "class",
     "annual_discount_rate": "number",
     "build_mode": "string",
     "cascade_options": "class",
@@ -4907,7 +6568,9 @@
     "pmax",
     "n_units",
     "commit_coeffs",
-    "uniq_mutex"
+    "uniq_mutex",
+    "ramp_up",
+    "ramp_down"
    ],
    "header": "json_plant.hpp",
    "kinds": {
@@ -4917,6 +6580,8 @@
     "n_units": "number",
     "name": "string",
     "pmax": "number",
+    "ramp_down": "variant",
+    "ramp_up": "variant",
     "uid": "number",
     "uniq_mutex": "bool"
    },
@@ -4960,6 +6625,22 @@
     "volume",
     "slope",
     "constant"
+   ]
+  },
+  "ProhibitedZone": {
+   "fields": [
+    "lower",
+    "upper"
+   ],
+   "header": "json_commitment.hpp",
+   "kinds": {
+    "lower": "number",
+    "upper": "number"
+   },
+   "nested": {},
+   "required": [
+    "lower",
+    "upper"
    ]
   },
   "Provenance": {
@@ -5009,6 +6690,58 @@
     "name",
     "waterway",
     "demand"
+   ]
+  },
+  "ReliabilityZone": {
+   "fields": [
+    "uid",
+    "name",
+    "active",
+    "eens_cost",
+    "saidi_benchmark",
+    "saidi_incentive_rate",
+    "saidi_reward_rate",
+    "saidi_penalty_rate",
+    "saidi_reward_cap_point",
+    "saidi_reward_point",
+    "saidi_penalty_point",
+    "saidi_penalty_cap_point",
+    "saifi_benchmark",
+    "saifi_incentive_rate",
+    "saifi_reward_rate",
+    "saifi_penalty_rate",
+    "saifi_reward_cap_point",
+    "saifi_reward_point",
+    "saifi_penalty_point",
+    "saifi_penalty_cap_point"
+   ],
+   "header": "json_reliability_zone.hpp",
+   "kinds": {
+    "active": "variant",
+    "eens_cost": "variant",
+    "name": "string",
+    "saidi_benchmark": "variant",
+    "saidi_incentive_rate": "variant",
+    "saidi_penalty_cap_point": "variant",
+    "saidi_penalty_point": "variant",
+    "saidi_penalty_rate": "variant",
+    "saidi_reward_cap_point": "variant",
+    "saidi_reward_point": "variant",
+    "saidi_reward_rate": "variant",
+    "saifi_benchmark": "variant",
+    "saifi_incentive_rate": "variant",
+    "saifi_penalty_cap_point": "variant",
+    "saifi_penalty_point": "variant",
+    "saifi_penalty_rate": "variant",
+    "saifi_reward_cap_point": "variant",
+    "saifi_reward_point": "variant",
+    "saifi_reward_rate": "variant",
+    "uid": "number"
+   },
+   "nested": {},
+   "required": [
+    "uid",
+    "name"
    ]
   },
   "ReserveContingency": {
@@ -5366,6 +7099,7 @@
     "generator",
     "capacitor",
     "battery",
+    "demand",
     "reserve_zones",
     "urmax",
     "drmax",
@@ -5382,6 +7116,7 @@
     "shared_headroom",
     "offline",
     "symmetric",
+    "allow_negative_cost",
     "urmax_response",
     "urmax_charge_response",
     "drmax_response",
@@ -5408,8 +7143,10 @@
    "header": "json_reserve_provision.hpp",
    "kinds": {
     "active": "variant",
+    "allow_negative_cost": "bool",
     "battery": "variant",
     "capacitor": "variant",
+    "demand": "variant",
     "description": "string",
     "dr_activation_cost": "variant",
     "dr_activation_factor": "variant",
@@ -5591,6 +7328,7 @@
     "spillway_cost",
     "spill_om_cost",
     "spill_mode",
+    "spill_profile",
     "spill_crest",
     "capacity",
     "annual_standing_loss",
@@ -5600,6 +7338,7 @@
     "eini",
     "efin",
     "efin_cost",
+    "efin_mode",
     "energy_equivalent_factor",
     "soft_emin",
     "soft_emin_cost",
@@ -5625,6 +7364,7 @@
     "spill_travel_buffers",
     "spill_initial_transit_flow",
     "cycle_window",
+    "no_spill_reason",
     "mean_production_factor"
    ],
    "header": "json_reservoir.hpp",
@@ -5641,6 +7381,7 @@
     "ecost": "variant",
     "efin": "number",
     "efin_cost": "number",
+    "efin_mode": "string",
     "eini": "number",
     "emax": "variant",
     "emin": "variant",
@@ -5656,6 +7397,7 @@
     "lon": "number",
     "mean_production_factor": "number",
     "name": "string",
+    "no_spill_reason": "string",
     "production_factor": "array",
     "seepage": "array",
     "soft_emin": "variant",
@@ -5665,6 +7407,7 @@
     "spill_junction": "variant",
     "spill_mode": "string",
     "spill_om_cost": "number",
+    "spill_profile": "string",
     "spill_travel_buffers": "number",
     "spill_travel_mode": "string",
     "spill_travel_time": "number",
@@ -5927,13 +7670,15 @@
     "bound_check_max_lines",
     "pampl_limits",
     "state_bound_rule_check",
-    "validation_threads"
+    "validation_threads",
+    "hydro_factor_tolerance"
    ],
    "header": "json_sanity_options.hpp",
    "kinds": {
     "bound_check": "string",
     "bound_check_max_lines": "number",
     "enable": "bool",
+    "hydro_factor_tolerance": "number",
     "line_x_min_class_size": "number",
     "line_x_outlier_factor": "number",
     "line_x_pu_max": "number",
@@ -6049,7 +7794,9 @@
     "apertures",
     "num_apertures",
     "aperture_selection_mode",
+    "aperture_quantile",
     "aperture_order_check",
+    "aperture_order",
     "aperture_solve_order",
     "dependent_hydrology_mode",
     "aperture_directory",
@@ -6079,6 +7826,13 @@
     "feasibility_cut_links",
     "basis_cross_mode",
     "forward_param_profile",
+    "forward_warm_fallback_ratio",
+    "backward_seed_source",
+    "backward_warm_fallback_ratio",
+    "aperture_timeout_barrier_factor",
+    "aperture_barrier_after_timeouts",
+    "aperture_timeout_floor",
+    "aperture_barrier_reset",
     "forward_crossover_with_simulation",
     "algorithm_switch_iteration",
     "algorithm_after_switch",
@@ -6106,11 +7860,11 @@
     "memory_checksum",
     "cut_coeff_eps",
     "convergence_mode",
-    "state_variable_lookup_mode",
     "stationary_tol",
     "stationary_window",
     "convergence_confidence",
-    "stationary_gap_ceiling",
+    "stationary_lb_tol",
+    "stationary_stop_with_fcuts",
     "stationary_gap_floor",
     "stationary_bound",
     "stationary_ub_best_filter",
@@ -6119,6 +7873,7 @@
     "cut_audit_oracle",
     "cut_sharing_sync",
     "exchangeability_check",
+    "shared_root_phase",
     "terminal_failure_threshold",
     "forward_max_fallbacks",
     "forward_fail_stop",
@@ -6130,6 +7885,7 @@
     "multi_cut_projection",
     "fcut_deepen",
     "fcut_skip_implied",
+    "cut_sign_check",
     "fcut_box_check",
     "elastic_algorithm",
     "elastic_second_pass",
@@ -6160,6 +7916,7 @@
     "aperture_failure_dump",
     "aperture_failure_dump_max",
     "aperture_rescue",
+    "aperture_timeout_retry",
     "infeasibility_dump_after",
     "infeasibility_dump_iis",
     "infeasibility_dump_factor",
@@ -6181,6 +7938,8 @@
     "algorithm_switch_iteration": "number",
     "alpha_floor_mode": "string",
     "alpha_min": "number",
+    "aperture_barrier_after_timeouts": "number",
+    "aperture_barrier_reset": "bool",
     "aperture_chunk_mode": "string",
     "aperture_chunk_size": "number",
     "aperture_cut_resolve": "bool",
@@ -6202,7 +7961,9 @@
     "aperture_fcut_repeat_tol": "number",
     "aperture_fcut_sharing": "bool",
     "aperture_infeasibility": "string",
+    "aperture_order": "string",
     "aperture_order_check": "string",
+    "aperture_quantile": "number",
     "aperture_rescue": "string",
     "aperture_screen_count": "number",
     "aperture_seed_basis": "bool",
@@ -6211,6 +7972,9 @@
     "aperture_solve_order": "string",
     "aperture_system_file": "string",
     "aperture_timeout": "number",
+    "aperture_timeout_barrier_factor": "number",
+    "aperture_timeout_floor": "number",
+    "aperture_timeout_retry": "string",
     "aperture_use_manual_clone": "bool",
     "aperture_warm_presolve": "bool",
     "apertures": "array",
@@ -6219,8 +7983,10 @@
     "api_stop_auth": "string",
     "backward_max_fallbacks": "number",
     "backward_resolve_target": "bool",
+    "backward_seed_source": "string",
     "backward_solver_options": "class",
     "backward_update_lp": "bool",
+    "backward_warm_fallback_ratio": "number",
     "basis_cross_mode": "string",
     "boundary_cut_sharing_mode": "string",
     "boundary_cuts_file": "string",
@@ -6246,6 +8012,7 @@
     "cut_recovery_mode": "string",
     "cut_sharing_mode": "string",
     "cut_sharing_sync": "string",
+    "cut_sign_check": "bool",
     "cuts_input_file": "string",
     "dependent_hydrology_mode": "string",
     "elastic_algorithm": "string",
@@ -6280,6 +8047,7 @@
     "forward_snap_tol": "number",
     "forward_solver_options": "class",
     "forward_tolerance_factor": "number",
+    "forward_warm_fallback_ratio": "number",
     "free_solver_scratch": "bool",
     "hot_start_cuts_persist": "bool",
     "infeasibility_dump_after": "number",
@@ -6317,15 +8085,16 @@
     "setup_honours_stop": "bool",
     "share_cell_scales": "bool",
     "share_cut_own_scene": "bool",
+    "shared_root_phase": "string",
     "simulation_mode": "bool",
     "simulation_state_mode": "string",
     "simulation_ub_check": "string",
     "single_cut_storage": "bool",
-    "state_variable_lookup_mode": "string",
     "stateless_mode": "string",
     "stationary_bound": "string",
-    "stationary_gap_ceiling": "number",
     "stationary_gap_floor": "number",
+    "stationary_lb_tol": "number",
+    "stationary_stop_with_fcuts": "bool",
     "stationary_tol": "number",
     "stationary_ub_best_filter": "string",
     "stationary_ub_best_max_gap": "number",
@@ -6424,6 +8193,7 @@
     "barrier_eps",
     "mip_gap",
     "mip_gap_abs",
+    "integrality_tolerance",
     "log_level",
     "log_mode",
     "time_limit",
@@ -6435,14 +8205,21 @@
     "advanced_basis",
     "mip_polish",
     "barrier_solver",
+    "hipo_engine",
     "mip_lp_algorithm",
+    "mip_polish_algorithm",
+    "mip_polish_crossover",
     "mip_heuristic_effort",
+    "mip_root_diving",
+    "basis_lu",
     "kappa_mode",
     "cold_solve_without_basis",
     "deterministic_parallel",
     "accept_optimal_infeas",
     "dual_pricing",
-    "reset_native_params"
+    "reset_native_params",
+    "dse_carry_over",
+    "mip_speed_profile"
    ],
    "header": "json_solver_options.hpp",
    "kinds": {
@@ -6451,11 +8228,15 @@
     "algorithm": "string",
     "barrier_eps": "number",
     "barrier_solver": "string",
+    "basis_lu": "string",
     "cold_solve_without_basis": "bool",
     "crossover": "string",
     "deterministic_parallel": "bool",
+    "dse_carry_over": "bool",
     "dual_pricing": "string",
     "feasible_eps": "number",
+    "hipo_engine": "string",
+    "integrality_tolerance": "number",
     "kappa_mode": "string",
     "log_level": "number",
     "log_mode": "variant",
@@ -6466,6 +8247,10 @@
     "mip_heuristic_effort": "number",
     "mip_lp_algorithm": "string",
     "mip_polish": "bool",
+    "mip_polish_algorithm": "string",
+    "mip_polish_crossover": "string",
+    "mip_root_diving": "string",
+    "mip_speed_profile": "bool",
     "optimal_eps": "number",
     "param_file": "string",
     "presolve": "bool",
@@ -6509,6 +8294,7 @@
     "async",
     "lp_task_stats",
     "aperture_summary",
+    "risk_measure",
     "history",
     "phase_grid",
     "pool_memory_percent",
@@ -6543,6 +8329,7 @@
     "pool_process_rss_mb": "link",
     "progress": "link",
     "realtime": "link",
+    "risk_measure": "link",
     "scene_times": "array",
     "scenes_done": "link",
     "simulation_ub_mismatch": "link",
@@ -6585,6 +8372,7 @@
     "async",
     "lp_task_stats",
     "aperture_summary",
+    "risk_measure",
     "phase_grid",
     "pool_memory_percent",
     "pool_process_rss_mb",
@@ -6643,6 +8431,7 @@
     "infeasible",
     "failed",
     "dropped_last_iteration",
+    "fcuts_last_iteration",
     "fcuts",
     "fcut_fallbacks",
     "fcut_switched",
@@ -6657,6 +8446,7 @@
     "fcut_fallbacks": "link",
     "fcut_switched": "link",
     "fcuts": "link",
+    "fcuts_last_iteration": "link",
     "infeasible": "link",
     "lb_cuts": "link",
     "renormalised_cuts": "link",
@@ -6669,6 +8459,7 @@
     "infeasible",
     "failed",
     "dropped_last_iteration",
+    "fcuts_last_iteration",
     "fcuts",
     "fcut_fallbacks",
     "fcut_switched",
@@ -6851,7 +8642,7 @@
    ],
    "header": "json_solver_status.hpp",
    "kinds": {
-    "cells": "key_value",
+    "cells": "class",
     "i": "link",
     "s": "link"
    },
@@ -6967,6 +8758,34 @@
     "available_memory_mb"
    ]
   },
+  "StatusRiskMeasure": {
+   "fields": [
+    "measure",
+    "alpha",
+    "weight",
+    "lower_bound",
+    "upper_bound",
+    "stop_rule"
+   ],
+   "header": "json_solver_status.hpp",
+   "kinds": {
+    "alpha": "link",
+    "lower_bound": "link",
+    "measure": "link",
+    "stop_rule": "link",
+    "upper_bound": "link",
+    "weight": "link"
+   },
+   "nested": {},
+   "required": [
+    "measure",
+    "alpha",
+    "weight",
+    "lower_bound",
+    "upper_bound",
+    "stop_rule"
+   ]
+  },
   "System": {
    "fields": [
     "name",
@@ -6989,11 +8808,42 @@
     "hydrogen_demand_array",
     "ammonia_node_array",
     "ammonia_storage_array",
+    "diesel_node_array",
+    "diesel_tank_array",
+    "diesel_route_array",
+    "diesel_supply_array",
+    "diesel_demand_array",
+    "diesel_generator_link_array",
+    "fuel_oil_node_array",
+    "fuel_oil_tank_array",
+    "fuel_oil_route_array",
+    "fuel_oil_supply_array",
+    "fuel_oil_demand_array",
+    "fuel_oil_generator_link_array",
+    "coal_grade_array",
+    "coal_node_array",
+    "coal_stockpile_array",
+    "coal_route_array",
+    "coal_supply_array",
+    "coal_demand_array",
+    "coal_generator_link_array",
+    "firewood_node_array",
+    "firewood_supply_array",
+    "firewood_demand_array",
+    "firewood_generator_link_array",
+    "lpg_node_array",
+    "lpg_supply_array",
+    "lpg_demand_array",
+    "kerosene_node_array",
+    "kerosene_supply_array",
+    "kerosene_demand_array",
+    "thermal_demand_array",
     "carrier_converter_array",
     "commodity_node_array",
     "commodity_storage_array",
     "commodity_demand_array",
     "carrier_process_array",
+    "operating_map_array",
     "allowance_pool_array",
     "lng_terminal_array",
     "gas_node_array",
@@ -7015,6 +8865,7 @@
     "contingency_array",
     "inertia_zone_array",
     "inertia_provision_array",
+    "reliability_zone_array",
     "junction_array",
     "waterway_array",
     "flow_array",
@@ -7026,14 +8877,18 @@
     "reservoir_production_factor_array",
     "flow_right_array",
     "volume_right_array",
+    "operation_table_array",
     "user_param_array",
+    "user_set_array",
+    "user_table_array",
     "decision_variable_array",
     "future_cost_array",
     "plant_array",
     "user_constraint_array",
     "user_model_array",
     "user_constraint_file",
-    "user_constraint_files"
+    "user_constraint_files",
+    "system_files"
    ],
    "header": "json_system.hpp",
    "kinds": {
@@ -7046,6 +8901,13 @@
     "capacity_profile_array": "array",
     "carrier_converter_array": "array",
     "carrier_process_array": "array",
+    "coal_demand_array": "array",
+    "coal_generator_link_array": "array",
+    "coal_grade_array": "array",
+    "coal_node_array": "array",
+    "coal_route_array": "array",
+    "coal_stockpile_array": "array",
+    "coal_supply_array": "array",
     "commitment_array": "array",
     "commodity_demand_array": "array",
     "commodity_node_array": "array",
@@ -7056,12 +8918,28 @@
     "decision_variable_array": "array",
     "demand_array": "array",
     "demand_profile_array": "array",
+    "diesel_demand_array": "array",
+    "diesel_generator_link_array": "array",
+    "diesel_node_array": "array",
+    "diesel_route_array": "array",
+    "diesel_supply_array": "array",
+    "diesel_tank_array": "array",
     "emission_array": "array",
     "emission_source_array": "array",
     "emission_zone_array": "array",
+    "firewood_demand_array": "array",
+    "firewood_generator_link_array": "array",
+    "firewood_node_array": "array",
+    "firewood_supply_array": "array",
     "flow_array": "array",
     "flow_right_array": "array",
     "fuel_array": "array",
+    "fuel_oil_demand_array": "array",
+    "fuel_oil_generator_link_array": "array",
+    "fuel_oil_node_array": "array",
+    "fuel_oil_route_array": "array",
+    "fuel_oil_supply_array": "array",
+    "fuel_oil_tank_array": "array",
     "future_cost_array": "array",
     "gas_compressor_array": "array",
     "gas_demand_array": "array",
@@ -7077,12 +8955,21 @@
     "inertia_provision_array": "array",
     "inertia_zone_array": "array",
     "junction_array": "array",
+    "kerosene_demand_array": "array",
+    "kerosene_node_array": "array",
+    "kerosene_supply_array": "array",
     "line_array": "array",
     "line_commitment_array": "array",
     "lng_terminal_array": "array",
+    "lpg_demand_array": "array",
+    "lpg_node_array": "array",
+    "lpg_supply_array": "array",
     "name": "string",
+    "operating_map_array": "array",
+    "operation_table_array": "array",
     "plant_array": "array",
     "pump_array": "array",
+    "reliability_zone_array": "array",
     "reserve_market_array": "array",
     "reserve_provision_array": "array",
     "reserve_zone_array": "array",
@@ -7091,6 +8978,8 @@
     "reservoir_production_factor_array": "array",
     "reservoir_seepage_array": "array",
     "simple_commitment_array": "array",
+    "system_files": "array",
+    "thermal_demand_array": "array",
     "thermal_node_array": "array",
     "thermal_storage_array": "array",
     "turbine_array": "array",
@@ -7099,6 +8988,8 @@
     "user_constraint_files": "array",
     "user_model_array": "array",
     "user_param_array": "array",
+    "user_set_array": "array",
+    "user_table_array": "array",
     "version": "string",
     "volume_right_array": "array",
     "waterway_array": "array"
@@ -7113,6 +9004,13 @@
     "capacity_profile_array": "CapacityProfile",
     "carrier_converter_array": "CarrierConverter",
     "carrier_process_array": "CarrierProcess",
+    "coal_demand_array": "CoalDemand",
+    "coal_generator_link_array": "CoalGeneratorLink",
+    "coal_grade_array": "CoalGrade",
+    "coal_node_array": "CoalNode",
+    "coal_route_array": "CoalRoute",
+    "coal_stockpile_array": "CoalStockpile",
+    "coal_supply_array": "CoalSupply",
     "commitment_array": "Commitment",
     "commodity_demand_array": "CommodityDemand",
     "commodity_node_array": "CommodityNode",
@@ -7123,12 +9021,28 @@
     "decision_variable_array": "DecisionVariable",
     "demand_array": "Demand",
     "demand_profile_array": "DemandProfile",
+    "diesel_demand_array": "DieselDemand",
+    "diesel_generator_link_array": "DieselGeneratorLink",
+    "diesel_node_array": "DieselNode",
+    "diesel_route_array": "DieselRoute",
+    "diesel_supply_array": "DieselSupply",
+    "diesel_tank_array": "DieselTank",
     "emission_array": "Emission",
     "emission_source_array": "EmissionSource",
     "emission_zone_array": "EmissionZone",
+    "firewood_demand_array": "FirewoodDemand",
+    "firewood_generator_link_array": "FirewoodGeneratorLink",
+    "firewood_node_array": "FirewoodNode",
+    "firewood_supply_array": "FirewoodSupply",
     "flow_array": "Flow",
     "flow_right_array": "FlowRight",
     "fuel_array": "Fuel",
+    "fuel_oil_demand_array": "FuelOilDemand",
+    "fuel_oil_generator_link_array": "FuelOilGeneratorLink",
+    "fuel_oil_node_array": "FuelOilNode",
+    "fuel_oil_route_array": "FuelOilRoute",
+    "fuel_oil_supply_array": "FuelOilSupply",
+    "fuel_oil_tank_array": "FuelOilTank",
     "future_cost_array": "FutureCost",
     "gas_compressor_array": "GasCompressor",
     "gas_demand_array": "GasDemand",
@@ -7144,11 +9058,20 @@
     "inertia_provision_array": "InertiaProvision",
     "inertia_zone_array": "InertiaZone",
     "junction_array": "Junction",
+    "kerosene_demand_array": "KeroseneDemand",
+    "kerosene_node_array": "KeroseneNode",
+    "kerosene_supply_array": "KeroseneSupply",
     "line_array": "Line",
     "line_commitment_array": "LineCommitment",
     "lng_terminal_array": "LngTerminal",
+    "lpg_demand_array": "LpgDemand",
+    "lpg_node_array": "LpgNode",
+    "lpg_supply_array": "LpgSupply",
+    "operating_map_array": "OperatingMap",
+    "operation_table_array": "OperationTable",
     "plant_array": "Plant",
     "pump_array": "Pump",
+    "reliability_zone_array": "ReliabilityZone",
     "reserve_market_array": "ReserveMarket",
     "reserve_provision_array": "ReserveProvision",
     "reserve_zone_array": "ReserveZone",
@@ -7157,16 +9080,56 @@
     "reservoir_production_factor_array": "ReservoirProductionFactor",
     "reservoir_seepage_array": "ReservoirSeepage",
     "simple_commitment_array": "SimpleCommitment",
+    "thermal_demand_array": "ThermalDemand",
     "thermal_node_array": "ThermalNode",
     "thermal_storage_array": "ThermalStorage",
     "turbine_array": "Turbine",
     "user_constraint_array": "UserConstraint",
     "user_model_array": "UserModel",
     "user_param_array": "UserParam",
+    "user_set_array": "UserSet",
+    "user_table_array": "UserTable",
     "volume_right_array": "VolumeRight",
     "waterway_array": "Waterway"
    },
    "required": []
+  },
+  "ThermalDemand": {
+   "fields": [
+    "uid",
+    "name",
+    "active",
+    "type",
+    "thermal_node",
+    "load",
+    "fail_cost",
+    "elastic",
+    "sector",
+    "end_use",
+    "region"
+   ],
+   "header": "json_thermal_fuels.hpp",
+   "kinds": {
+    "active": "variant",
+    "elastic": "class",
+    "end_use": "string",
+    "fail_cost": "variant",
+    "load": "variant",
+    "name": "string",
+    "region": "string",
+    "sector": "string",
+    "thermal_node": "variant",
+    "type": "string",
+    "uid": "number"
+   },
+   "nested": {
+    "elastic": "ElasticDemand"
+   },
+   "required": [
+    "uid",
+    "name",
+    "thermal_node"
+   ]
   },
   "ThermalNode": {
    "fields": [
@@ -7202,6 +9165,7 @@
     "eini",
     "efin",
     "efin_cost",
+    "efin_mode",
     "soft_emin",
     "soft_emin_cost",
     "capacity",
@@ -7227,6 +9191,7 @@
     "ecost": "variant",
     "efin": "number",
     "efin_cost": "number",
+    "efin_mode": "string",
     "eini": "number",
     "emax": "variant",
     "emin": "variant",
@@ -7291,7 +9256,8 @@
     "regulation_cycle",
     "regulation_energy",
     "regulation_source",
-    "regulation_hours"
+    "regulation_hours",
+    "flow_ramp"
    ],
    "header": "json_turbine.hpp",
    "kinds": {
@@ -7301,6 +9267,7 @@
     "drain": "bool",
     "efficiency": "variant",
     "flow": "variant",
+    "flow_ramp": "class",
     "generator": "variant",
     "initial_transit_flow": "number",
     "junction_a": "variant",
@@ -7323,7 +9290,9 @@
     "uid": "number",
     "waterway": "variant"
    },
-   "nested": {},
+   "nested": {
+    "flow_ramp": "FlowRamp"
+   },
    "required": [
     "uid",
     "name",
@@ -7339,13 +9308,15 @@
     "description",
     "constraint_type",
     "penalty",
+    "penalty_mode",
     "penalty_class",
     "daily_sum",
     "rhs",
     "directive",
     "scope",
     "slack_name",
-    "active_stages"
+    "active_stages",
+    "module"
    ],
    "header": "json_user_constraint.hpp",
    "kinds": {
@@ -7356,9 +9327,11 @@
     "description": "string",
     "directive": "class",
     "expression": "string",
+    "module": "string",
     "name": "string",
     "penalty": "number",
     "penalty_class": "string",
+    "penalty_mode": "string",
     "rhs": "variant",
     "scope": "string",
     "slack_name": "string",
@@ -7408,15 +9381,71 @@
     "value",
     "monthly",
     "stage_uids",
-    "stage_values"
+    "stage_values",
+    "module",
+    "option",
+    "default",
+    "lower",
+    "upper",
+    "domain",
+    "doc",
+    "folded",
+    "source"
    ],
    "header": "json_user_param.hpp",
    "kinds": {
+    "default": "number",
+    "doc": "string",
+    "domain": "string",
+    "folded": "array",
+    "lower": "number",
+    "module": "string",
     "monthly": "array",
     "name": "string",
+    "option": "bool",
+    "source": "string",
     "stage_uids": "array",
     "stage_values": "array",
+    "upper": "number",
     "value": "number"
+   },
+   "nested": {},
+   "required": [
+    "name"
+   ]
+  },
+  "UserSet": {
+   "fields": [
+    "name",
+    "elements",
+    "unit"
+   ],
+   "header": "json_operating_map.hpp",
+   "kinds": {
+    "elements": "array",
+    "name": "string",
+    "unit": "string"
+   },
+   "nested": {},
+   "required": [
+    "name"
+   ]
+  },
+  "UserTable": {
+   "fields": [
+    "name",
+    "index_sets",
+    "keys",
+    "values",
+    "unit"
+   ],
+   "header": "json_operating_map.hpp",
+   "kinds": {
+    "index_sets": "array",
+    "keys": "array",
+    "name": "string",
+    "unit": "string",
+    "values": "array"
    },
    "nested": {},
    "required": [
@@ -7539,6 +9568,7 @@
     "eini",
     "efin",
     "efin_cost",
+    "efin_mode",
     "soft_emin",
     "soft_emin_cost",
     "demand",
@@ -7552,10 +9582,18 @@
     "annual_standing_loss",
     "reset_month",
     "reset_monthly",
+    "reset_at_start",
     "reset_value",
     "reset_debit_right",
+    "reset_debit_mode",
     "reset_credit_right",
-    "bound_rule"
+    "bound_rule",
+    "energy_equivalent_factor",
+    "start_set_if",
+    "start_set",
+    "start_add",
+    "start_set_volume",
+    "start_set_slope"
    ],
    "header": "json_volume_right.hpp",
    "kinds": {
@@ -7568,9 +9606,11 @@
     "ecost_mode": "string",
     "efin": "number",
     "efin_cost": "number",
+    "efin_mode": "string",
     "eini": "number",
     "emax": "variant",
     "emin": "variant",
+    "energy_equivalent_factor": "number",
     "fail_cost": "number",
     "flow_conversion_rate": "number",
     "fmax": "variant",
@@ -7579,7 +9619,9 @@
     "priority": "number",
     "purpose": "string",
     "reservoir": "variant",
+    "reset_at_start": "bool",
     "reset_credit_right": "variant",
+    "reset_debit_mode": "string",
     "reset_debit_right": "variant",
     "reset_month": "string",
     "reset_monthly": "bool",
@@ -7588,6 +9630,11 @@
     "saving_rate": "variant",
     "soft_emin": "variant",
     "soft_emin_cost": "variant",
+    "start_add": "string",
+    "start_set": "string",
+    "start_set_if": "string",
+    "start_set_slope": "string",
+    "start_set_volume": "string",
     "uid": "number",
     "use_state_variable": "bool"
    },
@@ -7618,7 +9665,8 @@
     "travel_mode",
     "travel_buffers",
     "initial_transit_flow",
-    "fmin_rule"
+    "fmin_rule",
+    "flow_ramp"
    ],
    "header": "json_waterway.hpp",
    "kinds": {
@@ -7626,6 +9674,7 @@
     "capacity": "variant",
     "description": "string",
     "fcost": "variant",
+    "flow_ramp": "class",
     "fmax": "variant",
     "fmin": "variant",
     "fmin_fcost": "variant",
@@ -7642,6 +9691,7 @@
     "uid": "number"
    },
    "nested": {
+    "flow_ramp": "FlowRamp",
     "fmin_rule": "RightBoundRule"
    },
    "required": [
@@ -7720,7 +9770,8 @@
     "convergence_tol",
     "stationary_tol",
     "stationary_window",
-    "stationary_gap_ceiling",
+    "stationary_lb_tol",
+    "stationary_stop_with_fcuts",
     "simulation_mode"
    ],
    "header": "json_cascade_progress.hpp",
@@ -7729,7 +9780,8 @@
     "max_iterations": "checked_number",
     "min_iterations": "checked_number",
     "simulation_mode": "bool",
-    "stationary_gap_ceiling": "number",
+    "stationary_lb_tol": "number",
+    "stationary_stop_with_fcuts": "bool",
     "stationary_tol": "number",
     "stationary_window": "checked_number"
    },

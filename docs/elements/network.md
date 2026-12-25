@@ -58,6 +58,8 @@ input reference: [input data §3.1](../input-data.md#31-bus).
 | `network_model` | string | — | — | Mixed per-zone model (ldf_voltage_max set): dc or lindistflow for this bus (unset: by the voltage threshold) |
 | `lat` | number | deg | — | Latitude [deg], WGS84 decimal degrees, -90..90 (north positive). Map metadata only: not read by the LP; unset = not on the map. |
 | `lon` | number | deg | — | Longitude [deg], WGS84 decimal degrees, -180..180 (east positive). Map metadata only: not read by the LP; unset = not on the map. |
+| `pricing_node` | boolean (true/false) | — | — | Whether this bus is a pricing node (Pnode; CEN barra de transferencia, ERCOT settlement point) where energy is priced; unset = true, only an explicit false marks a non-pricing bus. Metadata only: not read by the LP; network reductions retain pricing nodes first. |
+| `pricing_node_key` | string | — | — | Operator key of the pricing node (CEN BARRA_TRANSF key, e.g. A.JAHUEL______220). Metadata only: not read by the LP. |
 
 <!-- END generated-fields bus_array -->
 
@@ -174,9 +176,9 @@ input reference: [input data §3.4](../input-data.md#34-line).
 | `scenario_in_service` | number \| array \| filename | 0/1 | — | Per-(scenario, stage, block) in-service flag: ``0`` opens the line in that scenario and block only (true open circuit); investment stays shared across scenarios [0/1] |
 | `enforce_level` | integer | — | — | Thermal-limit enforcement mode, mirroring PLEXOS's ``Line.Enforce Limits`` property: * ``0`` — never enforce. |
 | `tcost` | number \| array \| filename | \$/MWh | — | Transmission cost [\$/MWh] |
-| `loss_cost_eps` | number | \$/MWh | — | Small positive cost per MWh of dissipated loss, breaks LP-relax bidirectional-flow degeneracy [\$/MWh]. |
-| `loss_flow_abs_cost` | number | \$/MWh | 0.001 | Pin cost per MWh on the tangent_signed_flow \|f\| proxy (default 0.001; 0 disables; 1e-6 = legacy) [\$/MWh]. |
-| `loss_overflow_cost` | number | \$/MWh | demand_fail_cost | Price per MWh of loss carried by the overflow tier past loss_envelope (default: demand_fail_cost; 0 disables) [\$/MWh]. |
+| `loss_thermal_cost` | number | \$/MWh | — | Loss thermal cost per MWh of losses: the cost of the heat the losses dissipate; also prevents fictitious losses under negative LMPs [\$/MWh]. |
+| `loss_flow_abs_cost` | number | \$/MWh | — | Opt-in tangent_signed_flow \|f\| proxy: unset (default) = no proxy; set (0 allowed) = build the proxy with this cost on \|f\| (overrides model_options; 1e-6 = legacy) [\$/MWh]. |
+| `loss_overflow_cost` | number | \$/MWh | demand_fail_cost | Price per MWh of loss carried by the overflow tier past loss_envelope (default: demand_fail_cost; 0 disables); not charged on tangent_signed_flow lines with a finite tmax unless loss_flow_abs_cost or loss_use_sos2 is set [\$/MWh]. |
 | `tmax_normal_ba` | number \| array \| filename | MW | — | Soft (normal) flow threshold B→A [MW]. When set together with overload_penalty, flow above this threshold is priced (still capped at tmax_ba). |
 | `tmax_normal_ab` | number \| array \| filename | MW | — | Soft (normal) flow threshold A→B [MW] — analogous to tmax_normal_ba. |
 | `overload_penalty` | number \| array \| filename | \$/MWh | — | Overload penalty above tmax_normal_* [\$/MWh] per-(stage, block). |
@@ -200,8 +202,9 @@ input reference: [input data §3.4](../input-data.md#34-line).
 | `loss_secant_segments` | integer | — | — | Number of L-secant segments for the ``tangent_signed_flow`` loss- upper-bound chord. |
 | `loss_use_sos2` | boolean (true/false) | — | — | Enable SOS2 enforcement on the ``L`` secant-segment columns emitted when ``loss_secant_segments > 1``. |
 | `line_thermal_limit_mode` | string | — | — | How the thermal limit treats losses: 'flow' (flow only), 'sending' (sending-end f + share·loss) or 'full' (f + loss); unset inherits model_options. |
-| `line_losses_pwl` | string | — | — | tangent_signed_flow loss-row PWL: 'tangent' (outer approximation, K tangents) or 'secant' (inner approximation, ceil(K/2) secants per direction, exact at 0, the nodes and the rating) or 'centered' (secants lowered by c*w^2/8, error +-c*F^2/(8m^2)); unset inherits model_options. Deprecated alias: line_losses_lower_bound. |
+| `line_losses_pwl` | string | — | — | tangent_signed_flow loss-row PWL: 'tangent' (outer approximation, K tangents) or 'secant' (inner approximation, ceil(K/2) secants per direction, exact at 0, the nodes and the rating) or 'centered' (secants lowered by c*w^2/8, error +-c*F^2/(8m^2)) or 'mean_value' (secants lowered by c*w^2/6, zero mean error, pieces on the signed flow only); unset inherits model_options. Deprecated alias: line_losses_lower_bound. |
 | `line_losses_tangent_points` | string | — | — | tangent_signed_flow tangent points (only with line_losses_pwl = 'tangent'): 'midpoint', 'rating' (exact at 0 and at the rating) or 'minimax' (equi-oscillating error); unset inherits model_options. |
+| `line_losses_secant_nodes` | string | — | — | tangent_signed_flow secant-family breakpoints (line_losses_pwl = 'secant', 'centered' or 'mean_value'): 'uniform' (j*F/m) or 'quadratic' (F*(j/m)^2); unset inherits model_options. |
 | `flow_direction` | string | — | — | Allowed flow direction: 'both' (default), 'ab' / 'ba' (one-way, reverse direction removed) or 'auto' (apply the radial certificate of model_options.line_direction_mode). |
 | `dlr` | JSON object | — | — | Dynamic line rating through critical spans (IEEE 738 from per-span weather, or precomputed per-span MW; see LineDlr). |
 | `overload_slack_bound` | string | — | 'thermal' | Overload slack bound: 'thermal' (min(hard - normal, ratio x normal)), 'ratio' (max_overload_ratio x normal) or 'unbounded'; unset inherits model_options (default 'thermal'). |
@@ -234,6 +237,10 @@ input reference: [input data §3.4](../input-data.md#34-line).
 | `switchable` | boolean (true/false) | — | false | LinDistFlow reconfiguration: a binary status per stage opens or closes this existing line (default false) |
 | `ldf_v0_pu` | number | p.u. | 1 | LinDistFlow loop rows: voltage magnitude [p.u.] of the linearisation point of the angle drop (default 1) |
 | `kvl_big_m` | number | rad | — | Candidate line big-M [rad] of the disjunctive KVL row (model_options.candidate_line_kvl_disjunctive); unset = existing-path bound |
+| `ldf_phase` | string | — | — | Three-phase LinDistFlow (model_options.ldf_phase_model = coupled): phase conductor of this line, a, b or c |
+| `ldf_mutual_lines` | JSON array | — | — | Three-phase LinDistFlow: the other phase lines of the same section (uid or name), one per mutual impedance |
+| `ldf_mutual_resistance` | JSON array | Ω | — | Three-phase LinDistFlow: mutual resistance Re Z_phi,psi [Ω] to each ldf_mutual_lines entry (same base as resistance) |
+| `ldf_mutual_reactance` | JSON array | Ω | — | Three-phase LinDistFlow: mutual reactance Im Z_phi,psi [Ω] to each ldf_mutual_lines entry (same base as reactance) |
 | `ldf_drop_offset` | number \| array \| filename | p.u.^2 | — | LinDistFlow AC correction: drop-row offset [p.u.^2] per (stage, block), the full-DistFlow (r^2+x^2)·l term (set by an AC SLP loop) |
 | `ldf_ploss_a` | number \| array \| filename | MW | — | LinDistFlow AC correction: fixed series loss [MW] withdrawn at bus_a |
 | `ldf_ploss_b` | number \| array \| filename | MW | — | LinDistFlow AC correction: fixed series loss [MW] withdrawn at bus_b |
@@ -241,9 +248,13 @@ input reference: [input data §3.4](../input-data.md#34-line).
 | `ldf_qloss_b` | number \| array \| filename | MVAr | — | LinDistFlow AC correction: fixed reactive loss [MVAr] at bus_b |
 | `shunt_q` | number | MVAr at nominal V | — | AC: total line charging [MVAr at nominal V], half at each end (AC checks; LinDistFlow reactive balance) |
 | `smax` | number | MVA | — | AC: apparent-power rating [MVA] (AC check overloads; LinDistFlow MVA polygon with ldf_use_smax) |
-| `angle_max_deg` | number | deg | — | Max voltage-angle difference \|theta_a - theta_b\| [deg] (MATPOWER ANGMAX): DC flow cap V^2*delta/(x*tap) in both directions |
+| `angle_max_deg` | number | deg | — | Max voltage-angle difference \|theta_a - theta_b\| [deg] (MATPOWER ANGMAX): DC flow cap V^2*delta/(x*tap) in both directions, moved by the phase shift |
 | `ldf_rating_factor` | number \| array \| filename | p.u. | 1 | LinDistFlow per-block thermal derate of the MVA rating [p.u.] (scales the installed capacity; default 1) |
 | `waypoints` | JSON array | deg (WGS84) | — | Route (trace) of the line: JSON array of the interior vertices from bus_a to bus_b in tower sequence (the endpoints are the bus positions), each {lat, lon} [deg, WGS84 / EPSG:4326] plus optional kind ("point", the default, or "tower"), name (tower number / ref), elevation (ground, m a.s.l.), structure_type (type code, e.g. "22AD+3"), attachment (conductor attachment height above ground, m, >= 0) and structure_height (total structure height above ground, m, >= 0); unset = straight segment between the bus positions. Example: [{"lat": -34.5, "lon": -71.0}, {"lat": -34.6, "lon": -71.1, "kind": "tower", "name": "T-12", "attachment": 21.5}]. Map metadata only: not read by the LP. |
+| `length` | number | km | — | Section length [km]; multiplies failure_rate (unset = 1, failure_rate per section) |
+| `failure_rate` | number \| array \| filename | 1/(km*yr) | — | Permanent-failure rate [1/(km*yr)] per stage, read under reliability_mode = radial_flow (unset = perfectly reliable) |
+| `repair_time` | number \| array \| filename | h | — | Mean repair time [h] per stage (reliability_mode) |
+| `switching_time` | number \| array \| filename | h | — | Fault isolation / switching time [h] per stage (reliability_mode) |
 
 <!-- END generated-fields line_array -->
 
@@ -449,7 +460,7 @@ input reference: [input data §3.31](../input-data.md#331-line-commitment).
 | `cold_start_cost` | number | \$/start | — | Start cost when offline > cold_start_time [\$/start] |
 | `hot_start_time` | number | hours | — | Hot/warm boundary [hours] |
 | `cold_start_time` | number | hours | — | Warm/cold boundary [hours] |
-| `initial_hours` | number | h | — | Hours offline before the stage starts (pre-stage state) [h]. |
+| `initial_hours` | number | h | — | Hours already spent in initial_status at t=0 (closed hours when 1, open hours when 0; min up / down carry-over and start tiers) [h]. |
 | `cycle` | string | — | — | "none" (default) or "stage": the breaker state wraps around each stage (typical day / week); initial_status ignored |
 | `status_cost` | number \| array \| filename | \$/h | — | Energised-hour cost [\$/h] per (scenario, stage, block) while the line is closed (PSPS wildfire-ignition-risk price) |
 
@@ -472,6 +483,19 @@ DC power flow becomes a big-M disjunction (`kirchhoff_mode =
 
 The loss columns are gated the same way.  Cost terms: `status_cost`
 $`\times \Delta_b u_{l,s,t,b}`$ while closed, and the start / stop costs.
+
+Time windows (`min_up_time`, `min_down_time`, the `max_starts` window and
+the start tiers) count **real** hours: on a typical-period stage
+(`period_hours`) a block's time step is its weight scaled by
+`period_hours / duration`, as for `Commitment`.
+
+Stages: unlike `Commitment` (`model_options.commitment_cross_stage`), the
+breaker state is **not** carried from one stage to the next.  Every
+chronological stage starts from `initial_status` (open when unset), and
+start / stop costs, minimum times, tiers and start counts are cut at the
+stage boundary.  Validation warns when a non-cyclic line commitment with
+such data spans several chronological stages: model the switching horizon
+as one stage, or use `cycle = "stage"` for typical periods.
 
 See also:
 [formulation, Optimal Transmission Switching](../formulation/mathematical-formulation.md#optimal-transmission-switching).
@@ -642,7 +666,7 @@ input reference: [input data §3.37](../input-data.md#337-contingency).
 | `type` | string | — | — | Optional element type/category tag |
 | `description` | string | — | — | Optional free-text description |
 | `lines` | JSON array | — | required | Branches (uid or name) that trip together: one = N-1, several = N-k |
-| `generators` | JSON array | — | — | Reserved for generator contingencies (Phase 1); rejected when set |
+| `generators` | JSON array | — | — | Generators (uid or name) tripped together (report / corrective; rejected in preventive) |
 | `rating` | string | — | model option | Post-contingency rating `normal`, `lte` or `ste` (default: model option) |
 | `penalty` | number | \$/MWh | contingency_penalty | Soft-row price [\$/MWh] (default: contingency_penalty; unset = hard) |
 | `monitored` | JSON array | — | — | Lines (uid or name) this contingency monitors (default: every Line.monitored line) |
@@ -688,7 +712,7 @@ tag `s<scene>_p<phase>`:
 | File | Units | Meaning | Written |
 |------|-------|---------|---------|
 | `contingency_rounds_<tag>.csv` | — | Per round: violations, rows added, worst overload (MW), objective, time | `report` / `preventive` |
-| `contingency_summary_<tag>.csv` | — | Counts (contingencies, monitored lines, topologies, rows, islanding skips), residual violations, convergence | `report` / `preventive` |
+| `contingency_summary_<tag>.csv` | — | Counts (contingencies, monitored lines, topologies, rows, islanding skips), residual violations, convergence, `unscreened_blocks` (blocks with a series-compensated, negative-reactance branch in service: the LODF screening skips them in `report` and refuses them in `preventive`, #1129; `converged` is then 0) | `report` / `preventive` |
 | `contingency_flows_<tag>.csv` | MW, \$/MWh | One line per added row and residual violation: post-contingency flow, limit, rating used, loading, row dual, violation | `report` / `preventive` |
 
 **PAMPL attributes**
@@ -702,3 +726,90 @@ parameter in the
 [n1_textbook](../../cases/n1_textbook/),
 [n1_ieee14](../../cases/n1_ieee14/),
 [tep_n1_garver](../../cases/tep_n1_garver/).
+
+## Reliability zone (`reliability_zone_array`)
+
+The reliability indices of a radial distribution network: expected
+energy not supplied (EENS, MWh/yr), SAIDI (h/(cust·yr)) and SAIFI
+(int./(cust·yr)), computed on the topology the LP chooses from the line
+`failure_rate` [1/(km·yr)], `length` [km], `repair_time` and
+`switching_time` [h] and the demand `customers`.  Built only with
+`model_options.reliability_mode = "radial_flow"` on a LinDistFlow
+network with `ldf_radiality`; exactly one zone.  The zone prices them
+per stage and year: `eens_cost` [$/MWh] on EENS, and per index either a
+linear incentive `rate · (index − benchmark)` or the five-zone
+reward–penalty scheme of Jooshaki et al. (IEEE Access 2020).
+
+**JSON example**
+
+With `model_options`: `"network_model": "lindistflow"`,
+`"ldf_radiality": true`, `"reliability_mode": "radial_flow"`.
+
+```json
+{
+  "line_array": [
+    {"uid": 1, "name": "s1", "bus_a": 1, "bus_b": 2, "length": 1.2,
+     "failure_rate": 0.1, "repair_time": 4, "switching_time": 1}
+  ],
+  "demand_array": [{"uid": 1, "name": "d2", "bus": 2, "lmax": 1.5,
+                    "customers": 120}],
+  "reliability_zone_array": [
+    {"uid": 1, "name": "feeder", "eens_cost": 2000,
+     "saidi_incentive_rate": 5000, "saidi_benchmark": 1.5}
+  ]
+}
+```
+
+**Fields**
+
+<!-- BEGIN generated-fields reliability_zone_array -->
+<!-- generated by python -m gtopt_shared.element_catalog --update -->
+
+Contract type `ReliabilityZone`;
+input reference: [input data §3.43](../input-data.md#343-reliability-zone).
+
+| Field | Type | Units | Default | Meaning |
+|-------|------|-------|---------|---------|
+| `uid` | integer | — | required | Unique reliability-zone identifier |
+| `name` | string | — | required | ReliabilityZone name |
+| `active` | integer \| array \| filename | — | 1 | 1 = active, 0 = inactive (default: 1) |
+| `eens_cost` | number \| array \| filename | \$/MWh | — | Value of the energy not supplied [\$/MWh] per stage; yearly cost eens_cost * EENS [MWh/yr] |
+| `saidi_benchmark` | number \| array \| filename | h/(cust*yr) | — | Linear scheme: regulator benchmark of SAIDI [h/(cust*yr)] per stage |
+| `saidi_incentive_rate` | number \| array \| filename | \$/yr per h/(cust*yr) | — | Linear scheme: incentive rate [\$/yr per h/(cust*yr)]; yearly cost rate * (SAIDI - benchmark) |
+| `saidi_reward_rate` | number \| array \| filename | \$/yr per h/(cust*yr) | — | Five-zone scheme: reward rate IRR [\$/yr per h/(cust*yr)] |
+| `saidi_penalty_rate` | number \| array \| filename | \$/yr per h/(cust*yr) | — | Five-zone scheme: penalty rate IPR [\$/yr per h/(cust*yr)] |
+| `saidi_reward_cap_point` | number \| array \| filename | h/(cust*yr) | — | Five-zone scheme: reward cap point RCP [h/(cust*yr)] |
+| `saidi_reward_point` | number \| array \| filename | h/(cust*yr) | — | Five-zone scheme: reward point RP [h/(cust*yr)] |
+| `saidi_penalty_point` | number \| array \| filename | h/(cust*yr) | — | Five-zone scheme: penalty point PP [h/(cust*yr)] |
+| `saidi_penalty_cap_point` | number \| array \| filename | h/(cust*yr) | — | Five-zone scheme: penalty cap point PCP [h/(cust*yr)] |
+| `saifi_benchmark` | number \| array \| filename | int./(cust*yr) | — | Linear scheme: regulator benchmark of SAIFI [int./(cust*yr)] per stage |
+| `saifi_incentive_rate` | number \| array \| filename | \$/yr per int./(cust*yr) | — | Linear scheme: incentive rate [\$/yr per int./(cust*yr)]; yearly cost rate * (SAIFI - benchmark) |
+| `saifi_reward_rate` | number \| array \| filename | \$/yr per int./(cust*yr) | — | Five-zone scheme: reward rate IRR [\$/yr per int./(cust*yr)] |
+| `saifi_penalty_rate` | number \| array \| filename | \$/yr per int./(cust*yr) | — | Five-zone scheme: penalty rate IPR [\$/yr per int./(cust*yr)] |
+| `saifi_reward_cap_point` | number \| array \| filename | int./(cust*yr) | — | Five-zone scheme: reward cap point RCP [int./(cust*yr)] |
+| `saifi_reward_point` | number \| array \| filename | int./(cust*yr) | — | Five-zone scheme: reward point RP [int./(cust*yr)] |
+| `saifi_penalty_point` | number \| array \| filename | int./(cust*yr) | — | Five-zone scheme: penalty point PP [int./(cust*yr)] |
+| `saifi_penalty_cap_point` | number \| array \| filename | int./(cust*yr) | — | Five-zone scheme: penalty cap point PCP [int./(cust*yr)] |
+
+<!-- END generated-fields reliability_zone_array -->
+
+**Formulation**
+
+Fictitious directed flows of load and customers on the parent binaries
+of the spanning-tree radiality rows give the load below and above every
+section; a section failure interrupts its feeder for the switching time
+and the customers below it for the repair time.  See
+[formulation §5.6 bis](../formulation/mathematical-formulation.md#56-bis-lindistflow-distribution-network),
+"Reliability indices", and [input data §3.43](../input-data.md#343-reliability-zone).
+
+**Outputs**
+
+`ReliabilityZone/eens_sol`, `saidi_sol`, `saifi_sol` (+ `_cost`,
+`_dual`), `incentive_saidi_sol` / `incentive_saifi_sol` under the
+five-zone scheme, and per line `Line/rel_ens_sol` (MWh/yr),
+`rel_cid_sol` (cust·h/yr) and `rel_ci_sol` (cust/yr).
+
+**Cases**
+
+[dep_rel_24n](../../cases/dep_rel_24n/) (Jooshaki et al. TSG 2020,
+24-node network).

@@ -16,13 +16,13 @@ import pytest
 
 from gtopt_cost_recovery import compute_recovery
 from gtopt_cost_recovery.main import main
-from gtopt_cost_recovery.recovery import (
-    RiskScenario,
-    _rescale_duals,
-    apply_risk_weights,
-    read_risk_measure_csv,
-)
+from gtopt_cost_recovery.recovery import apply_risk_weights
 from gtopt_pricing_uplift._data import Case
+from gtopt_shared.risk_measure import (
+    RiskScenario,
+    read_risk_measure_csv,
+    rescale_duals,
+)
 
 from .conftest import CASES
 
@@ -78,11 +78,11 @@ def test_apply_risk_weights_and_rescale() -> None:
     assert case.scenario_weight[3] == pytest.approx(0.6)
     assert sum(case.scenario_weight.values()) == pytest.approx(1.0)
     data = {(3, 1, 1, 1): 3.0, (1, 1, 1, 1): 1.0, (9, 1, 1, 1): 7.0}
-    out = _rescale_duals(data, scale)
+    out = rescale_duals(data, scale)
     assert out[(3, 1, 1, 1)] == pytest.approx(1.0)
     assert out[(1, 1, 1, 1)] == pytest.approx(2.0)
     assert out[(9, 1, 1, 1)] == pytest.approx(7.0)  # unknown scenario
-    assert _rescale_duals(data, {}) is data
+    assert rescale_duals(data, {}) is data
     # zero risk weight -> unpriced scenario
     zero = apply_risk_weights(case, [_risk(1, 0.5, 0.0), _risk(2, 0.5, 1.0)])
     assert zero[1] == 0.0

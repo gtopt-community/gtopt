@@ -153,7 +153,7 @@ constexpr int kSw34 = 3;  ///< l34 uid (switchable)
         "kirchhoff_mode": "{}",
         "scale_objective": 1000,
         "demand_fail_cost": 1000,
-        "loss_cost_eps": 0.0
+        "loss_thermal_cost": 0.0
       }}
     }},
     "simulation": {{

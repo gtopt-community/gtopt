@@ -117,6 +117,7 @@ def _convert(
     valor_105: float | None = None,
     extra_dat: dict[str, str] | None = None,
     rules_mode: str = "legacy",
+    extra_args: tuple[str, ...] = (),
 ) -> Path:
     """Convert the fixture (``rules_mode`` legacy: these classes pin the
     agreement's penalty semantics; :class:`TestHardFirst` covers the
@@ -143,6 +144,7 @@ def _convert(
         "--rules-mode",
         rules_mode,
     ]
+    cmd += list(extra_args)
     if agreements is not None:
         agr = dst / "agreements.json"
         agr.write_text(json.dumps(agreements), encoding="utf-8")
@@ -239,13 +241,49 @@ def _outside(series: pd.Series, stages: tuple[int, ...]) -> pd.Series:
 # ---------------------------------------------------------------------------
 
 
-def test_option_off_emits_nothing(tmp_path):
-    """No --maule-agreements: no 2025-agreement entity or row."""
-    case = _convert(tmp_path, None)
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ("--maule-savings-agreement", "off"),
+        ("--legacy-profile", "cen", "-M", "monolithic"),
+    ],
+    ids=["explicit_off", "cen_profile"],
+)
+def test_option_off_emits_nothing(tmp_path, extra):
+    """--maule-savings-agreement off (or the cen profile): no
+    2025-agreement entity or row."""
+    case = _convert(tmp_path, None, extra_args=extra)
     text = (case / "maule.pampl").read_text("utf-8")
     rights = (case / "maule_water_rights.json").read_text("utf-8")
     assert "maule_ahorro" not in text and "maule_doh_enel" not in text
     assert "maule_vol_ahorro" not in rights
+
+
+def test_default_uses_builtin_agreement(tmp_path):
+    """No file, agreement model: the built-in A25 data (savings ON)."""
+    case = _convert(tmp_path, None)
+    rights = (case / "maule_water_rights.json").read_text("utf-8")
+    assert "maule_vol_ahorro" in rights
+    assert "maule_doh_enel" not in rights
+
+
+def test_explicit_on_wins_over_cen_profile(tmp_path):
+    case = _convert(
+        tmp_path,
+        None,
+        extra_args=(
+            "--legacy-profile",
+            "cen",
+            "-M",
+            "monolithic",
+            "--irrigation-model",
+            "agreement",
+            "--maule-savings-agreement",
+            "a2025",
+        ),
+    )
+    rights = (case / "maule_water_rights.json").read_text("utf-8")
+    assert "maule_vol_ahorro" in rights
 
 
 def test_optimal(run):

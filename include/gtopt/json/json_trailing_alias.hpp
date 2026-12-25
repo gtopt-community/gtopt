@@ -23,6 +23,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 
 namespace gtopt
@@ -42,6 +43,13 @@ struct TrailingAliasConstructor
     auto tup = std::forward_as_tuple(std::forward<Args>(args)...);
     auto& target = std::get<Target>(tup);
     auto& alias = std::get<n - 1>(tup);
+    // A member inserted before the canonical one shifts it: the index
+    // then names another member (an efin_mode string or a bool), which
+    // either fails to compile here or, worse, silently converts.
+    static_assert(std::is_same_v<std::remove_cvref_t<decltype(target)>,
+                                 std::remove_cvref_t<decltype(alias)>>,
+                  "TrailingAliasConstructor: Target index does not name "
+                  "the canonical member (its type differs from the alias)");
     if (alias.has_value()) {
       if (target.has_value()) {
         throw std::invalid_argument(

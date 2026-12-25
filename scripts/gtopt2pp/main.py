@@ -18,6 +18,7 @@ from gtopt2pp.convert import (
 from gtopt_check_fingerprint._network import write_network_rows
 from gtopt_check_fingerprint._planning_rows import planning_network_rows
 from gtopt_config import add_common_arguments, configure_logging, get_version
+from gtopt_shared.check_options import parse_args_checked
 
 __version__ = get_version()
 
@@ -244,7 +245,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     add_common_arguments(parser)
-    return parser.parse_args(argv)
+    return parse_args_checked(parser, argv)
 
 
 def write_network_rows_of(case: dict[str, Any], out: Path) -> Path | None:

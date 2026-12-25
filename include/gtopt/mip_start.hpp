@@ -30,10 +30,13 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
+#include <gtopt/basis.hpp>
 #include <gtopt/domain_rules.hpp>
 #include <gtopt/error.hpp>
+#include <gtopt/mip_start_dive.hpp>
 #include <gtopt/monolithic_options.hpp>
 #include <gtopt/solver_options.hpp>
 
@@ -62,14 +65,145 @@ namespace detail
 /// the relaxation has no primal).  Used by the default round+rules generator.
 [[nodiscard]] std::vector<double> rounded_start_with_rules(
     const MipStartContext& ctx, std::string_view generator_name);
+
+/// Load `ctx.opts.seed_solution_file` (when set) and apply it to `values`
+/// through `SeedCommitmentRule` (clamped to the column bounds of `ctx.li`),
+/// logging one summary: "MIP-start seed: loaded N statuses (G by generator,
+/// C by commitment), overrode K targets", plus one warning with the counts
+/// of rows that matched nothing / a non-integer commitment.  A seed that
+/// cannot be loaded is a warning, never an error.  @return K (0 when no
+/// seed).
+int apply_commitment_seed(const MipStartContext& ctx,
+                          std::span<double> values,
+                          std::string_view generator_name);
+
+/// Why the stage-A LP relaxation ended without an optimum.
+struct RelaxationFailure
+{
+  /// Primal infeasibility was proven (the only case where a conflict
+  /// diagnosis, `on_infeasible = feasopt`, makes sense).
+  bool proven_infeasible {false};
+  /// Verdict and solver status, e.g. "was abandoned by the solver (cuopt
+  /// status 6 'numerical error')"; completes "MIP-start: LP relaxation ".
+  std::string reason {};
+};
+
+/// Describe a relaxation solve that ended without an optimum from the
+/// `LinearInterface` status (@p status: 1 abandoned, 2 infeasible, 3 other
+/// non-optimal), the proven primal / dual infeasibility flags, the solver
+/// name and its native status @p raw (`raw_solver_status`; a negative code
+/// is left out) and the resolve error text @p error_message (appended when
+/// not empty).  Before, every such outcome was reported as "infeasible",
+/// also a crossover numerical error or a time limit.
+[[nodiscard]] RelaxationFailure describe_relaxation_failure(
+    int status,
+    bool prim_infeasible,
+    bool dual_infeasible,
+    std::string_view solver,
+    const std::pair<int, std::string>& raw,
+    std::string_view error_message);
+
+/// Outcome of `check_start_proves_mip`.
+struct ProvenStartCheck
+{
+  bool proven {false};  ///< the MIP solve can be skipped
+  double gap_abs {0.0};  ///< start_obj − relax_obj (physical units)
+  double gap_rel {0.0};  ///< gap_abs / |start_obj| (0 when start_obj = 0)
+  double tolerance {0.0};  ///< accepted gap_abs (after the safety factor)
+  std::string reason {};  ///< why not proven (empty when proven)
+};
+
+/// Whether the relaxation bound proves a verified start optimal within the
+/// MIP gap (`MipStartSkipProven`).  Minimisation, physical objective units
+/// (both values from `LinearInterface::get_obj_value`, so `scale_objective`
+/// and any constant cancel).  @p relax_obj must come from a relaxation
+/// solved to optimality WITHOUT the unserved-guard floors (Stage 0);
+/// @p start_obj from the start's fixed-integer LP.  Proven iff both are
+/// finite, `start_obj − relax_obj ≥ −1e-9 · max(1, |start_obj|)` (a
+/// relaxation above the start means inconsistent numbers: no skip) and
+/// `start_obj − relax_obj ≤ gap_factor · max(rel_tol · |start_obj|,
+/// abs_tol)` (@p rel_tol / @p abs_tol: the MIP's `mip_gap` /
+/// `mip_gap_abs`, physical units), the unset gaps counting as 0.  Not
+/// proven when neither gap is set, or @p gap_factor is outside (0, 1].
+[[nodiscard]] ProvenStartCheck check_start_proves_mip(
+    std::optional<double> relax_obj,
+    std::optional<double> start_obj,
+    std::optional<double> rel_tol,
+    std::optional<double> abs_tol,
+    double gap_factor);
+
+/// Move every NONBASIC column status of @p basis to the bound its value
+/// @p x sits at under the bounds @p lb / @p ub (at_upper when `x` is within
+/// @p tol of `ub` and not of `lb`, at_lower when within @p tol of `lb`,
+/// unchanged otherwise; a fixed column `lb == ub` is at_lower).  Basic
+/// columns and rows are kept.  Used to carry the verify LP's basis, solved
+/// under the unserved-guard floors, over to the LP without them: a column
+/// nonbasic at its floor whose value equals its upper bound becomes
+/// nonbasic at that upper bound instead of dropping to the lifted lower
+/// bound.  @return the number of statuses changed.
+std::size_t adapt_basis_to_values(Basis& basis,
+                                  std::span<const double> x,
+                                  std::span<const double> lb,
+                                  std::span<const double> ub,
+                                  double tol = 1e-9);
+
+/// Outcome of `check_floor_multipliers`.
+struct FloorMultiplierCheck
+{
+  bool negligible {true};  ///< the floors do not price anything
+  int priced {0};  ///< floors with a multiplier above the tolerance
+  double max_multiplier {0.0};  ///< largest floor multiplier (raw)
+  /// Largest objective decrease that lifting the floors can give (raw):
+  /// the sum of multiplier x (floor - original lower bound).
+  double obj_bound {0.0};
+};
+
+/// Whether the optimal primal-dual point of an LP solved with the lower
+/// bound of the columns @p cols raised from @p old_low to @p floor is also
+/// optimal for the LP without the floors (minimisation, raw LP units).
+///
+/// The multiplier of a lower bound is the positive part of the reduced cost
+/// @p col_cost.  Lifting the floors keeps the point primal feasible and the
+/// duals dual feasible, and lowers the dual objective by `obj_bound`, so the
+/// point is optimal within `obj_bound`.  An objective bound alone would let
+/// a small load carry a wrong price, so EACH multiplier must also be within
+/// @p tol x (1 + @p max_obj_coeff), the dual feasibility test of an
+/// interior point method.  Negligible iff both hold (the bound against
+/// @p tol x max(1, |@p obj_raw|)).  A column whose floor is not above its
+/// original lower bound is skipped.
+[[nodiscard]] FloorMultiplierCheck check_floor_multipliers(
+    std::span<const int> cols,
+    std::span<const double> old_low,
+    std::span<const double> floor,
+    std::span<const double> col_cost,
+    double obj_raw,
+    double max_obj_coeff,
+    double tol);
 }  // namespace detail
 
+/// Tolerance of `detail::check_floor_multipliers` in the pipeline.
+inline constexpr double mip_start_floor_multiplier_tolerance = 1e-6;
+
 /// Outcome of the MIP-start pipeline (for logging / tests).
+/// Default `unserved_guard.tolerance` (raw LP units of a served-load column,
+/// MW for a demand column): the shedding the start may add per column above
+/// the relaxation's.  1e-6 (the barrier's own feasibility tolerance) left
+/// the verify LP with ZERO slack on 23 212 fixed floors: CPLEX's barrier
+/// without crossover ended CPX_STAT_NUM_BEST on a feasible start.  1e-3 MW
+/// per column-block is 0.1 kW: at most ~23 MWh of shedding over the 23 212
+/// columns of the CEN 168 h week (1e-6 of its ~2.4e7 MWh demand, ~1e4 USD
+/// at the 467 USD/MWh failure cost, 1e-5 of the objective), far below the
+/// MIP gap.
+inline constexpr double mip_start_default_floor_tolerance = 1e-3;
+
 struct MipStartReport
 {
   bool relaxation_solved {false};  ///< stage A solved the LP relaxation
   bool relaxation_feasible {false};  ///< the relaxation was feasible
   bool injected {false};  ///< a start was accepted by the backend
+  /// The relaxation's optimal basis was handed to the MIP solve with the
+  /// start (`inject.root_basis`): it gives the MIP its first dual bound.
+  bool root_basis_set {false};
   std::optional<double> relax_obj {};  ///< LP-relaxation objective (if solved)
   std::string source {};  ///< generator name that produced the start
   /// The injected start was VERIFIED feasible (its fixed-integer LP solved to
@@ -79,6 +213,15 @@ struct MipStartReport
   std::optional<double> start_obj {};
   int repair_rounds {0};  ///< dive elastic-repair rounds run
   bool sub_mip_used {false};  ///< the dive's repair sub-MIP produced the start
+  /// The verified start is an exact vertex (`dive.polish_vertex`).
+  bool start_vertex {false};
+  /// Seconds of the vertex polish (unset = it did not run).
+  std::optional<double> polish_seconds {};
+  /// Time limit [s] the dive's repair sub-MIP ran with (unset = it did not
+  /// run).
+  std::optional<double> sub_mip_time_limit {};
+  /// Wall-clock seconds of the LP relaxation solve (0 = not solved).
+  double relax_seconds {0.0};
   /// Violated pure-integer rows of the plain rounded relaxation / of the dive
   /// candidate (−1 = not checked: no retained flat LP).
   int violated_int_rows_rounded {-1};
@@ -88,11 +231,45 @@ struct MipStartReport
   /// more load than the LP relaxation; false = no such start was found (the
   /// unguarded start was injected, or nothing under `drop_on_fail`).
   std::optional<bool> unserved_guard_ok {};
+  /// The guard failed and the whole start pipeline was re-run without the
+  /// floors (`unserved_guard.rerun_unguarded`, or no guarded candidate).
+  bool guard_rerun {false};
+  /// A stop was requested (SIGTERM / API stop) during the pipeline: it
+  /// returned at once, nothing was injected and no verdict on the start was
+  /// drawn; the MIP solve that follows sees the same stop.
+  bool interrupted {false};
   /// LP-relaxation values (raw) of the served-load columns handed to
   /// `apply_mip_start`, in the same order; empty when no relaxation was
   /// solved.  The post-MIP unserved check (`check_unserved_after_mip`) uses
   /// them as the reference of avoidable shedding.
   std::vector<double> relax_served_load {};
+  /// The relaxation bound proves the verified start within the MIP gap
+  /// (`skip_proven`, see `detail::check_start_proves_mip`): the caller may
+  /// skip the MIP solve.  Set only with `skip_proven.enabled`.
+  bool mip_proven {false};
+  /// The caller skipped the MIP solve (`SystemLP::resolve`; false when the
+  /// start's final fixed-integer LP failed and the MIP ran after all).
+  bool mip_skipped {false};
+  /// The start's verify LP solution was published as the final one
+  /// (`reuse_verify_solution`): no final fixed-integer LP was solved.
+  bool solution_reused {false};
+  /// Relative gap start vs relaxation (unset = not computed).
+  std::optional<double> proven_gap_rel {};
+  /// The verified start, dense raw (the primal of its fixed-integer LP),
+  /// kept for the final fixed-integer LP (`skip_proven` /
+  /// `reuse_verify_basis`); empty when the start is not verified or both
+  /// options are off.  The caller releases it after use.
+  std::vector<double> start_solution {};
+  /// Optimal basis of the start's fixed-integer LP, adapted to the bounds
+  /// without the unserved-guard floors (`detail::adapt_basis_to_values`);
+  /// unset when the backend has no basis I/O or `reuse_verify_basis` is
+  /// off.  The caller releases it after use.
+  std::optional<Basis> start_basis {};
+  /// Duals of the start's fixed-integer LP, valid WITHOUT the
+  /// unserved-guard floors (`detail::check_floor_multipliers`); unset when
+  /// `reuse_verify_solution` is off, the verify did not end optimal or a
+  /// floor carries a multiplier.  The caller releases it after use.
+  std::optional<FixedLpDuals> start_duals {};
 };
 
 /// Outcome of the post-MIP unserved-energy check.
@@ -142,6 +319,10 @@ struct MipStartContext
   /// made before they run (the unserved-energy guard's floors) cannot
   /// invalidate it.  Empty ⇒ read `li.get_col_sol_raw()`.
   std::span<const double> relax_sol {};
+  /// Wall-clock seconds the LP relaxation solve took (0 = not measured).
+  /// The dive's repair sub-MIP re-solves that relaxation as its root LP, so
+  /// its default time limit scales with this (`repair_sub_mip_time_limit`).
+  double relax_seconds {0.0};
 };
 
 /// Pluggable strategy that turns the solved LP relaxation into a dense
@@ -241,19 +422,32 @@ check_unserved_after_mip(LinearInterface& li,
     const LinearInterface& li, const std::string& path);
 
 /// Load an external commitment seed from a CSV read through the Arrow CSV
-/// reader (the same path as boundary_cuts.csv).  Required header + columns:
-/// `generator_uid` (int), `block_uid` (int), `u` (0/1 status, thresholded at
-/// 0.5 by `SeedCommitmentRule`); extra columns are ignored.  The PRODUCER owns
-/// cross-day alignment — it must emit keys in the TARGET case's (generator,
-/// block) uid space; gtopt matches purely by identity, so any strategy
-/// (previous-day PLEXOS / gtopt, nearest-historical, an ML predictor) is just a
-/// producer of this CSV.
+/// reader (the same path as boundary_cuts.csv).  Columns: `block_uid` (int),
+/// `u` (0/1 status, thresholded at 0.5 by `SeedCommitmentRule`) and at least
+/// one key column: `generator_uid` (int; the commitment gating that
+/// generator) and/or `commitment_uid` (int; that commitment element's own
+/// integer status — for a configuration commitment its y).  Both key columns
+/// may be present in one file: each row is keyed by its non-empty key, a row
+/// with both is commitment-keyed, a row with neither is dropped.  Extra
+/// columns are ignored.  The PRODUCER owns cross-day alignment — it must emit
+/// keys in the TARGET case's uid space; gtopt matches purely by identity, so
+/// any strategy (previous-day PLEXOS / gtopt, nearest-historical, an ML
+/// predictor) is just a producer of this CSV.
 ///
-/// @return the `(generator,block) → u` seed map, a `FileIOError` when the path
-///         cannot be opened / parsed, or an `InvalidInput` error when a
-///         required column is missing (a header-only file yields an empty map,
+/// @return the seed maps, a `FileIOError` when the path cannot be opened /
+///         parsed, or an `InvalidInput` error when `block_uid`, `u` or both
+///         key columns are missing (a header-only file yields an empty seed,
 ///         which the pipeline treats as "no seed").
-[[nodiscard]] std::expected<SeedCommitmentMap, Error> load_seed_commitment(
+[[nodiscard]] std::expected<CommitmentSeed, Error> load_seed_commitment(
     const std::string& path);
+
+/// Whether the verified start of @p rep serves, on every served-load
+/// column of @p served_load_cols, at least the relaxation's load minus
+/// @p tol (`rep.relax_served_load`, `rep.start_solution`): decided from the
+/// start's own primal, with no MIP solve.  False when either is missing.
+[[nodiscard]] bool start_serves_relaxation_load(
+    const MipStartReport& rep,
+    std::span<const int> served_load_cols,
+    double tol) noexcept;
 
 }  // namespace gtopt

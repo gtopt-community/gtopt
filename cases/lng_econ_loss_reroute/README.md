@@ -16,41 +16,74 @@ Synthetic data with realistic magnitudes (LNG 10 USD/MMBtu = 214 USD/m³, CCGT
   m³/MWh
 - line `l1` lng–b1: 220.0 kV, R 5.0 Ω, X 40.0 Ω, 400 MW
 - line `l2` lng–b1: 220.0 kV, R 5.0 Ω, X 40.0 Ω, 400 MW
-- loss options: `{"line_losses_mode": "adaptive", "loss_cost_eps": 1.0}`
+- loss options: `{"line_losses_mode": "adaptive", "loss_thermal_cost": 1.0}`
 
 ## Hand solution
 
 The CCGT (VOM 0 in the worst-case variants, 3 in ``_vom3``) at bus
 ``lng`` serves the 300 MW load at ``b1`` over two parallel 220 kV lines
-(5 Ω, 40 Ω, 400 MW).  Room pressure in week 1 (reroute at
-3.21 USD/m³): the tank value is −3.21 USD/m³ and the CCGT, the
-marginal unit, prices at 0 + 0.3 · (−3.21) = -0.963 USD/MWh
-(lossless reference).  With losses, each extra MWh of loss burns 0.3 m³
-the room needs out anyway, worth 0.963 USD/MWh: **phantom losses
-pay when the loss ε is below 0.963 USD/MWh** (``_eps01``,
-0.1 USD/MWh) and not with ε = 1 USD/MWh (main file).  With a realistic
-VOM of 3 USD/MWh (``_vom3``) the LMP stays at 3 − 0.963 > 0 and no
-loss can pay.  Assertion on every lossy run: line loss ≤ the physical
-R f² / V² (PWL tolerance) and no bidirectional flow.
+(5 Ω, 40 Ω, 400 MW).  With the net-back contract (197.95 USD/m³) the
+cargo is **sold whole** (the gas is worth at most the coal parity
+40 / 0.3 = 133.33 USD/m³ here), so there is no room pressure: the tank
+stock runs the CCGT, coal is marginal, LMP 40 USD/MWh at both buses
+and the tank value 133.33 USD/m³.  No negative LMP, so no loss thermal cost can
+make a phantom loss pay (the former pure-cost reroute at 3.21 USD/m³
+gave −0.963 USD/MWh).  Assertion on every lossy run: line loss ≤ the
+physical R f² / V² (PWL tolerance) and no bidirectional flow.
 
 ## Reference LP (scipy HiGHS, `gtopt_lng_econ.lp_ref`)
 
-Objective 5 365 664.80 USD.
+Objective 1 782 583.33 USD.
 
 | block | h | LMP b1 [USD/MWh] | LMP lng [USD/MWh] | ccgt [MW] | coal [MW] | gnl vol [m³] | gnl value [USD/m³] |
 |---|---|---|---|---|---|---|---|
-| 1 | 168 | -0.9630 | -0.9630 | 300.000 | 0.000 | 19 880.0 | -3.2100 |
-| 2 | 168 | 0.0000 | 0.0000 | 300.000 | 0.000 | 24 880.0 | 0.0000 |
-| 3 | 168 | 0.0000 | 0.0000 | 300.000 | 0.000 | 9 760.0 | 0.0000 |
+| 1 | 168 | 40.0000 | 40.0000 | 300.000 | 0.000 | 19 880.0 | 133.3333 |
+| 2 | 168 | 40.0000 | 40.0000 | 94.444 | 205.556 | 15 120.0 | 133.3333 |
+| 3 | 168 | 40.0000 | 40.0000 | 300.000 | 0.000 | 0.0 | 133.3333 |
 
-- `gnl` room dual per stage: —, -3.2100, — USD/m³
-- `gnl` released share per stage: 0.0000, 0.1952, 0.0000 p.u.
-- `gnl` chain: power revenue -48 535.20 USD + gas sales 0.00 USD + resale
-  net-back -15 664.80 USD − VOM 0.00 USD − flare 0.00 USD − cargo 5 350 000.00
-  USD = rent -5 414 200.00 USD
+- `gnl` released share per stage: 0.0000, 1.0000, 0.0000 p.u.
+- `gnl` chain: power revenue 4 666 666.67 USD + gas sales 0.00 USD + resale
+  net-back 4 948 750.00 USD − VOM 0.00 USD − flare 0.00 USD − cargo 5 350 000.00
+  USD = rent 4 265 416.67 USD
 
-Plausibility (`gtopt_lng_econ.checks`): all rules hold; LMP floor -0.9630
+Plausibility (`gtopt_lng_econ.checks`): all rules hold; LMP floor 0.0000
 USD/MWh.
+
+## Marginal price and marginal emissions
+
+LMEF = accounted emissions of one more MWh at the bus (finite difference of the
+scipy cost dispatch, emissions not priced, the optimum nearest the base one);
+the dual rule is what `gtopt_marginal_units` computes from the LMPs, the
+dispatch and the tank value (`python -m gtopt_lng_econ marginal --cell <name>
+--outdir output` on a gtopt run; — = no marginal unit or a tank value that
+matches no outlet).  λ = emissions of one more m³ of LNG in the tank at the
+stage's first block.  Factors: combustion 1.268 tCO2/m³, flare 1.47134 tCO2e/m³
+(98 %; 91 %: 2.26423), regas 0.00222 tCO2e/m³ (fugitive methane), coal 0.95 and
+diesel 0.75 tCO2/MWh, GWP100 29.8.
+
+| block | bus | LMP [USD/MWh] | marginal unit | LMEF [tCO2e/MWh] | LMEF dual rule [tCO2e/MWh] | LMEF global [tCO2e/MWh] | λ gnl [tCO2e/m³] |
+|---|---|---|---|---|---|---|---|
+| 1 | b1 | 40.0000 | ccgt | +0.9500 | +0.9500 | +0.9500 | -1.8964 |
+| 2 | b1 | 40.0000 | coal | +0.9500 | +0.9500 | +0.9500 | -1.8964 |
+| 3 | b1 | 40.0000 | ccgt | +0.9500 | +0.9500 | +0.9500 | -1.8964 |
+| 1 | lng | 40.0000 | ccgt | +0.9500 | +0.9500 | +0.9500 | -1.8964 |
+| 2 | lng | 40.0000 | coal | +0.9500 | +0.9500 | +0.9500 | -1.8964 |
+| 3 | lng | 40.0000 | ccgt | +0.9500 | +0.9500 | +0.9500 | -1.8964 |
+
+- b1: one more MWh comes from `ccgt` and emits +0.9500 tCO2e/MWh: `coal`'s rate
+  (block 1 and alike).
+- b1: one more MWh comes from `coal` and emits +0.9500 tCO2e/MWh: `coal`'s rate
+  (block 2 and alike).
+- lng: one more MWh comes from `ccgt` and emits +0.9500 tCO2e/MWh: `coal`'s rate
+  (block 1 and alike).
+- lng: one more MWh comes from `coal` and emits +0.9500 tCO2e/MWh: `coal`'s rate
+  (block 2 and alike).
+- stage 1, `gnl`: one more m³ is burnt in `ccgt`, displacing `coal` (λ global
+  -1.8964 tCO2e/m³).
+- stage 2, `gnl`: one more m³ is burnt in `ccgt`, displacing `coal` (λ global
+  -1.8964 tCO2e/m³).
+- stage 3, `gnl`: one more m³ is burnt in `ccgt`, displacing `coal` (λ global
+  -1.8964 tCO2e/m³).
 
 ## Files and run
 

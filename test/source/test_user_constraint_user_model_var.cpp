@@ -6,7 +6,7 @@
  * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
  *            see LICENSING.md
  *
- *: the standalone user constraints (top-level
+ * the standalone user constraints (top-level
  * `user_constraint_array` and PAMPL) were built before the user models,
  * so a reference to a variable bundled in a UserModel found no column:
  * strict mode threw, and with any standalone DecisionVariable around the

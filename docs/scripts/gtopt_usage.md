@@ -25,6 +25,7 @@ gtopt_usage [--hours-per-year H] [--pmin-band FRAC] usage RUN \
     [--per stage|year|horizon] [--params maint.json] [--csv DIR]
 gtopt_usage [--hours-per-year H] [--pmin-band FRAC] theta BASE SSCC \
     --params maint.json [--csv DIR] [--json PATH]
+gtopt_usage counter RUN [--initial CSV] [--csv DIR]
 gtopt_usage maintenance BASE SSCC --counters wear.json \
     [--calendar CSV] [--start-date DATE] [--csv DIR] [--json PATH]
 ```
@@ -58,11 +59,26 @@ Exit codes: 0 ok, 2 bad input (missing directory, bad parameter file).
 | `charge_mwh`, `discharge_mwh`, `throughput_mwh` | `Battery/finp_sol`, `fout_sol` | Σ·h, throughput = (charge + discharge)/2 |
 | `efc` | battery `capacity` / `emax` | discharge / usable energy capacity |
 
+**Typical periods.**  A stage with `Stage.period_hours` holds one day or week
+that repeats `stage hours / period_hours` times.  The block hours already
+cover the whole stage, but the start, shutdown and mileage streams hold one
+period, so these counts are multiplied by that number of periods.
+
 `reserve_table` keeps the reserve per provision and **service**: the zone
 name of the provision, or the zone names joined by `+` for a provision that
 serves nested zones.  `known_cost_table` reads the known variable reserve
 cost streams written by gtopt per provision
 (`ReserveProvision/{up,dn}_{partload,activation,degradation}_cost_sol`).
+
+## Operating counters (`counter`)
+
+`gtopt_usage counter RUN` writes `counters.csv`: one row per unit and stage
+with `hours`, `starts`, `energy_mwh` and `efc` of the stage and their running
+totals `*_total` at the end of it (`end_h`, hours from the start of the
+horizon).  `--initial CSV` (`unit` plus any of `hours`, `starts`,
+`energy_mwh`, `efc`) gives the totals at hour 0.  It is an output: nothing
+resets the counters and the LP does not see them.  Counters that reset at
+maintenance events are in the `maintenance` subcommand below.
 
 ## Maintenance model
 

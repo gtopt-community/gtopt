@@ -814,8 +814,10 @@ TEST_CASE(  // NOLINT
   // The flood aperture (driest position, no feasibility cut possible)
   // transfers its probability to the next wetter feasible aperture
   // instead of being dropped.
+  // Soft-window failures (fcuts still in progress) transfer; a hard
+  // failure no fcut recovers takes the real-cost elastic cut instead
+  // (owner rule), so valued_elastic may be > 0.
   CHECK(r.summary.valued_wettest > 0);
-  CHECK(r.summary.valued_elastic == 0);  // no elastic solve
   CHECK(t::wtf_transfer_lines(logs, "a5", "aperture a3") > 0);
   t::wtf_check_bounds(r);
 
@@ -996,4 +998,62 @@ TEST_CASE(  // NOLINT
           " converged=",
           last.converged);
   t::wtf_check_bounds(r);
+}
+
+TEST_CASE(  // NOLINT
+    "sddp_aperture_unrecoverable - real-cost elastic cut once no fcut can "
+    "recover the aperture")
+{
+  // fcuts active, no fcut, proven infeasible, hard: unrecoverable
+  // (repeat cap / unbuildable / null cut).
+  CHECK(sddp_aperture_unrecoverable(true, false, true, true));
+  // Soft window: a proven infeasibility not yet hard waits for its fcut
+  // (wettest / drop rules still apply).
+  CHECK_FALSE(sddp_aperture_unrecoverable(true, false, true, false));
+  // Timed out / abandoned / non-optimal: no fcut can ever recover it.
+  CHECK(sddp_aperture_unrecoverable(true, false, false, false));
+  CHECK(sddp_aperture_unrecoverable(true, false, false, true));
+  // A built fcut carries the infeasibility: never valued.
+  CHECK_FALSE(sddp_aperture_unrecoverable(true, true, true, true));
+  // Feasibility cuts off (aperture_infeasibility = drop): unchanged
+  // aperture_failure_value rules.
+  CHECK_FALSE(sddp_aperture_unrecoverable(false, false, true, true));
+  CHECK_FALSE(sddp_aperture_unrecoverable(false, false, false, false));
+}
+
+TEST_CASE(  // NOLINT
+    "SDDPMethod - a timed-out aperture under the default options is never "
+    "a wettest transfer, valued elastic when its elastic solve succeeds")
+{
+  const auto solver = pick_non_mindopt_solver();
+  if (solver.empty()) {
+    MESSAGE("Skipping — only MindOpt available (see pick_non_mindopt_solver)");
+    return;
+  }
+  auto planning =
+      make_4aperture_10phase_two_reservoir_planning(/*soft_efin=*/true);
+  planning.options.lp_matrix_options.solver_name = solver;
+  PlanningLP plp(std::move(planning));
+
+  SDDPOptions o;
+  o.max_iterations = 1;
+  o.convergence_tol = 1e-4;
+  o.enable_api = false;
+  o.apertures = std::nullopt;
+  o.aperture_solve_mode = ApertureSolveMode::warm;
+  o.aperture_timeout = 1e-9;
+  // Defaults: feasibility cuts on, aperture_failure_value = wettest.
+  REQUIRE(o.aperture_failure_value == ApertureFailureValue::wettest);
+
+  const gtopt::test::LogCapture logs;
+  SDDPMethod sddp(plp, o);
+  auto results = sddp.solve();
+  REQUIRE(results.has_value());
+  REQUIRE_FALSE(results->empty());
+
+  const auto sum = sddp.aperture_drop_tracker().summary();
+  CHECK_FALSE(logs.contains("probability transferred"));
+  if (logs.contains("no feasibility cut can recover it")) {
+    CHECK(sum.valued_elastic > 0);
+  }
 }

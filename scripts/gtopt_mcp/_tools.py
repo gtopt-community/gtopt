@@ -67,6 +67,7 @@ from gtopt_mcp._models import (
 )
 from gtopt_mcp._patch import apply_edits
 from gtopt_mcp._policy import Policy, PolicyError
+from gtopt_shared.case_files import FragmentError, merge_system_files
 from gtopt_shared.json_input import (
     is_json_name,
     json_files_in,
@@ -358,6 +359,19 @@ class GtoptTools:
         planning = self.policy.read_json(case_json, what="planning JSON")
         if not isinstance(planning, dict):
             raise PolicyError(f"{case_json.name}: a planning JSON must be an object")
+        if (planning.get("system") or {}).get("system_files"):
+            # the case as gtopt reads it: its system_files fragments merged,
+            # each read through the policy
+            try:
+                planning = merge_system_files(
+                    planning,
+                    case_json,
+                    lambda p: self.policy.read_json(
+                        self.policy.resolve(str(p)), what="system fragment"
+                    ),
+                )
+            except FragmentError as exc:
+                raise PolicyError(str(exc)) from exc
         self.policy.check_planning_paths(planning, case_dir)
         return _Case(case_json, case_dir, planning)
 
@@ -486,7 +500,13 @@ class GtoptTools:
                 f"output_directory={tmp}",
                 "--set",
                 f"log_directory={tmp}",
+                # The engine may read the allowed roots only, and write only
+                # its temporary directory.
+                "--sandbox-root",
+                tmp,
             ]
+            for root in self.policy.read_roots:
+                cmd += ["--sandbox-read-root", str(root)]
             # No timeout: building the LP of a big case is compute (owner rule).
             proc = subprocess.run(  # noqa: S603 - argument list, no shell
                 cmd,
@@ -676,8 +696,8 @@ class GtoptTools:
         self.policy.check_tree(out, what="output directory")
         return out
 
-    def _names(self, out: Path) -> dict[str, dict[int, str]]:
-        """``{class: {uid: name}}`` from the run's planning, when found."""
+    def _run_planning(self, out: Path) -> dict[str, Any]:
+        """The planning of the run written in *out* (empty when not found)."""
         planning: Any = None
         written = out / "planning.json"
         try:
@@ -689,8 +709,13 @@ class GtoptTools:
                     planning = self.policy.read_json(case_json)
         except PolicyError:
             planning = None
+        return planning if isinstance(planning, dict) else {}
+
+    @staticmethod
+    def _names(planning: dict[str, Any]) -> dict[str, dict[int, str]]:
+        """``{class: {uid: name}}`` of a planning."""
         names: dict[str, dict[int, str]] = {}
-        system = planning.get("system", {}) if isinstance(planning, dict) else {}
+        system = planning.get("system", {})
         from gtopt_shared.json_contracts import array_types  # noqa: PLC0415
 
         for key, cls in array_types("System").items():
@@ -703,7 +728,14 @@ class GtoptTools:
 
     def summarize_results(self, output_dir: str, top: int = 20) -> SummaryResult:
         """KPIs of a solved case: objective, costs, LMPs, dispatch, investments."""
-        from gtopt_pricing_uplift._data import load_series  # noqa: PLC0415
+        from gtopt_pricing_uplift._data import (  # noqa: PLC0415
+            Case,
+            expected_stage_values,
+            load_series,
+            load_stage_series,
+            scenario_weights,
+            scene_weights,
+        )
         from gtopt_results_summary.summary import (  # noqa: PLC0415
             _read_output_dir,
             summarize_output_dict,
@@ -713,7 +745,8 @@ class GtoptTools:
         results = _read_output_dir(out)
         tables = sorted(results.get("outputs", {}))
         kpi = summarize_output_dict(results)
-        names = self._names(out)
+        planning = self._run_planning(out)
+        names = self._names(planning)
         notes: list[str] = []
         top = max(1, min(int(top), 1000))
 
@@ -739,14 +772,17 @@ class GtoptTools:
                 "block) cell, unweighted"
             )
 
+        # every scene of an SDDP run builds its own capacity: expected MW
+        case = Case(planning, out, scenario_weight=scenario_weights(planning))
+        scenes = scene_weights(case)
         investments: list[dict[str, Any]] = []
         for key in tables:
             cls, _, stem = key.rpartition("/")
             if stem != "capainst_sol" or not cls:
                 continue
-            series = load_series(out, key) or {}
+            installed = expected_stage_values(load_stage_series(out, key, case), scenes)
             last: dict[int, tuple[int, float]] = {}
-            for (_sc, st, _bl, uid), value in series.items():
+            for (st, uid), value in installed.items():
                 if uid not in last or st >= last[uid][0]:
                     last[uid] = (st, value)
             for uid, (stage, value) in sorted(last.items()):
@@ -759,6 +795,16 @@ class GtoptTools:
                         "installed": value,
                     }
                 )
+
+        if investments and scenes:
+            notes.append(
+                "installed capacities are probability-weighted means over the scenes"
+            )
+        elif investments and not planning:
+            notes.append(
+                "no planning found: with several scenes, installed capacities "
+                "are those of one scene"
+            )
 
         emissions: dict[str, Any] = {}
         for key in tables:
@@ -881,11 +927,16 @@ class GtoptTools:
         from gtopt_cost_recovery.recovery import (  # noqa: PLC0415
             _social_rate,
             _stage_table,
+            apply_risk_weights,
         )
         from gtopt_pricing_uplift._data import (  # noqa: PLC0415
             load_case,
             load_series,
             resolve_ref,
+        )
+        from gtopt_shared.risk_measure import (  # noqa: PLC0415
+            read_risk_measure_csv,
+            rescale_duals,
         )
 
         empty: dict[str, Any] = {
@@ -907,7 +958,9 @@ class GtoptTools:
         if bus_uid is None:
             return empty
         stages = _stage_table(case.planning, _social_rate(case.planning))
-        prices = load_series(out, "Bus/balance_dual") or {}
+        # as compute_recovery: physical prices, risk-adjusted probabilities
+        dual_scale = apply_risk_weights(case, read_risk_measure_csv(out))
+        prices = rescale_duals(load_series(out, "Bus/balance_dual") or {}, dual_scale)
         output = load_series(out, "Generator/generation_sol") or {}
         energy = money = weight = lam_w = 0.0
         for periods in case.periods.values():

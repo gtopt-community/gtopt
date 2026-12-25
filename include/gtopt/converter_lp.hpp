@@ -58,12 +58,22 @@ public:
   /// with ``commitment``).
   static constexpr std::string_view ChargeDischargeExclusiveName {
       "charge_discharge_exclusive"};
+  /// Single charge/discharge mode binary (``Converter.mode_binary`` /
+  /// ``model_options.battery_mode_binary``): one per-block column ``z``
+  /// (``mode``, 1 = discharge mode) with ``gen ≤ Pd·z``
+  /// (``mode_discharge``) and ``load ≤ Pc·(1 − z)`` (``mode_charge``).
+  static constexpr std::string_view ModeName {"mode"};
+  static constexpr std::string_view ModeDischargeName {"mode_discharge"};
+  static constexpr std::string_view ModeChargeName {"mode_charge"};
   /// Battery power-envelope valid inequality (default ON,
   /// ``model_options.battery_power_envelope``):
   /// ``p_charge/Pc_max + p_discharge/Pd_max ≤ 1`` per block, emitted
   /// row-scaled by ``max(Pc_max, Pd_max)`` so it stays in MW units.
   /// Cuts simultaneous full-power charge + discharge.
   static constexpr std::string_view PowerEnvelopeName {"power_envelope"};
+  /// `capainst + flow ≥ 0`: the charge side of the capacity row of an
+  /// expandable converter with one signed flow (lossless mode).
+  static constexpr std::string_view CapacityChargeName {"capacity_charge"};
   /// Native BESS reserve rows (``Battery.reserve_sustain_hours`` set):
   /// power headroom (``pd − pc + Σr_up ≤ Pd``, ``pc + Σr_dn ≤ Pc``) and
   /// state-of-charge sufficiency (``e − (T/ηd)Σr_up ≥ e_min``,
@@ -126,8 +136,82 @@ public:
 
   bool add_to_output(OutputContext& out) const;
 
+  /// Single mode binary columns / bound rows per (scenario, stage),
+  /// keyed by block (empty when the converter has no mode binary).
+  [[nodiscard]] const STBIndexHolder<ColIndex>& mode_cols() const noexcept
+  {
+    return mode_cols_;
+  }
+  [[nodiscard]] const STBIndexHolder<RowIndex>& mode_discharge_rows()
+      const noexcept
+  {
+    return mode_discharge_rows_;
+  }
+  [[nodiscard]] const STBIndexHolder<RowIndex>& mode_charge_rows()
+      const noexcept
+  {
+    return mode_charge_rows_;
+  }
+
 private:
+  /// One block of a lossless battery: its four columns become one signed
+  /// flow (`generation`, followed by `fout`).
+  struct SignedBlock
+  {
+    ColIndex generation;
+    ColIndex load;
+    ColIndex fout;
+    ColIndex finp;
+    double rate {1.0};
+    std::optional<ColIndex> capacity_col {};
+    std::optional<double> capacity {};  ///< fixed rating of an unbuilt axis
+    BlockContext context;
+  };
+  void add_signed_block(LinearProblem& lp,
+                        const SignedBlock& b,
+                        BIndexHolder<RowIndex>& crows) const;
+
+  /// A floor of one mode of the signed flow, held only while that mode is
+  /// on (``Converter.commitment``).
+  struct SignedFloor
+  {
+    ColIndex flow;  ///< Signed flow (positive = discharge) [MW]
+    double floor {0.0};  ///< Minimum power of the mode [MW]
+    bool charging {false};  ///< The mode is the negative direction
+  };
+  /// Mode binary u and the rows ``floor·u − opposite·(1−u) ≤ q ≤
+  /// rating·u`` on the power q of the gated mode.
+  void add_signed_floor(SystemContext& sc,
+                        const ScenarioLP& scenario,
+                        const StageLP& stage,
+                        LinearProblem& lp,
+                        BlockUid buid,
+                        const SignedFloor& f) const;
+
+  /// What the converter's mode commitments look like in one
+  /// (scenario, stage), for the single mode binary.
+  struct ModeContext
+  {
+    bool committed {false};  ///< a mode commitment owns the exclusivity
+    bool signed_flow {false};  ///< one signed flow: nothing to exclude
+  };
+  /// Emit the single mode binary of one (scenario, stage) when
+  /// ``Converter.mode_binary`` (or the global option) asks for it.
+  void add_mode_binary(SystemContext& sc,
+                       const ScenarioLP& scenario,
+                       const StageLP& stage,
+                       LinearProblem& lp,
+                       const BIndexHolder<ColIndex>& gen_cols,
+                       const BIndexHolder<ColIndex>& demand_cols,
+                       ModeContext mode);
+
   OptTRealSched conversion_rate;
+
+  /// Per-block single mode binary columns (``mode``) and their bound
+  /// rows (duals written as ``mode_discharge_dual`` / ``mode_charge_dual``).
+  STBIndexHolder<ColIndex> mode_cols_;
+  STBIndexHolder<RowIndex> mode_discharge_rows_;
+  STBIndexHolder<RowIndex> mode_charge_rows_;
 
   STBIndexHolder<RowIndex> generation_rows;
   STBIndexHolder<RowIndex> demand_rows;

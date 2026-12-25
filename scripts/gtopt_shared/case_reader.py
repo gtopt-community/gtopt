@@ -34,8 +34,8 @@ from typing import Any, Mapping
 
 import numpy as np
 
+from gtopt_shared.case_files import load_case_planning
 from gtopt_shared.csv_dialect import csv_settings_from_options
-from gtopt_shared.json_input import load_json
 from gtopt_shared.field_sched import (
     build_table_path,
     find_table_file,
@@ -180,7 +180,7 @@ class GtoptCase:
     def load(cls, json_path: str | Path) -> GtoptCase:
         """Load a planning JSON file."""
         path = Path(json_path)
-        planning = load_json(path)
+        planning = load_case_planning(path)
         return cls(planning, path.parent)
 
     # ── system access ──────────────────────────────────────────────────

@@ -29,6 +29,7 @@ using gtopt::MipStartPeakInjection;
 using gtopt::MipStartRelax;
 using gtopt::MipStartRound;
 using gtopt::MipStartScipRepair;
+using gtopt::MipStartSkipProven;
 using gtopt::MipStartUnservedGuard;
 using gtopt::MipStartWindow;
 using gtopt::MipUnservedCheck;
@@ -160,7 +161,11 @@ struct json_data_contract<MipStartRelax>
   using constructor_t = MipStartRelaxConstructor;
 
   using type =
-      json_member_list<json_class_null<"solver_options", SolverOptions>,
+      // A per-pass block: overlaid on the solve's options in
+      // apply_mip_start, so an omitted field must keep its sentinel (the
+      // top-level defaults, threads = 2 / barrier / scaling, would override
+      // the user's solver_options, e.g. threads = 8 -> 2).
+      json_member_list<json_pass_solver_options_null<"solver_options">,
                        json_bool_null<"check", OptBool>,
                        json_bool_null<"report_saturated", OptBool>,
                        json_string_null<"on_infeasible", OptName>>;
@@ -199,16 +204,77 @@ struct json_data_contract<MipStartRound>
 
 // ── MipStartDive ────────────────────────────────────────────────────────────
 
+struct MipStartDiveConstructor
+{
+  [[nodiscard]] MipStartDive operator()(OptBool enabled,
+                                        OptBool propagate,
+                                        OptBool verify,
+                                        OptInt repair_rounds,
+                                        OptBool sub_mip,
+                                        OptReal sub_mip_time_limit,
+                                        OptReal penalty,
+                                        OptName elastic_algorithm_str,
+                                        OptBool verify_crossover,
+                                        OptBool elastic_crossover,
+                                        OptBool polish_vertex,
+                                        OptName polish_algorithm_str,
+                                        OptReal elastic_time_limit,
+                                        OptBool verify_unclear_retry,
+                                        OptBool repair_by_unit,
+                                        OptReal verify_accept_tol,
+                                        OptReal repair_move_tol) const
+  {
+    MipStartDive opts {
+        .enabled = enabled,
+        .propagate = propagate,
+        .verify = verify,
+        .repair_rounds = repair_rounds,
+        .sub_mip = sub_mip,
+        .sub_mip_time_limit = sub_mip_time_limit,
+        .penalty = penalty,
+        .verify_crossover = verify_crossover,
+        .verify_unclear_retry = verify_unclear_retry,
+        .verify_accept_tol = verify_accept_tol,
+        .elastic_crossover = elastic_crossover,
+        .polish_vertex = polish_vertex,
+        .elastic_time_limit = elastic_time_limit,
+        .repair_by_unit = repair_by_unit,
+        .repair_move_tol = repair_move_tol,
+    };
+    if (elastic_algorithm_str) {
+      opts.elastic_algorithm = gtopt::require_enum<LPAlgo>(
+          "elastic_algorithm", *elastic_algorithm_str);
+    }
+    if (polish_algorithm_str) {
+      opts.polish_algorithm = gtopt::require_enum<LPAlgo>(
+          "polish_algorithm", *polish_algorithm_str);
+    }
+    return opts;
+  }
+};
+
 template<>
 struct json_data_contract<MipStartDive>
 {
+  using constructor_t = MipStartDiveConstructor;
+
   using type = json_member_list<json_bool_null<"enabled", OptBool>,
                                 json_bool_null<"propagate", OptBool>,
                                 json_bool_null<"verify", OptBool>,
                                 json_number_null<"repair_rounds", OptInt>,
                                 json_bool_null<"sub_mip", OptBool>,
                                 json_number_null<"sub_mip_time_limit", OptReal>,
-                                json_number_null<"penalty", OptReal>>;
+                                json_number_null<"penalty", OptReal>,
+                                json_string_null<"elastic_algorithm", OptName>,
+                                json_bool_null<"verify_crossover", OptBool>,
+                                json_bool_null<"elastic_crossover", OptBool>,
+                                json_bool_null<"polish_vertex", OptBool>,
+                                json_string_null<"polish_algorithm", OptName>,
+                                json_number_null<"elastic_time_limit", OptReal>,
+                                json_bool_null<"verify_unclear_retry", OptBool>,
+                                json_bool_null<"repair_by_unit", OptBool>,
+                                json_number_null<"verify_accept_tol", OptReal>,
+                                json_number_null<"repair_move_tol", OptReal>>;
 
   static auto to_json_data(MipStartDive const& opt)
   {
@@ -218,7 +284,17 @@ struct json_data_contract<MipStartDive>
                              opt.repair_rounds,
                              opt.sub_mip,
                              opt.sub_mip_time_limit,
-                             opt.penalty);
+                             opt.penalty,
+                             detail::enum_to_opt_name(opt.elastic_algorithm),
+                             opt.verify_crossover,
+                             opt.elastic_crossover,
+                             opt.polish_vertex,
+                             detail::enum_to_opt_name(opt.polish_algorithm),
+                             opt.elastic_time_limit,
+                             opt.verify_unclear_retry,
+                             opt.repair_by_unit,
+                             opt.verify_accept_tol,
+                             opt.repair_move_tol);
   }
 };
 
@@ -253,12 +329,16 @@ struct json_data_contract<MipStartUnservedGuard>
   using type = json_member_list<json_bool_null<"enabled", OptBool>,
                                 json_bool_null<"drop_on_fail", OptBool>,
                                 json_number_null<"tolerance", OptReal>,
-                                json_number_null<"repair_rounds", OptInt>>;
+                                json_number_null<"repair_rounds", OptInt>,
+                                json_bool_null<"rerun_unguarded", OptBool>>;
 
   static auto to_json_data(MipStartUnservedGuard const& opt)
   {
-    return gtopt::json_tuple(
-        opt.enabled, opt.drop_on_fail, opt.tolerance, opt.repair_rounds);
+    return gtopt::json_tuple(opt.enabled,
+                             opt.drop_on_fail,
+                             opt.tolerance,
+                             opt.repair_rounds,
+                             opt.rerun_unguarded);
   }
 };
 
@@ -291,12 +371,14 @@ struct json_data_contract<MipUnservedCheck>
 
 struct MipStartInjectConstructor
 {
-  [[nodiscard]] MipStartInject operator()(OptName effort_str) const
+  [[nodiscard]] MipStartInject operator()(OptName effort_str,
+                                          OptBool root_basis) const
   {
     MipStartInject opts;
     if (effort_str) {
       opts.effort = gtopt::require_enum<MipStartEffort>("effort", *effort_str);
     }
+    opts.root_basis = root_basis;
     return opts;
   }
 };
@@ -306,11 +388,27 @@ struct json_data_contract<MipStartInject>
 {
   using constructor_t = MipStartInjectConstructor;
 
-  using type = json_member_list<json_string_null<"effort", OptName>>;
+  using type = json_member_list<json_string_null<"effort", OptName>,
+                                json_bool_null<"root_basis", OptBool>>;
 
   static auto to_json_data(MipStartInject const& opt)
   {
-    return gtopt::json_tuple(detail::enum_to_opt_name(opt.effort));
+    return gtopt::json_tuple(detail::enum_to_opt_name(opt.effort),
+                             opt.root_basis);
+  }
+};
+
+// ── MipStartSkipProven ──────────────────────────────────────────────────────
+
+template<>
+struct json_data_contract<MipStartSkipProven>
+{
+  using type = json_member_list<json_bool_null<"enabled", OptBool>,
+                                json_number_null<"gap_factor", OptReal>>;
+
+  static auto to_json_data(MipStartSkipProven const& opt)
+  {
+    return gtopt::json_tuple(opt.enabled, opt.gap_factor);
   }
 };
 
@@ -334,7 +432,10 @@ struct MipStartOptionsConstructor
       OptBool skip_relaxation,
       OptName root_basis_cache_file,
       OptBool root_basis_cache_refresh,
-      OptName root_basis_cache_algorithm) const
+      OptName root_basis_cache_algorithm,
+      std::optional<MipStartSkipProven> skip_proven,
+      OptBool reuse_verify_basis,
+      OptBool reuse_verify_solution) const
   {
     return MipStartOptions {
         .enabled = enabled,
@@ -353,6 +454,9 @@ struct MipStartOptionsConstructor
         .root_basis_cache_file = std::move(root_basis_cache_file),
         .root_basis_cache_refresh = root_basis_cache_refresh,
         .root_basis_cache_algorithm = std::move(root_basis_cache_algorithm),
+        .skip_proven = skip_proven.value_or(MipStartSkipProven {}),
+        .reuse_verify_basis = reuse_verify_basis,
+        .reuse_verify_solution = reuse_verify_solution,
     };
   }
 };
@@ -378,7 +482,10 @@ struct json_data_contract<MipStartOptions>
                        json_bool_null<"skip_relaxation", OptBool>,
                        json_string_null<"root_basis_cache_file", OptName>,
                        json_bool_null<"root_basis_cache_refresh", OptBool>,
-                       json_string_null<"root_basis_cache_algorithm", OptName>>;
+                       json_string_null<"root_basis_cache_algorithm", OptName>,
+                       json_class_null<"skip_proven", MipStartSkipProven>,
+                       json_bool_null<"reuse_verify_basis", OptBool>,
+                       json_bool_null<"reuse_verify_solution", OptBool>>;
 
   static auto to_json_data(MipStartOptions const& opt)
   {
@@ -398,7 +505,10 @@ struct json_data_contract<MipStartOptions>
         opt.skip_relaxation,
         opt.root_basis_cache_file,
         opt.root_basis_cache_refresh,
-        opt.root_basis_cache_algorithm);
+        opt.root_basis_cache_algorithm,
+        std::optional<MipStartSkipProven> {opt.skip_proven},
+        opt.reuse_verify_basis,
+        opt.reuse_verify_solution);
   }
 };
 

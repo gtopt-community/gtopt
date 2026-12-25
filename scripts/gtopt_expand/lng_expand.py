@@ -25,11 +25,14 @@ PLP field mapping
      - ``eini``
      - m³
    * - CVer
-     - ``spillway_cost``
-     - $/m³ (``genpdgnl.f:133``).  Only with ``allow_venting``
-       (``plp2gtopt --legacy-profile cen``).  Default: LNG is never
-       vented, so the vent column is disabled (``spillway_capacity = 0``)
-       and the tank's hard ``emax`` is the room bound for each cargo.
+     - ``flare_cost``
+     - $/m³ LNG (``genpdgnl.f:133``) ÷ ``regas_factor`` 0.6 → $/km³ of
+       gas.  Only with ``allow_venting`` (``plp2gtopt --legacy-profile
+       cen``): ``surplus_mode = "flare"`` at a terminal-local GasNode
+       ``<name>_gas`` (the gas-side flare needs one), with
+       ``flare_capacity`` = 0.6 × VMax km³/h (PLP's vent is uncapped).
+       Default: LNG is never vented (``surplus_mode`` unset = hard) and
+       the tank's hard ``emax`` is the room bound for each cargo.
    * - CAlm
      - ``ecost``
      - PLP: $/m³/day on the end-of-stage volume (``genpdgnl.f:132,339``).
@@ -73,6 +76,9 @@ _MWH_TO_GJ = 3.6
 #: (``genpdgnl.f:339``) turns it into $/m³/h, and the objective charges
 #: ``CAlm/24 × edur`` on the end-of-stage volume (``genpdgnl.f:132``).
 _HOURS_PER_DAY = 24.0
+
+# gtopt LngTerminal.default_regas_factor [km³ gas per m³ LNG].
+_REGAS_FACTOR = 0.6
 
 #: Accepted MWh-per-volume-unit range of an LP carrier (owner rule: the
 #: MWh factor of every carrier lies in [0.1, 100], ideally ~1).
@@ -158,10 +164,12 @@ def expand_terminal(
         convert the per-day holding cost CAlm; without it a non-zero CAlm
         is dropped with a warning.
     allow_venting:
-        Keep PLP's priced vent (``spillway_cost = CVer``, the PLP-parity
-        form).  Default ``False``: LNG is never vented, the vent column is
-        disabled and the gas must be burned before the tank's ``emax``
-        room bound is hit.
+        Keep PLP's priced vent (the PLP-parity form): ``surplus_mode =
+        "flare"`` at the GasNode ``<name>_gas`` (see
+        :func:`flare_gas_node`), ``flare_cost = CVer / 0.6`` [$/km³] and
+        an uncapped-in-practice ``flare_capacity = 0.6 × VMax`` [km³/h].
+        Default ``False``: LNG is never vented (hard take-or-pay) and the
+        gas must be burned before the tank's ``emax`` room bound is hit.
 
     Returns
     -------
@@ -197,10 +205,15 @@ def expand_terminal(
         "use_state_variable": True,
     }
     if allow_venting:
-        result["spillway_cost"] = float(terminal["cver"])
-    else:
-        # No vent column: LNG is burned, never vented.
-        result["spillway_capacity"] = 0.0
+        # PLP's vent is a liquid outlet at CVer [$/m³ LNG]; gtopt flares
+        # vapour at the terminal's gas node, so the cost goes per km³ of
+        # gas and the uncapped PLP vent becomes one tank volume per hour.
+        result["surplus_mode"] = "flare"
+        result["gas_node"] = flare_gas_node_name(str(terminal["name"]))
+        result["flare_cost"] = float(terminal["cver"]) / _REGAS_FACTOR
+        result["flare_capacity"] = _REGAS_FACTOR * float(terminal["vmax"])
+    # Otherwise no outlet: surplus_mode unset = hard (LNG is burned,
+    # never vented).
 
     # Optional costs — only emit when non-zero
     calm = float(terminal.get("calm", 0.0))
@@ -264,6 +277,11 @@ def linked_generator_gcost(config: dict[str, Any]) -> dict[str, float]:
     return out
 
 
+def flare_gas_node_name(terminal_name: str) -> str:
+    """Name of the terminal-local GasNode of a PLP-parity vent."""
+    return f"{terminal_name}_gas"
+
+
 def expand_lng(
     config: dict[str, Any],
     num_stages: int,
@@ -289,22 +307,29 @@ def expand_lng(
     Returns
     -------
     dict
-        A system fragment: ``{"lng_terminal_array": [...]}``.
+        A system fragment: ``{"lng_terminal_array": [...]}``, plus the
+        terminal-local ``gas_node_array`` (uid = terminal uid) when
+        ``allow_venting`` gives the terminals a gas-side flare.
     """
     terminals = config.get("terminals", [])
     lng_array = []
+    gas_nodes = []
     for idx, terminal in enumerate(terminals):
         uid = uid_start + idx
-        lng_array.append(
-            expand_terminal(
-                terminal,
-                uid,
-                num_stages,
-                stage_block_durations,
-                allow_venting=allow_venting,
-            )
+        entry = expand_terminal(
+            terminal,
+            uid,
+            num_stages,
+            stage_block_durations,
+            allow_venting=allow_venting,
         )
-    return {"lng_terminal_array": lng_array}
+        lng_array.append(entry)
+        if "gas_node" in entry:
+            gas_nodes.append({"uid": uid, "name": entry["gas_node"]})
+    fragment: dict[str, Any] = {"lng_terminal_array": lng_array}
+    if gas_nodes:
+        fragment["gas_node_array"] = gas_nodes
+    return fragment
 
 
 def expand_lng_from_file(

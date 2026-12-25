@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <expected>
 #include <filesystem>
 #include <format>
 #include <limits>
@@ -20,6 +21,7 @@
 #include <ranges>
 #include <set>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <variant>
@@ -29,6 +31,7 @@
 #include <gtopt/contingency_check.hpp>
 #include <gtopt/cost_helper.hpp>
 #include <gtopt/csv_table_writer.hpp>
+#include <gtopt/generator_lp.hpp>
 #include <gtopt/line_lp.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/logging.hpp>
@@ -85,6 +88,8 @@ struct CtgItem
   Uid uid {unknown_uid};
   std::string name {};
   std::vector<std::size_t> lines {};
+  std::vector<std::size_t>
+      gens {};  ///< indices into SystemLP::elements<GeneratorLP>()
   ContingencyRating rating {ContingencyRating::ste};
   double penalty {0.0};
   const Active* active {nullptr};  ///< nullptr = always active
@@ -117,7 +122,7 @@ enum class RatingSource : std::uint8_t
   return "none";
 }
 
-struct Limit
+struct CheckLimit
 {
   double ab {kContingencyInf};
   double ba {kContingencyInf};
@@ -135,6 +140,12 @@ struct Topology
 {
   std::unique_ptr<ptdf::PtdfNetwork> net {};
   std::vector<int> branch_of_line {};  ///< line idx -> branch (-1: none)
+  /// Bus idx -> root of its tie component, the bus the network knows.
+  std::vector<int> bus_root {};
+  /// `report` mode: a series-compensated (negative reactance) branch in
+  /// service, which the LODF screening does not support (#1129).  The
+  /// topology has no `net` then and its blocks are not screened.
+  std::string compensated_line {};
 };
 
 /// Key of one checked pair (scenario, stage, block, contingency, line).
@@ -150,7 +161,7 @@ struct AddedRow
   const BlockLP* block {nullptr};
   std::size_t ctg {};
   std::size_t line {};
-  Limit limit {};
+  CheckLimit limit {};
   std::vector<std::pair<ColIndex, double>> terms {};
   int round {0};
 };
@@ -165,7 +176,7 @@ struct Violation
   double pre {0.0};
   double post {0.0};
   double excess {0.0};  ///< MW above the limit (> tolerance)
-  Limit limit {};
+  CheckLimit limit {};
   std::shared_ptr<const ptdf::Glodf> glodf {};
   int branch {-1};
   /// line index of each `glodf->outaged` branch (same order)
@@ -223,17 +234,23 @@ public:
   {
     return static_cast<int>(m_islanding_.size());
   }
+  /// Blocks left unscreened in `report` mode: their topology has a
+  /// series-compensated branch (#1129).
+  [[nodiscard]] int unscreened_blocks() const noexcept
+  {
+    return static_cast<int>(m_unscreened_.size());
+  }
   [[nodiscard]] const std::map<std::string, int>& rating_counts() const noexcept
   {
     return m_rating_counts_;
   }
 
 private:
-  [[nodiscard]] Limit limit_of(std::size_t li,
-                               ContingencyRating rating,
-                               const ScenarioLP& scenario,
-                               const StageLP& stage,
-                               BlockUid buid) const;
+  [[nodiscard]] CheckLimit limit_of(std::size_t li,
+                                    ContingencyRating rating,
+                                    const ScenarioLP& scenario,
+                                    const StageLP& stage,
+                                    BlockUid buid) const;
   [[nodiscard]] static bool ctg_active(const CtgItem& c, const StageLP& stage);
   [[nodiscard]] std::expected<Topology*, Error> topology(
       const ScenarioLP& scenario, const StageLP& stage, BlockUid buid);
@@ -248,12 +265,14 @@ private:
   std::vector<int> m_bus_a_ {};
   std::vector<int> m_bus_b_ {};
   std::vector<bool> m_monitored_flag_ {};
+  std::vector<int> m_gen_bus_ {};
   int m_num_buses_ {0};
   std::vector<int> m_pref_refs_ {};
   std::vector<CtgItem> m_ctg_ {};
   std::map<std::pair<Uid, std::vector<std::uint8_t>>, Topology> m_topo_ {};
   std::map<PairKey, AddedRow> m_rows_ {};
   std::set<std::pair<Uid, std::size_t>> m_islanding_ {};
+  std::set<std::tuple<Uid, Uid, Uid>> m_unscreened_ {};
   std::map<std::string, int> m_rating_counts_ {};
   std::set<std::string> m_warned_ {};
 };
@@ -309,16 +328,39 @@ std::expected<void, Error> Screener::prepare()
     return l.kvl_kind(first_stage.uid(), opts);
   };
 
+  const auto& gens = m_system_.elements<GeneratorLP>();
+  m_gen_bus_.assign(gens.size(), -1);
+  for (const auto& [gi, g] : gtopt::compat::enumerate(gens)) {
+    try {
+      m_gen_bus_[gi] = static_cast<int>(m_system_.element_index(g.bus_sid()));
+    } catch (const std::out_of_range&) {
+      m_gen_bus_[gi] = -1;
+    }
+  }
+  const auto gen_by_sid = [&](const SingleId& sid) -> std::optional<std::size_t>
+  {
+    for (std::size_t i = 0; i < gens.size(); ++i) {
+      const auto& g = gens[i].generator();
+      if (std::holds_alternative<Uid>(sid) ? g.uid == std::get<Uid>(sid)
+                                           : g.name == std::get<Name>(sid))
+      {
+        return i;
+      }
+    }
+    return std::nullopt;
+  };
+
   Uid max_uid = 0;
   std::set<std::size_t> single;
+  std::set<std::size_t> single_gen;
   for (const auto& c : m_system_.system().contingency_array) {
     max_uid = std::max(max_uid, c.uid);
-    if (!c.generators.empty()) {
+    if (!c.generators.empty() && m_cfg_.mode == ContingencyMode::preventive) {
       return std::unexpected(Error {
           .code = ErrorCode::InvalidInput,
           .message =
-              std::format("Contingency '{}': generator contingencies are not "
-                          "implemented yet (Phase 1)",
+              std::format("Contingency '{}': generator outages require "
+                          "contingency_mode = 'corrective' (or 'report')",
                           c.name),
       });
     }
@@ -375,11 +417,33 @@ std::expected<void, Error> Screener::prepare()
         item.lines.push_back(*li);
       }
     }
-    if (item.lines.empty()) {
+    for (const auto& sid : c.generators) {
+      const auto gi = gen_by_sid(sid);
+      if (!gi || m_gen_bus_[*gi] < 0) {
+        return std::unexpected(Error {
+            .code = ErrorCode::InvalidInput,
+            .message = std::format(
+                "Contingency '{}': unknown or unmapped generator {}",
+                c.name,
+                std::holds_alternative<Uid>(sid)
+                    ? std::format("uid {}", std::get<Uid>(sid))
+                    : std::get<Name>(sid)),
+        });
+      }
+      if (std::ranges::find(item.gens, *gi) == item.gens.end()) {
+        item.gens.push_back(*gi);
+      }
+    }
+    if (item.lines.empty() && item.gens.empty()) {
       return std::unexpected(Error {
           .code = ErrorCode::InvalidInput,
-          .message = std::format("Contingency '{}': 'lines' is empty", c.name),
+          .message = std::format(
+              "Contingency '{}': both 'lines' and 'generators' are empty",
+              c.name),
       });
+    }
+    if (item.gens.size() == 1) {
+      single_gen.insert(item.gens.front());
     }
     if (c.monitored.has_value()) {
       std::vector<std::size_t> mon;
@@ -409,7 +473,9 @@ std::expected<void, Error> Screener::prepare()
     }
     m_ctg_.push_back(std::move(item));
   }
-  if (m_cfg_.auto_list == ContingencyAuto::lines) {
+  if (m_cfg_.auto_list == ContingencyAuto::lines
+      || m_cfg_.auto_list == ContingencyAuto::all)
+  {
     for (std::size_t li = 0; li < m_lines_.size(); ++li) {
       if (single.contains(li) || kind_of(li) != LineKvlKind::ac) {
         continue;
@@ -423,6 +489,33 @@ std::expected<void, Error> Screener::prepare()
           .uid = ++max_uid,
           .name = std::format("N-1 {}", m_lines_[li]->line().name),
           .lines = {li},
+          .rating = m_cfg_.rating,
+          .penalty = m_cfg_.penalty,
+      });
+    }
+  }
+  if (m_cfg_.auto_list == ContingencyAuto::generators
+      || m_cfg_.auto_list == ContingencyAuto::all)
+  {
+    if (m_cfg_.mode == ContingencyMode::preventive) {
+      return std::unexpected(Error {
+          .code = ErrorCode::InvalidInput,
+          .message = "contingency_auto = generators/all requires "
+                     "contingency_mode = 'corrective' (or 'report')",
+      });
+    }
+    for (std::size_t gi = 0; gi < gens.size(); ++gi) {
+      const double pmax =
+          gens[gi]
+              .param_pmax(first_stage.uid(), first_stage.blocks().front().uid())
+              .value_or(0.0);
+      if (single_gen.contains(gi) || !(pmax > 0.0)) {
+        continue;
+      }
+      m_ctg_.push_back(CtgItem {
+          .uid = ++max_uid,
+          .name = std::format("N-1 {}", gens[gi].generator().name),
+          .gens = {gi},
           .rating = m_cfg_.rating,
           .penalty = m_cfg_.penalty,
       });
@@ -446,11 +539,11 @@ bool Screener::ctg_active(const CtgItem& c, const StageLP& stage)
   return true;
 }
 
-Limit Screener::limit_of(std::size_t li,
-                         ContingencyRating rating,
-                         const ScenarioLP& scenario,
-                         const StageLP& stage,
-                         BlockUid buid) const
+CheckLimit Screener::limit_of(std::size_t li,
+                              ContingencyRating rating,
+                              const ScenarioLP& scenario,
+                              const StageLP& stage,
+                              BlockUid buid) const
 {
   const auto& line = *m_lines_[li];
   const auto su = stage.uid();
@@ -481,7 +574,7 @@ Limit Screener::limit_of(std::size_t li,
       }
     }
   };
-  Limit lim;
+  CheckLimit lim;
   pick(true, lim.ab, lim.src_ab);
   pick(false, lim.ba, lim.src_ba);
   return lim;
@@ -534,6 +627,10 @@ std::expected<Topology*, Error> Screener::topology(const ScenarioLP& scenario,
     }
   }
   Topology topo;
+  topo.bus_root.reserve(parent.size());
+  for (int n = 0; n < m_num_buses_; ++n) {
+    topo.bus_root.push_back(root(n));
+  }
   topo.branch_of_line.assign(m_lines_.size(), -1);
   std::vector<ptdf::Branch> branches;
   for (std::size_t li = 0; li < st.size(); ++li) {
@@ -552,14 +649,27 @@ std::expected<Topology*, Error> Screener::topology(const ScenarioLP& scenario,
     const double tau = l.param_tap_ratio(stage.uid()).value_or(1.0);
     const double x = tau * l.param_reactance(stage.uid()).value_or(0.0) / v2;
     if (x < 0.0) {
-      return std::unexpected(Error {
-          .code = ErrorCode::InvalidInput,
-          .message = std::format(
-              "contingency check: line '{}' has a negative series "
-              "reactance (series compensation), not supported by the "
-              "LODF screening",
-              l.line().name),
-      });
+      // Series compensation (#1129): B = A·diag(1/x)·Aᵀ is then indefinite
+      // and the screening's factorisation assumes b > 0.  `preventive`
+      // cannot secure the dispatch without the screening: an error.
+      // `report` leaves this topology's blocks unscreened (warned and
+      // counted in `unscreened_blocks`) and keeps the solve.
+      if (m_cfg_.mode != ContingencyMode::report) {
+        return std::unexpected(Error {
+            .code = ErrorCode::InvalidInput,
+            .message = std::format(
+                "contingency check: line '{}' has a negative series "
+                "reactance (series compensation), not supported by the "
+                "LODF screening; contingency_mode = 'report' skips the "
+                "blocks it is in service in",
+                l.line().name),
+        });
+      }
+      Topology unscreened;
+      unscreened.branch_of_line.assign(m_lines_.size(), -1);
+      unscreened.compensated_line = l.line().name;
+      return &m_topo_.emplace(std::move(key), std::move(unscreened))
+                  .first->second;
     }
     if (!(x > 0.0)) {
       continue;
@@ -605,6 +715,19 @@ std::expected<std::vector<Violation>, Error> Screener::check(bool full_pairs)
         if (!topo) {
           return std::unexpected(std::move(topo.error()));
         }
+        if ((*topo)->net == nullptr) {  // series-compensated (#1129)
+          m_unscreened_.emplace(
+              Uid {scenario.uid()}, Uid {stage.uid()}, Uid {buid});
+          if (m_warned_.insert((*topo)->compensated_line).second) {
+            SPDLOG_WARN(
+                "contingency check (report): line '{}' has a negative "
+                "series reactance (series compensation), not supported by "
+                "the LODF screening: the blocks it is in service in are not "
+                "screened",
+                (*topo)->compensated_line);
+          }
+          continue;
+        }
         auto& net = *(*topo)->net;
         const auto& bol = (*topo)->branch_of_line;
         // pre-contingency flows of the branches
@@ -627,17 +750,63 @@ std::expected<std::vector<Violation>, Error> Screener::check(bool full_pairs)
               out_line.push_back(l);
             }
           }
-          if (out_br.empty()) {
+          std::vector<double> df_gen(m_lines_.size(), 0.0);
+          if (!ctg.gens.empty()) {
+            std::vector<double> inj(static_cast<std::size_t>(m_num_buses_),
+                                    0.0);
+            bool any_gen = false;
+            for (const auto gi : ctg.gens) {
+              const auto& gcols =
+                  m_system_.elements<GeneratorLP>()[gi].lookup_generation_cols(
+                      scenario, stage);
+              if (const auto it = gcols.find(buid); it != gcols.end()) {
+                // at the tie root, the only node of the merged buses in
+                // the network; (1 - lossfactor) as in the bus balance
+                const auto& gen = m_system_.elements<GeneratorLP>()[gi];
+                const double injected =
+                    1.0 - gen.param_lossfactor(stage.uid(), buid).value_or(0.0);
+                inj[static_cast<std::size_t>(
+                    (*topo)->bus_root[static_cast<std::size_t>(
+                        m_gen_bus_[gi])])] -= injected * sol[it->second];
+                any_gen = true;
+              }
+            }
+            if (!any_gen && out_br.empty()) {
+              continue;
+            }
+            if (any_gen) {
+              auto th = net.angles(inj);
+              if (!th) {
+                return std::unexpected(Error {
+                    .code = ErrorCode::SolverError,
+                    .message = std::format("contingency check: {}", th.error()),
+                });
+              }
+              for (std::size_t m = 0; m < m_lines_.size(); ++m) {
+                if (bol[m] >= 0) {
+                  const auto& br =
+                      net.branches()[static_cast<std::size_t>(bol[m])];
+                  df_gen[m] = br.b
+                      * ((*th)[static_cast<std::size_t>(br.from)]
+                         - (*th)[static_cast<std::size_t>(br.to)]);
+                }
+              }
+            }
+          } else if (out_br.empty()) {
             continue;  // already out in this block
           }
-          auto g = net.glodf(out_br);
-          if (!g) {
-            return std::unexpected(Error {
-                .code = ErrorCode::SolverError,
-                .message = std::format("contingency check: {}", g.error()),
-            });
+          std::shared_ptr<const ptdf::Glodf> g;
+          if (!out_br.empty()) {
+            auto gr = net.glodf(out_br);
+            if (!gr) {
+              return std::unexpected(Error {
+                  .code = ErrorCode::SolverError,
+                  .message = std::format("contingency check: {}", gr.error()),
+              });
+            }
+            g = std::move(*gr);
           }
-          if ((*g)->islanding) {
+          if (g && g->islanding) {
             if (m_cfg_.islanding == ContingencyIslanding::error) {
               return std::unexpected(Error {
                   .code = ErrorCode::InvalidInput,
@@ -660,7 +829,8 @@ std::expected<std::vector<Violation>, Error> Screener::check(bool full_pairs)
             continue;
           }
           // the order of `glodf->outaged` (sorted branch indices)
-          const auto& og = (*g)->outaged;
+          const std::vector<int> empty_og;
+          const auto& og = g ? g->outaged : empty_og;
           std::vector<std::size_t> og_line(og.size());
           for (std::size_t j = 0; j < og.size(); ++j) {
             for (std::size_t q = 0; q < out_br.size(); ++q) {
@@ -679,10 +849,10 @@ std::expected<std::vector<Violation>, Error> Screener::check(bool full_pairs)
             {
               continue;
             }
-            double gmax = 0.0;
-            double post = f[m];
+            double gmax = ctg.gens.empty() ? 0.0 : 1.0;
+            double post = f[m] + df_gen[m];
             for (std::size_t j = 0; j < og.size(); ++j) {
-              const double gm = (*g)->at(bm, j);
+              const double gm = g->at(bm, j);
               gmax = std::max(gmax, std::abs(gm));
               post += gm * f[og_line[j]];
             }
@@ -705,7 +875,7 @@ std::expected<std::vector<Violation>, Error> Screener::check(bool full_pairs)
                   .post = post,
                   .excess = excess,
                   .limit = lim,
-                  .glodf = *g,
+                  .glodf = g,
                   .branch = bm,
                   .og_line = og_line,
               });
@@ -889,6 +1059,7 @@ void Screener::write_report(const std::vector<RoundLog>& rounds,
       {.name = "rating_ste", .kind = CsvKind::number},
       {.name = "rating_lte", .kind = CsvKind::number},
       {.name = "rating_normal", .kind = CsvKind::number},
+      {.name = "unscreened_blocks", .kind = CsvKind::number},
   }};
   const auto count = [&](std::string_view s)
   {
@@ -911,6 +1082,7 @@ void Screener::write_report(const std::vector<RoundLog>& rounds,
       num(count("ste")),
       num(count("lte")),
       num(count("normal")),
+      num(stats.unscreened_blocks),
   });
   for (const auto& [name, table] :
        {std::pair {"rounds", &rtab}, std::pair {"summary", &stab}})
@@ -957,7 +1129,7 @@ void Screener::write_report(const std::vector<RoundLog>& rounds,
     double limit {kContingencyInf};
     RatingSource src {RatingSource::none};
   };
-  const auto side = [](double post, const Limit& lim)
+  const auto side = [](double post, const CheckLimit& lim)
   {
     return post >= 0.0 ? Side {.limit = lim.ab, .src = lim.src_ab}
                        : Side {.limit = lim.ba, .src = lim.src_ba};
@@ -1062,6 +1234,135 @@ void Screener::write_report(const std::vector<RoundLog>& rounds,
   return m;
 }
 
+/// The re-solves of the `preventive` loop.
+///
+/// LP: one dual simplex per batch of rows (the new rows enter basic).
+///
+/// MIP: the post-MIP polish leaves the frozen-plan LP (integers pinned at
+/// the incumbent, `SolverBackend::unfix_mip`), so a re-solve alone would
+/// keep the commitment of the UNSECURED dispatch.  That cheap LP only
+/// collects rows: the C81 rows hold for every commitment, so none is
+/// wrong at another one.  Once it is secure, or infeasible, the plan is
+/// released and the full MIP re-solved with the rows; `mip_pending` says
+/// that rows were added since the last MIP solve, and the caller never
+/// stops while it is set.
+class PreventiveSolver
+{
+public:
+  PreventiveSolver(SystemLP& system, const SolverOptions& options)
+      : m_system_(system)
+      , m_options_(options)
+      , m_warm_(options)
+      , m_is_mip_(!system.linear_interface().declared_integer_cols().empty()
+                  || system.linear_interface().has_integer_cols()
+                  || system.linear_interface().sos2_set_count() > 0)
+  {
+    // a polish without crossover leaves no basis to start a dual simplex
+    if (!m_is_mip_ || options.mip_polish_crossover != CrossoverMode::none) {
+      m_warm_.algorithm = LPAlgo::dual;
+    }
+    keep_start();
+  }
+
+  /// Re-solve after `rows_added` (false: the MIP owed by earlier rounds).
+  [[nodiscard]] std::expected<void, Error> solve(bool rows_added)
+  {
+    if (!m_is_mip_) {
+      return checked(m_system_.resolve(m_warm_));
+    }
+    auto& li = m_system_.linear_interface();
+    m_mip_pending_ = m_mip_pending_ || rows_added;
+    if (rows_added && li.mip_fixed()) {
+      if (const auto lp = checked(m_system_.resolve(m_warm_)); lp) {
+        keep_start();
+        return {};
+      }
+      SPDLOG_INFO(
+          "contingency: the commitment of the last MIP cannot meet the "
+          "post-contingency rows; re-solving the MIP");
+    }
+    return solve_mip();
+  }
+
+  [[nodiscard]] bool is_mip() const noexcept { return m_is_mip_; }
+  /// Rows were added since the last MIP solve.
+  [[nodiscard]] bool mip_pending() const noexcept { return m_mip_pending_; }
+  [[nodiscard]] int mip_resolves() const noexcept { return m_mip_resolves_; }
+  /// Why the last MIP re-solve is not proven optimal (a limit stop with an
+  /// incumbent); empty otherwise.
+  [[nodiscard]] const std::string& incumbent_stop() const noexcept
+  {
+    return m_incumbent_stop_;
+  }
+
+private:
+  [[nodiscard]] static std::expected<void, Error> checked(
+      std::expected<int, Error> result)
+  {
+    if (!result) {
+      return std::unexpected(std::move(result.error()));
+    }
+    if (*result != 0) {
+      return std::unexpected(Error {
+          .code = ErrorCode::SolverError,
+          .message = std::format("LP not optimal (status {})", *result),
+      });
+    }
+    return {};
+  }
+
+  /// Copy the current solution: the MIP start of the next MIP re-solve.
+  void keep_start()
+  {
+    if (m_is_mip_) {
+      const auto x = m_system_.linear_interface().get_col_sol_raw();
+      m_start_.assign(x.begin(), x.end());
+    }
+  }
+
+  [[nodiscard]] std::expected<void, Error> solve_mip()
+  {
+    auto& li = m_system_.linear_interface();
+    if (li.mip_fixed()) {
+      std::ignore = li.unfix_mip();
+    }
+    // slack columns added since the copy start at 0 (`repair` fixes it)
+    m_start_.resize(static_cast<std::size_t>(li.get_numcols()), 0.0);
+    std::ignore = li.set_mip_start(m_start_, MipStartEffort::repair);
+    auto result = checked(m_system_.resolve(m_options_));
+    ++m_mip_resolves_;
+    m_incumbent_stop_.clear();
+    if (!result) {
+      // stopped at a limit with an incumbent: a secured dispatch, not
+      // proven optimal (the caller reports it so, as for the first MIP)
+      if (result.error().code != ErrorCode::SolverError
+          || !li.has_usable_solution())
+      {
+        return result;
+      }
+      if (!li.is_optimal()) {
+        li.mark_duals_unavailable();
+      }
+      m_incumbent_stop_ = std::move(result.error().message);
+    }
+    m_mip_pending_ = false;
+    keep_start();
+    return {};
+  }
+
+  // NOLINTBEGIN(cppcoreguidelines-avoid-const-or-ref-data-members)
+  // a short-lived helper of `contingency_refine`, never outlives either
+  SystemLP& m_system_;
+  const SolverOptions& m_options_;
+  // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
+  SolverOptions m_warm_;
+  bool m_is_mip_ {false};
+  bool m_mip_pending_ {false};
+  int m_mip_resolves_ {0};
+  std::string m_incumbent_stop_ {};
+  std::vector<double> m_start_ {};
+};
+
 }  // namespace
 
 std::expected<ContingencyStats, Error> contingency_refine(
@@ -1083,6 +1384,9 @@ std::expected<ContingencyStats, Error> contingency_refine(
     SPDLOG_WARN("contingency check: single-bus model, no network (skipped)");
     return stats;
   }
+  if (cfg->mode == ContingencyMode::corrective) {
+    return contingency_corrective_refine(system, solver_options, *cfg);
+  }
   if (opts.use_lindistflow()) {
     SPDLOG_WARN(
         "contingency check: the LODF screening is for the DC network "
@@ -1096,14 +1400,6 @@ std::expected<ContingencyStats, Error> contingency_refine(
         "approximate");
   }
   const auto& li = system.linear_interface();
-  if (cfg->mode == ContingencyMode::preventive && li.has_integer_cols()) {
-    return std::unexpected(Error {
-        .code = ErrorCode::InvalidInput,
-        .message = "contingency_mode = 'preventive' on a MIP (integer "
-                   "columns) is not implemented yet (Phase 1: LP-relaxation "
-                   "pre-screen + MIP re-solves); use 'report' or an LP",
-    });
-  }
   system.rebuild_collections_if_needed();
   Screener sc(system, *cfg);
   if (auto p = sc.prepare(); !p) {
@@ -1117,9 +1413,6 @@ std::expected<ContingencyStats, Error> contingency_refine(
         "contingency_auto = none)");
     return stats;
   }
-
-  SolverOptions warm = solver_options;
-  warm.algorithm = LPAlgo::dual;
 
   std::vector<RoundLog> rounds;
   const auto t0 = std::chrono::steady_clock::now();
@@ -1147,49 +1440,47 @@ std::expected<ContingencyStats, Error> contingency_refine(
   stats.max_initial = std::max(0.0, max_excess(*viol));
 
   if (cfg->mode == ContingencyMode::preventive) {
-    for (int round = 1; round <= cfg->max_rounds; ++round) {
-      if (count_real(*viol) == 0 && (!full || round != 1)) {
-        break;
-      }
+    PreventiveSolver solver(system, solver_options);
+    while (true) {
+      const int round = stats.rounds + 1;
       RoundLog log {
           .round = round,
           .violations = count_real(*viol),
           .max_violation = std::max(0.0, max_excess(*viol)),
       };
-      log.rows_added = sc.add_rows(*viol, round, full && round == 1);
-      if (log.rows_added == 0) {
-        break;  // only soft / tolerance-level violations remain
+      const bool take_all = full && round == 1;
+      if (round <= cfg->max_rounds && (log.violations > 0 || take_all)) {
+        // 0: only soft / tolerance-level violations remain
+        log.rows_added = sc.add_rows(*viol, round, take_all);
+      }
+      if (log.rows_added == 0 && !solver.mip_pending()) {
+        break;
       }
       stats.rows_added += log.rows_added;
-      auto result = system.resolve(warm);
-      if (!result) {
-        auto err = std::move(result.error());
+      if (auto solved = solver.solve(log.rows_added > 0); !solved) {
+        auto err = std::move(solved.error());
         err.message = std::format(
-            "contingency round {}: {} (hard post-contingency rows may be "
-            "infeasible: give contingency_penalty)",
+            "contingency round {}: {}; hard post-contingency rows may be "
+            "infeasible: give contingency_penalty",
             round,
             err.message);
         return std::unexpected(std::move(err));
       }
-      if (*result != 0) {
-        return std::unexpected(Error {
-            .code = ErrorCode::SolverError,
-            .message = std::format(
-                "contingency round {}: LP not optimal (status {}); hard "
-                "post-contingency rows may be infeasible: give "
-                "contingency_penalty",
-                round,
-                *result),
-        });
-      }
       stats.rounds = round;
+      stats.mip_resolves = solver.mip_resolves();
+      stats.incumbent_stop = solver.incumbent_stop();
       log.obj = li.get_obj_value();
       log.seconds = lap();
       rounds.push_back(log);
+      std::string_view what;
+      if (solver.is_mip()) {
+        what = solver.mip_pending() ? " (commitment fixed)" : " (MIP)";
+      }
       SPDLOG_INFO(
-          "contingency round {}: {} violation(s) (max {:.3f} MW), {} row(s) "
-          "added, obj {:.8g}",
+          "contingency round {}{}: {} violation(s) (max {:.3f} MW), {} "
+          "row(s) added, obj {:.8g}",
           round,
+          what,
           log.violations,
           log.max_violation,
           log.rows_added,
@@ -1213,7 +1504,10 @@ std::expected<ContingencyStats, Error> contingency_refine(
                 [&](const Violation& x) { return x.excess <= cfg->tolerance; });
   stats.residual_violations = static_cast<int>(viol->size());
   stats.max_residual = std::max(0.0, max_excess(*viol));
-  stats.converged = stats.residual_violations == 0;
+  stats.unscreened_blocks = sc.unscreened_blocks();
+  // an unscreened block proves nothing: not converged (#1129)
+  stats.converged =
+      stats.residual_violations == 0 && stats.unscreened_blocks == 0;
   stats.topologies = sc.num_topologies();
   stats.islanding_skipped = sc.islanding_skipped();
   if (cfg->mode == ContingencyMode::report) {
@@ -1232,7 +1526,14 @@ std::expected<ContingencyStats, Error> contingency_refine(
     const auto it = rc.find(std::string {s});
     return it == rc.end() ? 0 : it->second;
   };
-  if (stats.converged) {
+  if (stats.unscreened_blocks > 0) {
+    SPDLOG_WARN(
+        "contingency check ({}): {} block(s) not screened (series-compensated "
+        "branch in service); the outcome below covers the other blocks",
+        cfg->mode == ContingencyMode::report ? "report" : "preventive",
+        stats.unscreened_blocks);
+  }
+  if (stats.residual_violations == 0) {
     SPDLOG_INFO(
         "contingency check ({}): {} contingencies x {} monitored lines, {} "
         "topolog{}, {} row(s) in {} round(s), no violation above {} MW "

@@ -54,10 +54,11 @@ concurrency:
 # ---- Compiler selection ----
 # Change ACTIVE_COMPILER (and the four companion vars) to switch compilers.
 #
-#   GCC 14 (default — faster compile than Clang):
+#   GCC 15 (default — faster compile than Clang; the compiler the
+#   project is pinned to, via ubuntu-toolchain-r/test on ubuntu-24.04):
 #     ACTIVE_COMPILER: gcc
-#     CC: gcc-14  CXX: g++-14
-#     GCOV_TOOL: gcov-14
+#     CC: gcc-15  CXX: g++-15
+#     GCOV_TOOL: gcov-15
 #
 #   Clang 21:
 #     ACTIVE_COMPILER: clang
@@ -81,14 +82,13 @@ env:
   CTEST_OUTPUT_ON_FAILURE: 1
   CPM_SOURCE_CACHE: ${{ github.workspace }}/cpm_modules
   ACTIVE_COMPILER: gcc
-  CC: gcc-14
-  CXX: g++-14
-  GCOV_TOOL: gcov-14
-  # Every gtopt run in this workflow (ctest shards, e2e goldens, the SDDP
-  # validator's per-solver golden lookup, webservice / GUI integration
-  # jobs) uses the pinned HiGHS only: install-apt-deps runs with
-  # coinor 'false', so libgtopt_solver_highs.so is the only solver plugin
-  # built and shipped.
+  CC: gcc-15
+  CXX: g++-15
+  GCOV_TOOL: gcov-15
+  # Every gtopt run in this workflow (ctest, e2e goldens, SDDP validator's
+  # per-solver golden lookup, webservice / GUI integration jobs) uses the
+  # pinned HiGHS only: the runner has no COIN-OR (install-apt-deps default),
+  # so libgtopt_solver_highs.so is the only plugin built and shipped.
   GTOPT_SOLVER: highs
   # Set to 'true' to enable code coverage instrumentation and collection.
   # Leave 'false' for faster builds without coverage overhead.
@@ -107,7 +107,7 @@ jobs:
     permissions:
       contents: read
       actions: write  # prune superseded ccache snapshots
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # GCC 15 via toolchain PPA; the jobs share the binary
     # A cold-ccache build (a large dev->public sync, or an evicted cache)
     # plus building the pinned HiGHS took > 30 min on a 4-vCPU runner
     # (public run 45133362961 was killed at 282/293 targets); warm runs
@@ -120,6 +120,18 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      # Incremental testing: select the tests affected by this push / PR
+      # (tools/affected_tests.py).  Full selection on workflow_dispatch
+      # (unless full_run is off), with coverage, or when the base commit is
+      # unavailable; the job summary lists the selection and its reasons.
+      # A local nightly full run backstops it.
+      - name: affected tests
+        id: affected
+        uses: ./.github/actions/affected-tests
+        with:
+          full: ${{ (github.event_name == 'workflow_dispatch' && inputs.full_run) || env.ENABLE_COVERAGE == 'true' }}
+          title: Affected C++ tests
 
       # ccache must be set up before any compilation (including cmake feature
       # tests during configure).  Placing it first also means the cache is
@@ -175,13 +187,15 @@ jobs:
           # Ninja lets test objects compile alongside the library.
           extra-packages: ninja-build
 
-      # GCC 14 is pre-installed on ubuntu-latest; register unversioned
-      # alternatives so 'gcc', 'g++', and 'gcov' resolve to gcc-14.
+      # GCC 15 on ubuntu-24.04 comes from the ubuntu-toolchain-r/test
+      # PPA; register unversioned alternatives so 'gcc', 'g++', and
+      # 'gcov' resolve to gcc-15.
       - name: setup gcc
         if: env.ACTIVE_COMPILER == 'gcc'
         uses: ./.github/actions/install-gcc
         with:
-          version: 14
+          version: 15
+          toolchain-ppa: 'true'
 
       # Pinned HiGHS (see .github/actions/install-highs): the runner has no
       # HiGHS package, and an unpinned one makes HiGHS golden comparisons
@@ -243,6 +257,12 @@ jobs:
             grep -i highs configure.log || true
             exit 1
           fi
+          # The pinned gtopt fork (gtopt-community/HiGHS-dse), not upstream.
+          if ! grep -qF "Solver plugin: HiGHS DSE fork" configure.log; then
+            echo "::error::HiGHS plugin not built against the gtopt fork ${HIGHS_FORK_TAG}"
+            grep -i highs configure.log || true
+            exit 1
+          fi
           # HiGHS must be the ONLY solver plugin, so no test can silently
           # run on another backend.
           if grep -E 'Solver plugin: .* enabled' configure.log \
@@ -256,6 +276,7 @@ jobs:
           CXX: ${{ env.CXX }}
           HIGHS_PREFIX: ${{ steps.highs.outputs.prefix }}
           HIGHS_VERSION: ${{ steps.highs.outputs.version }}
+          HIGHS_FORK_TAG: ${{ steps.highs.outputs.fork-tag }}
 
       # `-k`: keep going after the first failing TU so one run reports every
       # GCC-only diagnostic (e.g. -Werror=range-loop-construct, which clang
@@ -377,16 +398,34 @@ jobs:
           else
             echo "::warning::libspdlog.so.1.17 not found under build/; downloaded gtopt may fail to run on a clean machine"
           fi
-          # Same for the pinned HiGHS (the runner has no system libhighs):
-          # the HiGHS plugin's DT_NEEDED is libhighs.so.1.
-          highs_so=$(find "$HOME"/opt/highs-*/lib -name 'libhighs.so.1' 2>/dev/null | head -n1)
-          if [ -n "$highs_so" ]; then
-            cp -L "$highs_so" build/standalone/libhighs.so.1
+          # Same for the pinned HiGHS (the consumer runners have no
+          # libhighs): the HiGHS plugin's DT_NEEDED is libhighs.so.1, and
+          # libhighs dlopen()s HiPO's libhighs_extras.so (OpenBLAS linked
+          # in) from its own directory.  Taken from the exact prefix the
+          # build linked against (install-highs), never a glob that could
+          # pick another HiGHS.  Only the ARTIFACT dir gets the copies, after
+          # ctest: a sibling libhighs.so.1 in build/plugins would shadow the
+          # pinned one through the plugin's $ORIGIN RUNPATH and break the
+          # ldd-based plugin checks (gtopt.plugin_runpath,
+          # gtopt.fake_solver_library.*).
+          highs_lib="${HIGHS_PREFIX}/lib"
+          for so in libhighs.so.1 libhighs_extras.so; do
+            if [ -e "$highs_lib/$so" ]; then
+              cp -L "$highs_lib/$so" "build/standalone/$so"
+            else
+              echo "::warning::$so not found in $highs_lib; the gtopt-binary-debug artifact lacks it"
+            fi
+          done
+          if [ -e build/plugins/libhighs.so.1 ]; then
+            echo "::error::build/plugins/libhighs.so.1 shadows the pinned HiGHS"
+            exit 1
           fi
           # Supply chain: every CPM dependency pinned by commit, and a
           # CycloneDX SBOM of this build (pinned source deps, HiGHS, Python
           # locks, system library versions, SHA-256 of binary + plugins).
           python3 tools/generate_sbom.py --check-pins
+          # Public URLs only (release.yml fails on it; warning here).
+          python3 tools/generate_sbom.py --check-public-urls
           python3 tools/generate_sbom.py --build-dir build \
             -o build/standalone/gtopt.cdx.json
           # The built-in option defaults file (issue #592): the binary reads
@@ -396,6 +435,8 @@ jobs:
           # does the same).
           cp build/share/gtopt/gtopt-defaults.conf build/standalone/
           ls -la build/standalone/
+        env:
+          HIGHS_PREFIX: ${{ steps.highs.outputs.prefix }}
 
       - name: upload gtopt binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -407,6 +448,7 @@ jobs:
             build/standalone/libgtopt_solver_*.so.build-id
             build/standalone/libspdlog.so.1.17
             build/standalone/libhighs.so.1
+            build/standalone/libhighs_extras.so
             build/standalone/gtopt.cdx.json
             build/standalone/gtopt-defaults.conf
           retention-days: 7
@@ -448,7 +490,7 @@ jobs:
       - name: collect coverage (unit + integration)
         if: env.ENABLE_COVERAGE == 'true'
         run: |
-          # Set up gcov tool: for clang create llvm-cov wrapper, for gcc use gcov-14 directly
+          # Set up gcov tool: for clang create llvm-cov wrapper, for gcc use $GCOV_TOOL (gcov-15) directly
           if [ "${{ env.ACTIVE_COMPILER }}" = "clang" ]; then
             printf '#!/bin/sh\nexec llvm-cov gcov "$@"\n' > /tmp/llvm-gcov.sh
             chmod +x /tmp/llvm-gcov.sh
@@ -656,7 +698,7 @@ jobs:
   # changed files on PRs/pushes, every TU nightly.
 
   webservice:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # GCC 15 via toolchain PPA; the jobs share the binary
     timeout-minutes: 15
     needs: build
 
@@ -726,7 +768,7 @@ jobs:
   # webservice via CMake, cached Next.js, and set up Node.  Running
   # them in one job removes ~45 s of duplicated setup overhead.
   test-installed-integrations:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # GCC 15 via toolchain PPA; the jobs share the binary
     timeout-minutes: 20
     needs: build
     name: test-installed-integrations (websrv + gui)
@@ -781,8 +823,10 @@ jobs:
           # DT_NEEDED libspdlog.so.1.17 via $ORIGIN (apt only ships 1.12).
           cp ${{ runner.temp }}/gtopt-bin/libspdlog.so.* $HOME/gtopt-install/bin/ 2>/dev/null || true
           # ...and the pinned libhighs.so.1 (DT_NEEDED of the HiGHS plugin,
-          # the only solver plugin; the runner has no system HiGHS).
-          cp ${{ runner.temp }}/gtopt-bin/libhighs.so.* $HOME/gtopt-install/bin/ 2>/dev/null || true
+          # the only solver plugin; the runner has no system HiGHS) with
+          # HiPO's libhighs_extras.so, which libhighs loads from its own dir.
+          cp ${{ runner.temp }}/gtopt-bin/libhighs.so.* ${{ runner.temp }}/gtopt-bin/libhighs_extras.so \
+            $HOME/gtopt-install/bin/ 2>/dev/null || true
           # Built-in option defaults at the fixed install-relative path.
           install -D -m 0644 ${{ runner.temp }}/gtopt-bin/gtopt-defaults.conf \
             $HOME/gtopt-install/share/gtopt/gtopt-defaults.conf

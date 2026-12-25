@@ -382,7 +382,9 @@ def test_state_variable_names() -> None:
         }
     }
     names = gc._build_state_variable_names(planning)  # noqa: SLF001
-    assert names == {"r_named", "j1", "j2", "bat"}
+    # Reservoir (not junction) names, as source/sddp_boundary_cuts.cpp
+    # resolves them; nameless elements contribute nothing.
+    assert names == {"r_named", "bat"}
 
 
 def test_schema_keys_issue_kinds(monkeypatch: pytest.MonkeyPatch) -> None:

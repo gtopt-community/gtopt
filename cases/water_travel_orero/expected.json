@@ -23,5 +23,15 @@
     "description": "Orero-Irving linear cascade: delays on turbine outlets and spills, steady Qmin in transit",
     "objective": 904180.4678778949,
     "rtol": 1e-06
+  },
+  "orero_periodic": {
+    "description": "Orero-Irving linear cascade: one periodic day, travel times wrapped around the day",
+    "objective": 904180.4678778949,
+    "rtol": 1e-06
+  },
+  "orero_periodic_outlet": {
+    "description": "Orero-Irving linear cascade: one periodic day, delays on turbine outlets and spills wrapped",
+    "objective": 904180.4678778949,
+    "rtol": 1e-06
   }
 }

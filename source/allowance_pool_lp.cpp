@@ -120,6 +120,8 @@ bool AllowancePoolLP::add_to_lp(SystemContext& sc,
       .class_name = Element::class_name.full_name(),
       .variable_uid = uid(),
       .energy_scale = energy_scale,
+      // Allowances: no energy meaning, never relaxed by the elastic clones.
+      .elastic_relax = false,
       .fixed_finp = fa_fixed.empty() ? nullptr : &fa_fixed,
   };
 

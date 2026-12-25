@@ -14,8 +14,10 @@
 #   c. IEEE 9-bus solves with HiGHS;
 #   d. a modified plugin (one byte appended) and an unlisted plugin are
 #      refused; a group-writable plugin is refused;
-#   e. GTOPT_SEALED_REQUIRE_SIGNATURE=1 with an unsigned manifest refuses
-#      every plugin;
+#   (b-d opt out of the signature with GTOPT_SEALED_REQUIRE_SIGNATURE=0:
+#   the manifest of this local install is unsigned)
+#   e. an unsigned manifest refuses every plugin by default and with
+#      GTOPT_SEALED_REQUIRE_SIGNATURE=1 (#1214 H11);
 #   f. the release packaging path, tools/package_sealed_release.sh (every
 #      built plugin + the libraries it loads, relink-only check,
 #      publication gate, nothing unlisted, --solvers from the installed
@@ -113,6 +115,10 @@ if [ "$only" != static ]; then
   "$here/relink_sealed.sh" -B "$dyn_build" --prefix "$dyn_prefix" "${extra[@]}"
   chmod -R go-w "$dyn_prefix"
   plugins=$dyn_prefix/lib/gtopt/plugins
+  # This install's manifest is unsigned (no release key here): b-d check
+  # the plugin verification itself, so they opt out of the signature a
+  # sealed install requires by default (#1214 H11); e checks the refusal.
+  export GTOPT_SEALED_REQUIRE_SIGNATURE=0
 
   say "installed sealed gtopt: verified plugins, planted plugin dir ignored"
   planted=$work/planted && rm -rf "$planted" && mkdir -p "$planted"
@@ -156,12 +162,20 @@ if [ "$only" != static ]; then
   chmod g+w "$hp"
   refused "group-writable plugin"
   chmod g-w "$hp"
-  o=$(GTOPT_SEALED_REQUIRE_SIGNATURE=1 "$dyn_prefix/bin/gtopt" --solvers 2>&1 || true)
-  grep -q 'requires one verified' <<< "$o" || {
-    printf '%s\n' "$o" >&2
-    echo "FAIL: an unsigned manifest was accepted under REQUIRE_SIGNATURE" >&2
-    exit 1
-  }
+  unset GTOPT_SEALED_REQUIRE_SIGNATURE
+  for req in default 1; do
+    if [ "$req" = default ]; then
+      o=$("$dyn_prefix/bin/gtopt" --solvers 2>&1 || true)
+    else
+      o=$(GTOPT_SEALED_REQUIRE_SIGNATURE=$req "$dyn_prefix/bin/gtopt" --solvers 2>&1 || true)
+    fi
+    if ! grep -q 'requires one verified' <<< "$o" ||
+      ! grep -q 'GTOPT_SEALED_REQUIRE_SIGNATURE=0' <<< "$o"; then
+      printf '%s\n' "$o" >&2
+      echo "FAIL: an unsigned manifest was accepted (REQUIRE_SIGNATURE $req)" >&2
+      exit 1
+    fi
+  done
   say "release packaging path (tools/package_sealed_release.sh, as release.yml)"
   rm -rf "$work/dist-sealed" "$work/stage-sealed"
   # The shared spdlog CPM builds (soname file, as release.yml ships it).

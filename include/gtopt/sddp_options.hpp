@@ -51,7 +51,8 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    * `ForwardSamplingMode` in `sddp_enums.hpp`. */
   std::optional<ForwardSamplingMode> forward_sampling_mode {};
   /** @brief Integer-cut mode for backward-pass cells whose LP carries
-   * integer columns: none (default, legacy) or strengthened
+   * integer columns: none (default; an integer-bearing cell still gets
+   * the strengthened cut, with one WARNING) or strengthened
    * (LP-relaxation cut + one-MIP Lagrangian intercept — Zou, Ahmed &
    * Sun 2019; see `IntegerCutsMode` in `sddp_enums.hpp` and
    * `docs/analysis/investigations/sddp/sddip_integer_expansion_2026-07.md`).
@@ -223,7 +224,8 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   OptBool fcut_log {};
   /** @brief Which failed backward apertures get their LP saved to
    *         `<log_directory>/aperture_failures/` (`none`, `no_cut`
-   *         (default), `all`).  See `ApertureFailureDump`.  CLI:
+   *         (default), `all`, `timed_out` = only the apertures that hit
+   *         `aperture_timeout`).  See `ApertureFailureDump`.  CLI:
    *         `--aperture-failure-dump`. */
   std::optional<ApertureFailureDump> aperture_failure_dump {};
   /** @brief Cap of aperture-failure dumps per run (default 20; also the
@@ -235,6 +237,14 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    *         numerics-emphasis rescue).  See `ApertureRescueMode`.  CLI:
    *         `--aperture-rescue`. */
   std::optional<ApertureRescueMode> aperture_rescue {};
+  /** @brief Handling of an aperture solve that hit `aperture_timeout`:
+   *         `elastic` (default) = solve its real-cost elastic clone cold
+   *         with barrier + crossover in a fresh `aperture_timeout` window
+   *         (zero slack → value cut, positive slack → feasibility-cut
+   *         path, failure → dropped as `timed_out_after_elastic`);
+   *         `none` = drop it (legacy).  See `ApertureTimeoutRetry`.  CLI:
+   *         `--aperture-timeout-retry`. */
+  std::optional<ApertureTimeoutRetry> aperture_timeout_retry {};
   /** @brief Infeasibility-loop dump threshold T: when a (scene, phase)
    *         reaches T forward elastic events, or a (scene, phase,
    *         aperture) T proven-infeasible aperture solves, its LP, trial
@@ -302,16 +312,18 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    * built for the k-th repetition, `Σ πᵢ xᵢ ≥ r` (r = Σ πᵢ·repairedᵢ),
    * gets
    *
-   *     r ← r + k·eps·max(1, |r|) + |Δ|,   Δ = Σ πᵢ (repairedᵢ − x̂ᵢ)
+   *     r ← r + k·eps·max(1, |r|)
    *
-   * (Δ = the elastic repair distance of the trial state x̂ measured on
-   * that aperture, in the cut's units).  The margin moves the cut
+   * (r already holds the elastic repair Δ = Σ πᵢ (repairedᵢ − x̂ᵢ) of
+   * the trial state x̂, so it is not charged twice).  The margin moves
+   * the cut
    * OUTWARD, as PLP's `rhs = rhs + FactEPS·|rhs|` (plp-agrespd.f:722,
    * :791): the next trial state lands strictly inside the aperture's
    * feasible region, which makes its LP numerically more feasible.  A
    * cut whose separation Δ is ~0 (`degenerate`, otherwise dropped) is
-   * kept once the margin separates it.  Capped by
-   * `aperture_fcut_max_repeats`. */
+   * kept once the margin separates it.  A margin > 0 is a heuristic,
+   * not a certified cut: it can remove states feasible by less than
+   * k·eps·max(1, |r|).  Capped by `aperture_fcut_max_repeats`. */
   OptReal aperture_fcut_eps {};
   /** @brief Feasibility cuts per (scene, phase, aperture) under
    *         `aperture_fcut_eps > 0`.  Once the repetition counter k
@@ -360,9 +372,11 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    *         replaced by a feasibility cut — and still let a convergence
    *         stop (gap, stationary, statistical) through.  Default 0 =
    *         the strict rule (any infeasible aperture blocks the stop).
+   *         The stationary stop counts only the dropped apertures
+   *         unless `stationary_stop_with_fcuts` is false.
    *         Example: 0.001 accepts up to 0.1 %.  An accepted stop logs
-   *         the count and the fraction.  The per-scene async gate stays
-   *         strict. */
+   *         the count and the fraction.  The per-scene async gate
+   *         applies it to the scene's own aperture solves. */
   OptReal aperture_drop_tolerance {};
   /** @brief Forward-pass infeasibility count threshold for switching
    *         from single_cut to multi_cut.  Default:
@@ -383,16 +397,19 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    */
   std::optional<Array<Uid>> apertures {};
 
-  /** @brief First-N selector applied to each phase's `Phase::apertures`.
+  /** @brief Per-phase aperture count: keeps N entries of each phase's
+   *  wettest → driest aperture order (`aperture_selection_mode` says
+   *  which N).
    *
    * - absent (nullopt) – no truncation; use the full per-phase list
    * - `0`              – no apertures (pure Benders, same as `apertures=[]`)
-   * - `N > 0`          – take `Phase::apertures.first(N)` per phase
+   * - `N > 0`          – keep N entries per phase (default rule
+   *                      `strata`: nested quantile points, weighted)
    *
-   * Designed to pair with the wettest-first sort applied to
-   * `Phase::apertures` by `plp2gtopt`: `num_apertures = N` picks the N
-   * wettest apertures *per phase*, without the writer having to
-   * materialise an explicit cross-phase UID whitelist.
+   * The order is the phase's wetness order (`aperture_order`): gtopt's
+   * own per-phase ranking by inflow energy (`"auto"`, the default for
+   * every case) — an index over the list, the list itself is never
+   * changed — or the list as written when set to `"given"` by hand.
    *
    * **Interaction with `apertures`**: the two compose.  `apertures` is
    * the global UID whitelist for `aperture_array` lookup; truncation
@@ -405,8 +422,8 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    *
    * **Cascade levels**: each `CascadeLevelMethod` can override
    * `num_apertures` via the existing `merge_opt` path — e.g. L0
-   * (uninodal) sets `num_apertures = 4`, L1 (transport) sets
-   * `num_apertures = 8`, L2 (full) leaves it absent (= all apertures
+   * (uninodal) sets `num_apertures = 5`, L1 (transport) sets
+   * `num_apertures = 9`, L2 (full) leaves it absent (= all apertures
    * per phase).  No `apertures` whitelist is needed at any level.
    */
   OptInt num_apertures {};
@@ -414,13 +431,26 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   /** @brief Selection rule used by `num_apertures` to pick a subset
    *  from each phase's `Phase::apertures` list.
    *
-   * - `"head"` (default): take the first N entries = the N **wettest**
-   *   apertures per phase.  Best when the level wants to concentrate
-   *   on the wet tail (e.g. cascade L0 uninodal).
-   * - `"stride"` / `"interleave"` / `"spread"`: take N entries evenly
-   *   spaced across the full ordered list (indices `i × total / N`).
-   *   Samples the full wetness spectrum — first pick is still wettest,
-   *   last pick is near driest.  Best for representative coverage.
+   * - `"strata"` (default since 1.5.0): N ranges around the quantile
+   *   points of the wetness order at cumulative water Σ p E = j / (N − 1)
+   *   of the list's water (two quantiles in one wet aperture count
+   *   once), each weighted by its own probability (never moved or
+   *   rescaled) and represented by its median aperture, moved wetter
+   *   inside its range only when the subset would be drier than the
+   *   whole list, at the least excess: never drier, as close as
+   *   possible.  The wettest / driest are not forced in and the subsets
+   *   are not nested in general.  Without per-phase
+   * energies (`aperture_order = "given"`, unrankable phase) it selects like
+   * `stride`.
+   * - `"strata_probability"`: as `"strata"`, the quantile points at
+   *   cumulative probability j / (N − 1).
+   * - `"head"` / `"first"`: take the first N entries = the N
+   *   **wettest** apertures per phase.  Concentrates on the wet tail.
+   * - `"stride"` / `"spread"` / `"interleave"`: N entries spread over
+   *   the M ordered apertures at positions `round(i × (M − 1) / (N − 1))`,
+   *   `i = 0..N-1` — the first pick is the wettest, the last the driest;
+   *   N = 1 keeps the middle entry (`M / 2`).  Samples the full wetness
+   *   spectrum (rounded since 1.5.0; truncated before).
    * - `"tail"` / `"last"`: take the last N entries = the N **driest**
    *   apertures per phase (mirror of `head`).  Useful for value-function
    *   exploration of dry-tail scenarios.
@@ -429,6 +459,20 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    * Each cascade level can override via its own `sddp_options`.
    */
   OptName aperture_selection_mode {};
+
+  /** @brief Quantile aperture selection: the exceedance probability in
+   *  [0, 1] of the per-phase hydrology `num_apertures` keeps.
+   *
+   * When set (and `num_apertures` is set), `num_apertures = N` keeps the
+   * N entries of the wettest → driest `Phase::apertures` list nearest
+   * this exceedance probability, weighted by `Phase::aperture_probabilities`
+   * when given (equal weights otherwise); `aperture_selection_mode` is
+   * then ignored.  `0.10` with `num_apertures = 1` is the P10 (wet, not
+   * extreme) hydrology; `0` is the wettest entry (= `head`), `1` the
+   * driest.  Unset (default): `aperture_selection_mode` decides.  Each
+   * cascade level can override it via its own `sddp_options`.
+   */
+  OptReal aperture_quantile {};
 
   /** @brief Wetness-order safeguard for `num_apertures` sub-selection.
    *
@@ -443,18 +487,46 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    * - `"off"`: no check.
    *
    * The check never changes what `head`/`tail`/`stride` select — it only
-   * advertises the order assumption is broken.
+   * advertises the order assumption is broken.  With `aperture_order =
+   * "auto"` (default) gtopt follows its own inflow-energy ranking for
+   * every phase list it can rank, so only the order of `"given"` cases
+   * (and the "could not verify" reasons) is reported.
    */
   OptName aperture_order_check {};
+
+  /** @brief Whose wetness order `num_apertures`, `aperture_solve_order`
+   *  and `aperture_failure_value = wettest` follow.
+   *
+   * - `"auto"` (default): gtopt ranks each phase's `Phase.apertures`
+   *   wettest → driest by its per-phase inflow energy (the measure of
+   *   `aperture_order_check`; stable, equal energies by ascending
+   *   aperture uid) and keeps that ranking as a per-phase index — the
+   *   list and the aperture data are never moved.  A phase that cannot
+   *   be ranked (no scenario-varying inflow, unreadable data, no
+   *   wetness spread) or has no list of its own keeps its order.
+   * - `"given"`: the list as written is the wetness order (identity
+   *   index).  Set by hand to keep a list's order (e.g. a converter's
+   *   own ranking); no converter writes it, `"auto"` is the default for
+   *   every case.
+   *
+   * See `ApertureOrder`.
+   */
+  OptName aperture_order {};
 
   /** @brief Order in which the backward pass solves the apertures of a
    *  (scene, phase), applied after `num_apertures` selected them.
    *
-   * - `"given"`: the order of `Phase::apertures` (`plp2gtopt` writes it
-   *   wettest → driest).
-   * - `"reverse"` (default): that list backwards (driest → wettest).
+   * - `"given"`: the phase's wetness order, wettest → driest (the
+   *   `aperture_order` index over `Phase::apertures`; the list as
+   *   written under `aperture_order = "given"`).
+   * - `"reverse"` (default): that order backwards (driest → wettest).
    * - `"uid"`: ascending aperture uid (PLP's order).
    *
+   * `given` and `reverse` are monotone sweeps of the wetness order: each
+   * aperture after a chunk's first re-solves with dual simplex from the
+   * previous one's basis (only the inflow bounds change), so neighbours
+   * in wetness should need fewer pivots than a shuffled order.  Parallel
+   * chunks (`aperture_chunk_mode`) are contiguous slices of this list.
    * Only the warm-chain pivot path changes: the aperture set, the
    * probabilities and so the expected cut are the same up to the choice
    * among degenerate optima.  A cascade applies the value to every level
@@ -514,6 +586,74 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    * remaining apertures.  Default 30 seconds.  0 = no timeout.
    */
   OptReal aperture_timeout {};
+
+  /** @brief Adaptive time-out of the warm aperture solves: k x the cold
+   *         barrier + crossover time of the (scene, phase) aperture LP.
+   *
+   * A warm aperture solve (dual simplex off the resident / seed basis) is
+   * normally much faster than a cold barrier + crossover, but now and then
+   * it stalls (CEN: dual 22.4 s / 39 708 it vs barrier + crossover 3.2 s on
+   * the same LP).  With k > 0 each (scene, phase) cell keeps a reference
+   * T_ref = wall seconds of a cold barrier + crossover solve of its
+   * aperture LP, and a warm aperture solve gets the time limit
+   * `min(aperture_timeout, max(2 s, k * T_ref))` (no `aperture_timeout`
+   * cap when that is 0).  A warm solve stopped by that limit is a time-out
+   * and takes the time-out rescue (`aperture_timeout_retry = elastic`:
+   * the elastic retry, barrier + crossover, in a fresh `aperture_timeout`
+   * window; `none`: one cold barrier + crossover re-solve in what is left
+   * of `aperture_timeout`).  T_ref is measured on the first chain start of
+   * the cell that has none (forced cold barrier + crossover instead of the
+   * seed) and refreshed (mean of the old value and the new time) by every
+   * optimal cold barrier + crossover aperture solve of the cell: cold
+   * anchors, barrier rescues and the elastic retry.  Until a cell has one,
+   * its warm solves keep `aperture_timeout`.  Candidates: k = 0.5 or 1.
+   *
+   * Default: `nullopt` -> 0 (off: the fixed `aperture_timeout` only).
+   */
+  OptReal aperture_timeout_barrier_factor {};
+
+  /** @brief Time-outs of a cell after which its apertures go straight to
+   *  barrier + crossover.
+   *
+   * With N > 0 each (scene, phase) cell counts its warm (dual simplex)
+   * aperture solves stopped by their time limit (the fixed
+   * `aperture_timeout` or the adaptive one).  From the N-th on, within
+   * the same backward pass, every aperture of the cell is solved cold with
+   * barrier + crossover for the rest of the run (of the cascade level):
+   * a stalling cell stalls again in the next iteration (CEN 12-block
+   * months: 88 % of the cells with 3 time-outs), so each stalled dual
+   * solve only delays the barrier that ends up solving the LP.
+   *
+   * Default: `nullopt` -> 0 (off: every warm solve tries the dual
+   * simplex first).
+   */
+  OptInt aperture_barrier_after_timeouts {};
+
+  /** @brief Shortest adaptive warm aperture time-out [s]
+   *  (`aperture_timeout_barrier_factor`).
+   *
+   * The limit is max(floor, k * T_ref).  Where the barrier takes about 1 s
+   * the default floor decides alone, and a stalled dual solve wastes twice
+   * the barrier's time.  On the CEN 12-block months a warm dual solve that
+   * does not stall takes 0.3 s (0.7 s in the hard months), so 1.2 s cuts few
+   * healthy solves.  Below about 1 s scheduling noise stops them.
+   *
+   * Default: `nullopt` -> 2 s (two retry slices of the resolve fallback).
+   */
+  OptReal aperture_timeout_floor {};
+
+  /** @brief Give the dual simplex a new chance in every backward pass
+   *  (`aperture_barrier_after_timeouts`).
+   *
+   * A cell that went to barrier tries ONE warm dual solve at the start of
+   * each backward pass: an optimal one clears its time-out count and the
+   * cell is back on the simplex; a time-out keeps it on barrier for that
+   * pass.  Without it a cell never returns, although 12 % of the cells with
+   * 3 time-outs have none in the next iteration (CEN 12-block months).
+   *
+   * Default: `nullopt` -> true.
+   */
+  OptBool aperture_barrier_reset {};
 
   /** @brief Save LP files for infeasible apertures to the log directory.
    *
@@ -819,8 +959,19 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    * Valid when the aperture LP of phase s has the same state-feasible set
    * in every scene, i.e. scenes differ only in data the apertures
    * overwrite (inflows): the aperture data comes from the aperture's
-   * source scenario, not from the scene.  Ignored under the async
-   * (`max_async_spread`) path, where scenes run unsynchronised.
+   * source scenario, not from the scene.  Checked at start-up: a cut is
+   * copied only inside a group of the exchangeability check (the
+   * `exchangeable` groups, the input check under `one_phi` /
+   * `exchangeable`, else the start-up LP check), and the option is
+   * switched off (WARNING) when no two scenes share a group, when
+   * `exchangeability_check = off`, or when a coefficient is
+   * re-linearised at each scene's trial state (volume-dependent
+   * production factor, multi-segment seepage / discharge limit).  Under
+   * `cut_sharing_mode = one_phi` the feasibility cuts follow the
+   * optimality cuts to every scene instead (a WARNING when the scenes are
+   * not proven to share the aperture LPs: an approximation, PLP-like).
+   * Ignored under the async (`max_async_spread`) path, where scenes run
+   * unsynchronised.
    *
    * Default: `nullopt` → `false` (scene-local, always valid).
    */
@@ -919,25 +1070,89 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    * (e.g. `aperture_system_file`).
    *
    * See `BasisCrossMode`.  Default: `nullopt` → `off`, except with the
-   * HiGHS backend, where an unset value resolves to `full_cross` in
-   * `build_sddp_options` (perf/highs-hotstart, issue #1076: measured
-   * -30..-32 % solver time vs `off` on gtopt 1.4 + HiGHS 1.16.1, with
-   * identical convergence; the `off` default stands for the other
-   * backends).  An explicit value — even `off` — always wins.
+   * HiGHS and CPLEX backends, where an unset value resolves to
+   * `full_cross` in `build_sddp_options` (`solver_defaults_to_full_cross`;
+   * HiGHS: perf/highs-hotstart, issue #1076, -30..-32 % solver time vs
+   * `off` on gtopt 1.4 + HiGHS 1.16.1 with identical convergence; CPLEX:
+   * 2026-12-19, less forward solver time, same bounds).  The `off` default
+   * stands for the other backends.  An explicit value — even `off` —
+   * always wins.
    */
   std::optional<BasisCrossMode> basis_cross_mode {};
 
   /** @brief Solver parameter profile of a seeded forward solve.
    *
-   * `main` (default): a forward solve with a seed basis (`basis_cross_mode`
-   * warm / backward_to_forward / full_cross) keeps the forward pass's own
-   * method and parameters (main `param_file` + typed
-   * `forward_solver_options`); the warm-start sibling
-   * (`cplex_warmstart.prm`, ...) is reserved for the backward aperture
-   * warm re-solves.  `warm`: advanced_basis + dual simplex + presolve off
-   * + the warm sibling.  See `ForwardParamProfile`.
+   * `warm` (default since 2026-12-18): a forward solve with a seed basis
+   * (`basis_cross_mode` warm / backward_to_forward / full_cross) is a warm
+   * re-solve — advanced_basis + dual simplex + presolve off + the warm
+   * sibling (`cplex_warmstart.prm`, `highs_warmstart.opts`).  The first
+   * forward solve of each cell has no seed and stays cold (the pass
+   * method, barrier + crossover by default), so the run is "barrier +
+   * crossover once, then basis + dual simplex"; see
+   * `forward_warm_fallback_ratio` for the per-cell guard.  `main`: the
+   * seeded forward keeps the forward pass's own method and parameters
+   * (main `param_file` + typed `forward_solver_options`); with the
+   * barrier pass default the seed is never read (internal #1108).
+   * Measured (Guatemala sddp_plp_2025-2026, 36 phases, iterations 2-4,
+   * forward solver seconds, HiGHS 1.16.1-dse.3): 569 -> 202 (-65 %),
+   * identical lower bounds (docs/methods/sddp.md, Warm forward pass).
+   * See `ForwardParamProfile`.
    */
   std::optional<ForwardParamProfile> forward_param_profile {};
+
+  /** @brief Warm forward guard: slow-warm factor of a cell.
+   *
+   * Per (scene, phase) cell, each warm forward solve (seed basis + simplex)
+   * is timed against the cell's last cold forward solve.  After two
+   * consecutive warm solves slower than this factor times the cold one,
+   * the cell's next forward solve skips the seed (cold: the pass method,
+   * barrier + crossover by default), which also re-captures a fresh basis
+   * and cold reference; the warm solves resume afterwards.  One slow warm
+   * solve (the second iteration, where the trial states still move a lot)
+   * never triggers it.  `<= 0` turns the guard off.
+   *
+   * The guard decides on wall seconds: with it on, two runs of one case
+   * can trip it in different iterations and take another vertex of a
+   * degenerate phase, so they are not reproducible bit for bit.
+   *
+   * Default: `nullopt` -> 0 (off; 2.0 before 2026-12-19).
+   */
+  OptReal forward_warm_fallback_ratio {};
+
+  /** @brief Seed basis of the first solve of each backward aperture chain.
+   *
+   * `auto` (default): the previous iteration's first-aperture basis under
+   * `aperture_seed_basis` (unless `basis_cross_mode` = forward_to_backward /
+   * full_cross), else the cell's forward basis of this iteration when the
+   * forward solve is a vertex (the default; `auto` never turns the forward
+   * crossover on itself) (since
+   * 2026-12-19; before, no seed — barrier — under `basis_cross_mode = off`,
+   * the CPLEX default; measured on Guatemala sddp_plp_2025-2026: a much
+   * faster backward pass, identical bounds).
+   * `forward`: the cell's forward basis of this iteration, whatever
+   * `basis_cross_mode` is (the forward pass captures it and crosses over).
+   * `previous`: the previous iteration's first-aperture basis (iteration 1:
+   * barrier + primal crossover, the cold anchor).  `none`: no seed.  The
+   * later apertures of a chain re-solve warm off the resident basis either
+   * way.  See `BackwardSeedSource`.
+   *
+   * Default: `nullopt` -> `auto`.
+   */
+  std::optional<BackwardSeedSource> backward_seed_source {};
+
+  /** @brief Backward warm guard: slow-warm factor of a cell.
+   *
+   * Same rule as `forward_warm_fallback_ratio`, for the first solve of a
+   * cell's backward aperture chain: each seeded start is timed against the
+   * cell's last cold start (or, while there is none, the cell's cold
+   * forward solve); after two consecutive seeded starts slower than this
+   * factor times the cold one, the cell's next chain start skips the seed
+   * (cold), and the seeded starts resume afterwards.  `<= 0` turns the
+   * guard off.
+   *
+   * Default: `nullopt` -> 0 (off).
+   */
+  OptReal backward_warm_fallback_ratio {};
 
   /** @brief Training forward crosses over because a simulation pass
    *         follows.
@@ -987,18 +1202,11 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    */
   std::optional<LPAlgo> algorithm_after_switch {};
 
-  /** @brief State trajectory of the final simulation pass.
-   *
-   * `training` (default): when the training converged but the free
-   * simulation upper bound departs from the training one, the simulation
-   * is re-run on the last training forward trajectory (a phase whose free
-   * outgoing states depart from that pass's values is re-solved with them
-   * fixed, lo = hi).  Otherwise identical to `free`.  The simulated policy
-   * is the one the training bounds certify.  `free`:
-   * re-optimise the states (pre-). See
-   * `SimulationStateMode`.
-   */
-  std::optional<SimulationStateMode> simulation_state_mode {};
+  /** @brief REMOVED in 1.5.0 (`simulation_state_mode`, 1.4.0): the
+   * simulation pass is always free again.  Still parsed so 1.4 inputs
+   * load (``"training"`` / ``"free"``); ignored with one validation
+   * warning. */
+  OptName simulation_state_mode {};
 
   /** @brief Simulation-vs-training upper bound check.
    *
@@ -1217,20 +1425,6 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    */
   OptReal cut_coeff_eps {};
 
-  /** @brief How update_lp elements obtain reservoir/battery volume between
-   * phases.
-   *
-   * Controls the fallback in StorageLP::physical_eini for nonlinear LP
-   * coefficient updates (seepage, production factor, discharge limit).
-   * Does NOT affect SDDP state-variable chaining or cut generation.
-   *
-   * - `warm_start` (default): volume from warm-start solution, recovered
-   *   state file, or vini.  No cross-phase lookup.
-   * - `cross_phase`: volume from the previous phase's efin within the
-   *   same forward pass.
-   */
-  std::optional<StateVariableLookupMode> state_variable_lookup_mode {};
-
   // ── Convergence criteria
   // ────────────────────────────────────────────────────
 
@@ -1283,17 +1477,29 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    * Default: 0.95 (95% CI).  Set to 0.0 to disable. */
   OptReal convergence_confidence {};
 
-  /** @brief Signed gap ceiling for the stationary convergence stop.
+  /** @brief LB stall tolerance of the ``ub_lb`` stationary stop.
    *
-   * A ΔUB-stationary (or statistical + stationary) stop is accepted only
-   * while the signed relative gap is below this ceiling; a negative gap
-   * (cut overshoot) always passes.  Above it the run keeps iterating up
-   * to ``max_iterations``.  The stationary stop also needs
-   * ``stationary_window`` iterations of the level's OWN with cuts
-   * (bounds seeded from a previous cascade level do not count).
+   * The stop needs the current UB not moving by more than
+   * ``stationary_tol`` and the LB only MODERATELY stationary: its relative
+   * change over the window below ``max(stationary_tol,
+   * stationary_lb_tol)``.  The goal is to minimise the UB; the UB-LB gap
+   * (either sign) is not a convergence criterion.
    *
-   * Default: 0.02 (2 %).  Set to 1.0 to disable the ceiling. */
-  OptReal stationary_gap_ceiling {};
+   * Default: 0.02 (2 %). */
+  OptReal stationary_lb_tol {};
+
+  /** @brief Accept a stationary stop on an iteration whose backward pass
+   *         built aperture feasibility cuts.
+   *
+   * ``true`` (default, owner rule 2026-12-21): once the bounds watched by
+   * ``stationary_bound`` have stalled, aperture feasibility cuts of the
+   * iteration do not refuse the stop; their count is logged (WARNING when
+   * they are more than 5 % of the aperture solves).  Dropped apertures
+   * beyond ``aperture_drop_tolerance`` still refuse it.  ``false``: the
+   * previous rule, a cut aperture blocks the stationary stop like a
+   * dropped one.  The gap test, the statistical CI test and the stateless
+   * LB = UB stop always count the feasibility cuts. */
+  OptBool stationary_stop_with_fcuts {};
 
   /** @brief Signed gap floor for the stationary convergence stop.
    *
@@ -1310,17 +1516,19 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
 
   /** @brief Which bound signal the stationary stop watches.
    *
-   * ``"ub_best"`` (default): stop when the best (minimum) UB seen so far
+   * ``"ub_best"``: stop when the best (minimum) UB seen so far
    * has not improved by more than ``stationary_tol`` (relative) over the
    * last ``stationary_window`` iterations — robust to a noisy UB; ignores
    * the LB and the gap sign.  ``"ub"``: the pre-2026-12 ``|ΔUB|`` rule;
    * ``"lb"``: LB stall only; ``"either"``: UB or LB stalled;
    * ``"both"``: both must stall; ``"ub_best_lb"`` (alias
    * ``"ub_best_and_lb"``): best UB not improving AND LB stalled;
+   * ``"ub_lb"`` (default): current UB stalled (``|ΔUB|``) AND LB
+   * moderately stationary (``stationary_lb_tol``);
    * ``"off"``: no stationary stop
-   * (``convergence_tol`` decides, like ``stationary_tol = 0``).  The gap
-   * ceiling / floor, the own-iteration window and ``min_iterations`` gate every
-   * mode. */
+   * (``convergence_tol`` decides, like ``stationary_tol = 0``).  The
+   * window, the opt-in gap floor and ``min_iterations`` gate every mode;
+   * the UB-LB gap itself is not a criterion. */
   std::optional<StationaryBound> stationary_bound {};
 
   /** @brief Which iterations the best-UB stall signal ranks (#975).
@@ -1331,7 +1539,9 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    * current LB (eviction skipped when the gap is ``<=
    * stationary_gap_floor`` or the current UB is below the current LB),
    * ranked on the effective (boundary-corrected) UB.  Feeds ``ub_best``
-   * and the best-UB half of ``ub_best_lb``. */
+   * and the best-UB half of ``ub_best_lb``.  Unset with a sampled training
+   * forward pass (``forward_sampling_mode`` ``apertures`` / ``resampled``):
+   * ``"clean"`` (gtopt 1.5.0). */
   std::optional<UbBestFilter> stationary_ub_best_filter {};
 
   /** @brief Largest effective gap of an iteration eligible for the best
@@ -1375,9 +1585,20 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    * ``Scene.exchange_group``), ``"full"`` (start-up LP check, every
    * backward aperture of every phase), ``"sample"`` (LP check, first /
    * middle / last aperture), ``"both"`` (input + LP ``full``) or
-   * ``"off"`` (no check; ``one_phi`` only).  See
+   * ``"off"`` (no check; ``one_phi`` only).  Under ``one_phi`` the LP
+   * comparison never runs (``full`` / ``sample`` ignored with a warning,
+   * ``both`` = its input check) and every result is a warning.  See
    * ``ExchangeabilityCheck``. */
   std::optional<ExchangeabilityCheck> exchangeability_check {};
+
+  /** @brief Solve the first phase once for all scenes in the training
+   * forward passes: ``"off"`` (default; every scene solves phase 0) or
+   * ``"auto"`` (when a start-up check finds the scenes' phase-0 LPs
+   * identical and ``cut_sharing_mode`` is ``multicut`` or ``one_phi``,
+   * the first scene solves phase 0 and the others adopt its solution;
+   * otherwise a warning and ``off``).  The simulation pass always solves
+   * every scene.  See ``SharedRootPhase``. */
+  std::optional<SharedRootPhase> shared_root_phase {};
 
   /** @brief Consecutive structural failures before terminal-skip kicks in.
    *
@@ -1446,23 +1667,27 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    */
   OptReal forward_snap_tol {};
 
-  /** @brief Solver-tolerance factor k of the forward tolerance accept
+  /** @brief Solver-tolerance factor k of the numerical accept
    *  (default: 10, see
    * `PlanningOptionsLP::default_sddp_forward_tolerance_factor`).
    *
-   *  An infeasible forward phase whose elastic repair V, in the units of
-   *  its feasibility cut (the unit cut), is at most
+   *  A forward phase or a backward aperture the solver declares
+   *  infeasible whose elastic repair V, in the units of its feasibility
+   *  cut (the unit cut), is at most
    *  `max(forward_roundoff_factor · eps · |rhs|, k · feasible_eps)` is
-   *  feasible within tolerance: no feasibility cut, no backtrack; the
-   *  phase is re-solved once, cold, at the elastic solution
-   *  (TOLERANCE_ACCEPT).  0 drops the solver-tolerance part.
+   *  feasible within tolerance (NUMERICAL_ACCEPT): no feasibility cut, no
+   *  backtrack, no re-solve; its real-cost elastic solution is taken as
+   *  the phase's solution (forward) or values the aperture (backward).
+   *  The `forward_` name is kept although it governs the apertures too.
+   *  0 drops the solver-tolerance part.
    */
   OptReal forward_tolerance_factor {};
 
-  /** @brief Roundoff factor c of the forward tolerance accept (default:
-   *  1000, see `PlanningOptionsLP::default_sddp_forward_roundoff_factor`):
+  /** @brief Roundoff factor c of the numerical accept (default: 1000,
+   *  see `PlanningOptionsLP::default_sddp_forward_roundoff_factor`):
    *  V ≤ c · eps · |rhs| is roundoff of the cut itself.  0 drops the
-   *  roundoff part; both 0 disable the tolerance accept.
+   *  roundoff part; both 0 disable the numerical accept (forward phases
+   *  and apertures).
    */
   OptReal forward_roundoff_factor {};
 
@@ -1523,6 +1748,19 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    *  the no-progress escalation still act.  false = legacy behaviour.
    */
   OptBool fcut_skip_implied {};
+
+  /** @brief Cheap sign check of the optimality cuts after each backward
+   *  pass (default: true, see
+   *  `PlanningOptionsLP::default_sddp_cut_sign_check`).
+   *
+   *  Warns when a cut has a positive future-cost slope d(alpha)/d(state)
+   *  on a volume-like state (Reservoir / VolumeRight / Battery / other
+   *  storage `efin`): more stored volume should mean a lower or equal
+   *  future cost.  Aggregated per state (count, max slope in USD per
+   *  state unit); one summary line when every slope is <= 0.  Reads only
+   *  the coefficients of the cuts just added.  false = off.
+   */
+  OptBool cut_sign_check {};
 
   /** @brief Box limit of new feasibility cuts before installing them
    *  (default: `clip`, see
@@ -1764,7 +2002,11 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
    * pool's SDDPTaskKey priority naturally schedules slower scenes first
    * (lower iteration -> higher priority), self-regulating the spread.
    *
-   * 0 = synchronous (current behavior, default).
+   * EXPERIMENTAL (a WARNING says so at the start): a graceful stop loses
+   * the output of the scenes that have not run their simulation pass, and
+   * runs are not reproducible.
+   *
+   * 0 = synchronous (default).
    */
   OptInt max_async_spread {};
 
@@ -1840,7 +2082,7 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
   /// and `SDDP_OPTION_KEYS` in `scripts/gtopt_shared/options_meta.py`
   /// (a schema-parity pytest enforces the Python side; a `static_assert`
   /// in `json_sddp_options.hpp` enforces the tuple against this count).
-  static constexpr std::size_t json_field_count = 158;
+  static constexpr std::size_t json_field_count = 170;
 
   void merge(SddpOptions&& opts)
   {
@@ -1881,6 +2123,7 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
     merge_opt(aperture_failure_dump, opts.aperture_failure_dump);
     merge_opt(aperture_failure_dump_max, opts.aperture_failure_dump_max);
     merge_opt(aperture_rescue, opts.aperture_rescue);
+    merge_opt(aperture_timeout_retry, opts.aperture_timeout_retry);
     merge_opt(infeasibility_dump_after, opts.infeasibility_dump_after);
     merge_opt(infeasibility_dump_factor, opts.infeasibility_dump_factor);
     merge_opt(infeasibility_dump_keep, opts.infeasibility_dump_keep);
@@ -1899,14 +2142,23 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
     merge_opt(apertures, std::move(opts.apertures));
     merge_opt(num_apertures, opts.num_apertures);
     merge_opt(aperture_selection_mode, std::move(opts.aperture_selection_mode));
+    merge_opt(aperture_quantile, opts.aperture_quantile);
     merge_opt(aperture_order_check, std::move(opts.aperture_order_check));
+    merge_opt(aperture_order, std::move(opts.aperture_order));
     merge_opt(aperture_solve_order, std::move(opts.aperture_solve_order));
     merge_opt(dependent_hydrology_mode,
               std::move(opts.dependent_hydrology_mode));
     merge_opt(aperture_directory, std::move(opts.aperture_directory));
     merge_opt(aperture_system_file, std::move(opts.aperture_system_file));
     merge_opt(aperture_timeout, opts.aperture_timeout);
+    merge_opt(aperture_timeout_barrier_factor,
+              opts.aperture_timeout_barrier_factor);
+    merge_opt(aperture_barrier_after_timeouts,
+              opts.aperture_barrier_after_timeouts);
+    merge_opt(aperture_timeout_floor, opts.aperture_timeout_floor);
+    merge_opt(aperture_barrier_reset, opts.aperture_barrier_reset);
     merge_opt(save_aperture_lp, opts.save_aperture_lp);
+    merge_opt(lp_debug_passes, std::move(opts.lp_debug_passes));
     merge_opt(aperture_use_manual_clone, opts.aperture_use_manual_clone);
     merge_opt(release_backends, opts.release_backends);
     merge_opt(free_solver_scratch, opts.free_solver_scratch);
@@ -1930,11 +2182,14 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
     merge_opt(feasibility_cut_links, opts.feasibility_cut_links);
     merge_opt(basis_cross_mode, opts.basis_cross_mode);
     merge_opt(forward_param_profile, opts.forward_param_profile);
+    merge_opt(forward_warm_fallback_ratio, opts.forward_warm_fallback_ratio);
+    merge_opt(backward_seed_source, opts.backward_seed_source);
+    merge_opt(backward_warm_fallback_ratio, opts.backward_warm_fallback_ratio);
     merge_opt(forward_crossover_with_simulation,
               opts.forward_crossover_with_simulation);
     merge_opt(algorithm_switch_iteration, opts.algorithm_switch_iteration);
     merge_opt(algorithm_after_switch, opts.algorithm_after_switch);
-    merge_opt(simulation_state_mode, opts.simulation_state_mode);
+    merge_opt(simulation_state_mode, std::move(opts.simulation_state_mode));
     merge_opt(simulation_ub_check, opts.simulation_ub_check);
     merge_opt(boundary_cuts_file, std::move(opts.boundary_cuts_file));
     merge_opt(boundary_cuts_mode, opts.boundary_cuts_mode);
@@ -1957,12 +2212,12 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
     merge_opt(memory_codec, opts.memory_codec);
     merge_opt(memory_checksum, opts.memory_checksum);
     merge_opt(cut_coeff_eps, opts.cut_coeff_eps);
-    merge_opt(state_variable_lookup_mode, opts.state_variable_lookup_mode);
     merge_opt(convergence_mode, opts.convergence_mode);
     merge_opt(stationary_tol, opts.stationary_tol);
     merge_opt(stationary_window, opts.stationary_window);
     merge_opt(convergence_confidence, opts.convergence_confidence);
-    merge_opt(stationary_gap_ceiling, opts.stationary_gap_ceiling);
+    merge_opt(stationary_lb_tol, opts.stationary_lb_tol);
+    merge_opt(stationary_stop_with_fcuts, opts.stationary_stop_with_fcuts);
     merge_opt(stationary_gap_floor, opts.stationary_gap_floor);
     merge_opt(stationary_bound, opts.stationary_bound);
     merge_opt(stationary_ub_best_filter, opts.stationary_ub_best_filter);
@@ -1971,6 +2226,7 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
     merge_opt(cut_audit_oracle, opts.cut_audit_oracle);
     merge_opt(cut_sharing_sync, opts.cut_sharing_sync);
     merge_opt(exchangeability_check, opts.exchangeability_check);
+    merge_opt(shared_root_phase, opts.shared_root_phase);
     merge_opt(terminal_failure_threshold, opts.terminal_failure_threshold);
     merge_opt(forward_max_fallbacks, opts.forward_max_fallbacks);
     merge_opt(forward_fail_stop, opts.forward_fail_stop);
@@ -1982,6 +2238,7 @@ struct SddpOptions  // NOLINT(clang-analyzer-optin.performance.Padding)
     merge_opt(multi_cut_projection, opts.multi_cut_projection);
     merge_opt(fcut_deepen, opts.fcut_deepen);
     merge_opt(fcut_skip_implied, opts.fcut_skip_implied);
+    merge_opt(cut_sign_check, opts.cut_sign_check);
     merge_opt(fcut_box_check, opts.fcut_box_check);
     merge_opt(elastic_algorithm, opts.elastic_algorithm);
     merge_opt(elastic_second_pass, opts.elastic_second_pass);

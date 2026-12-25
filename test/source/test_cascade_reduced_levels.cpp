@@ -50,7 +50,6 @@
 #include <gtopt/output_write_status.hpp>
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/planning_method.hpp>
-#include <gtopt/platform/platform.hpp>
 #include <gtopt/sddp_cut_transfer.hpp>
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/solver_registry.hpp>
@@ -305,26 +304,23 @@ TEST_CASE("Cascade level names must be one safe path component")  // NOLINT
     REQUIRE(err.has_value());
     CHECK(err.value_or("").contains("level_array[3].name"));
   }
-  if constexpr (gtopt::platform::is_windows) {
-    // Not a valid Windows file name (Win32 naming rules).
-    for (const auto* const bad : {"L0 \"q\"",
-                                  "a:b",
-                                  "a*",
-                                  "a?",
-                                  "a|b",
-                                  "a<b",
-                                  "a>b",
-                                  "lvl.",
-                                  "lvl ",
-                                  "CON",
-                                  "nul",
-                                  "com1",
-                                  "LPT9.txt"})
-    {
-      CAPTURE(bad);
-      const CascadeLevel lvl {.name = OptName {bad}};
-      CHECK(cascade_level_name_error(lvl, 0).has_value());
-    }
+  // Characters a file system forbids are not an error on any platform:
+  // the level directory replaces them (#988, cascade_level_dir_name).
+  for (const auto* const ok : {"L0 \"q\"",
+                               "a:b",
+                               "a*",
+                               "a?",
+                               "a|b",
+                               "a<b",
+                               "a>b",
+                               "lvl.",
+                               "lvl ",
+                               "CON",
+                               "LPT9.txt"})
+  {
+    CAPTURE(ok);
+    const CascadeLevel lvl {.name = OptName {ok}};
+    CHECK_FALSE(cascade_level_name_error(lvl, 0).has_value());
   }
   CHECK_FALSE(cascade_level_name_error(CascadeLevel {}, 0).has_value());
   CHECK_FALSE(
@@ -365,12 +361,12 @@ TEST_CASE("Cascade level names must be one safe path component")  // NOLINT
 
 namespace
 {
-/// Level name of the write_level_outputs test and its JSON form.
-constexpr std::string_view k_quoted_level =
-    gtopt::platform::is_windows ? "L0_2node q" : R"(L0_2node "q")";
-constexpr std::string_view k_quoted_level_json = gtopt::platform::is_windows
-    ? R"("name": "L0_2node q",)"
-    : R"("name": "L0_2node \"q\"",)";
+/// Level name of the write_level_outputs test, its JSON form and its
+/// portable sub-directory (#988: the quotes become `_` on every
+/// platform, Windows forbids them in a file name).
+constexpr std::string_view k_quoted_level = R"(L0_2node "q")";
+constexpr std::string_view k_quoted_level_json = R"("name": "L0_2node \"q\"",)";
+constexpr std::string_view k_quoted_level_dir = "L0_2node _q_";
 }  // namespace
 
 TEST_CASE("Cascade write_level_outputs: one output set per level")  // NOLINT
@@ -396,9 +392,8 @@ TEST_CASE("Cascade write_level_outputs: one output set per level")  // NOLINT
   cascade.write_level_outputs = OptBool {true};
   cascade.level_array = {
       CascadeLevel {
-          // A quote in the name: level_summary.json must escape it (POSIX
-          // only: Windows forbids '"' in a file name, so the level name,
-          // a sub-directory, is refused there).
+          // A quote in the name: level_summary.json must escape it, and
+          // the level's sub-directory replaces it (#988).
           .name = OptName {k_quoted_level},
           .model_options =
               ModelOptions {
@@ -423,7 +418,8 @@ TEST_CASE("Cascade write_level_outputs: one output set per level")  // NOLINT
   REQUIRE(solver.level_stats().size() == 2);
   planning_lp.write_out();
 
-  const auto l0 = out_dir / k_quoted_level;
+  const auto l0 = out_dir / k_quoted_level_dir;
+  CHECK_FALSE(std::filesystem::exists(out_dir / k_quoted_level));
   CHECK(std::filesystem::exists(l0 / "solution.csv"));
   CHECK(std::filesystem::exists(l0 / "level_summary.json"));
   CHECK(std::filesystem::exists(l0 / "solver_status.json"));
@@ -1370,4 +1366,51 @@ TEST_CASE(  // NOLINT
   std::error_code ec;
   std::filesystem::remove(reduced_path, ec);
   std::filesystem::remove_all(dir, ec);
+}
+
+TEST_CASE("cascade_level_dir_name gives a portable directory name")  // NOLINT
+{
+  // A valid name is kept as is.
+  CHECK(cascade_level_dir_name("L0_2node", 0) == "L0_2node");
+  CHECK(cascade_level_dir_name("L0 2node (lossless)", 0)
+        == "L0 2node (lossless)");
+  // Characters Windows forbids, separators and control bytes become '_'.
+  CHECK(cascade_level_dir_name(R"(L0_2node "q")", 0) == "L0_2node _q_");
+  CHECK(cascade_level_dir_name("a:b*c?d|e<f>g", 0) == "a_b_c_d_e_f_g");
+  CHECK(cascade_level_dir_name("a/b\\c", 0) == "a_b_c");
+  CHECK(cascade_level_dir_name("tab\there", 0) == "tab_here");
+  // Non-ASCII bytes too (one '_' per UTF-8 byte): same name everywhere.
+  CHECK(cascade_level_dir_name("a\xc3\xb1o", 0) == "a__o");
+  // Trailing dots / spaces and leading spaces are dropped.
+  CHECK(cascade_level_dir_name("  lvl. .", 0) == "lvl");
+  // Reserved Windows device stems get a leading '_'.
+  CHECK(cascade_level_dir_name("CON", 0) == "_CON");
+  CHECK(cascade_level_dir_name("nul.txt", 0) == "_nul.txt");
+  CHECK(cascade_level_dir_name("com1", 0) == "_com1");
+  CHECK(cascade_level_dir_name("COM10", 0) == "COM10");
+  CHECK(cascade_level_dir_name("console", 0) == "console");
+  // Nothing usable left: the level index.
+  CHECK(cascade_level_dir_name("", 3) == "level_3");
+  CHECK(cascade_level_dir_name("..", 4) == "level_4");
+  CHECK(cascade_level_dir_name("   ", 5) == "level_5");
+  // At most 64 bytes.
+  CHECK(cascade_level_dir_name(std::string(100, 'x'), 0).size() == 64);
+}
+
+TEST_CASE("cascade_level_dir_names keeps level directories unique")  // NOLINT
+{
+  const std::vector<CascadeLevel> levels {
+      CascadeLevel {.name = OptName {"a:b"}},
+      CascadeLevel {.name = OptName {"a?b"}},
+      CascadeLevel {},
+      CascadeLevel {.name = OptName {"A_B"}},
+      CascadeLevel {.name = OptName {"L1_full"}},
+  };
+  const auto dirs = cascade_level_dir_names(levels);
+  REQUIRE(dirs.size() == levels.size());
+  CHECK(dirs[0] == "a_b");
+  CHECK(dirs[1] == "a_b_1");  // clash: the level index is appended
+  CHECK(dirs[2] == "level_2");  // unnamed: as before
+  CHECK(dirs[3] == "A_B_3");  // clash ignoring case (Windows, macOS)
+  CHECK(dirs[4] == "L1_full");
 }

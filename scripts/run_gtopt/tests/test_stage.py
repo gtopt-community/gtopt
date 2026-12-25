@@ -209,6 +209,44 @@ def test_sddp_case_does_not_mutate_input() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    ("mode", "extra", "warned"),
+    [
+        ("off", [], True),
+        (None, [], True),
+        ("preventive", [], False),
+        ("off", ["--set", "model_options.contingency_mode=preventive"], False),
+    ],
+)
+def test_mip_stage_warns_when_n1_is_off(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str | None,
+    extra: list[str],
+    warned: bool,
+) -> None:
+    """[regresión] The weekly MIP inherits ``contingency_mode`` off from the
+    SDDP case: its contingencies were dropped without a word."""
+    data = _case()
+    data["system"]["contingency_array"] = [{"uid": 1, "name": "out_l1"}]
+    if mode is not None:
+        data["options"]["model_options"]["contingency_mode"] = mode
+    case = _write_case(tmp_path, data)
+    res = _sddp_results(tmp_path, case)
+
+    def _transform(_cut: Path, _staged: Path, _phase: int, boundary: Path) -> int:
+        boundary.write_text(CUTS, encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(st, "transform_boundary", _transform)
+    run = st.prepare_stage(case, st.StageOptions(stage="mip", cuts_from=res), extra)
+    assert any("N-1 security is off" in n for n in run.notes) is warned
+
+
+def test_no_n1_warning_without_contingencies() -> None:
+    assert not st.contingency_off_notes(_case())
+
+
 def test_mip_case_first_phase_subcase(tmp_path: Path) -> None:
     out, info = st.make_mip_case(_case(), tmp_path / "b.csv", deterministic=True)
     opts = out["options"]
@@ -315,6 +353,50 @@ def test_mip_case_solver_options_case_mode(tmp_path: Path) -> None:
     assert info["solver_options_from"] == "case"
     with pytest.raises(st.StageError, match="solver options"):
         st.make_mip_case(_case(), tmp_path / "b.csv", solver_options="x")
+
+
+def test_mip_case_boundary_mode_and_filter(tmp_path: Path) -> None:
+    out, info = st.make_mip_case(
+        _case(),
+        tmp_path / "b.csv",
+        boundary_mode="average",
+        cut_filter="dominated",
+    )
+    fc = out["system"]["future_cost_array"][0]
+    assert (fc["mode"], fc["cut_filter"]) == ("average", "dominated")
+    assert (info["boundary_mode"], info["cut_filter"]) == ("average", "dominated")
+
+
+def test_mip_case_boundary_settings_from_case(tmp_path: Path) -> None:
+    data = _case()
+    data["system"]["future_cost_array"][0].update(
+        {"mode": "phi_expectation", "cut_filter": "dominated"}
+    )
+    out, _ = st.make_mip_case(
+        data, tmp_path / "b.csv", boundary_mode="case", cut_filter="case"
+    )
+    fc = out["system"]["future_cost_array"][0]
+    assert (fc["mode"], fc["cut_filter"]) == ("phi_expectation", "dominated")
+
+
+def test_mip_case_boundary_from_case_without_values(tmp_path: Path) -> None:
+    out, info = st.make_mip_case(
+        _case(), tmp_path / "b.csv", boundary_mode="case", cut_filter="case"
+    )
+    fc = out["system"]["future_cost_array"][0]
+    assert "mode" not in fc and "cut_filter" not in fc
+    assert info["boundary_mode"] is None and info["cut_filter"] is None
+
+
+def test_mip_case_bad_boundary_settings(tmp_path: Path) -> None:
+    with pytest.raises(st.StageError, match="boundary mode"):
+        st.make_mip_case(_case(), tmp_path / "b.csv", boundary_mode="bogus")
+    with pytest.raises(st.StageError, match="cut filter"):
+        st.make_mip_case(_case(), tmp_path / "b.csv", cut_filter="bogus")
+    with pytest.raises(st.StageError, match="multicut"):
+        st.make_mip_case(
+            _case(), tmp_path / "b.csv", boundary_mode="average", cut_sharing="multicut"
+        )
 
 
 def test_mip_case_bad_sharing(tmp_path: Path) -> None:
@@ -791,9 +873,13 @@ def test_long_table_unreadable_or_wrong_shape(tmp_path: Path) -> None:
 def test_scene_objectives(tmp_path: Path) -> None:
     assert not st.scene_objectives(tmp_path)
     (tmp_path / "solution.csv").write_text(
-        "scene,phase,obj_value\n1,1,10.5\n1,2,1.5\n2,1,bad\n2,1,3\n",
+        "scene,phase,obj_value\n1,1,10.5\n1,2,1.5\n2,1,3\n3,1,bad\n",
         encoding="utf-8",
     )
+    # [regresión] 1.5 is the future cost already inside the 10.5 of phase 1
+    assert st.scene_objectives(tmp_path) == {"1": 10.5, "2": 3.0}
+    # the phases of a monolithic run hold their own cost only
+    (tmp_path / "planning.json").write_text('{"options": {}}', encoding="utf-8")
     assert st.scene_objectives(tmp_path) == {"1": 12.0, "2": 3.0}
 
 

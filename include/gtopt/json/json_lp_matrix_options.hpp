@@ -32,6 +32,7 @@ struct LpMatrixOptionsConstructor
       OptReal ruiz_tolerance,
       OptBool pin_logic_rows,
       OptBool drop_tiny_cut_coeffs,
+      OptReal cut_coeff_raw_rel_eps,
       OptReal water_dual_target,
       OptReal water_dual_clamp,
       OptBool kvl_row_scale,
@@ -49,6 +50,7 @@ struct LpMatrixOptionsConstructor
       OptName output_plan_storage_name,
       OptName aperture_resident_storage_name,
       OptName solution_cache_storage_name,
+      OptName basis_storage_name,
       OptBool aperture_resident_collections,
       LpValidationOptions validation,
       OptName solver_name) const
@@ -71,6 +73,7 @@ struct LpMatrixOptionsConstructor
     opts.ruiz_tolerance = ruiz_tolerance;
     opts.pin_logic_rows = pin_logic_rows;
     opts.drop_tiny_cut_coeffs = drop_tiny_cut_coeffs;
+    opts.cut_coeff_raw_rel_eps = cut_coeff_raw_rel_eps;
     opts.water_dual_target = water_dual_target;
     opts.water_dual_clamp = water_dual_clamp;
     opts.kvl_row_scale = kvl_row_scale;
@@ -97,6 +100,10 @@ struct LpMatrixOptionsConstructor
       opts.solution_cache_storage = gtopt::require_enum<gtopt::ResidentStorage>(
           "solution_cache_storage", *solution_cache_storage_name);
     }
+    if (basis_storage_name) {
+      opts.basis_storage = gtopt::require_enum<gtopt::ResidentStorage>(
+          "basis_storage", *basis_storage_name);
+    }
     opts.aperture_resident_collections = aperture_resident_collections;
     if (output_plan_name) {
       opts.output_plan = gtopt::require_enum<gtopt::OutputPlanMode>(
@@ -120,6 +127,7 @@ struct json_data_contract<LpMatrixOptions>
                        json_number_null<"ruiz_tolerance", OptReal>,
                        json_bool_null<"pin_logic_rows", OptBool>,
                        json_bool_null<"drop_tiny_cut_coeffs", OptBool>,
+                       json_number_null<"cut_coeff_raw_rel_eps", OptReal>,
                        json_number_null<"water_dual_target", OptReal>,
                        json_number_null<"water_dual_clamp", OptReal>,
                        json_bool_null<"kvl_row_scale", OptBool>,
@@ -137,6 +145,7 @@ struct json_data_contract<LpMatrixOptions>
                        json_string_null<"output_plan_storage", OptName>,
                        json_string_null<"aperture_resident_storage", OptName>,
                        json_string_null<"solution_cache_storage", OptName>,
+                       json_string_null<"basis_storage", OptName>,
                        json_bool_null<"aperture_resident_collections", OptBool>,
                        json_class_null<"validation", LpValidationOptions>,
                        json_string_null<"solver_name", OptName>>;
@@ -162,6 +171,7 @@ struct json_data_contract<LpMatrixOptions>
         opt.ruiz_tolerance,
         opt.pin_logic_rows,
         opt.drop_tiny_cut_coeffs,
+        opt.cut_coeff_raw_rel_eps,
         opt.water_dual_target,
         opt.water_dual_clamp,
         opt.kvl_row_scale,
@@ -179,6 +189,7 @@ struct json_data_contract<LpMatrixOptions>
         storage_name(opt.output_plan_storage),
         storage_name(opt.aperture_resident_storage),
         storage_name(opt.solution_cache_storage),
+        storage_name(opt.basis_storage),
         opt.aperture_resident_collections,
         opt.validation,
         opt.solver_name.empty() ? OptName {} : OptName {opt.solver_name});

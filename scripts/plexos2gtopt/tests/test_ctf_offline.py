@@ -152,3 +152,26 @@ def test_drop_uncommitted_offline_final_guard(caplog: pytest.LogCaptureFixture) 
     assert "1 provision(s) dropped" in caplog.text
     assert not drop_uncommitted_offline(planning)
     assert not drop_uncommitted_offline({"system": {}})
+
+
+def test_drop_uncommitted_offline_keeps_configuration_members() -> None:
+    """The members of a merged fuel-variant commitment are committed."""
+    planning = {
+        "system": {
+            "generator_array": [
+                {"uid": 7, "name": "U_GNL"},
+                {"uid": 8, "name": "U_DIE"},
+                {"uid": 9, "name": "G9"},
+            ],
+            "commitment_array": [
+                {"name": "uc_cfg_U", "members": [{"generator": "U_GNL"}]},
+                {"name": "uc_cfg_V", "members": [{"generator": 8}]},
+            ],
+            "reserve_provision_array": [
+                {"name": "a", "generator": "U_GNL", "offline": True},
+                {"name": "b", "generator": 8, "offline": True},
+                {"name": "c", "generator": "G9", "offline": True},
+            ],
+        }
+    }
+    assert drop_uncommitted_offline(planning) == ["c"]

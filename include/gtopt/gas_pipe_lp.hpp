@@ -35,6 +35,12 @@
  * re-linearised at the last solution by ``update_lp`` (the SLP of
  * ``gas_options.slp_iterations``, see ``gas_slp.hpp``).
  *
+ * ``weymouth_mode: none``: one flow column per block, no pressure row,
+ * in [0, F] (a → b) or, with ``bidirectional: true``, signed in
+ * [−F, F] (#1157).  ``bidirectional: false`` on a linearised
+ * pipe restricts it to [0, F]; ``radial`` + ``bidirectional: true`` is
+ * rejected (a free-sign tangent model needs a direction binary).
+ *
  * Outputs ``GasPipe/flow_sol`` (steady) or ``flow_in_sol``,
  * ``flow_out_sol``, ``linepack_sol``, ``linepack_dual`` (stored-gas
  * value), ``eini_sol`` / ``sini_sol`` / ``efin_sol``; the
@@ -93,7 +99,7 @@ public:
   /// active (its bus / junction / node ends).  `add_to_lp` builds
   /// nothing when this is false, and the UserConstraint resolver's
   /// activity probe reads it, so a term on such an element is an
-  /// implicit 0 (active audit; ).
+  /// implicit 0 (active audit; extends #937).
   [[nodiscard]] bool is_built(const SystemContext& sc,
                               const StageLP& stage) const;
 

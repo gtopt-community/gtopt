@@ -471,7 +471,7 @@ def test_detect_hydro_bess_pumped_single_generator(tmp_path: Path) -> None:
     assert bat.pmax_charge == pytest.approx(200.0)
     assert bat.pmax_discharge == pytest.approx(200.0)
     assert bat.input_efficiency == pytest.approx(0.97)
-    assert HB.charge_source_constraint(grp, frozenset({"X"})) is None
+    assert HB.charge_source_generator(grp, frozenset({"X"})) is None
 
 
 def test_detect_hydro_bess_pumped_shared_tail_stays_non_standard() -> None:
@@ -513,7 +513,7 @@ def test_detect_hydro_bess_non_standard_and_ignored_rows() -> None:
 def test_build_battery_and_charge_source(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """BatterySpec from the group; CRCA-style charge-source row."""
+    """BatterySpec from the group; its co-located charge source."""
     kit = Model(lng=False)
     (grp,) = HB.detect_hydro_bess(kit.db)
     prof = tuple([0.0] * 6 + [137.38] * 18)
@@ -538,14 +538,9 @@ def test_build_battery_and_charge_source(
     assert bat.pmax_charge == 0.0
     assert not bat.power_profile
 
-    row = HB.charge_source_constraint(grp, frozenset({"X"}))
-    assert row is not None
-    assert (
-        row.expression
-        == '1 * battery("BAT_X").charge - 1 * generator("X").generation <= 0'
-    )
+    assert HB.charge_source_generator(grp, frozenset({"X"})) == "X"
     with caplog.at_level(logging.WARNING, logger=HB.logger.name):
-        assert HB.charge_source_constraint(grp, frozenset()) is None
+        assert HB.charge_source_generator(grp, frozenset()) is None
     assert "may charge from the grid" in caplog.text
     assert HB.group_is_online(grp, gens)
     assert not HB.group_is_online(grp, {"BAT_X": _gen("BAT_X", 0.0)})
@@ -710,15 +705,24 @@ def test_user_constraints_on_dead_waterways(
         )
 
 
-def test_storage_model_constraints(tmp_path: Path) -> None:
-    """Charge-source rows unless batteries are dropped."""
+def test_storage_model_charge_sources(tmp_path: Path) -> None:
+    """Battery.charge_source of the BESS unless batteries are dropped."""
     kit = Model()
     gens = (_gen("X", 180.0), _gen("BAT_X", 137.38), _gen("BAT_X_LOAD", 137.38))
     models = P._prepare_storage_models(kit.db, _tank_bundle(tmp_path), gens, "offtake")
-    case = P.PlexosCase(bundle=None, generators=models.generators)  # type: ignore[arg-type]
-    rows = P._storage_model_constraints(models, case, drop_batteries=False)
-    assert [r.name for r in rows] == ["bess_charge_source_BAT_X"]
-    assert not P._storage_model_constraints(models, case, drop_batteries=True)
+    case = P.PlexosCase(
+        bundle=None,  # type: ignore[arg-type]
+        generators=models.generators,
+        batteries=models.bess_batteries,
+    )
+    out = P._storage_model_charge_sources(models, case, drop_batteries=False)
+    assert [(b.name, b.charge_source) for b in out.batteries] == [("BAT_X", "X")]
+    assert not out.user_constraints
+    assert P._storage_model_charge_sources(models, case, drop_batteries=True) is case
+    no_src = P.PlexosCase(bundle=None)  # type: ignore[arg-type]
+    assert (
+        P._storage_model_charge_sources(models, no_src, drop_batteries=False) is no_src
+    )
 
 
 @pytest.mark.parametrize("mode", ["storage", "offtake"])
@@ -741,7 +745,8 @@ def test_extract_case_end_to_end(
     assert {w.name for w in case.waterways}.isdisjoint(
         {"Vert_TANK", "Vert_BAT_X", "Loss_BAT_X_GEN"}
     )
-    assert "bess_charge_source_BAT_X" in ucs
+    assert "bess_charge_source_BAT_X" not in ucs
+    assert [b.charge_source for b in case.batteries] == ["X"]
     assert not any(n.startswith("lng_") for n in ucs)
     tank = next(r for r in case.reservoirs if r.name == "TANK")
     assert turb["LNG1"].production_factor == pytest.approx(1.0 / HR1)
@@ -862,22 +867,23 @@ def test_lng_future_values(tmp_path: Path) -> None:
 def test_extract_case_offtake_terminal_value(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Deadline beyond the horizon -> own α + cut row; hydro cut untouched."""
+    """Deadline beyond the horizon -> own shortage row; hydro cut untouched."""
     kit = Model()
     monkeypatch.setattr(P, "load_xml", lambda _p: kit.db)
     case = P.extract_case(
         _tank_bundle(tmp_path, deadline=None), lng_inflexible_mode="offtake"
     )
     assert case.boundary_cut is None
-    assert any(d.name == "alpha_gas_TANK" for d in case.decision_variables)
-    cut = {u.name: u for u in case.user_constraints}["alpha_gas_TANK_cut"]
+    short = {d.name: d for d in case.decision_variables}["gas_short_TANK"]
+    assert short.cost == pytest.approx(231.0 * min(HR1, HR2))  # $/MWh
+    cut = {u.name: u for u in case.user_constraints}["gas_short_TANK_row"]
     assert 'reservoir("TANK").efin' in cut.expression
     assert "for(block in {24})" in cut.expression
-    assert f"{231.0 * 24.0:.12g} *" in cut.expression
+    assert f"{24.0 / min(HR1, HR2):.10g}"[:8] in cut.expression
     storage = P.extract_case(
         _tank_bundle(tmp_path, deadline=None), lng_inflexible_mode="storage"
     )
-    assert not any(d.name.startswith("alpha_gas") for d in storage.decision_variables)
+    assert not any(d.name.startswith("gas_short") for d in storage.decision_variables)
 
 
 def test_clamp_sunk_gas_costs(caplog: pytest.LogCaptureFixture) -> None:

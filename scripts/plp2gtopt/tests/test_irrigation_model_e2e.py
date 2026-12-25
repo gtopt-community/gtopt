@@ -13,7 +13,7 @@ drops both.
 
 from __future__ import annotations
 
-import json
+import re
 import shutil
 import subprocess
 import sys
@@ -22,6 +22,8 @@ from typing import Any
 
 import pandas as pd
 import pytest
+
+from gtopt_shared.testing.planning_json import load_case_system
 
 from plp2gtopt.tests.test_irrigation_e2e import (  # pylint: disable=unused-import
     _FIXTURE,
@@ -65,10 +67,8 @@ def _convert(dst: Path, *extra: str) -> Path:
 
 
 def _flow_right(case: Path, name: str) -> dict[str, Any]:
-    planning = json.loads((case / f"{case.name}.json").read_text("utf-8"))
-    rights = planning["system"].get("flow_right_array", [])
-    for path in case.glob("*_water_rights.json"):
-        rights += json.loads(path.read_text("utf-8")).get("flow_right_array", [])
+    # gtopt's view: the agreements live in their own system_files fragments
+    rights = load_case_system(case / f"{case.name}.json").get("flow_right_array", [])
     return next(fr for fr in rights if fr["name"] == name)
 
 
@@ -130,6 +130,26 @@ class TestDifferences:
         net = _flow_right(models["agreement"].case, "deficit_Melado")["uvalue"]
         plp = _flow_right(models["plp"].case, "deficit_Melado")["uvalue"]
         assert net < plp < 0
+
+    def test_deficit_follows_each_hydrology(self, models):
+        """PLP GetQsMaule: max(demand - inflow, 0) with the scenario's inflow."""
+        r = models["plp"]
+        carrier = _flow_right(r.case, "maule_qdef_riego")
+        rule = carrier["fmin_rule"]
+        inflow = sum(
+            r.values("Flow", "flow_sol", "flow_array", name) for name in rule["flows"]
+        )
+        demand = {s["months"][0]: s["constant"] for s in rule["segments"]}
+        month = r.stage_month
+        floor = pd.Series(
+            {
+                key: max(demand[month[key[1]]] - q, 0.0) if demand[month[key[1]]] else 0
+                for key, q in inflow.items()
+            }
+        )
+        assert (r.flow_right("maule_qdef_riego") >= floor - _TOL).all()
+        by_scenario = floor.unstack(0)
+        assert (by_scenario.max(axis=1) - by_scenario.min(axis=1)).max() > 1.0
 
     def test_economy_saving_equals_release_above_inflow(self, models):
         r = models["agreement"]
@@ -213,7 +233,165 @@ class TestZoneThresholds:
         assert wv["value"].min() >= -_TOL, wv.nsmallest(5, "value")
 
 
-def test_default_conversion_keeps_plp_thresholds(models):
-    for model in ("agreement", "plp"):
-        text = _maule_pampl(models[model].case)
-        assert "param v_zone_normal = 581.0;" in text
+def test_default_conversion_zone_thresholds(models):
+    # agreement: curve2025 (upper / intermediate boundary 670 hm3, JVRM
+    # Memoria 2025-26); plp: plpmaulen.dat 129 + 452 = 581 hm3.
+    assert "param v_zone_normal = 670.0;" in _maule_pampl(models["agreement"].case)
+    assert "param v_zone_normal = 581.0;" in _maule_pampl(models["plp"].case)
+
+
+def _laja_rule_at(rule: dict[str, Any], month: str, inflow: float) -> float:
+    """Python evaluation of an inflow fmin_rule with a months filter."""
+    active = None
+    for seg in rule["segments"]:
+        if month not in seg["months"]:
+            continue
+        if active is None or seg["volume"] <= inflow:
+            active = seg
+        else:
+            break
+    if active is None:
+        return 0.0
+    return max(active["constant"] + active["slope"] * inflow, rule["floor"])
+
+
+def _laja_hoya_case(tmp_path: Path) -> Path:
+    """Convert the fixture with --irrigation-model plp and one hoya Flow.
+
+    The fixture has no hoya-intermedia Flows, so the lake's own inflow
+    (ELTORO) stands in for them."""
+    dst = tmp_path / "laja_hoya"
+    src = dst / "plp"
+    src.mkdir(parents=True)
+    for dat in _FIXTURE.glob("*.dat"):
+        shutil.copy(dat, src / dat.name)
+    lajam = src / "plplajam.dat"
+    text = lajam.read_text(encoding="latin-1")
+    head, _, tail = text.partition("# Volumen maximo Lago Laja")
+    head = head.split("# Numero Caudales Hoya Intermedia")[0]
+    lajam.write_text(
+        head
+        + "# Numero Caudales Hoya Intermedia\n1\n"
+        + "# Nombre Caudales Hoya Intermedia\n'ELTORO'\n"
+        + "# Volumen maximo Lago Laja"
+        + tail,
+        encoding="latin-1",
+    )
+    out = dst / "case"
+    res = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "plp2gtopt.main",
+            str(src),
+            "-o",
+            str(out),
+            "-M",
+            "monolithic",
+            "--expand-water-rights",
+            "--irrigation-model",
+            "plp",
+            # Keep the blank-injection districts (PLP drops them,
+            # leelajam.f:290): the 1o_reg rows live on RIEGZACO.
+            "--irrigation-option",
+            "laja_districts=all",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert res.returncode == 0, f"plp2gtopt failed:\n{res.stdout}\n{res.stderr}"
+    return out
+
+
+def test_laja_qdefm_per_hydrology_builds_and_solves(gtopt, tmp_path):
+    """laja_qdefm_inflow = hydrology on a 12-month case: the multi-month
+    inflow rule (sorted by breakpoint across months, as gtopt requires)
+    builds, solves, and pins the carrier at the rule value of the
+    scenario's own inflow.  The fixture has no hoya-intermedia Flows, so
+    the lake's own inflow (ELTORO) stands in for them."""
+    out = _laja_hoya_case(tmp_path)
+    rule = _flow_right(out, "laja_qdefm")["fmin_rule"]
+    volumes = [seg["volume"] for seg in rule["segments"]]
+    assert volumes == sorted(volumes)
+    # Several months, at least one with a knee (flat piece, then -1).
+    assert len({seg["months"][0] for seg in rule["segments"]}) > 1
+    assert any(seg["volume"] > 0.0 for seg in rule["segments"])
+
+    r = _solve(gtopt, out)
+    flows = r.frame("Flow", "flow_sol", "flow_array")
+    flows = flows[flows["name"].isin(rule["flows"])]
+    blocks = flows.groupby(["scenario", "stage"])["value"].count()
+    blocks = blocks / len(rule["flows"])
+    inflow = flows.groupby(["scenario", "stage"])["value"].sum() / blocks
+    carrier = r.values("FlowRight", "flow_sol", "flow_right_array", "laja_qdefm")
+    for (scenario, stage), q in inflow.items():
+        expected = _laja_rule_at(rule, r.stage_month[stage], q)
+        got = carrier[(scenario, stage)] / blocks[(scenario, stage)]
+        # Parquet results are float32.
+        assert got == pytest.approx(expected, rel=1e-6, abs=1e-4), (
+            scenario,
+            stage,
+            q,
+        )
+
+
+def test_laja_primary_demand_per_hydrology(gtopt, tmp_path):
+    """laja_primary_target = hydrology: the first irrigators' demand is
+    PLP's re-set QPRiego = min(QP, QFiltHist + QHoya) of each scenario
+    (genpdlajam.f:448-467), carried by laja_qpr, and the 1o_reg deficit
+    is booked against it (delivered + deficit >= pct x qpr, the deficit
+    priced like PLP qrhr).  A dry scenario lowers the demand instead of
+    reporting a deficit against the nominal flow."""
+    out = _laja_hoya_case(tmp_path)
+    rule = _flow_right(out, "laja_qpr")["fmin_rule"]
+    volumes = [seg["volume"] for seg in rule["segments"]]
+    assert volumes == sorted(volumes)
+    assert any(seg["slope"] == 1.0 for seg in rule["segments"])
+
+    pampl = (out / "laja.pampl").read_text("utf-8")
+    rows = re.findall(
+        r"constraint laja_primario_(\S+?) .*?flow_right\('(\S+?)'\)\.flow - "
+        r"([0-9.eE+-]+) \* sum\{b in stage\} dur\[b\] \* "
+        r"flow_right\('(laja_qpr\S*?)'\)",
+        pampl,
+        flags=re.S,
+    )
+    assert rows, "no laja_primario_* rows"
+    for _, deficit, _, _ in rows:
+        fr = _flow_right(out, deficit)
+        assert fr["target"] == 0.0
+        assert "uvalue" in fr
+    districts = {
+        deficit.removesuffix("_deficit"): float(pct) for _, deficit, pct, _ in rows
+    }
+    for name in districts:
+        fr = _flow_right(out, name)
+        assert "target" not in fr and "fcost" not in fr
+
+    r = _solve(gtopt, out)
+    flows = r.frame("Flow", "flow_sol", "flow_array")
+    flows = flows[flows["name"].isin(rule["flows"])]
+    blocks = flows.groupby(["scenario", "stage"])["value"].count()
+    blocks = blocks / len(rule["flows"])
+    inflow = flows.groupby(["scenario", "stage"])["value"].sum() / blocks
+    qpr = r.values("FlowRight", "flow_sol", "flow_right_array", "laja_qpr")
+    for (scenario, stage), q in inflow.items():
+        if (scenario, stage) not in qpr:
+            continue
+        expected = _laja_rule_at(rule, r.stage_month[stage], q)
+        got = qpr[(scenario, stage)] / blocks[(scenario, stage)]
+        assert got == pytest.approx(expected, rel=1e-6, abs=1e-4)
+    for name, pct in districts.items():
+        delivered = r.values("FlowRight", "flow_sol", "flow_right_array", name)
+        deficit = r.values(
+            "FlowRight", "flow_sol", "flow_right_array", f"{name}_deficit"
+        )
+        for key, demand in qpr.items():
+            # Parquet results are float32: absolute slack on the sums.
+            assert delivered.get(key, 0.0) + deficit.get(key, 0.0) >= (
+                pct * demand - 1e-3
+            ), (name, key)
+            # Never a deficit beyond the (re-set) demand.
+            assert deficit.get(key, 0.0) <= pct * demand + 1e-3, (name, key)

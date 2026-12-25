@@ -2,7 +2,7 @@
 
 Three buses in a line (north - center - south), 24 hours.  A 700 MW
 solar plant in the north produces more than the 285-500 MW center load
-around noon, so solar is curtailed.  A 60 $/MWh CCGT and a 120 $/MWh
+around noon, so solar is curtailed.  A 60 \$/MWh CCGT and a 120 \$/MWh
 OCGT in the south cover the evening and offer CPF up reserve at 20 and
 35 $/MW.
 
@@ -14,7 +14,7 @@ slopes with the intercepts scaled to this small system
 `load_term` is `exogenous` (the default): `D = 1.05 x load` (default
 `demand_load_factor`) is data on the right-hand side.  At the curtailed
 solar hours (10-16 h) the north price is 0 $/MWh, and the other prices
-are the energy costs (60 / 75 $/MWh): the reserve price (20 $/MW) never
+are the energy costs (60 / 75 \$/MWh): the reserve price (20 \$/MW) never
 reaches an energy price.  `Bus/balance_dual.csv` omits zero rows.
 
 Compare `Bus/balance_dual.csv` of `reserve_cpf_planes` and

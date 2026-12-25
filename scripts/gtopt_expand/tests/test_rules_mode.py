@@ -182,10 +182,40 @@ class TestLajaElectricUseCost:
         assert entry["action"] == "dropped"
         assert entry["legacy_value"] == pytest.approx(1150.0)
 
-    def test_legacy_keeps_it(self, laja_cfg):
-        laja = _laja({**laja_cfg, "rules_mode": "legacy"})
+    def test_legacy_plp_keeps_it(self, laja_cfg):
+        laja = _laja({**laja_cfg, "rules_mode": "legacy", "irrigation_model": "plp"})
         assert min(_col(_frs(laja)["laja_der_electrico"]["uvalue"])) < 0.0
         assert not laja.rules_report
+
+    def test_agreement_drops_it_under_legacy_rules(self, laja_cfg):
+        # laja_electric_cost = none (agreement default): 2017 Acuerdo
+        # Art. 3 c, whatever the rules mode (no rules-screen report).
+        laja = _laja({**laja_cfg, "rules_mode": "legacy"})
+        assert "uvalue" not in _frs(laja)["laja_der_electrico"]
+        assert not laja.rules_report
+
+    def test_plp_item_keeps_it_under_legacy(self, laja_cfg):
+        laja = _laja(
+            {
+                **laja_cfg,
+                "rules_mode": "legacy",
+                "irrigation_options": {"laja_electric_cost": "plp"},
+            }
+        )
+        assert min(_col(_frs(laja)["laja_der_electrico"]["uvalue"])) < 0.0
+
+    @pytest.mark.parametrize("rules_mode", ["legacy", "hard_first"])
+    def test_explicit_uniform_cost(self, laja_cfg, rules_mode):
+        laja = _laja(
+            {
+                **laja_cfg,
+                "rules_mode": rules_mode,
+                "irrigation_options": {"laja_electric_cost_usd_hm3": "100"},
+            }
+        )
+        values = _col(_frs(laja)["laja_der_electrico"]["uvalue"])
+        # 100 USD/hm3 = 0.36 USD/(m3/s*h), every month, no PLP factor.
+        assert values == pytest.approx([-0.36] * len(values))
 
     def test_mixed_and_anticipado_untouched(self, laja_cfg):
         hard, legacy = (
@@ -594,6 +624,154 @@ class TestInvernadaEmbalsarPriced:
         agr = self._agr(_StubResolver(), rules_mode="legacy")
         frs = _frs(agr)
         assert frs["invernada_embalsar"]["uvalue"] == pytest.approx(-1500.0)
+
+
+class TestInvernadaElastic:
+    """``invernada_relaxation = elastic`` (agreement default): gtopt's own
+    feasible form of 1947 art. 8 under rules_mode legacy (cen profile)."""
+
+    @staticmethod
+    def _agr(resolver: Any = None, **extra: Any) -> MauleAgreement:
+        options = extra.pop("irrigation_options", {"invernada_relaxation": "elastic"})
+        cfg = _rule_cfg(
+            q_afl_invernada=[5.0, 5.0],
+            central_invernada="CIPRESES",
+            anchor_gen_ref_invernada="turbine('CIPRESES').flow",
+            invernada_spill_ref="reservoir('CIPRESES').drain",
+            rules_mode="legacy",
+            irrigation_options=options,
+        )
+        cfg.update(extra)
+        return MauleAgreement(
+            cfg,
+            stage_parser=mfid._stages([6, 1]),  # pylint: disable=protected-access
+            water_value_resolver=resolver,
+        )
+
+    def test_is_the_agreement_default(self):
+        spec = irrigation_model.ITEMS["invernada_relaxation"]
+        assert (spec.agreement, spec.plp) == ("elastic", "plp")
+
+    def test_storing_priced_voll_times_energy_factor(self):
+        agr = self._agr(_StubResolver())
+        frs = _frs(agr)
+        # VOLL 500 USD/MWh x 2 MWh/(m3/s*h) = 1000 USD/(m3/s*h)
+        assert frs["invernada_embalsar"]["uvalue"] == pytest.approx(-1000.0)
+        # Releasing more than the inflow is allowed by art. 8: free.
+        assert "uvalue" not in frs["invernada_no_embalsar"]
+        art8 = next(r for r in agr.rules_report if r["kind"] == "invernada_art8")
+        assert art8["action"] == "elastic"
+
+    def test_water_value_is_not_used(self):
+        # the boundary-cut water value would make storing break-even
+        agr = self._agr(_StubResolver(cut=10000.0))
+        assert _frs(agr)["invernada_embalsar"]["uvalue"] == pytest.approx(-1000.0)
+
+    def test_spill_counts_as_release(self, tmp_path):
+        text = mfid._pampl(self._agr(_StubResolver()), tmp_path)  # pylint: disable=protected-access
+        row = text.split("constraint invernada_nivel", 1)[1].split(";")[0]
+        lhs = row.split(":\n", 1)[1].split("=")[0]
+        assert "reservoir('CIPRESES').drain" in lhs
+
+    def test_bottom_outlet_serves_the_rights(self, tmp_path):
+        """--cipreses-outlet river: the outlet to the river is a release
+        that serves the Invernada rights (partition anchor) and reaches
+        the Res. 105 delivery like the turbine; the drain stays only the
+        overflow term of invernada_nivel (never counted twice)."""
+        outlet = "waterway('CIPRESES_outlet').flow"
+        text = mfid._pampl(  # pylint: disable=protected-access
+            self._agr(_StubResolver(), outlet_ref_invernada=outlet), tmp_path
+        )
+        anchor = next(
+            line
+            for line in text.splitlines()
+            if line.lstrip().startswith("flow_right('invernada_deficit').flow")
+            and "turbine('CIPRESES').flow" in line
+        )
+        assert outlet in anchor.split("=", 1)[1]
+        nivel = text.split("constraint invernada_nivel", 1)[1].split(";")[0]
+        assert outlet not in nivel
+        assert "reservoir('CIPRESES').drain" in nivel
+
+    def test_excess_over_the_tunnel_is_stored_free(self, tmp_path):
+        """invernada_excess = physical (agreement default): what the tunnel
+        (turbine + valve) and the filtration cannot pass is stored for free
+        through invernada_exceso, bounded per scenario / aperture by an
+        inflow fmax_rule max(0, Q - cap); no fixed filtration is taken off."""
+        agr = self._agr(
+            _StubResolver(),
+            invernada_tunnel_cap=37.77,
+            filtracion_invernada=14.2,  # never taken off the bound
+            irrigation_options={
+                "invernada_relaxation": "elastic",
+                "invernada_excess": "physical",
+            },
+        )
+        exc = _frs(agr)["invernada_exceso"]
+        assert "uvalue" not in exc
+        rule = exc["fmax_rule"]
+        assert rule["axis"] == "inflow"
+        assert rule["flows"] == [agr._cfg["inflow_ref_invernada"]]  # pylint: disable=protected-access
+        assert rule["floor"] == pytest.approx(0.0)
+        (seg,) = rule["segments"]
+        assert seg["slope"] == pytest.approx(1.0)
+        assert seg["constant"] == pytest.approx(-37.77)
+        nivel = mfid._pampl(agr, tmp_path).split("constraint invernada_nivel", 1)[1]  # pylint: disable=protected-access
+        lhs = nivel.split(";")[0].split(":\n", 1)[1].split("=")[0]
+        assert "flow_right('invernada_exceso').flow" in lhs
+        assert any(
+            r["element"] == "invernada_exceso" and r["action"] == "physical"
+            for r in agr.rules_report
+        )
+
+    def test_excess_off_or_without_tunnel_emits_nothing(self, tmp_path):
+        for extra in (
+            {
+                "invernada_tunnel_cap": 37.77,
+                "irrigation_options": {
+                    "invernada_relaxation": "elastic",
+                    "invernada_excess": "off",
+                },
+            },
+            {},
+        ):
+            agr = self._agr(_StubResolver(), **extra)
+            assert "invernada_exceso" not in _frs(agr)
+            assert "invernada_exceso" not in mfid._pampl(agr, tmp_path)  # pylint: disable=protected-access
+
+    def test_excess_is_off_under_the_plp_model(self):
+        spec = irrigation_model.ITEMS["invernada_excess"]
+        assert (spec.agreement, spec.plp) == ("physical", "off")
+
+    def test_no_outlet_no_term(self, tmp_path):
+        text = mfid._pampl(self._agr(_StubResolver()), tmp_path)  # pylint: disable=protected-access
+        assert "CIPRESES_outlet" not in text
+
+    def test_ignores_relax_invern_under_plp_flags(self, tmp_path):
+        agr = self._agr(
+            _StubResolver(),
+            flag_embalsa_1=True,
+            irrigation_options={
+                "invernada_rule": "plp_flags",
+                "invernada_relaxation": "elastic",
+            },
+        )
+        assert "constraint invernada_nivel" in mfid._pampl(agr, tmp_path)  # pylint: disable=protected-access
+
+    def test_no_resolver_keeps_plp_cost(self, caplog):
+        agr = self._agr(None)
+        assert _frs(agr)["invernada_embalsar"]["uvalue"] == pytest.approx(-1500.0)
+        assert "keeps PLP CostoEmbalsar" in caplog.text
+
+    def test_plp_relaxation_keeps_the_costs(self, tmp_path):
+        agr = self._agr(
+            _StubResolver(), irrigation_options={"invernada_relaxation": "plp"}
+        )
+        frs = _frs(agr)
+        assert frs["invernada_embalsar"]["uvalue"] == pytest.approx(-1500.0)
+        assert frs["invernada_no_embalsar"]["uvalue"] == pytest.approx(-1000.0)
+        row = mfid._pampl(agr, tmp_path).split("constraint invernada_nivel", 1)[1]  # pylint: disable=protected-access
+        assert "reservoir('CIPRESES').drain" not in row.split(";")[0]
 
 
 # ------------------------------------------------- report + CLI wiring

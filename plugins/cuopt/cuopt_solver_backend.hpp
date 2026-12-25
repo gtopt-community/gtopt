@@ -67,8 +67,11 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include <gtopt/cuopt_barrier_interior.hpp>
+#include <gtopt/cuopt_solution_cache.hpp>
 #include <gtopt/solver_backend.hpp>
 #include <gtopt/solver_options.hpp>
 
@@ -112,19 +115,7 @@ struct CuOptModel
   [[nodiscard]] CuOptModel clone() const { return *this; }
 };
 
-/// Cached solution vectors snapshot after a solve, so the pointer-getters
-/// (`col_solution()`, `row_price()`, `reduced_cost()`, `obj_value()`) return
-/// stable host memory independent of the (already-destroyed) cuOpt solution
-/// object.
-struct CuOptSolutionCache
-{
-  std::vector<double> primal {};
-  std::vector<double> dual {};  // row prices (one per row)
-  std::vector<double> reduced {};  // reduced costs (one per col)
-  double obj {0.0};
-  int termination {0};  // CUOPT_TERMINATION_STATUS_*
-  bool solved {false};
-};
+// CuOptSolutionCache: <gtopt/cuopt_solution_cache.hpp> (GPU-free tests).
 
 /**
  * @brief Solver backend driving NVIDIA cuOpt via its stable C API.
@@ -250,13 +241,23 @@ public:
   [[nodiscard]] bool is_proven_optimal() const override;
   [[nodiscard]] bool has_mip_incumbent() const override;
   [[nodiscard]] bool is_abandoned() const override;
+  /// cuOpt termination status of the last solve, code and name.
+  [[nodiscard]] std::pair<int, std::string> raw_status() const override;
   [[nodiscard]] bool is_proven_primal_infeasible() const override;
   [[nodiscard]] bool is_proven_dual_infeasible() const override;
 
   // ---- options ----
   void apply_options(const SolverOptions& opts) override;
   [[nodiscard]] SolverOptions optimal_options() const override;
+  /// True only when the solve runs PDLP (tuning-file `method`,
+  /// GTOPT_CUOPT_METHOD): `none` then turns Curtis-Reid scaling off.
+  [[nodiscard]] bool skip_scaling_when_equilibrated(
+      const SolverOptions& opts) const override;
   [[nodiscard]] LPAlgo get_algorithm() const override;
+  [[nodiscard]] LPAlgo native_lp_algo(LPAlgo algo) const noexcept override
+  {
+    return cuopt_native_lp_algo(algo);
+  }
   [[nodiscard]] int get_threads() const override;
   [[nodiscard]] bool get_presolve() const override;
   [[nodiscard]] int get_log_level() const override;
@@ -306,12 +307,26 @@ private:
   /// problem object carries no names).
   std::vector<std::string> m_col_names_ {};
   std::vector<std::string> m_row_names_ {};
-  std::string m_log_filename_ {};  ///< CUOPT_LOG_FILE path (set_log_filename)
+  /// Log stem from set_log_filename; the CUOPT_LOG_FILE of a solve is
+  /// `cuopt_attempt_log_path(stem, fallback_attempt)`.
+  std::string m_log_stem_ {};
 
   // Scratch buffers reused across getters so the const pointer-getters can
   // hand back stable storage.  `m_model_` already owns col_lb/col_ub/etc.
   // directly, so those getters return into `m_model_`; only the solution
   // vectors live in `m_sol_`.
+
+  /// Snapshot data when it describes the current model (solved, no rows or
+  /// columns added / deleted since, size `n`), else a zeroed buffer of
+  /// size `n` (CuOptSolutionCache::vector_readable()).  Callers wrap the
+  /// pointer in a `get_numcols()` / `get_numrows()`-sized span, so a nullptr
+  /// (no solve yet, failed solve) or a short snapshot (rows / columns added
+  /// since the solve) would be read out of bounds (#1095).
+  [[nodiscard]] const double* sized_or_zero_(const std::vector<double>& snap,
+                                             std::vector<double>& zero,
+                                             int n) const;
+  mutable std::vector<double> m_zero_cols_ {};  ///< zero fallback (num cols)
+  mutable std::vector<double> m_zero_rows_ {};  ///< zero fallback (num rows)
 
   // Robust-solve tolerance snapshot (restored by disengage).
   std::optional<SolverOptions> m_saved_robust_options_;

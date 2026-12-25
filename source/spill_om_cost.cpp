@@ -11,10 +11,16 @@
 
 #include <algorithm>
 #include <format>
+#include <optional>
+#include <span>
 #include <string_view>
 
+#include <gtopt/linear_problem.hpp>
 #include <gtopt/logging.hpp>
+#include <gtopt/scenario_lp.hpp>
 #include <gtopt/spill_om_cost.hpp>
+#include <gtopt/stage_lp.hpp>
+#include <gtopt/storage_state_defaults.hpp>
 #include <gtopt/system.hpp>
 
 namespace gtopt
@@ -44,6 +50,11 @@ SpillOmRef SpillOmRef::from(const Reservoir& rsv) noexcept
       .reservoir_uid = rsv.uid,
       .element_cost = rsv.spill_om_cost,
       .cap = rsv.spill_om_cost_cap,
+      .profile = rsv.spill_profile.has_value()
+          ? enum_from_name<SpillProfile>(*rsv.spill_profile)
+          : std::nullopt,
+      .carries_state =
+          storage_carries_state(rsv, storage_state_defaults::reservoir),
   };
 }
 
@@ -80,6 +91,86 @@ bool is_spill_waterway(const Waterway& ww) noexcept
       || !std::ranges::search(name, infix, spill_om_ieq).empty()
       || (name.size() >= prefix.size()
           && spill_om_iequal(name.substr(0, prefix.size()), prefix));
+}
+
+bool spill_is_uniform(SpillProfile profile,
+                      const StageLP& stage,
+                      const SpillOmRef& ref) noexcept
+{
+  return ref.carries_state
+      && (profile == SpillProfile::uniform
+          || (profile == SpillProfile::automatic && !stage.is_chronological()));
+}
+
+double uniform_spill_volume(std::span<const double> volumes,
+                            std::span<const double> hours) noexcept
+{
+  const auto count = std::min(volumes.size(), hours.size());
+  // max over the blocks of sign·(rate·T_b − C_b), rate = the extreme C/T.
+  const auto swing = [&](double sign)
+  {
+    double sum = 0.0;
+    double time = 0.0;
+    std::optional<double> rate;
+    for (std::size_t b = 0; b < count; ++b) {
+      sum += volumes[b];
+      time += hours[b];
+      if (time > 0.0) {
+        const double r = sign * sum / time;
+        rate = std::max(rate.value_or(r), r);
+      }
+    }
+    double worst = 0.0;
+    sum = 0.0;
+    time = 0.0;
+    for (std::size_t b = 0; b < count; ++b) {
+      sum += volumes[b];
+      time += hours[b];
+      worst = std::max(worst, (rate.value_or(0.0) * time) - (sign * sum));
+    }
+    return worst;
+  };
+  return std::max(swing(1.0), swing(-1.0));
+}
+
+int add_uniform_spill(LinearProblem& lp,
+                      std::string_view class_name,
+                      Uid uid,
+                      const ScenarioLP& scenario,
+                      const StageLP& stage,
+                      const BIndexHolder<ColIndex>& cols)
+{
+  const auto forced = [&](const auto& kv)
+  { return lp.get_col_lowb(kv.second) > 0.0; };
+  if (cols.size() < 2 || std::ranges::any_of(cols, forced)) {
+    return 0;
+  }
+  int added = 0;
+  std::optional<ColIndex> ref;
+  for (auto&& block : stage.blocks()) {
+    const auto it = cols.find(block.uid());
+    if (it == cols.end() || lp.get_col_uppb(it->second) <= 0.0) {
+      continue;
+    }
+    if (!ref) {
+      ref = it->second;
+      continue;
+    }
+    auto row =
+        SparseRow {
+            .class_name = class_name,
+            .constraint_name = spill_uniform_name,
+            .variable_uid = uid,
+            .context =
+                make_block_context(scenario.uid(), stage.uid(), block.uid()),
+        }
+            .equal(0.0);
+    row[it->second] = 1.0;
+    row[*ref] = -1.0;
+    [[maybe_unused]] const auto r = lp.add_row(std::move(row));
+    ++added;
+  }
+  return added;
 }
 
 SpillOmSummary summarize_spill_om(const System& sys, double global_cost)

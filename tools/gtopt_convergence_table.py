@@ -147,7 +147,6 @@ class LevelConfig:
     num_apertures: int | None = None
     convergence_tol: float | None = None
     stationary_tol: float | None = None
-    stationary_gap_ceiling: float | None = None
 
 
 @dataclass
@@ -234,7 +233,6 @@ def parse_level_configs(input_json: Path) -> list[LevelConfig]:
                 num_apertures=sddp.get("num_apertures"),
                 convergence_tol=sddp.get("convergence_tol"),
                 stationary_tol=sddp.get("stationary_tol"),
-                stationary_gap_ceiling=sddp.get("stationary_gap_ceiling"),
             )
         ]
 
@@ -248,7 +246,6 @@ def parse_level_configs(input_json: Path) -> list[LevelConfig]:
                 num_apertures=sddp.get("num_apertures"),
                 convergence_tol=sddp.get("convergence_tol"),
                 stationary_tol=sddp.get("stationary_tol"),
-                stationary_gap_ceiling=sddp.get("stationary_gap_ceiling"),
             )
         )
     return out
@@ -732,10 +729,6 @@ def render_table(
         # the solver actually checks.
         if c.stationary_tol is not None:
             header_fields.append(f"stationary_tol={c.stationary_tol:g}")
-        # ``stationary_gap_ceiling`` is intentionally NOT shown: the
-        # |gap| < ceiling convergence gate was removed (2026-06-16) — ΔUB
-        # stationarity is the sole signal — so the field is vestigial and
-        # displaying it misrepresents what the solver checks.
         out.append(f"  LEVEL: {c.name:<14} " + "  ".join(header_fields))
         out.append(f"  {sep}")
         out.append(iter_header)

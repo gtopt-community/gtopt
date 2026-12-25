@@ -158,14 +158,16 @@ TEST_CASE("Per-pass JSON block keeps omitted fields at sentinels")  // NOLINT
   CHECK(bwd.threads == 0);
 }
 
-TEST_CASE(
-    "Top-level solver_options JSON keeps its historical defaults")  // NOLINT
+TEST_CASE("Top-level solver_options JSON keeps its defaults")  // NOLINT
 {
   const auto so = daw::json::from_json<SolverOptions>(std::string_view {"{}"});
   CHECK(so.algorithm == LPAlgo::barrier);
   CHECK(so.threads == 2);
   REQUIRE(so.scaling.has_value());
-  CHECK(so.scaling.value_or(SolverScaling::none) == SolverScaling::automatic);
+  // Default since 2026-12-17: the equilibration-aware auto mode
+  // (solver_scaling_policy.hpp); `automatic` stays an explicit choice.
+  CHECK(so.scaling.value_or(SolverScaling::none)
+        == SolverScaling::auto_equilibrated);
 }
 
 TEST_CASE(

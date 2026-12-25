@@ -45,11 +45,11 @@ def _sample_results() -> dict:
                     [1, 1, 2, 120.0, 30.0],
                 ],
             },
-            "Generator/generation_cost": {
+            "Generator/srmc_sol": {
                 "columns": ["scenario", "stage", "block", "uid:1", "uid:2"],
                 "data": [
-                    [1, 1, 1, 2000.0, 1750.0],
-                    [1, 1, 2, 2400.0, 1050.0],
+                    [1, 1, 1, 20.0, 35.0],
+                    [1, 1, 2, 20.0, 35.0],
                 ],
             },
             "Demand/load_sol": {
@@ -93,6 +93,9 @@ def test_summarize_basic():
     assert s["scale_objective"] == pytest.approx(1000.0)
     assert s["obj_convention"] == "column"
     assert s["total_generation"] == pytest.approx(300.0)
+    # 220 MW at 20 and 80 MW at 35 USD/MWh, one hour each (no planning)
+    assert s["total_cost_generation"] == pytest.approx(7200.0)
+    assert s["energy_in_mwh"] is False
     assert s["total_load"] == pytest.approx(300.0)
     assert s["total_unserved"] == pytest.approx(1.5)
     assert s["peak_unserved"] == pytest.approx(1.5)

@@ -792,9 +792,9 @@ TEST_CASE(  // NOLINT
     sddp_opts.max_iterations = 200;
     sddp_opts.convergence_tol = 1e-4;
     // The assertions below are on a CLOSED gap, so the stationary stop is
-    // off: with HiGHS and `alpha_floor_mode = auto` (#947) the default
+    // off: with HiGHS and `alpha_floor_mode = auto` (#947) the
     // `ub_best` rule ended training at iteration 7 with a 1.09 % gap
-    // (inside `stationary_gap_ceiling`), leaving LB 18220 against a
+    // (the gap is no stop criterion), leaving LB 18220 against a
     // simulated UB of 18266.1; `box_min` reached 18220 / 18220 at
     // iteration 11.  Both are valid; only the stop rule differed.
     sddp_opts.stationary_tol = 0.0;
@@ -5409,32 +5409,18 @@ TEST_CASE(  // NOLINT
   }
 }
 
-// ─── AND-mode of the stationary-convergence check ──────────────────────────
+// ─── The stationary-convergence check ignores the gap ─────────────────────
 //
-// Pin the post-2026-05 semantics of the stationary-path convergence test
-// in source/sddp_iteration.cpp:
+// Owner rule (2026-12-18): the stationary stop is "the UB stops improving
+// and the LB is moderately stationary"; the UB-LB gap is NOT a
+// convergence criterion (`stationary_gap_ceiling` removed).  Only the
+// opt-in `stationary_gap_floor` (off by default) reads the gap.
 //
-//   stationary_converged := (gap_is_stationary AND gap_ok)
-//
-//     gap_is_stationary := ir.gap_change < stationary_tol  (ΔUB stalled)
-//     gap_ok            := std::abs(ir.gap) < stationary_gap_ceiling
-//
-// Neither leg alone may declare convergence:
-//   * stationary-only fires on a frozen-LB sample (UB stable but master
-//     still under-bounding the true optimum) — covered by tight ceiling.
-//   * magnitude-only fires the moment the gap drops below the ceiling
-//     regardless of whether the cuts have stopped contributing — covered
-//     by impossibly-tight stationary_tol.
-//
-// Note: ``SDDPMethod::finalize_iteration_result`` only fills the inputs
-// (``ir.gap`` / ``ir.gap_change``); the AND-combination itself lives in
-// the per-iter solve loop (``iterate`` / ``solve_async``), so we exercise
-// it by running real ``solve()`` calls on the standard 3-phase hydro
-// fixture with three different (tol, ceiling) combinations and reading
-// ``ir.stationary_converged`` on the returned results.
+// Exercised by real ``solve()`` calls on the standard 3-phase hydro
+// fixture, reading ``ir.stationary_converged`` on the returned results.
 TEST_CASE(  // NOLINT
-    "SDDPMethod - stationary convergence requires ΔUB stationarity "
-    "and a gap below the ceiling")
+    "SDDPMethod - stationary convergence requires bound stationarity, "
+    "never a gap")
 {
   constexpr int kMaxIters = 12;
   constexpr int kMinIters = 4;
@@ -5442,13 +5428,12 @@ TEST_CASE(  // NOLINT
   // ``convergence_tol = -1.0`` is the documented sentinel that disables
   // the primary gap-only convergence test (see comment block in
   // ``finalize_iteration_result``).  Any observed ``ir.converged`` must
-  // therefore come from the stationary path — exactly the leg we want
-  // to pin in this TEST_CASE.
+  // therefore come from the stationary path.
   constexpr double kPrimaryDisabled = -1.0;
 
   auto run_with =
       [&](double stationary_tol,
-          double stationary_gap_ceiling) -> std::vector<SDDPIterationResult>
+          double stationary_gap_floor) -> std::vector<SDDPIterationResult>
   {
     auto planning = make_3phase_hydro_planning();
     PlanningLP plp(std::move(planning));
@@ -5459,7 +5444,7 @@ TEST_CASE(  // NOLINT
     sddp_opts.convergence_tol = kPrimaryDisabled;
     sddp_opts.stationary_tol = stationary_tol;
     sddp_opts.stationary_window = kStationaryWindow;
-    sddp_opts.stationary_gap_ceiling = stationary_gap_ceiling;
+    sddp_opts.stationary_gap_floor = stationary_gap_floor;
     sddp_opts.convergence_mode = ConvergenceMode::gap_stationary;
     sddp_opts.enable_api = false;
     sddp_opts.apertures = std::vector<Uid> {};
@@ -5471,70 +5456,47 @@ TEST_CASE(  // NOLINT
     return std::move(*results);
   };
 
-  SUBCASE("BOTH legs satisfied → stationary_converged must fire")
+  SUBCASE("stalled bounds → stationary_converged fires")
   {
-    // Loose stationary_tol (any ΔUB stall qualifies) AND a wide ceiling
-    // (any gap inside ±100 % qualifies).  The 3-phase hydro fixture
-    // converges quickly, so at least one iteration must end with
-    // ``stationary_converged = true`` — without this leg the AND test
-    // would still be a no-op for every fixture.
+    // Loose stationary_tol (any ΔUB stall qualifies).  The 3-phase hydro
+    // fixture converges quickly, so at least one iteration must end with
+    // ``stationary_converged = true``.
     const auto results = run_with(/*stationary_tol=*/0.5,
-                                  /*stationary_gap_ceiling=*/1.0);
+                                  /*stationary_gap_floor=*/-1e30);
     bool fired = false;
     for (const auto& ir : results) {
       if (ir.stationary_converged) {
         fired = true;
-        // The ΔUB stationarity leg must hold whenever it fires; the
-        // |gap| magnitude is no longer constrained (gap_ceiling removed).
+        // The default `ub_lb` rule: the current UB stalled; the gap is
+        // not constrained.
         CHECK(ir.gap_change < 0.5);
       }
     }
     CHECK(fired);
   }
 
-  SUBCASE(
-      "ONLY gap_ok satisfied (stationary_tol impossibly tight) → "
-      "no stationary_converged")
+  SUBCASE("stationarity impossible (stationary_tol < 0) → never fires")
   {
-    // ``stationary_tol = -1.0`` makes the ``gap_change < tol`` test
-    // permanently false on every iteration — even the fully-converged
-    // one where the 3-phase fixture stabilises with ΔUB = 0 exactly
-    // (a positive but tiny tol like 1e-15 would still accept
-    // gap_change = 0 trivially).  So ``gap_is_stationary`` is
-    // permanently false even though the gap drops well below the
-    // loose ceiling.  The AND requires BOTH — so
-    // ``stationary_converged`` must never fire.  If a refactor
-    // accidentally OR'd the legs (or skipped the stationarity check),
-    // this subcase fails loudly.
+    // ``stationary_tol = -1.0`` disables stationarity (and the primary
+    // gap test is disabled too), so nothing may stop the run.
     const auto results = run_with(/*stationary_tol=*/-1.0,
-                                  /*stationary_gap_ceiling=*/1.0);
+                                  /*stationary_gap_floor=*/-1e30);
     for (const auto& ir : results) {
       CHECK_FALSE(ir.stationary_converged);
     }
   }
 
-  SUBCASE("a gap above stationary_gap_ceiling blocks the stationary stop")
+  SUBCASE("the opt-in gap floor can block the stationary stop")
   {
-    // The ceiling is back (2026-11), one-sided: a stationary UB is
-    // accepted only while the signed gap is below the ceiling.  A
-    // NEGATIVE ceiling (-1.0) is never met by this fixture's gap (>= 0),
-    // so no stationary stop may fire although ΔUB is flat.
+    // A floor above every reachable gap (this fixture's gap is < 1)
+    // refuses every stationary stop although the bounds are flat.
     const auto results = run_with(/*stationary_tol=*/0.5,
-                                  /*stationary_gap_ceiling=*/-1.0);
+                                  /*stationary_gap_floor=*/1.0);
     const bool fired = std::ranges::any_of(
         results, [](const auto& ir) { return ir.stationary_converged; });
     CHECK_FALSE(fired);
   }
 }
-
-// ─── stationary_gap_ceiling (removed 2026-06-16, reinstated 2026-11) ───────
-//
-// The symmetric ``|gap| < stationary_gap_ceiling`` gate was removed on
-// 2026-06-16 because it refused stationary multicut-overshoot states
-// (large NEGATIVE gap).  It is back in one-sided form (signed gap <
-// ceiling, so overshoot passes), together with the own-iteration window,
-// after cold cascade levels stopped "stationary" with 40 % gaps.  Pinned
-// by the TEST_CASE above and test_sddp_stop_reasons.cpp.
 
 // ─── Phase B safety-net (pin behaviors across the sddp_method.cpp split) ───
 //
@@ -6221,8 +6183,17 @@ namespace
   using namespace gtopt;
 
   auto planning = make_backtracking_recovery_two_reservoir_planning();
+  // efin_cost = 0 is the sweep's hard end point: state it with
+  // efin_mode = "hard" (a bare efin_cost = 0 is rejected as ambiguous);
+  // every other point is an explicit soft target priced at efin_cost.
   for (auto& r : planning.system.reservoir_array) {
-    r.efin_cost = OptReal {efin_cost};
+    if (efin_cost == 0.0) {
+      r.efin_mode = Name {"hard"};
+      r.efin_cost = std::nullopt;
+    } else {
+      r.efin_mode = Name {"soft"};
+      r.efin_cost = OptReal {efin_cost};
+    }
   }
   if (demand_fail_cost) {
     planning.options.model_options.demand_fail_cost = demand_fail_cost;
@@ -6849,27 +6820,15 @@ TEST_CASE(  // NOLINT
   CHECK(backward_lp_count > 0);
 }
 
-// ─── Item 2: symmetric |gap| < stationary_gap_ceiling (commit post-f466936f)
+// ─── The stationary stop: UB and LB stall, the gap is no criterion ────────
 //
-// Pre-fix the guard was `ir.gap < -kSddpGapFpEpsilon` (asymmetric, only
-// positive gap accepted).  Post-fix it is `std::abs(ir.gap) < ceiling`.
-// The critical new behavior: stationary convergence must ALSO be blocked
-// when gap is significantly NEGATIVE (LB overshoot), not just when it is
-// large and positive.
-//
-// We verify the invariant from two directions:
-//   1. Normal solve: when stationary_converged fires, std::abs(gap) < ceiling.
-//   2. stationary_gap_ceiling field default is 0.05 (5%) and is user-
-//      configurable.
+// Owner rule 2026-12-18 (`stationary_gap_ceiling` removed): whenever the
+// stationary stop fires under the default `ub_lb`, the current UB and the
+// LB have stalled over the window; the gap is whatever it is.
 
 TEST_CASE(  // NOLINT
-    "SDDPMethod - stationary_converged implies |gap| < stationary_gap_ceiling "
-    "(symmetric ceiling)")
+    "SDDPMethod - stationary_converged implies stalled UB and LB")
 {
-  // Run the standard 3-phase hydro with a wide stationary_tol so the
-  // stationary path is likely to fire before max_iterations.
-  // Assert that whenever it fires, std::abs(ir.gap) < stationary_gap_ceiling
-  // (not just ir.gap < ceiling — the old asymmetric test).
   auto planning = make_3phase_hydro_planning();
   PlanningLP plp(std::move(planning));
 
@@ -6879,33 +6838,36 @@ TEST_CASE(  // NOLINT
   sddp_opts.convergence_tol = 1e-6;  // tight → gap-only path unlikely
   sddp_opts.stationary_tol = 0.15;  // loose → fires early
   sddp_opts.stationary_window = 3;
-  sddp_opts.stationary_gap_ceiling = 0.5;  // wide ceiling
   sddp_opts.convergence_mode = ConvergenceMode::gap_stationary;
   sddp_opts.enable_api = false;
   sddp_opts.apertures = std::vector<Uid> {};
+  REQUIRE(sddp_opts.stationary_bound == StationaryBound::ub_lb);
 
   SDDPMethod sddp(plp, sddp_opts);
   auto results = sddp.solve();
   REQUIRE(results.has_value());
   REQUIRE(!results->empty());
 
+  const double lb_tol =
+      std::max(sddp_opts.stationary_tol, sddp_opts.stationary_lb_tol);
   for (const auto& ir : *results) {
     if (ir.stationary_converged) {
-      // NEW behavior: SYMMETRIC ceiling — |gap| < ceiling, not gap < ceiling.
-      CHECK(std::abs(ir.gap) < sddp_opts.stationary_gap_ceiling);
+      CHECK(ir.gap_change < sddp_opts.stationary_tol);
+      CHECK(ir.lb_change < lb_tol);
+      CHECK(ir.stalled_bound == StationaryBound::ub_lb);
     }
   }
 }
 
 TEST_CASE(  // NOLINT
-    "SDDPOptions - stationary_gap_ceiling default is 0.02")
+    "SDDPOptions - stationary_lb_tol default is 0.02")
 {
   // Pin the default value documented in sddp_types.hpp (and the
   // PlanningOptionsLP default it must agree with).
   const SDDPOptions opts;
-  CHECK(opts.stationary_gap_ceiling == doctest::Approx(0.02));
-  CHECK(PlanningOptionsLP::default_sddp_stationary_gap_ceiling
-        == doctest::Approx(opts.stationary_gap_ceiling));
+  CHECK(opts.stationary_lb_tol == doctest::Approx(0.02));
+  CHECK(PlanningOptionsLP::default_sddp_stationary_lb_tol
+        == doctest::Approx(opts.stationary_lb_tol));
 }
 
 TEST_CASE(  // NOLINT

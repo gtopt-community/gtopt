@@ -125,6 +125,41 @@ def add_emissions(
     }
 
 
+def set_pcp_emissions(
+    pcp_sys: dict[str, Any], enabled: bool, price: float | None
+) -> dict[str, Any]:
+    """The emission options on a PCP system used as it is (``--base pcp``).
+
+    There gtopt derives the emissions of every unit from its fuel, so the
+    price goes on the PCP zone and turning them off removes the zone and
+    the factors (as ``plexos2gtopt --no-emissions``).  Returns the report.
+    """
+    if not enabled:
+        for arr in ("emission_array", "emission_zone_array", "emission_source_array"):
+            pcp_sys.pop(arr, None)
+        for fuel in pcp_sys.get("fuel_array", []):
+            fuel.pop("emission_factors", None)
+        for gen in pcp_sys.get("generator_array", []):
+            for k in ("emission_rate", "emission_captures", "emissions"):
+                gen.pop(k, None)
+        return {"enabled": False}
+    zones = [
+        z for z in pcp_sys.get("emission_zone_array", []) if z.get("name") == ZONE_NAME
+    ]
+    if price is not None:
+        if not zones:
+            raise ValueError(
+                f"--emission-price: the PCP case has no {ZONE_NAME!r} emission zone "
+                "(convert it without plexos2gtopt --no-emissions)"
+            )
+        zones[0]["price"] = float(price)
+    return {
+        "enabled": True,
+        "zone": ZONE_NAME if zones else None,
+        "price_usd_per_tco2e": zones[0].get("price") if zones else None,
+    }
+
+
 def unit_fuels(
     pcp_sys: Mapping[str, Any], gen_map: NameMap
 ) -> dict[str, tuple[dict[str, Any], float]]:

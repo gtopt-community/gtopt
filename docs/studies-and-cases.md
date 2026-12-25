@@ -20,6 +20,7 @@ literature behind it.
 - [9. Price formation, uplift and cost recovery](#9-price-formation-uplift-and-cost-recovery)
 - [10. Resource adequacy under hydrological risk](#10-resource-adequacy-under-hydrological-risk)
 - [Other study types](#other-study-types)
+- [IEEE DataPort benchmark datasets](#ieee-dataport-benchmark-datasets)
 - [References](#references)
 
 ## How to use this catalogue
@@ -278,8 +279,8 @@ OUT=~/gtopt-cases-out/plp_2y && mkdir -p "$OUT" && cd "$OUT"
 gtopt "$P/case/gtopt_case_2y.json" --set input_directory="$P/case" \
   -d sddp --solver highs --set sddp_options.max_iterations=20
 
-# (b) the same model as a 4-level cascade (warm-up, single bus,
-#     transport, full network), here with 2 hydrologies
+# (b) the same model as a 5-level cascade (warm-up, single bus,
+#     transport, full network lossless, full network), here with 2 hydrologies
 plp2gtopt -i "$P/source" -o cascade_case -y 2,17 --method cascade
 gtopt cascade_case/cascade_case.json --set input_directory="$PWD/cascade_case" \
   -d cascade --solver highs
@@ -368,7 +369,7 @@ gtopt "$E/case/pet27_e02_cs_i_1y.json" --set input_directory="$E/case" \
 
 # (b) the 20-year planning horizon of the methodology, 25 hydrologies
 plp2gtopt -i "$E/source" -o e02_20y -s 240 --method sddp
-# (c) the full horizon with 5 hydrologies as a 4-level cascade
+# (c) the full horizon with 5 hydrologies as a 5-level cascade
 plp2gtopt -i "$E/source" -o e02_cascade -y 1,6,11,16,21 --method cascade
 gtopt e02_cascade/e02_cascade.json --set input_directory="$PWD/e02_cascade" \
   -d e02_cascade --solver highs
@@ -939,6 +940,56 @@ documented elsewhere in this manual.
 
 ---
 
+## IEEE DataPort benchmark datasets
+
+A collection of IEEE DataPort datasets (downloaded 2026-12-14; every
+dataset is **CC BY 4.0**) is being converted into gtopt cases study by
+study.  The rules for all of them ([35]):
+
+- Cite the dataset DOI (`https://doi.org/10.21227/<suffix>`) and state
+  the changes made (conversion tool, units rescaled, subsets kept,
+  values assumed); the original authors do not endorse the adaptation.
+- **Never mirror a dataset** (DataPort Terms of Use §5.a.vii): a case
+  commits only the converted inputs plus, where the licence allows, a
+  small source extract under ~1 MB with its SHA-256; the README links
+  the DOI for the rest.
+- Published results on the cases come only from open-source solvers
+  (HiGHS); results from commercial solvers are never published.
+- Vendor-encrypted or binary formats are not used to extract models for
+  publication (PowerFactory `.pfd`, Siemens `.sav`, Aspen `.olr`, ...).
+
+Status of the planning-relevant datasets (the dynamic-stability ones —
+Bangladesh 1995, the oscillation libraries, the PMU event records — are
+catalogued in the gtopt-dynamics documentation):
+
+| Dataset (DOI suffix) | Content | Status in gtopt |
+|---|---|---|
+| vma9-wk20 | 118/300/3266-bus Chinese provincial UC, one year of load + RE profiles | Stub `cases/cn_3266b`; `cases/case3375wp` stands in. The 3266-bus system is synthetic ("manually constructed") with "predicted" series — any derived case must say so, and also cite UnitCommitment.jl for the 118/300-bus bases. Reader `cn3266b2gtopt` planned |
+| fszc-vp11 | Integrated T&D expansion, 36/334 nodes (Muñoz-Delgado et al., TSG 2021) | `cases/itdep36_c1` integrated (same workbook data as the Zenodo companion); the DataPort results workbooks give the exact per-variable comparison (36-node: 103.256 vs 103.258 M$/yr of Table II) |
+| 81n1-zp95 | Multistage reliability-constrained DEP, 24/54/86/138 nodes (Jooshaki et al., TPWRS 2022) | In progress on `feat/dataport-dep-cases` (`opendss2gtopt-bench-dep`); the reliability term waits for the reliability feature |
+| tj2p-6t88 | Jooshaki reliability networks 24/54/118 (misfiled under the Muñoz-Delgado name) | Planned; same builder, needs the reliability feature. Cite by DOI |
+| cwrk-6412 | Brazilian generation expansion 2036 (PSR format) | Documented only: PSR fixed-width layout, `sddp2gtopt` does not read it; a dedicated reader is a separate task (target: gtopt-cases `brazil/expansion/gep_2036`) |
+| bbd0-6383 | Event-informed DNEP candidates, modified IEEE 33-bus (Cuenca et al., TPWRS 2025) | Planned `cases/dnep33_cuenca/`; network readable today with `opendss2gtopt`. Credit CREST and OpenDSS |
+| 8pp1-dq41 | Five Brazilian hydro cascades with monthly inflows (Almeida) | Planned hydro/SDDP e2e cases via a small `almeida2gtopt` reader |
+| 1kqq-qf69 | Anderson–Fouad 9-bus with IBRs (PSS/E RAW v35 + result tables) | Planned AC power-flow e2e (`cases/ieee9b_ibr_pf/`); use only the RAW and the xlsx tables, never the OEM PSCAD models |
+| jmrt-dh93 | Iberian 217-bus, static and dynamic constraints | Planned `cases/iberian_217b/` via a PowerWorld-xlsx reader; cite Zhou & Bialek 2005 |
+| 79ag-as92 | Multistage day-ahead energy and reserves (3-bus, IEEE 300) | Planned via `ercsv2gtopt`; identify the "IEEE test system" before claiming a match |
+| fcqy-6y53 | Energy + reserve pricing, 300-bus, with duals and an N-1 set | Planned; the network comes from IEEE 300 plus the stated modifications |
+| gbcm-9129 / kj1z-qp18 | Hydrothermal UC inputs (Colonetti; the second is the 9.6 GB DDiP set) | Planned in gtopt-cases (`colonetti2gtopt` reader shared by both) |
+| rekw-2362 | Power-based GEP, modified IEEE 118 + stylised NL 2040 | Planned `cases/pbcep_ieee118/` (reader `pbcep2gtopt`) |
+| fqs9-nq06 | NEP + switching-state benchmark (pandapower JSON) | Planned `cases/nep_switch_brigande/`; `pp2gtopt` reads the format |
+| qn6g-1m53 | MILP UC with start-up/shut-down flexibility, instances + solutions | Downloaded; UC-formulation benchmark candidates |
+| 32pz-5z38 | Chilean EPS planning 2020–2060 (AMEBA/SPEC inputs + results) | `ameba2gtopt` converter in progress (feature branch); extract only, credit CMIP6/PELP/CEN |
+| vsk7-rt36 | Data-centre planning parameters | In progress (feature branch) |
+
+Blocked, pending an answer from the authors: qp2g-g670 (LA2030, encrypted
+PowerFactory `.pfd` — ask for a DGS / RAW+DYR / CGMES export), g7m4-0z19
+(MATLAB `ss` objects — ask for numeric matrices), s30t-8452 (LNG
+terminal provenance), 9maf-eh96 (archive licence confirmation), tp3d-z855
+(obfuscated `.p` sources).
+
+---
+
 ## References
 
 [1] B. Knueven, J. Ostrowski and J.-P. Watson, "On mixed-integer
@@ -1111,3 +1162,8 @@ steady-state operations, planning, and analysis tools for power systems
 research and education," *IEEE Trans. Power Systems*, vol. 26, no. 1,
 pp. 12–19, 2011,
 doi:[10.1109/TPWRS.2010.2051168](https://doi.org/10.1109/TPWRS.2010.2051168).
+
+[35] IEEE DataPort dataset collection (status table above), each dataset
+under CC BY 4.0 (<https://creativecommons.org/licenses/by/4.0/>),
+cited by its DOI `https://doi.org/10.21227/<suffix>`; IEEE DataPort
+Terms of Use §5.a.vii (no mirroring).

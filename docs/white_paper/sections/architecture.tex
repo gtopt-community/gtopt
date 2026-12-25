@@ -168,6 +168,22 @@ outputs and the cut files, whose rows also form a hash chain, and a
 deterministic mode runs with one solver thread, the exact fingerprint
 and the manifest.  Independent Python verifiers check a manifest
 against the files, compare the values of two runs and reproduce a run.
+The manifest also carries three SHA-256 signatures of the run
+configuration, computed over the canonical JSON of the options (RFC
+8785): one over the options that define the model, one that adds the
+numerical options (and is therefore invariant to output format,
+directories, logging and thread pools), and one over every option.
+
+\paragraph{Options catalogue.}
+Every option of \gtopt{} and of its Python tools (command line, case
+file, configuration file and environment), with its type, values,
+default and source location, is extracted from the code into a
+catalogue that the documentation is checked against, and a fuzzer
+feeds every catalogued option with typed, duplicated and conflicting
+values under the contract that each run either succeeds or names the
+offending option.  \texttt{--check-options} resolves and validates the
+options of a case from every source and prints them without building
+or solving it.
 
 \paragraph{Signed policies and certified cuts.}
 An approver can sign a JSON run policy with the standard
@@ -283,7 +299,13 @@ build-id, or SHA-256) of every solver library it links, and the core
 refuses a plugin whose solver library loaded at run time differs, for
 instance a library found first on the search path or replaced in
 place; the HiGHS plugin is in addition pinned to the release with which
-the reference results are generated.  A solver requested by name whose
+the reference results are generated.  The HiGHS shipped with every
+release package is a pinned fork of HiGHS~1.16.1
+(\texttt{gtopt-1.16.1-dse.8}), built with the HiPO interior-point
+solver, which adds the reuse of dual steepest-edge weights across added
+cut rows and forwards a user interrupt to the inner LP solves of a MIP;
+the binary names the exact build of each open-source solver library it
+can load.  A solver requested by name whose
 plugin is refused is an error, not a silent fallback to another
 solver.
 
@@ -315,7 +337,10 @@ the operator's public technical-information interface
 (\texttt{osemosys2gtopt}), the LEAP energy-platform databases
 (\texttt{leap2gtopt}) and the OSE2000 databases of the Chilean energy
 regulator, whose converter reduces the network and can write a cascade
-of network fidelities (\texttt{ose2gtopt}), extend the set; they are described in the repository
+of network fidelities (\texttt{ose2gtopt}), the AMEBA expansion
+packages (\texttt{ameba2gtopt}), the Brazilian hydro test systems
+(\texttt{almeida2gtopt}) and five IEEE DataPort energy, reserve and
+expansion datasets extend the set; they are described in the repository
 documentation.  The PLEXOS converter resolves the period-dependent
 right-hand sides of user constraints (daily, hourly and custom rows)
 by their scenario and data-file tags, as PLEXOS does, so that a row

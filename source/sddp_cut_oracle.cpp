@@ -45,7 +45,11 @@
 namespace gtopt
 {
 
-namespace
+/// Data types held by SddpCutOracle::Impl.  They live in a named namespace,
+/// not the anonymous one below: a named class with a field of an
+/// internal-linkage type is rejected by g++ (-Wsubobject-linkage) when this
+/// file is compiled through a unity batch.
+namespace sddp_cut_oracle_detail
 {
 
 constexpr double oracle_inf = std::numeric_limits<double>::infinity();
@@ -54,7 +58,7 @@ constexpr double oracle_dbl_max = std::numeric_limits<double>::max();
 using OracleCoefs = std::vector<std::pair<int, double>>;
 
 /// Raw (solver-unit) copy of one phase LP, or of one aperture variant.
-struct OracleCell
+struct OracleCell  // NOLINT(misc-use-internal-linkage): see above
 {
   int ncols {0};
   std::vector<double> collb {};
@@ -68,7 +72,7 @@ struct OracleCell
 };
 
 /// State link `phase t (source column) -> phase t+1 (dependent column)`.
-struct OracleLink
+struct OracleLink  // NOLINT(misc-use-internal-linkage): see above
 {
   int src_col {-1};
   int dep_col {-1};
@@ -80,7 +84,7 @@ struct OracleLink
 };
 
 /// A future-cost column of a cell.
-struct OracleAlpha
+struct OracleAlpha  // NOLINT(misc-use-internal-linkage): see above
 {
   int col {-1};
   int source_scene {-1};  ///< scene whose phase t+1 value it bounds
@@ -88,14 +92,14 @@ struct OracleAlpha
   double scale {1.0};  ///< column scale (physical = raw x scale)
 };
 
-struct OracleVariant
+struct OracleVariant  // NOLINT(misc-use-internal-linkage): see above
 {
   double weight {1.0};
   OracleCell cell {};
 };
 
 /// Everything the oracle knows about one (scene, phase) cell.
-struct OracleNode
+struct OracleNode  // NOLINT(misc-use-internal-linkage): see above
 {
   bool captured {false};
   OracleCell own {};  ///< The scene's own data (forward LP)
@@ -113,6 +117,20 @@ struct OracleNode
   /// (physical, one per out-link); empty when no solution was available.
   std::vector<double> trial_state {};
 };
+
+}  // namespace sddp_cut_oracle_detail
+
+namespace
+{
+
+using sddp_cut_oracle_detail::oracle_dbl_max;
+using sddp_cut_oracle_detail::oracle_inf;
+using sddp_cut_oracle_detail::OracleAlpha;
+using sddp_cut_oracle_detail::OracleCell;
+using sddp_cut_oracle_detail::OracleCoefs;
+using sddp_cut_oracle_detail::OracleLink;
+using sddp_cut_oracle_detail::OracleNode;
+using sddp_cut_oracle_detail::OracleVariant;
 
 /// One branch of the backward tree of a phase: a weight and the scenario
 /// whose data the aperture applies (null = the scene's own data).
@@ -724,13 +742,17 @@ std::vector<OracleBranch> SddpCutOracle::Impl::resolve_branches(int scene,
     return {OracleBranch {}};
   }
   const auto& phase_lp = sim.phases()[phase_index];
-  const auto selected =
+  const auto selected = in_phase_list_order(
       ordered_phase_aperture_list(phase_lp.apertures(),
                                   phase_lp.aperture_probabilities(),
                                   sddp_options->num_apertures,
                                   sddp_options->aperture_selection_mode,
                                   ApertureSolveOrder::given,
-                                  *effective);
+                                  *effective,
+                                  sddp_options->aperture_quantile,
+                                  phase_lp.aperture_wet_order(),
+                                  phase_lp.aperture_wet_energy()),
+      phase_lp.apertures());
   const auto entries = build_effective_apertures(
       *effective, selected.uids, selected.probabilities);
   if (entries.empty()) {
@@ -1152,6 +1174,9 @@ SddpCutOracle::Impl::SolveResult SddpCutOracle::Impl::solve(
 {
   SolveResult res;
   tp.li.set_obj_coeffs_raw(obj);
+  if (tp.li.get_log_tag().empty()) {
+    tp.li.set_log_tag("SDDP cut oracle (tail LP)");
+  }
   auto opts = options.solver_options;
   opts.log_level = 0;
   const auto status = tp.li.initial_solve(opts);
@@ -1522,6 +1547,11 @@ std::vector<double> SddpCutOracle::Impl::one_step_values(
   const auto branches = own_data ? std::vector<OracleBranch> {OracleBranch {}}
                                  : resolve_branches(scene, phase);
   auto clone = li.clone();
+  // The clone carries the live LP's tag ("SDDP Forward [...]"): its
+  // solves are the oracle's, and the log must say so.
+  clone.set_log_tag(std::format("SDDP cut oracle [s{} p{}]",
+                                sim.uid_of(scene_index),
+                                sim.uid_of(phase_index)));
   auto opts = options.solver_options;
   opts.log_level = 0;
   const double so = li.scale_objective();
@@ -1692,6 +1722,17 @@ void SddpCutOracle::Impl::audit_cell_one_step(int scene,
   if (std::ranges::any_of(rows, [](const Row& r) { return r.alpha < 0; })) {
     own_values = one_step_values(scene, phase + 1, states, /*own_data=*/true);
   }
+  report.sampled_states += states.size();
+  for (std::size_t k = 0; k < states.size(); ++k) {
+    const bool infeasible =
+        std::ranges::any_of(values,
+                            [k](const std::vector<double>& v)
+                            { return !std::isfinite(v[k]); })
+        || (!own_values.empty() && !std::isfinite(own_values[k]));
+    if (infeasible) {
+      ++report.infeasible_states;
+    }
+  }
 
   const auto is_violation = [&](double gap, double lhs, double rhs)
   {
@@ -1746,6 +1787,7 @@ void SddpCutOracle::Impl::audit_cell_one_step(int scene,
       }
     }
     if (!any) {
+      ++report.unchecked_rows;
       continue;
     }
     rec.violated = is_violation(rec.min_gap, rec.q_value, rec.cut_value);
@@ -2256,7 +2298,10 @@ SceneExchangeability SddpCutOracle::check_scene_exchangeability(
     const auto phase_index = PhaseIndex {phase};
     auto& sys = planning_lp.system(scene_index, phase_index);
     auto& li = sys.linear_interface();
-    const auto branches = impl.resolve_branches(scene, phase);
+    // `own_data_only`: the scene's own data, no aperture applied.
+    const auto branches = check_options.own_data_only
+        ? decltype(impl.resolve_branches(scene, phase)) {}
+        : impl.resolve_branches(scene, phase);
     // gtopt's own model data only: the snapshot it built, the rows and
     // columns it added and the writes it recorded.  No backend is
     // built and nothing is read back from the solver.
@@ -2300,25 +2345,33 @@ SceneExchangeability SddpCutOracle::check_scene_exchangeability(
     for (const auto& [key, svar] :
          sim.state_variables(scene_index, phase_index))
     {
-      if (key.class_name == sddp_alpha_lp_class) {
+      if (key.class_name == sddp_alpha_lp_class
+          && !check_options.compare_future_cost)
+      {
         x.skip_col[to_size(svar.col())] = true;
       }
     }
-    for (const auto& [key, svar] :
-         sim.state_variables(scene_index, PhaseIndex {phase - 1}))
-    {
-      for (const auto& dep : svar.dependent_variables()) {
-        if (dep.phase_index() == phase_index
-            && dep.scene_index() == scene_index)
-        {
-          x.skip_col[to_size(dep.col())] = true;
+    // Phase 0 has no incoming state links (its initial state is data).
+    if (phase > 0) {
+      for (const auto& [key, svar] :
+           sim.state_variables(scene_index, PhaseIndex {phase - 1}))
+      {
+        for (const auto& dep : svar.dependent_variables()) {
+          if (dep.phase_index() == phase_index
+              && dep.scene_index() == scene_index)
+          {
+            x.skip_col[to_size(dep.col())] = true;
+          }
         }
       }
     }
     std::vector<std::size_t> own_sel;
     if (sel == nullptr) {
-      own_sel = ex_select_branches(
-          branches.size(), check_options.mode, check_options.sample_apertures);
+      own_sel = check_options.own_data_only
+          ? std::vector<std::size_t> {0}
+          : ex_select_branches(branches.size(),
+                               check_options.mode,
+                               check_options.sample_apertures);
       sel = &own_sel;
     }
     // Each aperture: its writes captured on the live LP, nothing applied.
@@ -2593,7 +2646,13 @@ SceneExchangeability SddpCutOracle::check_scene_exchangeability(
   };
 
   std::unique_ptr<AdaptiveWorkPool> pool;
-  if (check_options.pool_cpu_factor > 0.0 && num_phases > 2) {
+  // Phases compared: [first_phase, end_phase).
+  const int first_phase = std::clamp(check_options.first_phase, 0, num_phases);
+  const int end_phase = check_options.end_phase < 0
+      ? num_phases
+      : std::clamp(check_options.end_phase, first_phase, num_phases);
+  const int phases_compared = end_phase - first_phase;
+  if (check_options.pool_cpu_factor > 0.0 && phases_compared > 1) {
     pool = make_solver_work_pool(check_options.pool_cpu_factor,
                                  /*cpu_threshold_override=*/0.0,
                                  std::chrono::milliseconds(50),
@@ -2624,7 +2683,7 @@ SceneExchangeability SddpCutOracle::check_scene_exchangeability(
         cands.push_back(scene);
       }
     }
-    if (!cands.empty() && num_phases > 1) {
+    if (!cands.empty() && phases_compared > 0) {
       const bool record = forming_group == 0;
       const auto nc = cands.size();
       std::vector<std::vector<ExSceneOutcome>> outcomes(
@@ -2681,7 +2740,7 @@ SceneExchangeability SddpCutOracle::check_scene_exchangeability(
                 sim.uid_of(SceneIndex {ref_scene}),
                 nc,
                 done,
-                num_phases - 1,
+                phases_compared,
                 now);
           }
         }
@@ -2690,13 +2749,13 @@ SceneExchangeability SddpCutOracle::check_scene_exchangeability(
       if (pool) {
         std::vector<std::future<void>> futures;
         futures.reserve(static_cast<std::size_t>(num_phases));
-        for (int phase = 1; phase < num_phases; ++phase) {
+        for (int phase = first_phase; phase < end_phase; ++phase) {
           futures.push_back(submit_or_run_inline(
               *pool, [&run_phase, phase] { run_phase(phase); }));
         }
         get_all_futures(futures);
       } else {
-        for (int phase = 1; phase < num_phases; ++phase) {
+        for (int phase = first_phase; phase < end_phase; ++phase) {
           run_phase(phase);
         }
       }
@@ -2710,7 +2769,7 @@ SceneExchangeability SddpCutOracle::check_scene_exchangeability(
 
       // Merge in the serial order: phase, then aperture, then scene.
       std::vector<bool> differs(nc, false);
-      for (int phase = 1; phase < num_phases; ++phase) {
+      for (int phase = first_phase; phase < end_phase; ++phase) {
         const auto& slot = outcomes[static_cast<std::size_t>(phase)];
         std::vector<std::pair<int, std::size_t>> hits;
         for (std::size_t k = 0; k < nc && k < slot.size(); ++k) {

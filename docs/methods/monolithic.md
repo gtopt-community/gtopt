@@ -7,13 +7,16 @@ M. Matus et al., engrXiv 2026, DOI
 
 ## 1. Introduction
 
-The **monolithic solver** is the default solver in GTOpt.  It assembles the
-full LP formulation for each scene (across all phases and stages) and solves
-it in a single call to the LP solver.  Different scenes are solved in
-parallel using the adaptive work pool.
+The **monolithic solver** is the default solver in gtopt.  It assembles one
+LP per scene and phase, with all the stages of the phase, and solves it in
+a single call to the LP solver.  Different scenes are solved in parallel
+using the adaptive work pool.
 
-The monolithic solver is the simplest and most robust approach: it produces
-the exact optimal solution in one solve, without iterative decomposition.
+With **one phase** (the default when `phase_array` is empty) the monolithic
+solver is the simplest and most robust approach: it produces the exact
+optimal solution in one solve, without iterative decomposition.  With
+several phases it solves them in sequence and does not find the optimum of
+the whole horizon, see [§2.1](#21-monolithic-default).
 For problems with many phases and state variables, the SDDP solver may be
 more efficient (see [SDDP Method](sddp.md)).
 
@@ -22,10 +25,10 @@ more efficient (see [SDDP Method](sddp.md)).
 | Criterion | Monolithic | SDDP |
 |-----------|:----------:|:----:|
 | Default solver | Yes | No (set `method: "sddp"`) |
-| Number of phases | Any (1+) | 2+ required |
-| Solution quality | Exact (single LP solve) | Iterative convergence |
-| Memory | Full LP in memory per scene | Per-phase LPs (smaller) |
-| State variables | Handled implicitly (shared LP) | Explicit Benders cuts |
+| Number of phases | 1 (several: solved in sequence, not optimal if linked) | 2+ required |
+| Solution quality | Exact with one phase | Iterative convergence |
+| Memory | Full LP of the phase per scene | Per-phase LPs (smaller) |
+| State variables | Implicit within a phase | Explicit Benders cuts |
 | Boundary cuts | Supported (optional) | Supported (standard) |
 
 ### Objective: AC validation and AC formulations
@@ -61,28 +64,30 @@ The monolithic solver supports two solve modes, configured via
 
 ### 2.1 `"monolithic"` (default)
 
-All phases are assembled into a single LP per scene.  State variables
-(reservoir volumes, battery SoC) are shared columns within the same LP,
-so inter-phase coupling is handled implicitly.  This is the most robust
-mode and produces the globally optimal solution.
+Each phase of a scene is one LP.  Within it the state variables (reservoir
+volumes, battery SoC, installed capacity) are columns shared by its stages,
+so with one phase the solution is the global optimum of the scene.
+
+With several phases the LPs are solved **in sequence**: phase $t+1$ starts
+from the state phase $t$ left, and phase $t$ does not see what that state
+costs or is worth later.  It empties the reservoirs and does not build
+ahead.  When storage or capacity expansion links the phases, the result is
+a feasible plan but **not the optimum of the whole horizon**, and the
+solver logs one warning.  Put all the stages in one phase, or use
+`method: "sddp"`.
 
 ### 2.2 `"sequential"` (planned)
 
-Phases are solved sequentially within each scene, propagating state
-variable values from phase $t$ to phase $t+1$.  This mode uses less
-memory (one phase LP in memory at a time) but may require boundary cuts
-for the last phase to approximate future costs.
-
-> **Note**: In the current implementation, `resolve_scene_phases()`
-> already solves phases sequentially.  The "sequential" mode flag is
-> reserved for future optimizations (lazy phase construction).
+Reserved: the same sequential solve as today's default, with one phase LP
+in memory at a time (lazy phase construction).  The flag has no effect yet.
 
 ---
 
 ## 3. Equivalence with SDDP
 
-Under specific conditions, the monolithic and SDDP solvers produce
-**identical optimal solutions**.  This equivalence is guaranteed when:
+Under specific conditions, the monolithic solver **with all the stages in
+one phase** and the SDDP solver produce **identical optimal solutions**.
+This equivalence is guaranteed when:
 
 1. **No apertures** (`num_apertures` = number of scenarios, or
    aperture sampling disabled) --- SDDP backward pass sees the same
@@ -221,6 +226,12 @@ $$\alpha \ge \text{rhs}_k + \sum_j \pi_{k,j} \cdot x_j
 | `"separated"` (default) | Each cut assigned to its matching scene UID |
 | `"combined"` | All cuts broadcast to all scenes |
 | `"phi_expectation"` | PLP-literal NVarPhi plane-hydrology φ columns priced `p_s/NVarPhi` (raw CSV) |
+| `"average"` | Per source iteration with one cut of every plane, one cut with the equal-weight (1/N) mean rhs and coefficients (NEWAVE/DECOMP average cut), on the single α like `"combined"` |
+
+**Cut filter** (`cut_filter`): `"none"` (default) or `"dominated"` —
+remove the cuts that the max of the other cuts of the same α bounds from
+above on the box of the terminal state columns (after `"average"`
+averaging).  The same option and code path serve SDDP (one loader).
 
 Terminal-α sharing (`sharing`): `"per_scene"`, `"shared"` or
 `"multicut"` (N `varphi_s` columns, one per scenario).
@@ -250,6 +261,7 @@ into the backend before branch-and-cut:
 | post | `unserved_check` | After the MIP: re-solve at a tighter gap when the gap hides avoidable shedding (default on, see below) |
 | 4 | `scip_repair` | Optional SCIP `completesol` feasibility repair of an UNVERIFIED candidate (requires the SCIP plugin; self-skips when absent or when the dive verified its start) |
 | 5 | `inject` | Hand the start to the backend (`effort`: `solve_fixed` default for a verified dive start, `repair` otherwise; `check_feasibility` / …) |
+| 6 | `skip_proven` | Skip the MIP when the relaxation bound proves the verified start within the gap (default on, see below) |
 
 ```json
 {
@@ -289,20 +301,39 @@ The dive replaces the round + rules candidate with three generic stages:
    after the flat snapshot (e.g. future-cost / boundary-cut columns): they
    keep their bounds and are checked by the verify step.
 2. **Verify.**  Fix all integers to the candidate and solve the continuous
-   LP (cold barrier + crossover: with the integers fixed, presolve removes
-   most of the model, while a warm dual simplex cannot presolve).  Optimal
-   ⇒ the start is a feasible MIP solution; its objective is logged as the
-   start's true cost (`start_obj`), next to the relaxation bound.
+   LP cold by barrier WITHOUT crossover (with the integers fixed, presolve
+   removes most of the model, while a warm dual simplex cannot presolve;
+   the verify reads only the status, the objective and the primal, so no
+   basis is needed).  Optimal ⇒ the start is a feasible MIP solution; its
+   objective is logged as the start's true cost (`start_obj`), next to the
+   relaxation bound.  Proven infeasible ⇒ repair.  Any other status of the
+   no-crossover solve (an interior point that missed its tolerances) is not
+   taken as infeasibility: the LP is re-solved once with barrier + primal
+   crossover.  `verify_crossover = true` forces that crossover on every
+   verify (the behaviour before 2026-12-19; on the daily weekly UC, CPLEX,
+   the crossover ended with primal infeasibility ~900 and a devex cleanup
+   of more than 50 min after a fast barrier).
 3. **Repair** (when the fixed LP is infeasible, up to `repair_rounds`).  An
    *elastic* LP keeps integrality relaxed and minimises `|x - candidate|`
-   over the integer columns (warm primal simplex from the relaxation basis,
-   which is feasible for it); the cells it moves are re-targeted in the
+   over the integer columns (cold barrier WITHOUT crossover by default:
+   the repair reads only the column values; a non-optimal result is
+   re-solved once with barrier + primal crossover, and
+   `elastic_crossover = true` forces that crossover every round;
+   `elastic_algorithm`: `primal` = warm primal simplex from the relaxation
+   basis, which is feasible for it, cheap on small slices but > 30 min per
+   round on a 1.5 M-column PCP week); each elastic solve runs under its own
+   `elastic_time_limit` (unset: max(120 s, 2 × the relaxation solve time),
+   capped by `time_limit`), so a stalled one ends the elastic rounds instead
+   of eating the MIP's budget; the cells it moves are re-targeted in the
    direction of the move and re-dived first.  If the rounds run out, a
    bounded **sub-MIP** frees only the moved cells and the integer columns
    of the pure-integer rows the candidate still violates (so it also runs
    with `repair_rounds = 0`), plus the integer columns sharing a short row
    with them, keeps every other integer fixed, and runs
-   for at most `sub_mip_time_limit` seconds.  All solves go through the
+   for at most `sub_mip_time_limit` seconds (unset: max(120 s, 4 × the
+   relaxation solve time) — its root LP is the relaxation with most
+   integers fixed, which on a network UC costs about as much as the
+   relaxation itself).  All solves go through the
    generic `LinearInterface`, so the stage works on every MIP backend.
 
 | `dive` field | Default | Meaning |
@@ -312,8 +343,18 @@ The dive replaces the round + rules candidate with three generic stages:
 | `verify` | `true` | Fixed-integer LP verification + repair |
 | `repair_rounds` | `3` | Elastic repair rounds (`0` disables) |
 | `sub_mip` | `true` | Bounded repair sub-MIP after the elastic rounds |
-| `sub_mip_time_limit` | `120` | Sub-MIP wall-clock limit [s] |
+| `sub_mip_time_limit` | unset | Sub-MIP wall-clock limit [s]; unset = max(120, 4 × relaxation solve time) |
 | `penalty` | unset | Elastic deviation penalty in raw objective units, added to the original objective; unset ⇒ pure feasibility elastic LP (deviation only), better conditioned and primal feasible from the relaxation basis |
+| `elastic_algorithm` | `barrier` | Elastic LP algorithm: `barrier` (cold; crossover per `elastic_crossover`), `primal` / `dual` (warm from the relaxation basis; `primal` was the previous behaviour), `default` (backend choice) |
+| `verify_crossover` | `false` | Crossover of the fixed-integer verify LP (also the `unserved_guard` verify and the sub-MIP's fixed-LP check): `false` = cold barrier without crossover (a non-optimal, not proven infeasible result is re-solved once with crossover); `true` = cold barrier + primal crossover on every verify (behaviour before 2026-12-19) |
+| `verify_accept_tol` | `1e-8` | Unclear verify LP whose measured relative primal infeasibility is at or below this counts as a feasible start; `<= 0` = off |
+| `verify_unclear_retry` | `false` | Verify LP neither optimal nor proven infeasible: `false` = repair the candidate (next elastic round); `true` = one re-solve with barrier + primal crossover decides (behaviour before 2026-12-20) |
+| `repair_by_unit` | `true` | How the elastic LP's moves become integer targets: `true` = per commitment unit, the status u rounded (raised cells up, lowered cells down) and startup / shutdown derived from it, the unit fixed as a whole by the dive; `false` = each moved cell rounded on its own (behaviour before 2026-12-21).  Integer cells outside commitment units are always rounded per cell |
+| `repair_move_tol` | `1e-4` | Smallest elastic-LP move of an integer cell that counts (absolute); smaller moves are the barrier's residual and keep the candidate. `1e-6` = behaviour before 2026-12-21 |
+| `elastic_crossover` | `false` | Crossover of the elastic repair LP under `elastic_algorithm = barrier` (also the `unserved_guard` repair): `false` = cold barrier without crossover, the repair reads only the column values (a non-optimal result is re-solved once with crossover); `true` = cold barrier + primal crossover every round (behaviour before 2026-12-19).  The warm `primal` / `dual` choices are unaffected |
+| `polish_vertex` | `false` | `true`: the verified (barrier, interior) start is re-solved ONCE by a warm dual simplex from the relaxation basis (fixing integer bounds keeps that basis dual feasible) and the optimal vertex is injected complete with `inject.effort = check_feasibility` (the default then), so the backend solves no fixed-integer LP itself.  A barrier point fails CPLEX's `check_feasibility` (primal infeasibility ~3e-2 on the daily weekly UC), and `solve_fixed` made CPLEX re-solve the fixed LP single-threaded for hours.  A polish that does not end optimal keeps the barrier start and `solve_fixed` |
+| `polish_algorithm` | `dual` | LP of that polish: `dual` / `primal` warm simplex from the relaxation basis; `barrier` cold parallel barrier + forced crossover; `default` backend choice. |
+| `elastic_time_limit` | unset | Wall-clock limit [s] of each elastic LP solve; unset = max(120, 2 × relaxation solve time), capped by `time_limit`; `<= 0` = the relaxation's `time_limit` (previous behaviour); a solve stopped by the limit is not re-solved with crossover |
 
 The log reports the violated pure-integer rows of the plain rounding and of
 the dive (grouped by `class:constraint` label), the propagation counters,
@@ -350,6 +391,7 @@ no failure cost are never floored; a `from_file` replay is never guarded.
 | `drop_on_fail` | `false` | When no start serving the relaxation's load is found: `false` injects the unguarded start, `true` injects nothing |
 | `tolerance` | `1e-6` | Shedding allowed above the relaxation's, per served-load column (raw LP units) |
 | `repair_rounds` | `3` | Elastic repair rounds of the `warmstart` guard |
+| `rerun_unguarded` | `false` | When the guard fails: `false` re-runs the pipeline without the floors only when they may be the cause — the guarded candidate feasible without the floors is injected as a verified (possibly shedding) start; an infeasible one is injected for backend repair, with no rerun, when a dive without the floors reproduces the guarded first dive.  `true` always re-runs it (the behaviour before 2026-12-18: on the CEN PCP day it repeated the same dive, repair rounds and sub-MIP, 268 s for the same candidate) |
 
 The log line `MIP-start[guard]: …` reports the floored columns and, on
 failure, the fallback.  The guard bounds the start only; the solver's own
@@ -399,6 +441,92 @@ the previous incumbent is restored under the original options.
 | `min_unserved` | `1e-3` | Unserved energy below this (MWh) is ignored |
 | `tolerance` | `1e-6` | Shortfall per served-load column ignored (raw LP units) |
 
+#### Skipping a proven MIP and reusing the verify LP (`skip_proven`, `reuse_verify_basis`)
+
+The LP relaxation objective `z_LP` (Stage 0, solved to optimality before
+the unserved-guard floors) is a lower bound of the MIP.  A *verified* start
+(its fixed-integer LP solved to optimality) is an upper bound `z_start`.
+When
+
+```
+z_start − z_LP ≤ gap_factor · max(mip_gap · |z_start|, mip_gap_abs)
+```
+
+the MIP solve cannot prove anything its own gap test would not already
+accept: it returns the start as its incumbent.  On a weekly PCP unit
+commitment (relative gap 0.06 % < 0.5 %) HiGHS spent 1,050 s and CPLEX
+361 s in the MIP, both ending at the start at the root.  With
+`skip_proven.enabled` (default) the MIP is skipped.  Instead, the start's
+fixed-integer LP is solved as the final LP, the same LP the post-MIP polish
+/ dual recovery solves.  It gives the primal, the objective and the duals,
+and the cell is reported optimal.  The log line `MIP solve SKIPPED — the
+relaxation bound … proves the verified start within the MIP gap` gives the
+bound, the gap and the fixed-LP time.  The MIP is still solved when:
+
+- no explicit `solver_options.mip_gap` / `mip_gap_abs` is set (the gap of
+  a solver default or a solver parameter file is unknown to gtopt),
+- the start is not verified, or the LP has SOS2 sets,
+- `root_basis_cache_file` or `dump_file` is set (they need the MIP),
+- duals are written under a non-`fixed` `pricing_mode`,
+- `unserved_check` is on and the start was not built under the
+  unserved-energy guard,
+- the fixed-integer LP fails (the start is re-injected).
+
+The relaxation objective is the bound only if the relaxation solve ended
+optimal; `gap_factor` (default 0.5) keeps a margin for its tolerances.
+
+The dive's verify LP is the start's fixed-integer LP, solved under the
+guard's floors.  With `reuse_verify_basis` (default on), its optimal basis
+is kept.  When the final integer solution is the start, the final
+fixed-integer LP is re-solved by dual simplex from that basis.  This holds
+for every skipped MIP, and after a MIP whose incumbent carries the start's
+integers.  Before the basis is installed, each nonbasic column is moved to
+the bound its verify value sits at, so a served load floored at its upper
+bound stays there once the floor is lifted.  The cold re-solve took 142 s
+on HiGHS for a national weekly UC.  When the warm solve fails, the
+LP is solved cold.  The default verify is a barrier without crossover
+(`verify_crossover = false`), which leaves no basis: the reused basis is
+then the one of the vertex polish (`polish_vertex = true`), or of a verify
+with `verify_crossover = true`; without either the final LP is solved
+cold.  `verify_crossover = true` crosses over even when the case's
+relaxation options say `crossover = none` (the verify LP inherits them;
+gtopt-daily writes that block): the verify then always leaves the vertex
+basis the final LP starts from (PCP week, CPLEX: final LP ~0.6 s).
+
+With `reuse_verify_solution` (default on) the final LP is not solved at
+all when the verify already solved it.  Both LPs differ only by the guard's
+floors on the served loads.  Lifting the floors keeps the verify point
+primal feasible and its duals dual feasible, and it lowers the dual
+objective by at most the sum of (floor multiplier) × (floor − original
+bound).  The verify's primal and duals are published when that sum is
+below 1e-6 of the objective and every single multiplier is within the dual
+feasibility tolerance (1e-6 × (1 + largest cost coefficient)), so that no
+small load keeps a price set by its floor.  Otherwise the final LP is
+solved as described above.  The log line `served-load floor(s) priced by
+the verify LP` gives the numbers.  The kind of duals does not change: a
+verify without crossover gives interior duals and is reused only with
+`solver_options.mip_polish_crossover = none`.
+Where the optimal duals are not unique (water values, some user-constraint
+and commitment duals) the reused point and a second solve may report
+different, equally optimal values.  `reuse_verify_solution = false` solves
+the final LP again.
+
+A cold final LP is a true cold solve on every backend: the start resident
+from the verify (its barrier point, or a basis) is dropped first
+(`clear_basis`).  On CPLEX that solve runs with `CPXPARAM_Advance 0`: with
+CPLEX's default `Advance 1` it crossed over directly from the verify's
+barrier point on the unpresolved model (CEN weekly UC with losses: 402-410
+s, against 94-100 s for a cold presolve + barrier + crossover).  On HiGHS a
+resident basis made it skip presolve.  Only that one solve is cold; the
+next solves of the LP see the parameters as before.
+
+| Field | Default | Meaning |
+|-------|---------|---------|
+| `skip_proven.enabled` | `true` | Skip the MIP when the relaxation bound proves the verified start within the gap |
+| `skip_proven.gap_factor` | `0.5` | Share of the MIP gap tolerance the start must be within, in (0, 1] |
+| `reuse_verify_basis` | `true` | Warm-start the final fixed-integer LP from the verify LP's basis |
+| `reuse_verify_solution` | `true` | Publish the verify LP's solution as the final one when it is optimal for it |
+
 Every `mip_start` field with its default is also listed in the options
 reference: [Planning Options — MipStartOptions](../planning-options.md#mipstartoptions-monolithic_optionsmip_start).
 
@@ -429,7 +557,24 @@ Three optional files extend the pipeline across runs and tools:
 |-------|-----------|---------|
 | `dump_file` | write | Dump this solve's integer solution after the MIP completes |
 | `from_file` | read | **Replay** a previous `dump_file` instead of the round+rules candidate (enables cross-solver hand-off, e.g. HiGHS incumbent → cuOpt start) |
-| `seed_solution_file` | read | External commitment **seed** CSV (`generator_uid,block_uid,u`) consumed by `SeedCommitmentRule`, which runs first in the domain pipeline; unmatched elements keep the rounded value. Any producer works: previous-day PLEXOS/gtopt, uninodal cascade, an ML predictor |
+| `seed_solution_file` | read | External commitment **seed** CSV consumed by `SeedCommitmentRule`, which runs first in the domain pipeline; unmatched elements keep the rounded value. Any producer works: previous-day PLEXOS/gtopt, uninodal cascade, an ML predictor. Two key forms, mixable in one file (empty cell = the other key): `generator_uid,block_uid,u` (the commitment gating that generator) and `commitment_uid,block_uid,u` (that commitment's own integer status; for a configuration commitment its y, never the continuous member shares; wins over a generator row). See below |
+
+**Seed semantics.**  A seed row names a status column by (key, block):
+the block is the first block of the commitment period (a
+`Block.commitment_cell` period is keyed by its first block, as in
+`Commitment/status_sol`), so `status_sol` rows map 1:1 onto
+`commitment_uid,block_uid,u` seed rows.  Member shares u_k of a
+configuration are never seeded (neither by their generator nor by the
+synthetic member uid): the configuration's y is the integer, and the
+backend completes the shares.  Precedence: column bounds > seed >
+rounded relaxation.  A seeded value is clamped to the status column's
+bounds, so `fixed_status`, the `initial_hours` carry-over window and
+must-run keep their value, exactly as the rounding stage clamps; the
+min-up/down repair never extends a run across such a bound either.  The
+log reports `MIP-start seed: loaded N statuses (G by generator, C by
+commitment), overrode K targets`, and one warning counts the rows that
+matched no unit/block, an unknown commitment uid, or a non-integer
+(`relax`, member) commitment; they are ignored, never an error.
 
 MIP starts are supported natively by CPLEX/Gurobi/HiGHS/SCIP/MindOpt;
 cuOpt and CBC buffer the start and replay it at solve time.
@@ -462,7 +607,7 @@ operating point from the same LP solution and solved by Newton–Raphson
 **Mixed DC + LinDistFlow networks** (`network_model = "lindistflow"`
 with `ldf_voltage_max`, or all LinDistFlow).  `ac_check` used to skip
 them, and `ldf_ac_check` checks only the LinDistFlow areas, each from a
-reference bus: the DC backbone was never AC-checked.
+reference bus: the DC backbone was never AC-checked (#797).
 `ac_check_lindistflow = "system"` runs the check above over the whole
 network in one power flow per block.  The DC zone is read as in the DC
 model; a LinDistFlow bus takes its P and Q from the LP's own active

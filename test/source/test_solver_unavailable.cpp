@@ -266,7 +266,7 @@ TEST_CASE("env_solver_must_fail - licensed solver without a license")  // NOLINT
 TEST_CASE(
     "classify_error_exit_code - solver unavailable / unlicensed")  // NOLINT
 {
-  //: every "cannot run here" case gets the same exit code
+  // every "cannot run here" case gets the same exit code
   // (2, environment / configuration), whatever the reason's own wording.
   // The texts are those `solver_unavailable_message` prints for a solver
   // the probe dropped.

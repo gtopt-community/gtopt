@@ -76,7 +76,7 @@ is the bare stem, so the case directory can be moved as a unit.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `-o, --output FILE` | `nrel118.json` | Output JSON; schedules go to `<dir>/<stem>/` |
+| `-o, --output FILE` | `<case>.json` (`nrel118.json`) | Output JSON; schedules go to `<dir>/<stem>/` |
 | `--hours RANGE` | whole year | Hour window: `A:B` (hours A..B-1) or `A+N` |
 | `--week N` | — | Legacy shortcut for `--hours (N-1)*168+168` |
 | `--block-hours N` | `1` | Hours averaged into one block (duration N) |

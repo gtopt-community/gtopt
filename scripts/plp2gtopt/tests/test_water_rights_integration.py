@@ -18,8 +18,9 @@ from gtopt_shared.testing.external_cases import (
     external_case_path,
     missing_case_reason,
 )
-from gtopt_shared.testing.planning_json import find_planning_json
+from gtopt_shared.testing.planning_json import find_planning_json, load_case_system
 
+from plp2gtopt._writer_hydro import HydroMixin
 from plp2gtopt.compressed_open import find_compressed_path
 
 # PLP 2-year case from the external case repository (GTOPT_CASES_DIR).
@@ -97,7 +98,9 @@ class TestWaterRightsIntegration:
 
         with open(json_files[0], encoding="utf-8") as f:
             planning = json.load(f)
-        system = planning.get("system", {})
+        # The case's system as gtopt reads it: the agreements live in
+        # their own ``<tag>_water_rights.json`` fragments.
+        system = load_case_system(json_files[0])
 
         return {
             "output_dir": output_dir,
@@ -711,3 +714,70 @@ class TestGtoptLpBuild:
         """gtopt logs the lp_only skip-solve message."""
         output = lp_build_result["stdout"] + lp_build_result["stderr"]
         assert "lp_only" in output.lower(), "No lp_only message found in gtopt output"
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        (None, (["Rio"], 19.0)),
+        ("lake", None),
+        ("fork", None),
+        ("no_capacity", None),
+        ("loop", None),
+    ],
+)
+def test_river_of_an_offtake(change, expected):
+    """River and canal of an offtake: one way up, numeric capacities."""
+    arcs = [
+        {"name": "a", "junction_a": "R", "junction_b": "C", "fmax": 25.3},
+        {"name": "b", "junction_a": "C", "junction_b": "Off", "fmax": 19},
+    ]
+    system = {
+        "waterway_array": arcs,
+        "flow_array": [{"name": "Rio", "junction": "R"}],
+        "reservoir_array": [],
+    }
+    if change == "lake":
+        system["reservoir_array"] = [{"name": "L", "junction": "C"}]
+    elif change == "fork":
+        arcs.append({"name": "c", "junction_a": "X", "junction_b": "C", "fmax": 1})
+    elif change == "no_capacity":
+        arcs[1]["fmax"] = "schedule"
+    elif change == "loop":
+        system["flow_array"] = []
+        arcs.append({"name": "c", "junction_a": "Off", "junction_b": "R", "fmax": 1})
+    writer = HydroMixin()
+    writer.planning = {"system": system}
+    cfg = {"districts": [{"name": "Off", "anchor_junction": "Off"}, {"name": "Z"}]}
+    writer._inject_district_rivers(cfg)
+    found = cfg["districts"][0]
+    got = (found.get("river_flow_refs"), found.get("canal_fmax"))
+    assert got == (expected or (None, None))
+    assert "canal_fmax" not in cfg["districts"][1]
+
+
+def test_stages_with_a_central_out():
+    """One block with Pmax 0 marks its stage; no maintenance, no stage."""
+
+    class _Mance:
+        def get_mance_by_name(self, name):
+            if name != "COLBUN":
+                return None
+            return {"block": [1, 2, 3, 4], "pmax": [474.0, 474.0, 0.0, 474.0]}
+
+    class _Parser:
+        parsed_data = {"mance_parser": _Mance()}
+
+    writer = HydroMixin()
+    writer.parser = _Parser()
+    writer.planning = {
+        "simulation": {
+            "block_array": [{"uid": u} for u in (1, 2, 3, 4)],
+            "stage_array": [
+                {"first_block": 0, "count_block": 2},
+                {"first_block": 2, "count_block": 2},
+            ],
+        }
+    }
+    assert writer._central_out_stages("COLBUN") == [2]
+    assert not writer._central_out_stages("OTHER")

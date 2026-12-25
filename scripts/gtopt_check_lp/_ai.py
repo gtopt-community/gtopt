@@ -59,10 +59,8 @@ class AiOptions:
     Attributes
     ----------
     enabled:
-        When ``True``, send the combined report to *provider* for an expert
-        diagnosis.  Defaults to ``False``: the report (constraint and
-        variable names from the user's model) only ever leaves the machine
-        when the caller opts in explicitly (``--ai`` on the CLI).
+        When ``True`` (default), send the combined report to *provider* for
+        an expert diagnosis.
     provider:
         AI backend: ``"claude"``, ``"openai"``, ``"deepseek"``, or
         ``"github"``.
@@ -77,7 +75,7 @@ class AiOptions:
         HTTP timeout for the AI API call in seconds.
     """
 
-    enabled: bool = False
+    enabled: bool = True
     provider: str = _AI_DEFAULT_PROVIDER
     model: str = ""
     prompt: str = ""

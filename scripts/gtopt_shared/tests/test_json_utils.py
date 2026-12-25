@@ -164,3 +164,32 @@ def test_sanitize_inf_finite_floats_unchanged_inside_dict() -> None:
     assert out["a"] == 1.5
     assert out["b"] == -2.5
     assert out["fmax"] == 100.0  # finite — kept
+
+
+# ---------------------------------------------------------------------------
+# NaN — rejected with its path (#1214)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("obj", "path"),
+    [
+        (math.nan, "<root>"),
+        (
+            {"generator_array": [{"uid": 1}, {"pmax": math.nan}]},
+            "generator_array[1].pmax",
+        ),
+        ({"fmax": math.nan}, "fmax"),  # an omit key does not hide a NaN
+        ([1.0, [2.0, math.nan]], "[1][1]"),
+    ],
+)
+def test_sanitize_inf_rejects_nan_with_its_path(obj: object, path: str) -> None:
+    with pytest.raises(ValueError, match="NaN") as exc:
+        sanitize_inf(obj)
+    assert path in str(exc.value)
+
+
+def test_sanitize_inf_rejects_numpy_nan() -> None:
+    np = pytest.importorskip("numpy")
+    with pytest.raises(ValueError, match=r"NaN at x"):
+        sanitize_inf({"x": np.float64("nan")})

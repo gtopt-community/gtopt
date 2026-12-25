@@ -12,6 +12,7 @@
 #include <tuple>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include <gtopt/commitment.hpp>
 #include <gtopt/json/json_field_sched.hpp>
@@ -21,7 +22,40 @@
 namespace daw::json
 {
 using gtopt::Commitment;
+using gtopt::CommitmentMember;
 using gtopt::OptStartsScope;
+using gtopt::ProhibitedZone;
+
+template<>
+struct json_data_contract<ProhibitedZone>
+{
+  using type = json_member_list<json_number<"lower", gtopt::Real>,
+                                json_number<"upper", gtopt::Real>>;
+
+  static auto to_json_data(ProhibitedZone const& z)
+  {
+    return std::forward_as_tuple(z.lower, z.upper);
+  }
+};
+
+template<>
+struct json_data_contract<CommitmentMember>
+{
+  using type = json_member_list<
+      json_variant<"generator", SingleId>,
+      json_string_null<"name", OptName>,
+      json_variant_null<"pmin", OptTBRealFieldSched, jvtl_TBRealFieldSched>,
+      json_number_null<"noload_cost", OptReal>,
+      json_variant_null<"startup_cost",
+                        OptTBRealFieldSched,
+                        jvtl_TBRealFieldSched>>;
+
+  static auto to_json_data(CommitmentMember const& m)
+  {
+    return std::forward_as_tuple(
+        m.generator, m.name, m.pmin, m.noload_cost, m.startup_cost);
+  }
+};
 
 // Two-shape lookup for ``Commitment.starts_scope``: either an
 // integer hour count (variant alternative 0 — gtopt::Int) or a named
@@ -82,6 +116,9 @@ struct json_data_contract<Commitment>
       json_variant_null<"demand", gtopt::OptSingleId, jvtl_SingleId>,
       json_variant_null<"battery", gtopt::OptSingleId, jvtl_SingleId>,
       json_string_null<"mode", OptName>,
+      json_array_null<"members",
+                      std::vector<CommitmentMember>,
+                      CommitmentMember>,
       json_variant_null<"startup_cost",
                         OptTBRealFieldSched,
                         jvtl_TBRealFieldSched>,
@@ -156,7 +193,11 @@ struct json_data_contract<Commitment>
                         jvtl_TBRealFieldSched>,
       json_variant_null<"wear_load_cost",
                         OptTBRealFieldSched,
-                        jvtl_TBRealFieldSched>>;
+                        jvtl_TBRealFieldSched>,
+      json_string_null<"startup_cost_mode", OptName>,
+      json_array_null<"prohibited_zones",
+                      std::vector<ProhibitedZone>,
+                      ProhibitedZone>>;
 
   static auto to_json_data(Commitment const& obj)
   {
@@ -172,6 +213,7 @@ struct json_data_contract<Commitment>
         std::forward_as_tuple(obj.demand,
                               obj.battery,
                               obj.mode,
+                              obj.members,
                               obj.startup_cost,
                               obj.shutdown_cost,
                               obj.noload_cost,
@@ -216,7 +258,9 @@ struct json_data_contract<Commitment>
                               obj.trajectory_step,
                               obj.startup_wear_cost,
                               obj.wear_hour_cost,
-                              obj.wear_load_cost));
+                              obj.wear_load_cost,
+                              obj.startup_cost_mode,
+                              obj.prohibited_zones));
   }
 };
 

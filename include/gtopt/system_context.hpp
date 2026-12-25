@@ -360,7 +360,9 @@ public:
                                     ColIndex col,
                                     double var_scale,
                                     LpContext context,
-                                    double energy_equivalent_factor = 0.0)
+                                    double energy_equivalent_factor = 0.0,
+                                    bool elastic_relax = true,
+                                    double elastic_unit_cost = 0.0)
   {
     if (m_silent_flatten_pass_) {
       // Rebuild pass: registry already holds an entry with the same col
@@ -374,7 +376,9 @@ public:
                                                   col,
                                                   var_scale,
                                                   std::move(context),
-                                                  energy_equivalent_factor);
+                                                  energy_equivalent_factor,
+                                                  elastic_relax,
+                                                  elastic_unit_cost);
   }
 
   /// Atomic helper: add a new state-variable column to the LP AND register
@@ -393,7 +397,9 @@ public:
                      Key&& key,
                      Col&& col,
                      double var_scale = 1.0,
-                     double energy_equivalent_factor = 0.0) -> ColIndex
+                     double energy_equivalent_factor = 0.0,
+                     bool elastic_relax = true,
+                     double elastic_unit_cost = 0.0) -> ColIndex
   {
     col.is_state = true;
     auto context = col.context;
@@ -402,7 +408,9 @@ public:
                        idx,
                        var_scale,
                        std::move(context),
-                       energy_equivalent_factor);
+                       energy_equivalent_factor,
+                       elastic_relax,
+                       elastic_unit_cost);
     return idx;
   }
 
@@ -417,14 +425,18 @@ public:
                      ColIndex col_idx,
                      double var_scale,
                      LpContext context,
-                     double energy_equivalent_factor = 0.0)
+                     double energy_equivalent_factor = 0.0,
+                     bool elastic_relax = true,
+                     double elastic_unit_cost = 0.0)
   {
     lp.col_at(col_idx).is_state = true;
     add_state_variable(std::forward<Key>(key),
                        col_idx,
                        var_scale,
                        std::move(context),
-                       energy_equivalent_factor);
+                       energy_equivalent_factor,
+                       elastic_relax,
+                       elastic_unit_cost);
   }
 
   template<typename Key>
@@ -437,8 +449,8 @@ public:
 
   // ── Integer-variable choke-point ────────────────────────────────────────
   //
-  // The "no integer column without `IntegerVariable`" invariant of the
-  // commitment layout is enforced here: every
+  // The "no integer column without `IntegerVariable`" invariant from
+  // an internal design note §5` is enforced here: every
   // producer of an integer LP column (`Commitment`,
   // `Converter`, `CapacityObject`, future `Battery` / `Pump` /
   // `ReserveProvision`) routes through `add_integer_col` so cut
@@ -506,7 +518,7 @@ public:
   }
 
   template<typename Key>
-  [[nodiscard]] constexpr auto get_integer_variable(Key&& key) const noexcept
+  [[nodiscard]] constexpr auto get_integer_variable(Key&& key) const
   {
     auto stamped = std::forward<Key>(key);
     stamped.lp_key.kind = m_kind_;
@@ -831,6 +843,13 @@ public:
   /// building the `AmplElementMetadata` (strings) of the bundle.
   [[nodiscard]] bool need_ampl_element_metadata(std::string_view class_name,
                                                 Uid element_uid) const noexcept;
+
+  /// Register the one-key bundle ``{"type": *type}`` of an element whose
+  /// only filter metadata is its optional ``type`` tag: nothing when
+  /// @p type is unset or `need_ampl_element_metadata` is false.
+  void register_ampl_type_metadata(std::string_view class_name,
+                                   Uid element_uid,
+                                   const OptName& type) const;
 
   /// Look up an element's metadata bundle (F9).  Returns nullptr when
   /// the element has no registered metadata.

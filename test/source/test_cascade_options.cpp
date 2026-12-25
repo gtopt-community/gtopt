@@ -78,7 +78,8 @@ TEST_CASE("CascadeLevelMethod - Default construction")
   CHECK_FALSE(m.num_apertures.has_value());
   CHECK_FALSE(m.convergence_tol.has_value());
   CHECK_FALSE(m.stationary_tol.has_value());
-  CHECK_FALSE(m.stationary_gap_ceiling.has_value());
+  CHECK_FALSE(m.stationary_lb_tol.has_value());
+  CHECK_FALSE(m.stationary_stop_with_fcuts.has_value());
   CHECK_FALSE(m.stationary_window.has_value());
   CHECK_FALSE(m.elastic_mode.has_value());
   CHECK_FALSE(m.elastic_penalty.has_value());
@@ -122,19 +123,19 @@ TEST_CASE("CascadeLevelMethod - Merge stationary_tol overlay wins")
         == doctest::Approx(0.01));
 }
 
-TEST_CASE("CascadeLevelMethod - Merge stationary_gap_ceiling overlay wins")
+TEST_CASE("CascadeLevelMethod - Merge stationary_lb_tol overlay wins")
 {
   CascadeLevelMethod base {
-      .stationary_gap_ceiling = 0.50,
+      .stationary_lb_tol = 0.50,
   };
   const CascadeLevelMethod overlay {
-      .stationary_gap_ceiling = 0.05,
+      .stationary_lb_tol = 0.05,
   };
 
   base.merge(overlay);
 
-  REQUIRE(base.stationary_gap_ceiling.has_value());
-  CHECK(test_support::require_value(base.stationary_gap_ceiling)
+  REQUIRE(base.stationary_lb_tol.has_value());
+  CHECK(test_support::require_value(base.stationary_lb_tol)
         == doctest::Approx(0.05));
 }
 

@@ -19,7 +19,7 @@ import pytest
 
 from gtopt_check_output import _checks
 from gtopt_check_output._battery_simultaneity import compute_battery_simultaneity
-from gtopt_check_output._loss_exposure import compute_loss_eps_exposure
+from gtopt_check_output._loss_exposure import compute_loss_thermal_cost_exposure
 from gtopt_check_output import _negative_dual_attribution as na
 from gtopt_check_output import _sealed
 from gtopt_check_output import main as co_main
@@ -172,7 +172,7 @@ def test_multi_partition_attribution_process_pool(tmp_path: Path, capsys) -> Non
     _, _, summary = _assert_same(tmp_path, ["-r", str(res)], capsys)
     data = json.loads(summary)
     attr = data["negative_duals"]["attribution"]
-    assert data["loss_eps_exposure"]["status"] in ("EXPOSED", "WARN")
+    assert data["loss_thermal_cost_exposure"]["status"] in ("EXPOSED", "WARN")
     assert data["battery_simultaneity"]["status"] in ("TIES", "WARN")
     assert attr["classes"]["A"]["cells"] > 0
     assert attr["classes"]["B"]["cells"] > 0
@@ -182,7 +182,7 @@ def test_attribution_parallel_equals_serial_bitwise(tmp_path: Path) -> None:
     res = _multi_partition_run(tmp_path / "res", n_scenes=13)
     plan = json.loads((res / "planning.json").read_text(encoding="utf-8"))
     serial = na.compute_negative_dual_attribution(res, plan)
-    exposure = compute_loss_eps_exposure(res, plan)
+    exposure = compute_loss_thermal_cost_exposure(res, plan)
     simul = compute_battery_simultaneity(res, plan)
     assert exposure["status"] != "N/A" and simul["status"] != "N/A"
     # 13 scenes split unevenly over both counts: the remainder path runs.
@@ -190,7 +190,9 @@ def test_attribution_parallel_equals_serial_bitwise(tmp_path: Path) -> None:
         assert na.compute_negative_dual_attribution(res, plan, workers=workers) == (
             serial
         )
-        assert compute_loss_eps_exposure(res, plan, workers=workers) == exposure
+        assert (
+            compute_loss_thermal_cost_exposure(res, plan, workers=workers) == exposure
+        )
         assert compute_battery_simultaneity(res, plan, workers=workers) == simul
 
 

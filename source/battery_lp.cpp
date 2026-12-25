@@ -16,12 +16,14 @@
 #include <format>
 #include <string>
 #include <tuple>
+#include <variant>
 
 #include <gtopt/battery_lp.hpp>
 #include <gtopt/bus_lp.hpp>
 #include <gtopt/cost_helper.hpp>
 #include <gtopt/generator_lp.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/lossless_mode.hpp>
 #include <gtopt/output_context.hpp>
 #include <gtopt/sparse_row.hpp>
 #include <gtopt/storage_state_defaults.hpp>
@@ -36,10 +38,17 @@ BatteryLP::BatteryLP(const Battery& pbattery, const InputContext& ic)
     , m_single_flow_(
           ic.system_context().options().battery_flow_mode(pbattery.flow_mode)
           == BatteryFlowMode::single)
-    , input_efficiency(
-          ic, Element::class_name, id(), std::move(object().input_efficiency))
-    , output_efficiency(
-          ic, Element::class_name, id(), std::move(object().output_efficiency))
+    , m_lossless_(ic.system_context().options().lossless())
+    , input_efficiency(ic,
+                       Element::class_name,
+                       id(),
+                       m_lossless_ ? OptTBRealFieldSched {}
+                                   : std::move(object().input_efficiency))
+    , output_efficiency(ic,
+                        Element::class_name,
+                        id(),
+                        m_lossless_ ? OptTBRealFieldSched {}
+                                    : std::move(object().output_efficiency))
     , pmax_charge(
           (m_single_flow_
            || ic.system_context().options().auto_relax_unchargeable_close())
@@ -141,13 +150,7 @@ bool BatteryLP::add_to_lp(SystemContext& sc,
   // `sum(battery(all : type=...).charge)` must see an inactive battery
   // and count its term as an inactive drop, exactly as the unfiltered
   // `sum(battery(all).charge)` does — not silently filter it out.
-  if (const auto& t = battery().type;
-      t && sc.need_ampl_element_metadata(ampl_name, uid()))
-  {
-    AmplElementMetadata metadata;
-    metadata.emplace_back(TypeKey, *t);
-    sc.register_ampl_element_metadata(ampl_name, uid(), std::move(metadata));
-  }
+  sc.register_ampl_type_metadata(ampl_name, uid(), battery().type);
 
   // Out of service: no flow columns (StorageBase builds no energy balance
   // for an inactive stage, so free charge / discharge columns would be
@@ -252,13 +255,14 @@ bool BatteryLP::add_to_lp(SystemContext& sc,
       .energy_equivalent_factor =
           battery().energy_equivalent_factor.value_or(1.0),
       // Absent `annual_standing_loss` → planning-wide battery default
-      // (4 %/month unless `model_options.battery_annual_standing_loss`
+      // (2 %/month unless `model_options.battery_annual_standing_loss`
       // overrides it).
       .default_annual_standing_loss =
           sc.options().battery_annual_standing_loss(),
       .integration = sc.options().storage_integration(
           battery().storage_integration, /*reservoir=*/false),
       .energy_envelope = sc.options().battery_energy_envelope(),
+      .lossless = m_lossless_,
   };
   // Exogenous offtake (EV driving): an energy outflow on the balance row.
   if (offtake.has_value()) {
@@ -305,6 +309,9 @@ bool BatteryLP::add_to_lp(SystemContext& sc,
                                            output_efficiency_at(buid));
     }
   }
+  if (const auto& src = battery().charge_source; src.has_value()) {
+    add_charge_source_rows(sc, scenario, stage, lp, *src, finps);
+  }
   finp_cols[st_key] = std::move(finps);
   fout_cols[st_key] = std::move(fouts);
 
@@ -317,6 +324,57 @@ bool BatteryLP::add_to_lp(SystemContext& sc,
       ampl_name, uid(), DischargeName, scenario, stage, fout_cols.at(st_key));
 
   return true;
+}
+
+void BatteryLP::add_charge_source_rows(const SystemContext& sc,
+                                       const ScenarioLP& scenario,
+                                       const StageLP& stage,
+                                       LinearProblem& lp,
+                                       const SingleId& src_id,
+                                       const BIndexHolder<ColIndex>& finps)
+{
+  // The co-located plant keeps its own bus; only the charged power is
+  // capped by its output in the same block.  GeneratorLP precedes
+  // BatteryLP in SystemLP::collections_t, so its columns exist.
+  const auto& gens = sc.elements<GeneratorLP>();
+  const auto it =
+      std::ranges::find_if(gens,
+                           [&](const auto& g)
+                           {
+                             if (const auto* u = std::get_if<Uid>(&src_id)) {
+                               return g.uid() == *u;
+                             }
+                             return g.object().name == std::get<Name>(src_id);
+                           });
+  if (it == gens.end()) {
+    // validate_planning reports the dangling reference as an error.
+    return;
+  }
+  // An inactive (or not built) source closes the charge: charge ≤ 0.
+  static const BIndexHolder<ColIndex> no_cols {};
+  const auto& gcols = it->is_active(stage)
+      ? it->lookup_generation_cols(scenario, stage)
+      : no_cols;
+
+  BIndexHolder<RowIndex> rows;
+  map_reserve(rows, finps.size());
+  for (const auto& [buid, finp] : finps) {
+    SparseRow row {
+        .class_name = Element::class_name.full_name(),
+        .constraint_name = ChargeSourceName,
+        .variable_uid = uid(),
+        .context = make_block_context(scenario.uid(), stage.uid(), buid),
+    };
+    row.less_equal(0.0);
+    row[finp] = 1.0;
+    if (const auto g = gcols.find(buid); g != gcols.end()) {
+      row[g->second] = -1.0;
+    }
+    rows[buid] = lp.add_row(std::move(row));
+  }
+  if (!rows.empty()) {
+    m_charge_source_rows_[{scenario.uid(), stage.uid()}] = std::move(rows);
+  }
 }
 
 bool BatteryLP::add_single_flow_to_lp(SystemContext& sc,
@@ -477,6 +535,7 @@ bool BatteryLP::add_single_flow_to_lp(SystemContext& sc,
       // No simultaneity to cut: the envelope facets are moot.
       .energy_envelope = false,
       .single_flow = true,
+      .lossless = m_lossless_,
   };
   if (offtake.has_value()) {
     opts.exogenous_outflow = [this, suid = stage.uid()](BlockUid b)
@@ -642,12 +701,18 @@ bool BatteryLP::add_to_output(OutputContext& out) const
         && CapacityBase::add_to_output(out);
   }
 
-  // Add finp variable solutions and costs to output
-  out.add_col_sol(cname, FinpName, id(), finp_cols);
+  // Charge and discharge solutions; a signed flow of the lossless mode
+  // (ConverterLP folds the charge into `fout`) is split by its sign.
+  if (m_lossless_) {
+    const auto [charge, discharge] = split_signed_flow(
+        [&](ColIndex c) { return out.primal(c); }, finp_cols, fout_cols);
+    out.add_col_sol_values(cname.full_name(), FinpName, id(), charge);
+    out.add_col_sol_values(cname.full_name(), FoutName, id(), discharge);
+  } else {
+    out.add_col_sol(cname, FinpName, id(), finp_cols);
+    out.add_col_sol(cname, FoutName, id(), fout_cols);
+  }
   out.add_col_cost(cname, FinpName, id(), finp_cols);
-
-  // Add fout variable solutions and costs to output
-  out.add_col_sol(cname, FoutName, id(), fout_cols);
   out.add_col_cost(cname, FoutName, id(), fout_cols);
 
   // Simultaneity check (report-only).

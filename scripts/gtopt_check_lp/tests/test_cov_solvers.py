@@ -402,6 +402,9 @@ def test_run_local_coinor_variants(lp: Path, monkeypatch: pytest.MonkeyPatch) ->
     assert out.startswith("--- CLP output ---")
     assert "Key infeasibility" not in out
     assert calls[-1][-1] == "solve"
+    # CLP/CBC have no automatic method: their default solve.
+    assert sv.run_local_coinor(lp, algo="automatic")[0]
+    assert calls[-1][-1] == "solve"
 
     def _oserror(*_a: Any, **_k: Any) -> Any:
         raise OSError("boom")

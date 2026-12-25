@@ -16,8 +16,12 @@
 #include <string_view>
 #include <utility>
 
-#include <arrow/api.h>
+#if GTOPT_USE_ARROW
+#  include <arrow/api.h>
+#endif
 #include <gtopt/arrow_types.hpp>
+
+#if GTOPT_USE_ARROW
 
 namespace gtopt
 {
@@ -166,3 +170,5 @@ auto cast_to_double_array(const std::shared_ptr<arrow::Array>& chunk)
 }
 
 }  // namespace gtopt
+
+#endif  // GTOPT_USE_ARROW

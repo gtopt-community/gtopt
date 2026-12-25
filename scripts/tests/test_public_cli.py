@@ -137,3 +137,76 @@ def gtopt_bin() -> str:
 def test_e2e_with_gtopt(case, tmp_path: Path, gtopt_bin: str) -> None:
     """Round-trip: run the tool and solve its result with gtopt."""
     case.func(CliRun(script=case.script, tmp_path=tmp_path, gtopt_bin=gtopt_bin))
+
+
+# ---------------------------------------------------------------------------
+# 4. --check-options shows the options the run uses
+# ---------------------------------------------------------------------------
+
+
+def _check_options(module: str, argv: list[str], capsys) -> dict:
+    """``<tool> --check-options`` in-process: rc 0 and the options JSON."""
+    import json  # pylint: disable=import-outside-toplevel
+
+    main_fn = importlib.import_module(module).main
+    with pytest.raises(SystemExit) as exc:
+        main_fn([*argv, "--check-options"])
+    captured = capsys.readouterr()
+    assert exc.value.code == 0, captured.err
+    return json.loads(captured.out)["options"]
+
+
+def test_check_options_shows_plp_legacy_profile(capsys) -> None:
+    """[regresión] --plp-legacy / --legacy-profile cen were resolved only
+    at conversion time: --check-options printed the clean defaults."""
+    clean = _check_options("plp2gtopt.main", [], capsys)
+    assert clean["line_losses_mode"] == "tangent_signed_flow"
+    for argv in (["--plp-legacy"], ["--legacy-profile", "cen"]):
+        opts = _check_options("plp2gtopt.main", argv, capsys)
+        assert opts["legacy_profile"] == "cen", argv
+        assert opts["line_losses_mode"] == "piecewise_direct", argv
+        assert "line_losses_mode=piecewise_direct" in opts["legacy_toggles"]
+    # an explicit flag keeps its value under the profile
+    kept = _check_options(
+        "plp2gtopt.main",
+        ["--legacy-profile", "cen", "--line-losses-mode", "tangent_signed_flow"],
+        capsys,
+    )
+    assert kept["line_losses_mode"] == "tangent_signed_flow"
+
+
+def test_check_options_shows_almeida_legacy_profile(capsys) -> None:
+    opts = _check_options(
+        "almeida2gtopt.main",
+        ["SSE2.txt", "-o", "x.json", "--legacy-profile", "almeida"],
+        capsys,
+    )
+    assert opts["phases"] == "two-stage"
+
+
+@pytest.mark.parametrize(
+    ("module", "tool", "dest", "flag"),
+    [
+        ("plexos2gtopt.main", "plexos2gtopt", "water_fail_cost", "--water-fail-cost"),
+        ("plp2gtopt.main", "plp2gtopt", "demand_fail_cost", "--demand-fail-cost"),
+    ],
+)
+def test_check_options_shows_from_state(
+    module: str, tool: str, dest: str, flag: str, tmp_path: Path, capsys
+) -> None:
+    """[regresión] --from-state was reloaded after --check-options had
+    already printed the command-line values."""
+    import argparse  # pylint: disable=import-outside-toplevel
+
+    from gtopt_shared.state_snapshot import (  # pylint: disable=import-outside-toplevel
+        write_state_snapshot,
+    )
+
+    snap = write_state_snapshot(
+        output_dir=tmp_path, tool_name=tool, args=argparse.Namespace(**{dest: 1234.0})
+    )
+    opts = _check_options(module, ["--from-state", str(snap)], capsys)
+    assert opts[dest] == 1234.0
+    # the current command line wins over the snapshot
+    opts = _check_options(module, ["--from-state", str(snap), flag, "5"], capsys)
+    assert opts[dest] == 5.0

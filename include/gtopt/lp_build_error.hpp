@@ -142,7 +142,7 @@ template<typename ElementLP>
   const auto& [euid, ename] = element.id();
   return LpBuildErrorInfo {
       .class_name = std::string {ElementLP::Element::class_name.full_name()},
-      .uid = static_cast<Uid>(euid),
+      .uid = euid,
       .name = std::string {ename},
   };
 }
@@ -158,8 +158,8 @@ template<typename ElementLP, typename ScenarioT, typename StageT>
                           LpFailure failure)
 {
   auto info = detail::lp_error_context(element);
-  info.scenario = static_cast<Uid>(scenario.uid());
-  info.stage = static_cast<Uid>(stage.uid());
+  info.scenario = scenario.uid();
+  info.stage = stage.uid();
   info.block = failure.block;
   info.field = std::string {failure.field};
   info.value = std::move(failure.value);

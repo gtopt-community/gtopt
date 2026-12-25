@@ -21,7 +21,9 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 #include <utility>
+#include <vector>
 
 #include <fcntl.h>
 #include <gtopt/closed_runtime.hpp>
@@ -95,6 +97,22 @@ struct FdGuard
   }
   [[nodiscard]] int release() noexcept { return std::exchange(fd, -1); }
 };
+
+/// TEST-ONLY switch: behave as if the kernel had no openat2.
+[[maybe_unused]] std::atomic<bool>& sandbox_force_no_openat2() noexcept
+{
+  static std::atomic<bool> flag {false};
+  return flag;
+}
+
+[[maybe_unused]] [[nodiscard]] bool sandbox_no_openat2() noexcept
+{
+#ifdef GTOPT_TEST_HOOKS
+  return sandbox_force_no_openat2().load(std::memory_order_relaxed);
+#else
+  return false;
+#endif
+}
 
 #if GTOPT_PLATFORM_POSIX
 /// `openat2(dirfd, rel, RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)`.
@@ -495,14 +513,19 @@ std::expected<int, std::string> PathSandbox::open_fd(const fs::path& path,
 
   const auto try_open = [&](int f) -> int
   {
-    const int fd =
-        openat2_beneath(root.fd, rel.c_str(), f, k_sandbox_file_mode);
-    if (fd >= 0 || errno != ENOSYS) {
-      return fd;
+    if (!sandbox_no_openat2()) {
+      const int fd =
+          openat2_beneath(root.fd, rel.c_str(), f, k_sandbox_file_mode);
+      if (fd >= 0 || errno != ENOSYS) {
+        return fd;
+      }
     }
-    // No openat2: the canonical-path check above is the guard.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
-    return ::open(res->canonical.c_str(), f, k_sandbox_file_mode);
+    // No openat2: walk the checked canonical path from the root's fd
+    // without following any symlink, so a component swapped for a symlink
+    // after the check cannot redirect the open (#1214; the old
+    // `::open(canonical)` followed it).
+    return detail::sandbox_openat_nofollow(
+        root.fd, rel, f, k_sandbox_file_mode);
   };
 
   // Create exclusively first so a new file is known to be ours and gets
@@ -860,7 +883,7 @@ namespace
 /// failed state, so `if (!in)` sees the failure exactly as with a plain
 /// `std::ifstream` on a missing file.  A default-constructed stream is
 /// `good()`: callers testing `!in` would read it as an empty file
-/// (a refused cut-file sidecar became an empty manifest).
+/// (#859: a refused cut-file sidecar became an empty manifest).
 template<typename Stream>
 [[nodiscard]] Stream failed_stream()
 {
@@ -934,5 +957,92 @@ std::ifstream sandbox_ifstream(const fs::path& path, std::ios::openmode mode)
   return open_sandboxed_stream<std::ifstream>(
       *sb, path, O_RDONLY, SandboxAccess::read, mode);
 }
+
+namespace detail
+{
+
+int sandbox_openat_nofollow(int root_fd,
+                            const fs::path& rel,
+                            int flags,
+                            unsigned mode) noexcept
+{
+#if GTOPT_PLATFORM_POSIX
+  try {
+    std::vector<std::string> comps;
+    for (const auto& comp : rel) {
+      if (comp.empty() || comp == ".") {
+        continue;
+      }
+      if (comp == "..") {
+        errno = EXDEV;
+        return -1;
+      }
+      comps.push_back(comp.string());
+    }
+    // open(2) flags are a signed int by POSIX; O_* are int constants.
+    // NOLINTBEGIN(bugprone-signed-bitwise,cppcoreguidelines-pro-type-vararg)
+    const int last_flags = flags | O_NOFOLLOW | O_CLOEXEC;
+    if (comps.empty()) {
+      return ::openat(root_fd, ".", last_flags, mode);
+    }
+    FdGuard dir {::dup(root_fd)};
+    if (dir.fd < 0) {
+      return -1;
+    }
+    // Linux reports a symlink opened with O_DIRECTORY | O_NOFOLLOW as
+    // ENOTDIR, not ELOOP (the O_DIRECTORY test comes first).  Either way
+    // the open is refused; the errno is normalised to ELOOP so the caller
+    // reports "a symlink appeared in the path" instead of "Not a
+    // directory".
+    const auto symlink_errno = [](int at_fd, const std::string& name, int err)
+    {
+      struct stat st {};
+      if (err == ENOTDIR
+          && ::fstatat(at_fd, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0
+          && S_ISLNK(st.st_mode))
+      {
+        return ELOOP;
+      }
+      return err;
+    };
+    constexpr int dflags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+    for (std::size_t i = 0; i + 1 < comps.size(); ++i) {
+      const int next = ::openat(dir.fd, comps[i].c_str(), dflags);
+      if (next < 0) {
+        const int err = symlink_errno(dir.fd, comps[i], errno);
+        platform::close_fd(dir.release());
+        errno = err;
+        return -1;
+      }
+      platform::close_fd(std::exchange(dir.fd, next));
+    }
+    const int fd = ::openat(dir.fd, comps.back().c_str(), last_flags, mode);
+    const int err = fd < 0 ? symlink_errno(dir.fd, comps.back(), errno) : 0;
+    platform::close_fd(dir.release());
+    errno = err;
+    return fd;
+    // NOLINTEND(bugprone-signed-bitwise,cppcoreguidelines-pro-type-vararg)
+  } catch (...) {
+    errno = ENOMEM;
+    return -1;
+  }
+#else
+  std::ignore = root_fd;
+  std::ignore = rel;
+  std::ignore = flags;
+  std::ignore = mode;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+void set_sandbox_force_no_openat2([[maybe_unused]] bool enable) noexcept
+{
+#ifdef GTOPT_TEST_HOOKS
+  sandbox_force_no_openat2().store(enable, std::memory_order_relaxed);
+#endif
+}
+
+}  // namespace detail
 
 }  // namespace gtopt

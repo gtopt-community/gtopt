@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from gtopt_shared.hydro_graph import build_hydro_graph
+from gtopt_shared.check_options import parse_args_checked
 
 from gtopt_reduce_network._busmap import (
     save_aggregator,
@@ -203,7 +204,7 @@ def main(argv: list[str] | None = None) -> None:
     if "--" in raw_argv:
         sep = raw_argv.index("--")
         raw_argv, passthrough = raw_argv[:sep], raw_argv[sep + 1 :]
-    args = parser.parse_args(raw_argv)
+    args = parse_args_checked(parser, raw_argv)
     if args.cmd == "cascade-run":
         args.extra_gtopt_args = passthrough
     elif passthrough:
@@ -289,6 +290,31 @@ def _add_reduce_parser(p: argparse.ArgumentParser) -> None:
         help=(
             "fixed zonal reduction from a 'bus,group' CSV (bus = uid or "
             "name); same semantics as --bus-group-regex"
+        ),
+    )
+    p.add_argument(
+        "--retain",
+        choices=["pricing-nodes"],
+        default=None,
+        help=(
+            "retained-bus reduction: 'pricing-nodes' keeps exactly the "
+            "pricing nodes (Bus.pricing_node, unset = true; CEN barras de "
+            "transferencia) -- the full DC network of the market -- and "
+            "folds every other bus onto its electrically nearest pricing "
+            "node; an element with a pricing_node moves to it.  Replaces "
+            "-K/--bus-ratio"
+        ),
+    )
+    p.add_argument(
+        "--pricing-node-priority",
+        choices=["auto", "on", "off"],
+        default="auto",
+        help=(
+            "rank pricing nodes first among the retained buses of a -K / "
+            "--bus-ratio reduction (by voltage level, then injection; the "
+            "CMg reference Quillota 220 kV always kept).  auto (default): "
+            "when some bus carries pricing_node / pricing_node_key; off: "
+            "the injection-based anchors only"
         ),
     )
     p.add_argument(
@@ -512,7 +538,11 @@ def _add_reduce_parser(p: argparse.ArgumentParser) -> None:
             "coefficient becomes -(1+lf)), "
             "'gen-lossfactor' (losses off + per-generator lossfactor = "
             "pct/100: injection coefficient becomes (1-lf) — the classic "
-            "uninodal penalty factor; keeps demand/VoLL/reserves truthful)"
+            "uninodal penalty factor; keeps demand/VoLL/reserves truthful).  "
+            "For an SDDP cascade level whose cuts are inherited by a finer "
+            "level use 'off': 'uplift' / 'gen-lossfactor' can make the "
+            "reduced level costlier than the full network, so it is no "
+            "relaxation and the inherited cuts over-tighten (internal #1107)"
         ),
     )
     p.add_argument(
@@ -604,10 +634,18 @@ def _cmd_reduce(args: argparse.Namespace) -> None:
         bus_groups = bus_groups_from_regex(case, args.bus_group_regex)
     elif args.bus_groups is not None:
         bus_groups = bus_groups_from_csv(case, args.bus_groups)
+    retain = getattr(args, "retain", None) or ""
+    if retain and bus_groups:
+        raise ValueError("--retain and bus groups are mutually exclusive")
     if bus_groups:
         if args.target_buses is not None or args.bus_ratio is not None:
             raise ValueError("bus groups replace -K/--target-buses/--bus-ratio")
         target_buses = len(set(bus_groups.values()))
+    elif retain:
+        if args.target_buses is not None or args.bus_ratio is not None:
+            raise ValueError("--retain replaces -K/--target-buses/--bus-ratio")
+        # Ignored by the retained-bus reduction (the pricing nodes decide).
+        target_buses = len(case.array("bus_array"))
     else:
         target_buses = _resolve_target_buses(args, case, n_protected_buses)
     config = ReduceConfig(
@@ -640,12 +678,17 @@ def _cmd_reduce(args: argparse.Namespace) -> None:
         loss_uplift_pct=args.loss_uplift_pct,
         reduced_tag=args.reduced_tag,
         parquet_case_dir=str(args.input.resolve().parent),
+        pricing_node_priority=getattr(args, "pricing_node_priority", "auto"),
+        retain=retain,
     )
     result = reduce_case(case, config)
 
-    out_path: Path = args.output or args.input.with_suffix(
-        f".reduced.K{target_buses}.json"
+    suffix = (
+        f".reduced.{retain.replace('-', '_')}.json"
+        if retain
+        else f".reduced.K{target_buses}.json"
     )
+    out_path: Path = args.output or args.input.with_suffix(suffix)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     # Lines kept intact (protected) still resolve their constraints, so
     # those constraints are NOT dropped.
@@ -1180,7 +1223,7 @@ def _add_hydro_check_parser(p: argparse.ArgumentParser) -> None:
 
 
 def _cmd_hydro_check(args: argparse.Namespace) -> None:
-    case = load_case(args.input)
+    case = load_case(args.input, inline_fragments=True)
     graph = build_hydro_graph(
         case.raw, args.input.parent, read_schedules=not args.no_schedules
     )
@@ -1280,7 +1323,7 @@ def _cmd_hydro_reduce(args: argparse.Namespace) -> None:
             "hydro-reduce: nothing to do; choose --pass-through, --ror-series, "
             "--fix-direction and/or --cut-arc"
         )
-    case = load_case(args.input)
+    case = load_case(args.input, inline_fragments=True)
     cfg = HydroReduceConfig(
         pass_through=args.pass_through,
         ror_series=args.ror_series,

@@ -46,7 +46,7 @@ struct json_data_contract<Line>
                         jvtl_STBIntBoolFieldSched>,
       json_number_null<"enforce_level", OptInt>,
       json_variant_null<"tcost", OptTBRealFieldSched, jvtl_TBRealFieldSched>,
-      json_number_null<"loss_cost_eps", OptReal>,
+      json_number_null<"loss_thermal_cost", OptReal>,
       json_number_null<"loss_flow_abs_cost", OptReal>,
       json_number_null<"loss_overflow_cost", OptReal>,
       json_variant_null<"tmax_normal_ba",
@@ -98,6 +98,7 @@ struct json_data_contract<Line>
       json_string_null<"line_thermal_limit_mode", OptName>,
       json_string_null<"line_losses_pwl", OptName>,
       json_string_null<"line_losses_tangent_points", OptName>,
+      json_string_null<"line_losses_secant_nodes", OptName>,
       json_string_null<"flow_direction", OptName>,
       json_class_null<"dlr", gtopt::OptLineDlr>,
       json_string_null<"overload_slack_bound", OptName>,
@@ -166,6 +167,16 @@ struct json_data_contract<Line>
       json_bool_null<"switchable", OptBool>,
       json_number_null<"ldf_v0_pu", OptReal>,
       json_number_null<"kvl_big_m", OptReal>,
+      json_string_null<"ldf_phase", OptName>,
+      json_array_null<"ldf_mutual_lines",
+                      Array<SingleId>,
+                      json_variant_no_name<SingleId, jvtl_SingleId>>,
+      json_array_null<"ldf_mutual_resistance",
+                      Array<Real>,
+                      json_number_no_name<Real>>,
+      json_array_null<"ldf_mutual_reactance",
+                      Array<Real>,
+                      json_number_no_name<Real>>,
       json_variant_null<"ldf_drop_offset",
                         OptTBRealFieldSched,
                         jvtl_TBRealFieldSched>,
@@ -187,7 +198,17 @@ struct json_data_contract<Line>
       json_variant_null<"ldf_rating_factor",
                         OptTBRealFieldSched,
                         jvtl_TBRealFieldSched>,
-      json_array_null<"waypoints", Array<GeoPoint>, GeoPoint>>;
+      json_array_null<"waypoints", Array<GeoPoint>, GeoPoint>,
+      json_number_null<"length", OptReal>,
+      json_variant_null<"failure_rate",
+                        OptTRealFieldSched,
+                        jvtl_TRealFieldSched>,
+      json_variant_null<"repair_time",
+                        OptTRealFieldSched,
+                        jvtl_TRealFieldSched>,
+      json_variant_null<"switching_time",
+                        OptTRealFieldSched,
+                        jvtl_TRealFieldSched>>;
 
   constexpr static auto to_json_data(Line const& line)
   {
@@ -214,7 +235,7 @@ struct json_data_contract<Line>
                                  line.scenario_in_service,
                                  line.enforce_level,
                                  line.tcost,
-                                 line.loss_cost_eps,
+                                 line.loss_thermal_cost,
                                  line.loss_flow_abs_cost,
                                  line.loss_overflow_cost,
                                  line.tmax_normal_ba,
@@ -242,6 +263,7 @@ struct json_data_contract<Line>
                                  line.line_thermal_limit_mode,
                                  line.line_losses_pwl,
                                  line.line_losses_tangent_points,
+                                 line.line_losses_secant_nodes,
                                  line.flow_direction,
                                  line.dlr,
                                  line.overload_slack_bound,
@@ -274,6 +296,10 @@ struct json_data_contract<Line>
                                  line.switchable,
                                  line.ldf_v0_pu,
                                  line.kvl_big_m,
+                                 line.ldf_phase,
+                                 line.ldf_mutual_lines,
+                                 line.ldf_mutual_resistance,
+                                 line.ldf_mutual_reactance,
                                  line.ldf_drop_offset,
                                  line.ldf_ploss_a,
                                  line.ldf_ploss_b,
@@ -283,7 +309,11 @@ struct json_data_contract<Line>
                                  line.smax,
                                  line.angle_max_deg,
                                  line.ldf_rating_factor,
-                                 line.waypoints);
+                                 line.waypoints,
+                                 line.length,
+                                 line.failure_rate,
+                                 line.repair_time,
+                                 line.switching_time);
   }
 };
 }  // namespace daw::json

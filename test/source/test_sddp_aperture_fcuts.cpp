@@ -665,7 +665,9 @@ auto run_fixture(const std::string& solver,
                  int max_async_spread = 0,
                  const std::function<void(SDDPMethod&)>& setup = {},
                  const std::function<void(Planning&)>& edit_planning = {},
-                 std::optional<int> after_drops = std::nullopt) -> FcutRun
+                 std::optional<int> after_drops = std::nullopt,
+                 const std::function<void(SDDPOptions&)>& edit_options = {})
+    -> FcutRun
 {
   auto planning = make_4aperture_10phase_two_reservoir_planning(
       /*soft_efin=*/false);
@@ -705,6 +707,9 @@ auto run_fixture(const std::string& solver,
   if (max_async_spread > 0) {
     sddp_opts.cut_sharing = CutSharingMode::none;
     sddp_opts.max_async_spread = max_async_spread;
+  }
+  if (edit_options) {
+    edit_options(sddp_opts);
   }
   SDDPMethod sddp(plp, sddp_opts);
   if (setup) {
@@ -856,12 +861,16 @@ TEST_CASE(  // NOLINT
   CHECK(fc.pending_at_end == 0);
   CHECK(fc.results.back().apertures_dropped == 0);
   CHECK(fc.results.back().lower_bound > 0.0);
-  // Every iteration that built aperture feasibility cuts is not
-  // converged; a gap-converged run has closed its gap (ΔUB stationarity
-  // accepts a gap below `stationary_gap_ceiling` by design).
+  // An iteration that dropped apertures is not converged; one that built
+  // aperture feasibility cuts only by the stationary stop, and then says
+  // so.  A gap-converged run has closed its gap (bound
+  // stationarity does not test the gap by design).
   for (const auto& r : fc.results) {
-    if (r.aperture_fcuts > 0 || r.apertures_dropped > 0) {
+    if (r.apertures_dropped > 0) {
       CHECK_FALSE(r.converged);
+    }
+    if (r.aperture_fcuts > 0) {
+      CHECK(r.converged == r.stationary_with_fcuts);
     }
   }
   if (fc.results.back().converged && !fc.results.back().stationary_converged) {
@@ -992,6 +1001,152 @@ TEST_CASE(  // NOLINT
         == doctest::Approx(local.results.back().lower_bound).epsilon(1e-3));
 }
 
+namespace
+{
+
+/// Options under which the bounds count as stationary while the fixture
+/// still builds aperture feasibility cuts (its first iterations).
+void loose_stationary(SDDPOptions& o, bool with_fcuts)
+{
+  o.min_iterations = 1;
+  o.stationary_window = 1;
+  o.stationary_tol = 0.99;
+  o.stationary_lb_tol = 0.99;
+  o.stationary_stop_with_fcuts = with_fcuts;
+}
+
+/// First converged training iteration (nullptr = none).
+auto first_converged_iter(const std::vector<SDDPIterationResult>& rs)
+    -> const SDDPIterationResult*
+{
+  const auto it = std::ranges::find_if(
+      rs, [](const SDDPIterationResult& r) { return r.converged; });
+  return it == rs.end() ? nullptr : &*it;
+}
+
+}  // namespace
+
+TEST_CASE(  // NOLINT
+    "SDDPMethod - stationary stop on an iteration with aperture fcuts")
+{
+  const auto solver = pick_non_mindopt_solver();
+  if (solver.empty()) {
+    MESSAGE("Skipping — only MindOpt available (see pick_non_mindopt_solver)");
+    return;
+  }
+  for (const int spread : {0, 2}) {
+    CAPTURE(spread);
+    const auto run = [&](bool with_fcuts)
+    {
+      return run_fixture(solver,
+                         ApertureInfeasibilityMode::feasibility_cut,
+                         /*sharing=*/false,
+                         /*max_iterations=*/60,
+                         spread,
+                         /*setup=*/ {},
+                         /*edit_planning=*/ {},
+                         /*after_drops=*/std::nullopt,
+                         [&](SDDPOptions& o)
+                         { loose_stationary(o, with_fcuts); });
+    };
+    const gtopt::test::LogCapture logs;
+    const auto now = run(true);
+    log_run("stationary_stop_with_fcuts = true", now);
+    const auto* stop = first_converged_iter(now.results);
+    REQUIRE(stop != nullptr);
+    CHECK(stop->stationary_converged);
+    CHECK(stop->stationary_with_fcuts);
+    CHECK(stop->aperture_fcuts > 0);
+    CHECK(stop->apertures_dropped == 0);
+    // The cuts of the stop iteration are installed for the simulation.
+    CHECK(now.pending_at_end == 0);
+    CHECK(now.committed == now.built);
+    CHECK(logs.contains("stationary stop with"));
+    CHECK(logs.contains("the cuts do not block it"));
+    if (spread == 0) {
+      CHECK(now.summary.fcuts_in_last_iteration() == stop->aperture_fcuts);
+    }
+
+    const auto old = run(false);
+    log_run("stationary_stop_with_fcuts = false", old);
+    for (const auto& r : old.results) {
+      CHECK_FALSE(r.stationary_with_fcuts);
+      if (r.aperture_fcuts > 0) {
+        CHECK_FALSE(r.converged);
+      }
+    }
+    CHECK(logs.contains("criterion met but not converged"));
+    const auto* old_stop = first_converged_iter(old.results);
+    if (old_stop != nullptr) {
+      CHECK(old_stop->iteration_index > stop->iteration_index);
+    }
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "Cascade - stationary_stop_with_fcuts per level")
+{
+  const auto solver = pick_non_mindopt_solver();
+  if (solver.empty()) {
+    MESSAGE("Skipping — only MindOpt available (see pick_non_mindopt_solver)");
+    return;
+  }
+  // The rule of the FIRST level (the one that meets the infeasible
+  // apertures); the second one keeps the base rule.
+  const auto run = [&](OptBool level_rule)
+  {
+    auto planning = make_4aperture_10phase_two_reservoir_planning(
+        /*soft_efin=*/false);
+    planning.options.lp_matrix_options.solver_name = solver;
+    PlanningLP plp(std::move(planning));
+    SDDPOptions base;
+    base.max_iterations = 12;
+    base.enable_api = false;
+    base.apertures = std::nullopt;
+    base.forward_crossover_with_simulation = true;
+    base.aperture_solve_mode = ApertureSolveMode::warm;
+    base.basis_cross_mode = BasisCrossMode::full_cross;
+    base.forward_param_profile = ForwardParamProfile::warm;
+    base.aperture_infeasibility = ApertureInfeasibilityMode::feasibility_cut;
+    base.aperture_failure_value = ApertureFailureValue::drop_weighting;
+    loose_stationary(base, /*with_fcuts=*/true);
+    CascadeOptions cascade;
+    for (const auto* name : {"first", "second"}) {
+      cascade.level_array.push_back(CascadeLevel {
+          .name = OptName {name},
+      });
+    }
+    cascade.level_array.front().sddp_options = CascadeLevelMethod {
+        .max_iterations = 12,
+        .num_apertures = 4,  // every aperture, the dry ones included
+        .stationary_stop_with_fcuts = level_rule,
+    };
+    CascadePlanningMethod method(std::move(base), std::move(cascade));
+    const auto result = method.solve(plp, SolverOptions {});
+    REQUIRE(result.has_value());
+    REQUIRE(method.level_stats().size() == 2);
+    return std::pair {method.all_results(), method.level_stats()};
+  };
+
+  const gtopt::test::LogCapture logs;
+  const auto [now, now_stats] = run({});
+  const auto* stop = first_converged_iter(now);
+  REQUIRE(stop != nullptr);
+  CHECK(stop->stationary_with_fcuts);
+  CHECK(stop->aperture_fcuts > 0);
+  CHECK(now_stats.front().converged);
+  CHECK(now_stats.front().apertures.fcuts_in_last_iteration()
+        == stop->aperture_fcuts);
+  CHECK(logs.contains("aperture fcut(s) in the last backward pass)"));
+
+  const auto [old, old_stats] = run(false);
+  const auto n_first = static_cast<std::size_t>(old_stats.front().iterations);
+  CHECK(old_stats.front().iterations > now_stats.front().iterations);
+  for (std::size_t i = 0; i < std::min(n_first, old.size()); ++i) {
+    CHECK_FALSE(old[i].stationary_with_fcuts);
+  }
+}
+
 // ─── 4. Default mode, drop fallback, explicit drop ─────────────────────────
 
 TEST_CASE(  // NOLINT
@@ -1084,10 +1239,10 @@ TEST_CASE(  // NOLINT
   CHECK(last.converged);
   CHECK(last.aperture_fcuts == 0);
   CHECK(last.lower_bound == doctest::Approx(last.upper_bound).epsilon(1e-3));
-  // An iteration that built cuts is never reported converged.
+  // An iteration that built cuts converges only by the stationary stop.
   for (const auto& r : fc.results) {
     if (r.aperture_fcuts > 0) {
-      CHECK_FALSE(r.converged);
+      CHECK(r.converged == r.stationary_with_fcuts);
     }
   }
   check_lb_monotone(fc);

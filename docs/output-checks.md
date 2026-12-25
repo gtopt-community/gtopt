@@ -42,7 +42,7 @@ time; none re-solves anything.
 |-------|-----------------|------|
 | `negative_duals` | negative bus LMPs: count, share of bus-hours, minimum with its bus and time, worst buses, A (KVL angular coupling) / B (binding element) attribution | one pass over `Bus/balance_dual` (+ the limit / generation streams of the negative cells) |
 | `load_shedding` | unserved demand (MW, MWh) | one pass over `Demand/fail_sol` |
-| `loss_eps_exposure` | lines where `loss_cost_eps` does not stop the loss sink; realised fictitious loss (loss above `(R/V²)·f²`, MWh) when `Line/loss_sol` is written; phantom bidirectional flow when `Line/flown_sol` is written | one pass over duals, flow, loss |
+| `loss_thermal_cost_exposure` | lines where `loss_thermal_cost` does not stop the loss sink; realised fictitious loss (loss above `(R/V²)·f²`, MWh) when `Line/loss_sol` is written; phantom bidirectional flow when `Line/flown_sol` is written | one pass over duals, flow, loss |
 | `loss_arbitrage`, `transmission_losses` | phantom circulation (both directional flows positive), loss inflation, idle-line loss | flow / loss streams |
 | `battery_simultaneity` | simultaneous charge and discharge, burned MWh, at a negative price or a tie | one pass over `Battery/finp_sol`, `fout_sol`, duals |
 | `hydro_negative_lmp` | turbines whose bus price is negative: MWh generated and hm³ spilled (junction + reservoir drain upstream) in those blocks | one pass over the turbine-bus duals, generation, drains |

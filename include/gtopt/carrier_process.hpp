@@ -43,7 +43,10 @@
  * Modes (OSeMOSYS ``MODE_OF_OPERATION``): a flow belongs to one mode
  * (``mode``, 1-based, default 1); each mode has its own activity
  * columns and they share the capacity.  At most
- * ``CarrierProcess::max_modes`` modes.
+ * ``model_options.process_max_modes`` hand-written modes (default 8);
+ * an ``OperatingMap`` with ``formulation: "modes"`` generates up to
+ * ``CarrierProcess::max_modes`` (one per map point).  Modes 1..8 have
+ * the AMPL names ``activity`` … ``activity_8``.
  */
 
 #pragma once
@@ -97,8 +100,15 @@ struct CarrierProcess
   /// resolution.  Matches the JSON ``carrier_process_array`` entry name.
   static constexpr LPClassName class_name {"CarrierProcess"};
 
-  /// Largest number of modes of operation.
-  static constexpr int max_modes = 8;
+  /// Structural ceiling of the number of modes (the largest map an
+  /// `OperatingMap` may generate modes from).  Hand-written modes are
+  /// limited by `model_options.process_max_modes` (default 8).
+  static constexpr int max_modes = 4096;
+
+  /// Modes with an AMPL / output name `activity` … `activity_8` that
+  /// the attribute catalogue lists; higher modes are named
+  /// `activity_<m>` in the outputs only.
+  static constexpr int max_named_modes = 8;
 
   /// Opt-in to build retirement by `lifetime` (build_lifetime.hpp).
   static constexpr bool has_build_lifetime = true;

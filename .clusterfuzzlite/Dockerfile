@@ -13,11 +13,19 @@ ARG CMAKE_SHA256=0dc2e9a6860f06bf10bd8fadc03e35d9eeb4df46e33763a7e480e987758f385
 # Apache Arrow APT source package (keyring + sources entry), pinned by hash.
 ARG ARROW_APT_SOURCE=apache-arrow-apt-source_26.0.1-1_all.deb
 ARG ARROW_APT_SOURCE_SHA256=72dc6adc218237e61b49cd73056ede68860fe525e1ed766a237d6a3e16933a80
-# Arrow/Parquet: exactly the audited pin (tools/dep_audit.lock rows
-# pkg-config:arrow / pkg-config:parquet; the configure refuses any other).
-ARG ARROW_VERSION=24.0.0-1
+# Arrow/Parquet: exactly the audited pin, read from tools/dep_audit.lock
+# (rows pkg-config:arrow / pkg-config:parquet; the configure refuses any
+# other).  Never a second copy of the number here: a hard-coded 24.0.0-1
+# outlived the move of the pin to 26.0.1 and every ClusterFuzzLite build
+# failed at configure (cmake_local/ArrowPin.cmake) until it was noticed.
+# ARROW_DEB_REVISION is the Debian revision of the Apache APT packages.
+ARG ARROW_DEB_REVISION=1
+COPY tools/dep_audit.lock /tmp/dep_audit.lock
 
-RUN apt-get update \
+RUN arrow_pin=$(awk '$1 == "pkg-config:arrow" {print $2}' /tmp/dep_audit.lock) \
+ && parquet_pin=$(awk '$1 == "pkg-config:parquet" {print $2}' /tmp/dep_audit.lock) \
+ && test -n "$arrow_pin" && test "$arrow_pin" = "$parquet_pin" \
+ && apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl g++-14 ninja-build pkg-config zip \
       libboost-container-dev zlib1g-dev libzstd-dev liblz4-dev \
@@ -33,8 +41,10 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends "/tmp/${ARROW_APT_SOURCE}" \
  && apt-get update \
  && apt-get install -y --no-install-recommends \
-      "libarrow-dev=${ARROW_VERSION}" "libparquet-dev=${ARROW_VERSION}" \
- && rm -rf /tmp/cmake.tar.gz "/tmp/${ARROW_APT_SOURCE}" /var/lib/apt/lists/*
+      "libarrow-dev=${arrow_pin}-${ARROW_DEB_REVISION}" \
+      "libparquet-dev=${parquet_pin}-${ARROW_DEB_REVISION}" \
+ && rm -rf /tmp/cmake.tar.gz "/tmp/${ARROW_APT_SOURCE}" /tmp/dep_audit.lock \
+      /var/lib/apt/lists/*
 
 COPY . $SRC/gtopt
 WORKDIR $SRC/gtopt

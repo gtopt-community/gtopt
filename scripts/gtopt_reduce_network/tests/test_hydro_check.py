@@ -129,9 +129,21 @@ def test_graph_flow_right_bypass_and_flow_out() -> None:
         flow_array=[
             {"uid": 1, "name": "OUT", "junction": "B", "direction": -1},
             {"uid": 2, "name": "FREE"},
+            # priced outflow: the band [0, discharge] at fcost (#1161)
+            {
+                "uid": 3,
+                "name": "PRICED",
+                "junction": "B",
+                "direction": -1,
+                "discharge": 4.0,
+                "fcost": [[3.0, 2.5]],
+            },
         ],
     )
     g = build_hydro_graph(plan)
+    assert not g.by_name["PRICED"].forced
+    assert g.by_name["PRICED"].cost == 2.5
+    assert not g.by_name["PRICED"].free
     assert g.by_name["FR"].dst == "B" and g.by_name["FR"].fmin_max == 5.0
     assert g.by_name["FR:bypass"].cost == 2.0
     assert g.by_name["IRR"].dst is None
@@ -287,6 +299,71 @@ def test_reservoir_spill_routes() -> None:
         ("Reservoir:soft_end", "no_spill_efin_cost", "info"),
         ("Reservoir:closed", "no_spill", "warning"),
     }
+
+
+_LAJA_REASON = (
+    "Lago Laja: lago natural, tan grande y con tantas filtraciones que no es "
+    "posible llenarlo; sin vertimiento por diseño"
+)
+
+
+def test_reservoir_spill_by_design() -> None:
+    """``no_spill_reason`` turns the missing route into an info with the reason."""
+    plan = planning(
+        junction_array=junctions("A", "B", "C", "D"),
+        reservoir_array=[
+            {
+                "uid": 1,
+                "name": "ELTORO",
+                "junction": "A",
+                "no_spill_reason": _LAJA_REASON,
+            },
+            # by design wins over the efin_cost info
+            {
+                "uid": 2,
+                "name": "soft_by_design",
+                "junction": "B",
+                "efin_cost": 10.0,
+                "no_spill_reason": "  natural lake  ",
+            },
+            # blank / non-string reasons are no statement: warning kept
+            {"uid": 3, "name": "blank", "junction": "C", "no_spill_reason": "  "},
+            {"uid": 4, "name": "nonstr", "junction": "D", "no_spill_reason": 1},
+        ],
+        turbine_array=[
+            turbine(i, f"T{i}", j, None) for i, j in enumerate("ABCD", start=1)
+        ],
+        generator_array=[gen(i, f"T{i}") for i in range(1, 5)],
+    )
+    found = {f.element: f for f in check_reservoir_spill(build_hydro_graph(plan))}
+    assert {(e, f.kind, f.severity) for e, f in found.items()} == {
+        ("Reservoir:ELTORO", "no_spill_by_design", "info"),
+        ("Reservoir:soft_by_design", "no_spill_by_design", "info"),
+        ("Reservoir:blank", "no_spill", "warning"),
+        ("Reservoir:nonstr", "no_spill", "warning"),
+    }
+    laja = found["Reservoir:ELTORO"]
+    assert laja.data == {"junction": "A", "no_spill_reason": _LAJA_REASON}
+    assert _LAJA_REASON in laja.message
+    assert "by design" in laja.message
+    assert found["Reservoir:soft_by_design"].data["no_spill_reason"] == "natural lake"
+
+
+def test_reservoir_spill_by_design_with_route_is_silent() -> None:
+    """A reason on a reservoir that does spill changes nothing (no finding)."""
+    plan = planning(
+        junction_array=junctions("A"),
+        reservoir_array=[
+            {
+                "uid": 1,
+                "name": "R",
+                "junction": "A",
+                "spillway_cost": 0.0,
+                "no_spill_reason": "stale",
+            }
+        ],
+    )
+    assert not check_reservoir_spill(build_hydro_graph(plan))
 
 
 # -- dangling ------------------------------------------------------------------------

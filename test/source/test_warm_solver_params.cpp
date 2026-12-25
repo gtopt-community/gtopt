@@ -6,7 +6,7 @@
  * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
  *            see LICENSING.md
  *
- *: `SolverOptions::overlay` dropped `advanced_basis`, and
+ * `SolverOptions::overlay` dropped `advanced_basis`, and
  * every `LinearInterface` solve builds its options as
  * `optimal_options().overlay(user)`, so the SDDP warm aperture re-solves
  * never reached the backend's warm path — the `cplex_warmstart.prm` /
@@ -391,6 +391,117 @@ TEST_CASE("Warm sibling wins over the typed dual_pricing"  // NOLINT
   }
 }
 
+// ── HiGHS: initial dual pricing weights of a warm solve ───────────────────
+
+namespace warm_params_test
+{
+namespace
+{
+
+constexpr std::string_view k_highs_initial_weights =
+    "dual_steepest_edge_initial_weights";
+constexpr std::string_view k_highs_edge_weights =
+    "simplex_dual_edge_weight_strategy";
+
+/// The pricing a HiGHS warm solve from a set basis was given: the fork
+/// option `dual_steepest_edge_initial_weights` when the loaded libhighs
+/// has it (2 = Devex when no weights are known, pricing strategy left
+/// at the HiGHS choice), else the Devex pricing strategy itself.
+void check_highs_warm_devex(const LinearInterface& li)
+{
+  if (li.solver_int_param(k_highs_initial_weights).has_value()) {
+    CHECK(read_param(li, k_highs_initial_weights) == 2);
+    CHECK(read_param(li, k_highs_edge_weights) == -1);
+  } else {
+    CHECK(read_param(li, k_highs_edge_weights) == 1);
+  }
+}
+
+/// No warm Devex default: exact initial weights, the HiGHS choice.
+void check_highs_exact(const LinearInterface& li)
+{
+  if (li.solver_int_param(k_highs_initial_weights).has_value()) {
+    CHECK(read_param(li, k_highs_initial_weights) == 0);
+  }
+  CHECK(read_param(li, k_highs_edge_weights) == -1);
+}
+
+}  // namespace
+}  // namespace warm_params_test
+
+TEST_CASE(  // NOLINT
+    "HiGHS warm solve from a set basis skips the exact initial DSE weights")
+{
+  auto& reg = SolverRegistry::instance();
+  reg.load_all_plugins();
+  if (!reg.has_solver("highs")) {
+    return;
+  }
+  // No param file: no warm sibling, only the in-code warm defaults.
+  SolverOptions cold;
+  cold.algorithm = LPAlgo::dual;
+  cold.threads = 1;
+  auto warm = cold;
+  warm.advanced_basis = true;
+  warm.presolve = false;
+
+  LinearInterface li("highs");
+  WarmLp lp;
+  lp.add_to(li);
+  REQUIRE(li.initial_solve(cold).has_value());
+  REQUIRE(li.is_optimal());
+  check_highs_exact(li);
+  const auto basis = li.get_basis().value_or(Basis {});
+  REQUIRE_FALSE(basis.empty());
+
+  SUBCASE("live LP: warm re-solve, then back to cold")
+  {
+    li.set_col_low(lp.x, 0.9);
+    REQUIRE(li.resolve(warm).has_value());
+    REQUIRE(li.is_optimal());
+    CHECK(li.get_obj_value() == doctest::Approx(0.9 + (2.0 * 0.4)));
+    check_highs_warm_devex(li);
+
+    li.set_col_low(lp.x, 0.0);
+    REQUIRE(li.resolve(cold).has_value());
+    CHECK(li.get_obj_value() == doctest::Approx(1.25));
+    check_highs_exact(li);
+  }
+
+  SUBCASE("fresh clone seeded with set_basis (aperture chain start)")
+  {
+    auto clone = li.clone();
+    clone.set_col_low(lp.x, 0.9);
+    REQUIRE(clone.set_basis(basis));
+    REQUIRE(clone.resolve(warm).has_value());
+    REQUIRE(clone.is_optimal());
+    CHECK(clone.get_obj_value() == doctest::Approx(0.9 + (2.0 * 0.4)));
+    check_highs_warm_devex(clone);
+    // The source LP keeps its cold profile.
+    check_highs_exact(li);
+  }
+
+  SUBCASE("an explicit dual_pricing wins (auto = exact weights)")
+  {
+    auto warm_auto = warm;
+    warm_auto.dual_pricing = DualPricing::automatic;
+    li.set_col_low(lp.x, 0.9);
+    REQUIRE(li.set_basis(basis));
+    REQUIRE(li.resolve(warm_auto).has_value());
+    REQUIRE(li.is_optimal());
+    check_highs_exact(li);
+
+    auto warm_steep = warm;
+    warm_steep.dual_pricing = DualPricing::steepest;
+    li.set_col_low(lp.x, 0.95);
+    REQUIRE(li.resolve(warm_steep).has_value());
+    CHECK(read_param(li, k_highs_edge_weights) == 2);
+    if (li.solver_int_param(k_highs_initial_weights).has_value()) {
+      CHECK(read_param(li, k_highs_initial_weights) == 0);
+    }
+  }
+}
+
 // ── Parameter application count (owner: no per-solve reset) ──────────────
 
 TEST_CASE("A warm aperture chain switches the parameter profile once")
@@ -572,7 +683,9 @@ TEST_CASE(  // NOLINT
   auto defaults = gtopt::test_json::planning_from_json_strict(
       std::string_view {R"({"options":{}})"});
   const PlanningOptionsLP def_opts {defaults.options};
-  CHECK(def_opts.sddp_forward_param_profile() == ForwardParamProfile::main);
+  // Default `warm` since 2026-12-18 (barrier + crossover once, then a
+  // warm dual simplex; test_sddp_forward_warm_guard.cpp).
+  CHECK(def_opts.sddp_forward_param_profile() == ForwardParamProfile::warm);
   CHECK(def_opts.sddp_forward_crossover_with_simulation());
 
   REQUIRE(apply_set_options(
@@ -622,6 +735,10 @@ TEST_CASE(  // NOLINT
   base.convergence_tol = 1e-3;
   base.enable_api = false;
   base.basis_cross_mode = BasisCrossMode::off;
+  // No backward chain seed: an explicit `backward_seed_source = forward`
+  // makes the forward cross over for the capture whatever the subcases
+  // below set.  That rule has its own subcases at the end.
+  base.backward_seed_source = BackwardSeedSource::none;
 
   SUBCASE("apertures + simulation pass, opt-out => none")
   {
@@ -673,6 +790,33 @@ TEST_CASE(  // NOLINT
             "forward crossover on: plain Benders, no apertures"));
       }
     }
+  }
+  SUBCASE("apertures + backward_seed_source auto => the opt-out holds")
+  {
+    // `auto` seeds the backward chain from a vertex the forward has
+    // anyway; it never asks the forward pass for one.
+    auto opts = base;
+    opts.apertures = std::vector<Uid> {Uid {1}, Uid {2}};
+    opts.forward_crossover_with_simulation = false;
+    opts.backward_seed_source = BackwardSeedSource::automatic;
+    CHECK(forward_crossover_logged(make_2phase_2scenario_planning(),
+                                   opts,
+                                   "none",
+                                   "forward crossover off"));
+  }
+  SUBCASE("apertures + backward_seed_source forward => forward basis capture")
+  {
+    // The backward chain start reads the forward basis, so the forward
+    // crosses over even with the simulation opt-out.
+    auto opts = base;
+    opts.apertures = std::vector<Uid> {Uid {1}, Uid {2}};
+    opts.forward_crossover_with_simulation = false;
+    opts.backward_seed_source = BackwardSeedSource::forward;
+    CHECK(forward_crossover_logged(make_2phase_2scenario_planning(),
+                                   opts,
+                                   "auto",
+                                   "forward crossover on: forward basis "
+                                   "capture (basis_cross_mode)"));
   }
 }
 

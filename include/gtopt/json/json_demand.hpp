@@ -133,6 +133,7 @@ struct json_data_contract<Demand>
       json_string_null<"type", OptName>,
       json_string_null<"description", OptName>,
       json_variant<"bus", SingleId>,
+      json_variant_null<"pricing_node", OptSingleId, jvtl_SingleId>,
       json_variant_null<"lmax", OptTBRealFieldSched, jvtl_TBRealFieldSched>,
       json_variant_null<"lmin", OptTBRealFieldSched, jvtl_TBRealFieldSched>,
       json_variant_null<"lossfactor",
@@ -176,7 +177,8 @@ struct json_data_contract<Demand>
       json_string_null<"emin_mode", OptName>,
       json_string_null<"emin_period", OptName>,
       json_number_null<"lat", OptReal>,
-      json_number_null<"lon", OptReal>>;
+      json_number_null<"lon", OptReal>,
+      json_variant_null<"customers", OptTRealFieldSched, jvtl_TRealFieldSched>>;
 
   constexpr static auto to_json_data(Demand const& demand)
   {
@@ -186,6 +188,7 @@ struct json_data_contract<Demand>
                                  demand.type,
                                  demand.description,
                                  demand.bus,
+                                 demand.pricing_node,
                                  demand.lmax,
                                  demand.lmin,
                                  demand.lossfactor,
@@ -213,7 +216,8 @@ struct json_data_contract<Demand>
                                  demand.emin_mode,
                                  demand.emin_period,
                                  demand.lat,
-                                 demand.lon);
+                                 demand.lon,
+                                 demand.customers);
   }
 };
 

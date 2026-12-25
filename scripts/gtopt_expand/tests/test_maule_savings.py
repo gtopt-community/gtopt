@@ -12,6 +12,7 @@ Synthetic configs; no external cases.
 from __future__ import annotations
 
 import copy
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,8 @@ import pytest
 from gtopt_expand.maule_agreement import MauleAgreement
 from gtopt_expand.maule_savings import (
     MauleAgreements2025,
+    colbun_level_config,
+    colbun_volume_at,
     domain,
     month_number,
 )
@@ -1283,3 +1286,125 @@ class TestNearTerm:
         ret = _rates(agr, "maule_ahorro_devolucion")
         assert ret[0] * 672 * _C == pytest.approx(200.0)
         assert ret[1] * 744 * _C == pytest.approx(50.0)  # truncated
+
+
+class TestAboveTriggerCurve:
+    """A25 §4.b: deficit above 800 hm3 -> Convenio Riego-Endesa maxima."""
+
+    class _Obj:
+        def __init__(self, cfg: dict[str, Any]):
+            self._cfg = cfg
+
+    _CURVE = {
+        9: 60.0,
+        10: 140.0,
+        11: 180.0,
+        12: 200.0,
+        1: 200.0,
+        2: 180.0,
+        3: 120.0,
+        4: 80.0,
+    }
+
+    def _call(self, cfg: dict[str, Any], **dcfg: Any) -> dict[int, float]:
+        # pylint: disable-next=protected-access
+        return MauleAgreements2025._above_trigger_curve(
+            self._Obj(cfg),  # type: ignore[arg-type]
+            dcfg,
+            self._CURVE,
+        )
+
+    def test_convenio_curve_capped_by_res105(self):
+        cfg = {
+            # hydro months Apr..Mar
+            "pct_riego_mensual": [40, 20, 0, 0, 0, 30, 70, 90, 100, 100, 80, 40],
+            "gasto_riego_max": 200.0,
+        }
+        out = self._call(cfg)
+        assert out[2] == pytest.approx(160.0)  # 80 % x 200 < Res. 105 180
+        assert out[3] == pytest.approx(80.0)  # 40 % x 200 < 120
+        assert out[10] == pytest.approx(140.0)
+        assert out[12] == pytest.approx(200.0)
+
+    def test_res105_mode_and_missing_data(self):
+        assert self._call({}, above_trigger="convenio") == self._CURVE
+        assert (
+            self._call(
+                {"pct_riego_mensual": [100] * 12, "gasto_riego_max": 50.0},
+                above_trigger="res105",
+            )
+            == self._CURVE
+        )
+
+    def test_bad_mode_raises(self):
+        with pytest.raises(ValueError):
+            self._call({}, above_trigger="c47")
+
+
+_BUILTIN = (
+    Path(__file__).resolve().parents[1] / "templates" / "maule_agreements_2025.json"
+)
+
+
+class TestColbunCurve:
+    """A25 §6 target: Colbún V(422.3 m) from the IPLP cubic (956.44 hm3)."""
+
+    @staticmethod
+    def _curve() -> dict[str, Any]:
+        data = json.loads(_BUILTIN.read_text("utf-8"))
+        return data["savings_2025"]["colbun_level"]["elevation_volume_curve"]
+
+    @pytest.mark.parametrize(
+        ("h", "v"),
+        [
+            (397.0, 381.6243),
+            (423.0, 979.46),
+            (423.628115, 1000.5295),
+            (424.0, 1013.1914),
+            (436.0, 1504.382),
+            (437.0, 1553.246),
+        ],
+    )
+    def test_reproduces_iplp_points(self, h, v):
+        assert colbun_volume_at(self._curve(), h) == pytest.approx(v, abs=5e-3)
+
+    def test_volume_at_422_3(self):
+        cfg = colbun_level_config(
+            {"colbun_level": {"elevation_volume_curve": self._curve()}}
+        )
+        assert cfg["volume_422_3"] == pytest.approx(956.44, abs=1e-2)
+
+    def test_explicit_volume_wins(self):
+        cfg = colbun_level_config(
+            {
+                "colbun_level": {
+                    "volume_422_3": 900.0,
+                    "elevation_volume_curve": self._curve(),
+                }
+            }
+        )
+        assert cfg["volume_422_3"] == 900.0
+
+    @pytest.mark.parametrize(
+        "curve",
+        [{"coefficients": [1.0, 2.0]}, {"coefficients": [0, 0, 1, 0], "h_max": 400}],
+    )
+    def test_bad_curve_raises(self, curve):
+        with pytest.raises(ValueError):
+            colbun_volume_at(curve, 422.3)
+
+    def test_builtin_data_emit_the_level_row(self, tmp_path):
+        data = json.loads(_BUILTIN.read_text("utf-8"))
+        data["first_stage_year"] = 2025
+        _, _, pampl = _expand(tmp_path, data)
+        row = _row(pampl, "maule_ahorro_cota_colbun_1oct")
+        assert (
+            "reservoir('COLBUN').efin - volume_right('maule_vol_ahorro').efin >= 956.44"
+        ) in row
+        assert "cota_baja" in pampl  # the Pehuenche 1.6 gate is live
+
+    def test_builtin_level_hard_under_hard_first(self, tmp_path):
+        data = json.loads(_BUILTIN.read_text("utf-8"))
+        _, _, pampl = _expand(tmp_path, data, rules_mode="hard_first")
+        row = _row(pampl, "maule_ahorro_cota_colbun_1oct")
+        assert "penalty" not in row.split(";")[0]

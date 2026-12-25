@@ -143,11 +143,11 @@ Files under `<output_directory>/ReserveZone/` (`ur…` up, `dr…` down):
 
 | File | Units | Meaning | Written |
 |------|-------|---------|---------|
-| `urequirement_sol`, `drequirement_sol` | MW | Requirement met (soft requirement) or the dynamic requirement $`R_{z,b}`$ (planes) | default, priced or plane requirement |
+| `urequirement_sol`, `drequirement_sol` | MW | Requirement met (soft requirement) or the dynamic requirement (planes): the largest plane value or the floor at the solution, not the free column $`R_{z,b}`$ | default, priced or plane requirement |
 | `urequirement_dual`, `drequirement_dual` | \$/MWh | Dual of the zone row: the reserve price | default |
 | `urshortage_sol`, `drshortage_sol` | MW | Shortage of a plane requirement | default, with planes and a cost |
 | `ursurplus_sol`, `drsurplus_sol` | MW | Surplus of an `eq` requirement | default, `requirement_sense: "eq"` with `ursurplus_cost` / `drsurplus_cost` |
-| `urcontingency_sol`, `drcontingency_sol` | MW | Largest contingency $`C_{z,b}`$ | default, when a plane uses it |
+| `urcontingency_sol`, `drcontingency_sol` | MW | Largest contingency: the largest candidate at the solution (≥ 0), not the free column $`C_{z,b}`$ | default, when a plane uses it |
 | `inertia_sol` | MW·s | System inertia $`I_{z,b}`$ | default, when a plane uses it |
 | `dsys_sol` | MW | Endogenous system load $`D_{z,b}`$ | default, `load_term: "endogenous_generation"` |
 | `urplane<k>_dual`, `drplane<k>_dual` | \$/MWh | Dual of plane `k` (k ≤ 24) | default, with planes |
@@ -215,9 +215,10 @@ input reference: [input data §3.18](../input-data.md#318-reserve-provision).
 | `active` | integer \| array \| filename | — | 1 | 1 = active, 0 = inactive (default: 1) |
 | `type` | string | — | — | Optional element type/category tag |
 | `description` | string | — | — | Optional free-text description |
-| `generator` | integer or string (uid or name) | — | — | Generator uid or name that provides the reserve (one of generator / battery / capacitor) |
+| `generator` | integer or string (uid or name) | — | — | Generator uid or name that provides the reserve (one of generator / battery / capacitor / demand) |
 | `capacitor` | integer or string (uid or name) | — | — | Capacitor bank providing static reactive reserve (no generator) |
 | `battery` | integer or string (uid or name) | — | — | Battery providing reactive / fault-level reserve through its discharge generator (grid-forming) |
+| `demand` | integer or string (uid or name) | — | — | Dispatchable Demand uid or name providing active-power reserve (up bounded by served load, down by lmax headroom) |
 | `reserve_zones` | JSON array | — | required | JSON array of reserve zone uids or names (e.g. ["rz1", "rz2"]) |
 | `urmax` | number \| array \| filename | MW | — | Maximum up-reserve contribution [MW] |
 | `drmax` | number \| array \| filename | MW | — | Maximum down-reserve contribution [MW] |
@@ -225,8 +226,8 @@ input reference: [input data §3.18](../input-data.md#318-reserve-provision).
 | `drmin` | number \| array \| filename | MW | — | Minimum down-reserve contribution [MW] (hard floor). |
 | `ur_capacity_factor` | number \| array \| filename | p.u. | — | Fraction of installed capacity available for up-reserve [p.u.] |
 | `dr_capacity_factor` | number \| array \| filename | p.u. | — | Fraction of installed capacity available for down-reserve [p.u.] |
-| `ur_provision_factor` | number \| array \| filename | p.u. | — | Fraction of urmax actually provided as reserve [p.u.] |
-| `dr_provision_factor` | number \| array \| filename | p.u. | — | Fraction of drmax actually provided as reserve [p.u.] |
+| `ur_provision_factor` | number \| array \| filename | p.u. | 1 when urmax is set | Fraction of urmax actually provided as reserve [p.u.]; default 1 when urmax is set, else the up direction is unwired |
+| `dr_provision_factor` | number \| array \| filename | p.u. | 1 when drmax is set | Fraction of drmax actually provided as reserve [p.u.]; default 1 when drmax is set, else the down direction is unwired |
 | `urcost` | number \| array \| filename | \$/MW | — | Up-reserve provision cost [\$/MW] |
 | `drcost` | number \| array \| filename | \$/MW | — | Down-reserve provision cost [\$/MW] |
 | `ur_zone_factors` | JSON array | p.u. | 1.0 | Per-zone up effectiveness factors, parallel to reserve_zones (one up column, factor per requirement; default 1.0) |
@@ -234,6 +235,7 @@ input reference: [input data §3.18](../input-data.md#318-reserve-provision).
 | `shared_headroom` | boolean (true/false) | — | — | Share one headroom row p + sum(r) <= Pmax with the generator's other shared provisions (CPF + CSF + CTF) |
 | `offline` | boolean (true/false) | — | — | Offline (cold) up reserve: no headroom, r <= urmax*(1-u) |
 | `symmetric` | boolean (true/false) | — | — | Symmetric provision: r_up = r_dn |
+| `allow_negative_cost` | boolean (true/false) | — | — | Opt-in: accept a negative urcost/drcost (CEN activation credit); needs urmax/drmax on each priced side |
 | `urmax_response` | number \| array \| filename | MW | — | Native BESS: cap on the discharge-side up reserve [MW] |
 | `urmax_charge_response` | number \| array \| filename | MW | — | Native BESS: cap on the charge-side up reserve [MW] |
 | `drmax_response` | number \| array \| filename | MW | — | Native BESS: cap on the discharge-side down reserve [MW] |
@@ -286,6 +288,18 @@ Objective:
 
 where $`\tilde{c}`$ is the direct cost plus the optional part-load,
 activation and degradation adders.
+
+The up activation adder defaults to $`\gamma \cdot`$ SRMC (fuel + VOM)
+when `ur_activation_cost` is unset.  A carrier-fuelled unit (a diesel /
+fuel-oil / firewood `*_generator_link`, a `GasTurbine` or an
+`LngTerminal` generator) has no fuel in its SRMC — its fuel is priced
+in the carrier network — so its link draws the expected deployment
+fuel $`\gamma \cdot h \cdot r^{\text{up}}`$ ($`h`$: the link's heat rate,
+else the unit's cheapest segment) from the fuel node or LNG tank, and the
+deployed energy pays the node's fuel price like the unit's own energy.
+An `LngTerminal` with `reserve_gas_usage` set burns that amount instead,
+and an explicit `ur_activation_cost` draws no fuel.  Coal blends
+(`CoalGeneratorLink`) are not covered yet: set `ur_activation_cost`.
 
 See also:
 [formulation §5.9](../formulation/mathematical-formulation.md#59-reserve-constraints),

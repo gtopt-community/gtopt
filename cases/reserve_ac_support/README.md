@@ -25,8 +25,17 @@ Provisions to `north`:
 The fault level of `g1` (520 MVA) plus the battery (75 MVA) leaves
 205 MVA to the condenser (41 MVA built), which then also covers the
 reactive requirement left by `g1` and the battery, so the capacitor
-bank is not needed.  `output/` holds the golden solution of the e2e
-test:
+bank is not needed.
+
+The up reserve (20 MW) is served by `g1_res` and `bess_res`, whose
+`urmax` (30 / 20 MW) is given without `ur_provision_factor`: since 1.5.0
+(#1155) a cap alone provides at factor 1.  Before, both directions were
+silently unwired, the 20 MW went short at 500 \$/MW·h (240 000 \$ over the
+24 h) and the objective was 269 572.63 \$; it is now 29 572.63 \$, with a
+zero up-requirement dual.
+
+`output/` (generic) and `output_highs/` hold the golden solution of the
+e2e test:
 
 ```bash
 gtopt cases/reserve_ac_support/reserve_ac_support.json -d out

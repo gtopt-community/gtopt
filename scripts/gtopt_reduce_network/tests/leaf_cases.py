@@ -175,7 +175,7 @@ def feeder(variant: str = "base", *, lossy: bool = False) -> dict[str, Any]:
         # ε prices the loss columns (arbitrage guard); the reduced case has
         # no loss column for an eliminated branch, so ε = 0 keeps the full
         # and reduced objectives comparable to the cent
-        mo["loss_cost_eps"] = 0.0
+        mo["loss_thermal_cost"] = 0.0
     return data
 
 

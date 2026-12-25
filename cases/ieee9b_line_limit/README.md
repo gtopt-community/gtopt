@@ -28,7 +28,7 @@ two models price the same thing:
 `pp2gtopt --line-losses-mode tangent_signed_flow` converts it.  With a
 loss mode the converter writes every branch in physical units
 (`voltage` in kV, `reactance` / `resistance` in Ω), so the gtopt loss
-`R·f²/V²` is in MW.  `loss_segments = 8`, `loss_cost_eps = 0` (all
+`R·f²/V²` is in MW.  `loss_segments = 8`, `loss_thermal_cost = 0` (all
 prices are positive, so the arbitrage guard is not needed and would
 bias the LMPs).  `tangent_signed_flow` books half of the loss at each
 end of the line, so the flow variable is the mid-line flow; the

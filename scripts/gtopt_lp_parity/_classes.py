@@ -168,9 +168,14 @@ ROW_CLASSES: tuple[ClassDef, ...] = (
     ClassDef("battery_discharge_link", gtopt=("converter_generation",)),
     ClassDef(
         "battery_charge_link",
-        gtopt=("converter_demand", ".*_charge_source_constraint"),
+        gtopt=(
+            "converter_demand",
+            "battery_charge_source",
+            ".*_charge_source_constraint",
+        ),
         note="PLP: two rows per charge source; gtopt: converter_demand plus"
-        " the charge-source user constraints",
+        " the native Battery.charge_source rows (or charge-source user"
+        " constraints)",
     ),
     ClassDef("battery_power_envelope", gtopt=("converter_power_envelope",)),
     ClassDef("generation_pmin_slack", gtopt=("generator_pmin_soft",)),

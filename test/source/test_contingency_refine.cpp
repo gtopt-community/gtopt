@@ -374,6 +374,79 @@ TEST_CASE("Contingency preventive 3-bus: hand-solved redispatch")  // NOLINT
   }
 }
 
+TEST_CASE(  // NOLINT
+    "Contingency ste rating with a soft-capped B->A line (#1156)")
+{
+  // b1: g1 10 $/MWh; b2: d2 20 MW + g2 50 $/MWh; b3 a hub.  Unit
+  // reactances, so the base flow on l12 is 2/3 of g1 and all of g1
+  // after the outage of l13.  l12: hard 100, normal 10 (penalty
+  // 30 $/MWh), ste 19.  Each MW of g1 above 15 saves 40 $ and pays
+  // 30·2/3 = 20 $ of overload, so g1 runs to the ste limit 19:
+  //   obj = 19·10 + 1·50 + 30·(2/3·19 − 10) = 320 $.
+  // `reverse` defines l12 as b2 → b1 (B→A flow): same physics, same
+  // cost.  Before #1156 the B→A band of the lossless line was missing
+  // and the reversed case cost 240 $ (the overload was free).
+  using ctg_refine_test::run_refine;
+  const auto json = [](bool reverse)
+  {
+    return std::format(
+        R"({{
+  "options": {{
+    "annual_discount_rate": 0.0,
+    "model_options": {{
+      "use_single_bus": false, "use_kirchhoff": true,
+      "scale_objective": 1, "demand_fail_cost": 1000,
+      "contingency_mode": "preventive"
+    }}
+  }},
+  "simulation": {{
+    "block_array": [{{"uid": 1, "duration": 1}}],
+    "stage_array": [{{"uid": 1, "first_block": 0, "count_block": 1}}],
+    "scenario_array": [{{"uid": 1, "probability_factor": 1}}]
+  }},
+  "system": {{
+    "name": "ctg_softcap",
+    "bus_array": [
+      {{"uid": 1, "name": "b1", "reference_theta": 0}},
+      {{"uid": 2, "name": "b2"}},
+      {{"uid": 3, "name": "b3"}}
+    ],
+    "generator_array": [
+      {{"uid": 1, "name": "g1", "bus": 1, "gcost": 10, "pmax": 300}},
+      {{"uid": 2, "name": "g2", "bus": 2, "gcost": 50, "pmax": 300}}
+    ],
+    "demand_array": [{{"uid": 1, "name": "d2", "bus": 2, "lmax": 20}}],
+    "line_array": [
+      {{"uid": 1, "name": "l12", "bus_a": {}, "bus_b": {}, "reactance": 1,
+        "tmax_ab": 100, "tmax_ba": 100,
+        "tmax_normal_ab": 10, "tmax_normal_ba": 10, "overload_penalty": 30,
+        "ste_rating_ab": 19, "ste_rating_ba": 19}},
+      {{"uid": 2, "name": "l13", "bus_a": 1, "bus_b": 3, "reactance": 1,
+        "tmax_ab": 100, "tmax_ba": 100}},
+      {{"uid": 3, "name": "l32", "bus_a": 3, "bus_b": 2, "reactance": 1,
+        "tmax_ab": 100, "tmax_ba": 100}}
+    ],
+    "contingency_array": [{{"uid": 1, "name": "out_l13", "lines": ["l13"]}}]
+  }}
+}})",
+        reverse ? 2 : 1,
+        reverse ? 1 : 2);
+  };
+  constexpr double kExpected =
+      (19.0 * 10.0) + (1.0 * 50.0) + (30.0 * ((2.0 / 3.0 * 19.0) - 10.0));
+  for (const bool reverse : {false, true}) {
+    CAPTURE(reverse);
+    const auto r = run_refine(json(reverse));
+    REQUIRE(r.error.empty());
+    CHECK(r.obj == doctest::Approx(kExpected));
+    CHECK(r.stats.rows_added >= 1);
+    CHECK(r.stats.residual_violations == 0);
+    CHECK(r.stats.converged);
+    const auto flows = ctg_refine_test::read_out(r.dir, "contingency_flows_s");
+    CHECK(flows.contains("ste"));
+  }
+}
+
 TEST_CASE("Contingency islanding and guard rails")  // NOLINT
 {
   using ctg_refine_test::Case3;
@@ -410,14 +483,38 @@ TEST_CASE("Contingency islanding and guard rails")  // NOLINT
     const auto r = run_refine(json3(c));
     CHECK(r.error.contains("DC link"));
   }
-  SUBCASE("generator contingencies are rejected")
+  SUBCASE("generator contingencies are rejected in preventive mode")
   {
     const auto r = run_refine(json3({
-        .opts = R"(, "contingency_mode": "report")",
+        .opts = R"(, "contingency_mode": "preventive")",
         .ctg =
             R"([{"uid": 1, "name": "cg", "lines": ["l13"], "generators": ["g1"]}])",
     }));
-    CHECK(r.error.contains("generator contingencies"));
+    CHECK(r.error.contains("generator"));
+  }
+  SUBCASE("generator contingencies are checked in report mode")
+  {
+    const auto dir = gtopt::test::unique_test_dir("ctg_report_gen");
+    auto j = json3({
+        .opts = R"(, "contingency_mode": "report")",
+        .ctg = R"([{"uid": 1, "name": "cg", "generators": ["g2"]}])",
+    });
+    // Make g2 the cheap unit at b2 (g2 = 150, g1 = 0) and tighten l13 to
+    // 80 MW: base f13 = 50 MW, and when g2 (non-reference bus) trips the
+    // b1 slack picks up 150 MW over l12 + l13, pushing f13 to 100 MW.
+    const auto pos_cost = j.find("\"gcost\": 10");
+    j.replace(pos_cost, std::string {"\"gcost\": 10"}.size(), "\"gcost\": 60");
+    const auto pos_l13 = j.find("\"name\": \"l13\"");
+    const auto pos_tmax = j.find("\"tmax_ab\": 200", pos_l13);
+    j.replace(
+        pos_tmax, std::string {"\"tmax_ab\": 200"}.size(), "\"tmax_ab\": 80");
+    auto planning = parse_planning_json(j);
+    planning.options.output_directory = dir.string();
+    PlanningLP plp(std::move(planning));
+    REQUIRE(plp.resolve().has_value());
+    const auto flows = ctg_refine_test::read_out(dir, "contingency_flows_s");
+    CHECK(flows.contains("cg"));
+    CHECK(flows.contains("100.000000"));
   }
 }
 
@@ -752,5 +849,51 @@ TEST_CASE("Contingency.monitored: rows only for the listed lines")  // NOLINT
           == 2);
     auto unset = parse_planning_json(json3({}));
     CHECK_FALSE(unset.system.contingency_array.front().monitored.has_value());
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "Contingency: series-compensated branch (#1129)")
+{
+  using ctg_refine_test::json3;
+  using ctg_refine_test::run_refine;
+
+  // A second b2 – b3 path through b4 with a series capacitor: l24 x = 1.5,
+  // l43 x = -0.5 (net 1.0).  The LP's DC power flow takes it; the LODF
+  // screening does not (B indefinite).
+  const auto compensated = [](std::string_view mode)
+  {
+    return json3({
+        .opts = std::format(R"(, "contingency_mode": "{}")", mode),
+        .extra_buses = R"(, {"uid": 4, "name": "b4"})",
+        .extra_lines = R"(,
+      {"uid": 4, "name": "l24", "bus_a": 2, "bus_b": 4, "reactance": 1.5,
+        "tmax_ab": 200, "tmax_ba": 200},
+      {"uid": 5, "name": "l43", "bus_a": 4, "bus_b": 3, "reactance": -0.5,
+        "tmax_ab": 200, "tmax_ba": 200})",
+    });
+  };
+
+  SUBCASE("report keeps the solve and marks the block unscreened")
+  {
+    // was: the whole run failed (InvalidInput) even in report mode
+    const auto r = run_refine(compensated("report"));
+    REQUIRE(r.error.empty());
+    const auto p = ctg_refine_test::out_file(r.dir, "contingency_summary_s");
+    REQUIRE_FALSE(p.empty());
+    const auto csv = read_csv_strings_file(p);
+    REQUIRE(csv.has_value());
+    REQUIRE(csv->rows.size() == 1);
+    CHECK(csv->at(0, "unscreened_blocks") == "1");
+    CHECK(csv->at(0, "converged") == "0");
+    CHECK(csv->at(0, "residual_violations") == "0");
+  }
+
+  SUBCASE("preventive cannot secure it: a clear error")
+  {
+    const auto r = run_refine(compensated("preventive"));
+    REQUIRE_FALSE(r.error.empty());
+    CHECK(r.error.contains("negative series reactance"));
+    CHECK(r.error.contains("l43"));
   }
 }

@@ -1,0 +1,62 @@
+[
+ {
+  "id": 8,
+  "central_nombre": "HP CHIBURGO",
+  "nombre": "HP CHIBURGO U1"
+ },
+ {
+  "id": 9,
+  "central_nombre": "HP CHIBURGO",
+  "nombre": "HP CHIBURGO U2"
+ },
+ {
+  "id": 12,
+  "central_nombre": "HP QUILLECO",
+  "nombre": "HP QUILLECO U1"
+ },
+ {
+  "id": 13,
+  "central_nombre": "HP QUILLECO",
+  "nombre": "HP QUILLECO U2"
+ },
+ {
+  "id": 33,
+  "central_nombre": "HP ABANICO",
+  "nombre": "HP ABANICO U1"
+ },
+ {
+  "id": 35,
+  "central_nombre": "HP ABANICO",
+  "nombre": "HP ABANICO U3"
+ },
+ {
+  "id": 37,
+  "central_nombre": "HP ABANICO",
+  "nombre": "HP ABANICO U5"
+ },
+ {
+  "id": 38,
+  "central_nombre": "HP ABANICO",
+  "nombre": "HP ABANICO U6"
+ },
+ {
+  "id": 270,
+  "central_nombre": "HP HORNITOS",
+  "nombre": "HP HORNITOS U1"
+ },
+ {
+  "id": 2017,
+  "central_nombre": "TER HORNITOS",
+  "nombre": "TER HORNITOS U1"
+ },
+ {
+  "id": 2822,
+  "central_nombre": "PFV ALMEYDA",
+  "nombre": "PFV ALMEYDA"
+ },
+ {
+  "id": 4639,
+  "central_nombre": "PMGD PFV HORNITOS",
+  "nombre": "PMGD PFV HORNITOS"
+ }
+]

@@ -120,13 +120,7 @@ bool BusLP::add_to_lp(const SystemContext& sc,
   theta_cols.erase(std::tuple {scenario.uid(), stage.uid()});
 
   // F9: register filter metadata for sum(...) predicates.
-  if (const auto& t = bus().type;
-      t && sc.need_ampl_element_metadata(ampl_name, uid()))
-  {
-    AmplElementMetadata metadata;
-    metadata.emplace_back(TypeKey, *t);
-    sc.register_ampl_element_metadata(ampl_name, uid(), std::move(metadata));
-  }
+  sc.register_ampl_type_metadata(ampl_name, uid(), bus().type);
 
   if (!is_active(stage)) {
     return true;
@@ -304,6 +298,26 @@ auto BusLP::ldf_vsq_cols(const SystemContext& sc,
     });
   }
   return vsq_cols[st_key] = std::move(wcols);
+}
+
+void BusLP::record_balance_terms(const ScenarioLP& scenario,
+                                 const StageLP& stage,
+                                 const LinearProblem& lp)
+{
+  const auto& rows = find_or_empty_inner(balance_rows, scenario, stage);
+  BIndexHolder<BalanceTerms> kept;
+  map_reserve(kept, rows.size());
+  for (const auto& [buid, row_index] : rows) {
+    const auto& row = lp.row_at(row_index);
+    // `rhs <= balance` under `allow_oversupply`, else an equality
+    BalanceTerms copy {.rhs = row.lowb};
+    copy.terms.reserve(row.cmap.size());
+    for (const auto& [col, coef] : row.cmap) {
+      copy.terms.emplace_back(col, coef);
+    }
+    kept[buid] = std::move(copy);
+  }
+  m_balance_terms_[std::tuple {scenario.uid(), stage.uid()}] = std::move(kept);
 }
 
 bool BusLP::add_to_output(OutputContext& out) const

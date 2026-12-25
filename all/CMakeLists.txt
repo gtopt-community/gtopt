@@ -163,6 +163,7 @@ enable_testing()
 include(TestParallelism)
 include(TestPrivateTmpdir)
 include(TestHermeticPython)
+include(TestSanitizerEnv)
 include(TestThreadCap)
 
 # ---- Subprojects ----
@@ -180,9 +181,26 @@ endif()
 if(WIN32)
   include(WindowsRuntimeDlls)
   get_property(_gtopt_plugin_modules GLOBAL PROPERTY GTOPT_PLUGIN_MODULE_TARGETS)
+  # A HiGHS built from source (the pinned fork, HIGHS_ROOT_DIR) keeps its
+  # DLLs in <prefix>/bin, and libhighs.dll loads HiPO
+  # (highs_extras.dll) from its own directory at run time: nothing
+  # imports it, so it is named here (internal #1118).
+  set(_gtopt_rt_search "")
+  set(_gtopt_rt_extra "")
+  if(HIGHS_LIBRARY)
+    get_filename_component(_gtopt_highs_libdir "${HIGHS_LIBRARY}" DIRECTORY)
+    get_filename_component(_gtopt_highs_bin "${_gtopt_highs_libdir}/../bin"
+                           ABSOLUTE)
+    if(IS_DIRECTORY "${_gtopt_highs_bin}")
+      list(APPEND _gtopt_rt_search "${_gtopt_highs_bin}")
+      file(GLOB _gtopt_rt_extra "${_gtopt_highs_bin}/*highs_extras*.dll")
+    endif()
+  endif()
   gtopt_windows_runtime_dlls(
     DESTINATIONS gtoptStandalone gtoptTests
-    PLUGIN_TARGETS ${_gtopt_plugin_modules})
+    PLUGIN_TARGETS ${_gtopt_plugin_modules}
+    SEARCH_DIRS ${_gtopt_rt_search}
+    EXTRA_LIBRARIES ${_gtopt_rt_extra})
 endif()
 
 # libFuzzer targets (GTOPT_BUILD_FUZZERS), else the corpus replay of the

@@ -202,10 +202,9 @@ constexpr auto kCases = std::to_array<CaseSpec>({
     {
         .name = "line_loss_envelope",
         .json = "line_loss_envelope/line_loss_envelope.json",
-        // Objective 6.0 decades: the line_flow_abs pin is
-        // loss_flow_abs_cost = 0.001 $/MWh, 1e-6 in the LP under
-        // scale_objective = 1000.  It was 9.0 while the pin was the
-        // internal 1e-6 $/MWh constant (1e-9 in the LP).
+        // Objective range: no |f| proxy pin by default any more (it
+        // was 6.0 decades with the former 0.001 $/MWh pin, 9.0 with the
+        // internal 1e-6 $/MWh constant); the limit stays an upper bound.
         .limits =
             {
                 .matrix = 4,
@@ -614,7 +613,9 @@ TEST_CASE("numerical stability - uc_small (UC + ramps)")  // NOLINT
   check_case("uc_small");
 }
 
+#if GTOPT_USE_ARROW  // Parquet inputs
 TEST_CASE("numerical stability - c0 (capacity expansion)")  // NOLINT
 {
   check_case("c0");
 }
+#endif

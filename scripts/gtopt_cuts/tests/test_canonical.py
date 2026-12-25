@@ -83,3 +83,11 @@ def test_state_keys():
     assert k.header() == "Reservoir:PANGUE"
     assert parse_state_header("VolumeRight:r:eacc").header() == "VolumeRight:r:eacc"
     assert StateKey("", "ELTORO").header() == "ELTORO"
+
+
+def test_leading_name_column_is_ignored() -> None:
+    """A leading ``name`` column is skipped, as the C++ loader and audit do."""
+    t = parse_cut_csv("name,iteration,scene,rhs,A\nbc_1,1,2,-5,0.5\n")
+    assert t.states == ["A"]
+    assert len(t.rows) == 1
+    assert t.rows[0].scene == 2

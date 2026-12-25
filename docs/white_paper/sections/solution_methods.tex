@@ -142,6 +142,29 @@ accuracy later; $N = 0$ gives the deterministic Benders backward pass
 on the forward-pass solution.  Inflows can follow an AR(1) model, and
 an experimental Markov-chain variant shares cuts by hydrological state.
 
+\paragraph{Scenes, forward sampling and cut validity.}
+Each scene carries its own future-cost variable, and a cut of one scene
+is installed on another only where it is a valid lower bound there.
+By default no cut is shared, and each scene bounds the cost of its own
+sample path.  In the multi-cut mode every scene LP carries one
+future-cost column per scene, each cut lands on the column of the scene
+that produced it, and the lower bound is that of the process resampled
+at every phase boundary with the scene probabilities.  The forward pass
+can sample that process (\texttt{resampled}), or draw at each phase
+boundary one aperture of the backward list (\texttt{apertures}), so
+that every state a backward aperture reaches is a forward trial state
+with positive probability; with persistent paths the bound may stall at
+a solver tie-break vertex.  Under either draw a cut is built only from
+the data of the realization of its column: a cell whose forward pass
+drew another realization is re-solved at its own data, and a cut
+without such data is dropped and counted.  A cut is copied between
+scenes, with its coefficients rescaled by the ratio of their
+probabilities, only when a check of the input data before the LP is
+built proves that the scenes share the same future; scenes whose LP
+coefficients are re-linearised at their own trial state (a
+head-dependent production factor or a multi-segment seepage curve)
+never share cuts, since their phase LPs drift apart during the run.
+
 The apertures of one (scene, phase) are grouped into parallel tasks in
 one of three ways: \emph{per scene} (the default), where all apertures
 are solved in series on one copy of the phase LP, each warm-started from
@@ -400,11 +423,14 @@ switched shunts follow their voltage bands.  The mismatch between the
 AC and DC losses is distributed over the dispatched units by headroom,
 and units pushed past their limits are flagged.  The Jacobian pattern
 and its sparse LU ordering are analysed once per stage and refactored
-for every block.  The factorization is a built-in sparse LU on a
-minimum-degree ordering, which needs no external library and is the
-default; KLU, SuperLU and Eigen backends are optional at build time,
-behind the same interface, and a singular factor or a tiny pivot falls
-back to a dense LU.  The report gives, per block, convergence, the
+for every block.  The factorization is the built-in sparse LU of the
+\texttt{gtopt-lu} library (MIT or Apache-2.0, release 0.4.0), which
+needs no external library and is the default: a block triangular form
+with an approximate minimum-degree order inside the blocks,
+power-of-two equilibration and a pivot test with a roundoff floor; a
+factor that fails on the static order is re-pivoted with threshold
+partial pivoting before a dense LU is tried.  KLU, SuperLU and Eigen
+backends are optional at build time, behind the same interface.  The report gives, per block, convergence, the
 voltage range and its breaches, MVA overloads, reactive-limit hits and
 the AC and DC losses.  The default subset checks, per scenario and
 stage, the blocks of peak net demand, solar peak and minimum net

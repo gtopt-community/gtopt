@@ -270,7 +270,9 @@
             "heat_rate": 0.3
           }
         ],
-        "delivery_cost": 214.0
+        "delivery_cost": 214.0,
+        "diversion_cost": 0.0,
+        "diversion_value": 197.95
       }
     ]
   }

@@ -22,6 +22,7 @@ from typing import Any
 
 import pytest
 
+from gtopt_shared.battery_loss import LITHIUM_ANNUAL_STANDING_LOSS
 from plexos2gtopt import _horizon
 from plexos2gtopt._horizon import (
     HorizonOptions,
@@ -575,8 +576,8 @@ def test_solve_day1_cut_is_feasible(tmp_path: Path, fake_solution: None) -> None
 
 
 #: gtopt's lithium self-discharge default (``battery_annual_standing_loss``,
-#: 0.48 p.u./year = 4 %/month).
-_GTOPT_LITHIUM_STANDING_LOSS = 0.48
+#: 0.24 p.u./year = 2 %/month).
+_GTOPT_LITHIUM_STANDING_LOSS = LITHIUM_ANNUAL_STANDING_LOSS
 
 
 @_NEEDS_GTOPT
@@ -585,9 +586,8 @@ def test_solve_reproduces_hard_daily_cycle_infeasibility(tmp_path: Path) -> None
     discharge, no way to recharge) cannot meet gtopt's HARD daily-cycle
     close and the LP is infeasible; with them it solves.
 
-    plexos2gtopt now writes the PLEXOS ``Self Discharge Rate`` (default 0)
-    instead of leaving gtopt's 4 %/month lithium default, so the legacy
-    variant sets that self-discharge back explicitly."""
+    The self-discharge is gtopt's lithium default; the legacy variant sets
+    it explicitly, so the check does not depend on the converter."""
     planning, out = _convert(tmp_path, 1, "d1")
     proc = _solve(out)
     assert proc.returncode == 0, (proc.stdout + proc.stderr)[-4000:]

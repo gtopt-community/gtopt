@@ -42,6 +42,7 @@ from gtopt_shared.results_writer import (
 )
 from gtopt_shared.sanity_report import add_sanity_report_argument
 from gtopt_shared.source_versions import add_source_version_argument
+from gtopt_shared.check_options import parse_args_checked
 
 from .info_display import display_sddp_info
 from .sddp_case_writer import APERTURE_ORDERS, DEFAULT_APERTURE_ORDER
@@ -513,7 +514,7 @@ def main(argv: list[str] | None = None) -> None:
 
     parser = make_parser()
     add_compress_csv_argument(parser)
-    args = parser.parse_args(argv)
+    args = parse_args_checked(parser, argv)
     configure_compress_csv(args)
     apply_legacy_profile(
         args,

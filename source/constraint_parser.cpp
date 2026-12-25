@@ -838,14 +838,18 @@ namespace
       || name == "emission_source" || name == "commitment"
       || name == "simple_commitment" || name == "filtration"
       || name == "decision_variable"
+      // OperationTable: its outputs are data of the right-hand side.
+      || name == "operation_table"
       // Multi-carrier family (hydrogen economy): electrolyser input,
       // hydrogen storage flows and hydrogen offtake columns.
       || name == "carrier_converter" || name == "hydrogen_storage"
       || name == "hydrogen_demand"
       // Generic commodities: technology activity / capacity, commodity
       // offtakes and stocks.
-      || name == "carrier_process" || name == "commodity_demand"
-      || name == "commodity_storage"
+      || name == "carrier_process"
+      || name == "commodity_demand"
+      // OperatingMap: per-block ratio / state parameters (#1147).
+      || name == "operating_map" || name == "commodity_storage"
       || name == "commodity_node"
       // Gas network: node pressure, supply / pipe / compressor
       // flows and shedding columns.
@@ -854,6 +858,31 @@ namespace
       || name == "gas_compressor"
       // Gas turbine: linked generation / fuel draw + heat_rate param.
       || name == "gas_turbine"
+      // Diesel carrier (node balance, tank, route / supply flows,
+      // shedding, generator fuel draw).
+      || name == "diesel_node" || name == "diesel_tank"
+      || name == "diesel_route" || name == "diesel_supply"
+      || name == "diesel_demand"
+      || name == "diesel_generator_link"
+      // Fuel-oil carrier (node balance, tank, route / supply flows,
+      // shedding, generator fuel draw).
+      || name == "fuel_oil_node" || name == "fuel_oil_tank"
+      || name == "fuel_oil_route" || name == "fuel_oil_supply"
+      || name == "fuel_oil_demand"
+      || name == "fuel_oil_generator_link"
+      // Thermal-use fuels (node, supply, offtake, biomass burner) and
+      // the useful-heat demand.
+      || name == "firewood_node" || name == "firewood_supply"
+      || name == "firewood_demand" || name == "firewood_generator_link"
+      || name == "lpg_node" || name == "lpg_supply" || name == "lpg_demand"
+      || name == "kerosene_node" || name == "kerosene_supply"
+      || name == "kerosene_demand"
+      || name == "thermal_demand"
+      // Coal carrier (grade nodes, stockpiles, routes, supplies,
+      // offtake, burner blend).
+      || name == "coal_node" || name == "coal_stockpile" || name == "coal_route"
+      || name == "coal_supply" || name == "coal_demand"
+      || name == "coal_generator_link"
       // Remaining classes with registered AMPL variables, parameters
       // or iterators (`ampl_dispatch_registry.cpp`); without them here
       // their `class("x").attr` references could not be parsed at all.
@@ -861,8 +890,9 @@ namespace
       || name == "hydrogen_node" || name == "ammonia_node"
       || name == "ammonia_storage" || name == "allowance_pool"
       || name == "inertia_zone" || name == "inertia_provision"
-      || name == "line_commitment" || name == "reservoir_discharge_limit"
-      || name == "user_constraint" || name == "capacitor";
+      || name == "reliability_zone" || name == "line_commitment"
+      || name == "reservoir_discharge_limit" || name == "user_constraint"
+      || name == "capacitor";
 }
 
 [[nodiscard]] bool is_singleton_class_name(std::string_view name) noexcept
@@ -972,7 +1002,8 @@ ConstraintExpr ConstraintParser::Parser::parse_constraint()
     {
       return t.element.has_value() || t.sum_ref.has_value()
           || t.param_name.has_value() || t.abs_expr || t.minmax_expr
-          || t.if_expr || t.time_agg || t.coeff_profile.has_value();
+          || t.if_expr || t.time_agg || t.coeff_profile.has_value()
+          || !t.interp_factors.empty();
     };
 
     // Extract lower bound from lhs_terms
@@ -1041,7 +1072,8 @@ ConstraintExpr ConstraintParser::Parser::parse_constraint()
     {
       return t.element.has_value() || t.sum_ref.has_value()
           || t.param_name.has_value() || t.abs_expr || t.minmax_expr
-          || t.if_expr || t.time_agg || t.coeff_profile.has_value();
+          || t.if_expr || t.time_agg || t.coeff_profile.has_value()
+          || !t.interp_factors.empty();
     };
 
     // LHS terms stay as-is
@@ -1073,6 +1105,15 @@ ConstraintExpr ConstraintParser::Parser::parse_constraint()
   // survived parsing without a variable (e.g. a bare `[1,2,3] <= 0`)
   // would silently contribute nothing at LP assembly — reject it here.
   for (const auto& t : result.terms) {
+    if (!t.interp_factors.empty()
+        && !(t.element || t.sum_ref || t.abs_expr || t.minmax_expr || t.if_expr
+             || t.time_agg))
+    {
+      error_at_current(
+          "interp() / pwl() must multiply a variable term",
+          "write `interp(cop, tg, tc) * carrier_process(\"ads\").activity`; "
+          "a data-only interp on the right-hand side is not supported yet");
+    }
     if (t.coeff_profile
         && !(t.element || t.sum_ref || t.param_name || t.abs_expr
              || t.minmax_expr || t.if_expr || t.time_agg))
@@ -1156,7 +1197,8 @@ std::optional<double> extract_constant(
   double acc = 0.0;
   for (const auto& t : terms) {
     if (t.element || t.sum_ref || t.param_name || t.abs_expr || t.minmax_expr
-        || t.if_expr || t.time_agg || t.coeff_profile)
+        || t.if_expr || t.time_agg || t.coeff_profile
+        || !t.interp_factors.empty())
     {
       return std::nullopt;
     }
@@ -1245,6 +1287,23 @@ void scale_terms(std::vector<ConstraintTerm>& terms, double k) noexcept
   return !ts.empty() && std::ranges::all_of(ts, is_variable_free_term);
 }
 
+/// True when @p ts is one bare element reference (`class('id').attr`,
+/// with its coefficient, params, profile or Δt weight, but no sum or
+/// wrapper): a candidate element-parameter coefficient of a product.
+/// The singleton scalars (`stage.X`, `options.X`, ...; empty element id)
+/// are not elements and stay rejected as factors.
+[[nodiscard]] bool is_element_factor(
+    const std::vector<ConstraintTerm>& ts) noexcept
+{
+  if (ts.size() != 1) {
+    return false;
+  }
+  const auto& t = ts.front();
+  return t.element && !t.element->element_id.empty() && !t.sum_ref
+      && !t.param_name && !t.abs_expr && !t.minmax_expr && !t.if_expr
+      && !t.time_agg;
+}
+
 /// Product of a variable-free @p factor term (constant, profile or param)
 /// and any term @p t: scales @p t by the factor's coefficient / profile,
 /// carries over its Δt weight and appends its params as coefficient
@@ -1298,6 +1357,9 @@ void scale_terms(std::vector<ConstraintTerm>& terms, double k) noexcept
   t.month_indexed_params.insert(t.month_indexed_params.end(),
                                 factor.month_indexed_params.begin(),
                                 factor.month_indexed_params.end());
+  t.interp_factors.insert(t.interp_factors.end(),
+                          factor.interp_factors.begin(),
+                          factor.interp_factors.end());
   if (t.column == 0) {
     t.column = factor.column;
   }
@@ -1308,8 +1370,11 @@ void scale_terms(std::vector<ConstraintTerm>& terms, double k) noexcept
 /// side holds a decision variable: the other side must be a pure constant,
 /// a per-block coefficient profile, or an expression of named params
 /// (coefficients resolved per stage at LP assembly), which is distributed
-/// over the terms of the variable side.  A product of two variable-bearing
-/// expressions is non-linear and rejected at parse time.
+/// over the terms of the variable side.  A single element reference may
+/// be an element parameter (a coefficient): a product with one is
+/// recorded in `ConstraintTerm::element_param_factors` and classified at
+/// LP assembly, which rejects two variables.  Any other product of two
+/// variable-bearing expressions is non-linear and rejected here.
 std::vector<ConstraintTerm> multiply_terms(std::vector<ConstraintTerm> lhs,
                                            std::vector<ConstraintTerm> rhs)
 {
@@ -1431,6 +1496,59 @@ std::vector<ConstraintTerm> multiply_terms(std::vector<ConstraintTerm> lhs,
       for (const auto& o : others) {
         out.push_back(multiply_by_param_factor(f, o));
       }
+    }
+    return out;
+  }
+
+  // One side is a single element reference (`operating_map('m').ratio_2`,
+  // `generator('g').heat_rate`, ...): it may be an element PARAMETER, a
+  // per-block coefficient.  Whether an element attribute is a parameter
+  // or an LP variable is known only at LP assembly (the AMPL registries),
+  // so the reference is recorded as a coefficient factor of every term of
+  // the other side (`ConstraintTerm::element_param_factors`); the LP
+  // assembly keeps at most one variable per term and rejects the product
+  // of two variables there.
+  // A singleton scalar (`stage.month`, `options.X`) on the other side is
+  // not an element parameter: still a parse-time non-linear product.
+  const auto has_singleton = [](const std::vector<ConstraintTerm>& ts)
+  {
+    return std::ranges::any_of(
+        ts,
+        [](const ConstraintTerm& t)
+        { return t.element && t.element->element_id.empty(); });
+  };
+  const bool r_elem = is_element_factor(rhs);
+  if ((r_elem || is_element_factor(lhs)) && !has_singleton(lhs)
+      && !has_singleton(rhs))
+  {
+    auto factor = r_elem ? std::move(rhs.front()) : std::move(lhs.front());
+    const auto& others = r_elem ? lhs : rhs;
+    // `factor.element` is engaged (`is_element_factor`).
+    const auto ref = std::move(factor.element).value_or(ElementRef {});
+    factor.element.reset();
+    auto extra = std::move(factor.element_param_factors);
+    factor.element_param_factors.clear();
+    std::vector<ConstraintTerm> out;
+    out.reserve(others.size());
+    for (const auto& o : others) {
+      const bool data_only = is_variable_free_term(o);
+      auto t = multiply_by_param_factor(factor, o);
+      if (data_only) {
+        // A constant / param / profile times the element reference: the
+        // reference is the term's own element (a parameter shift or a
+        // scaled variable); a named param becomes a coefficient factor.
+        if (t.param_name) {
+          t.param_factors.insert(t.param_factors.begin(),
+                                 std::move(*t.param_name));
+          t.param_name.reset();
+        }
+        t.element = ref;
+      } else {
+        t.element_param_factors.push_back(ref);
+      }
+      t.element_param_factors.insert(
+          t.element_param_factors.end(), extra.begin(), extra.end());
+      out.push_back(std::move(t));
     }
     return out;
   }
@@ -1611,6 +1729,15 @@ std::vector<ConstraintTerm> ConstraintParser::Parser::parse_primary()
     return parse_abs_expr();
   }
 
+  // interp(T, x1, ...) / pwl(x, T) — table interpolation at data
+  // arguments, a per-block coefficient factor (OperatingMap §15.4).
+  if (m_current_.type == TokenType::IDENT
+      && (m_current_.value == "interp" || m_current_.value == "pwl")
+      && m_lexer_.peek().type == TokenType::LPAREN)
+  {
+    return parse_interp_expr();
+  }
+
   // state(element_ref) — Phase 1e cross-phase state-variable wrapper
   if (m_current_.type == TokenType::IDENT && m_current_.value == "state") {
     return parse_state_expr();
@@ -1627,7 +1754,7 @@ std::vector<ConstraintTerm> ConstraintParser::Parser::parse_primary()
       && (m_current_.value == "max" || m_current_.value == "min"))
   {
     const auto kind =
-        (m_current_.value == "max") ? MinMaxKind::Max : MinMaxKind::Min;
+        m_current_.value == "max" ? MinMaxKind::Max : MinMaxKind::Min;
     return parse_minmax_expr(kind);
   }
 
@@ -1718,6 +1845,93 @@ std::vector<ConstraintTerm> ConstraintParser::Parser::parse_primary()
                   m_current_.value.empty() ? "end of input" : m_current_.value),
       "valid primary: a number, `(expr)`, `element('id').attr`, `sum(...)`, "
       "or a parameter name");
+}
+
+std::vector<ConstraintTerm> ConstraintParser::Parser::parse_interp_expr()
+{
+  // Current token is 'interp' or 'pwl'.
+  const auto anchor_col = m_current_.start_pos + 1;
+  const bool is_pwl = m_current_.value == "pwl";
+  advance();
+  expect(TokenType::LPAREN);
+
+  InterpCall call;
+  std::vector<InterpArg> args;
+  const auto read_table = [&]
+  {
+    if (m_current_.type != TokenType::IDENT) {
+      error_at_current(
+          std::format("expected the table (param) name in {}(), got '{}'",
+                      is_pwl ? "pwl" : "interp",
+                      m_current_.value),
+          "interp(T, x1, ...) / pwl(x, T): T is a multi-dimensional param");
+    }
+    call.table = m_current_.value;
+    advance();
+  };
+  const auto read_arg = [&]
+  {
+    InterpArg arg;
+    double sign = 1.0;
+    while (m_current_.type == TokenType::PLUS
+           || m_current_.type == TokenType::MINUS)
+    {
+      if (m_current_.type == TokenType::MINUS) {
+        sign = -sign;
+      }
+      advance();
+    }
+    if (m_current_.type == TokenType::NUMBER) {
+      arg.value = sign * number_token_value(m_current_.value);
+      check_value(*arg.value, m_current_.start_pos, "interp argument");
+      advance();
+    } else if (m_current_.type == TokenType::LBRACKET) {
+      auto prof = parse_coeff_profile();
+      auto values = prof.front().coeff_profile.value_or(std::vector<double> {});
+      for (auto& v : values) {
+        v *= sign;
+      }
+      arg.profile = std::move(values);
+    } else if (m_current_.type == TokenType::IDENT && sign > 0.0
+               && m_lexer_.peek().type != TokenType::LPAREN
+               && m_lexer_.peek().type != TokenType::DOT)
+    {
+      arg.param = m_current_.value;
+      advance();
+    } else {
+      error_at_current(
+          std::format("unsupported interp argument '{}'", m_current_.value),
+          "stage 1 interp arguments are data: a number, a param name or a "
+          "per-block profile [v0, v1, ...]; a variable argument (the λ "
+          "lowering) comes with stage 2 of the OperatingMap (#1147)");
+    }
+    args.push_back(std::move(arg));
+  };
+
+  if (is_pwl) {
+    read_arg();
+    expect(TokenType::COMMA);
+    read_table();
+  } else {
+    read_table();
+    while (m_current_.type == TokenType::COMMA) {
+      advance();
+      read_arg();
+    }
+    if (args.empty()) {
+      error_at_current("interp() needs at least one argument after the table",
+                       "interp(T, x1, ..., xn) with n = dimensions of T");
+    }
+  }
+  expect(TokenType::RPAREN);
+  call.args = std::move(args);
+  ConstraintTerm t {
+      .column = anchor_col,
+  };
+  t.interp_factors.push_back(std::move(call));
+  return {
+      std::move(t),
+  };
 }
 
 std::vector<ConstraintTerm> ConstraintParser::Parser::parse_coeff_profile()

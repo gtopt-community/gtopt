@@ -70,7 +70,18 @@ void ReserveProvisionLP::init_ac(const InputContext& ic)
   fl.factor = sched(rp.fault_level_factor);
   fl.cost = sched(rp.fault_level_cost);
   has_generator_ = rp.generator.has_value();
+  has_demand_ = rp.demand.has_value();
   battery_source_ = rp.battery.has_value();
+  if (has_demand_) {
+    if (has_generator_ || rp.capacitor || rp.battery) {
+      throw std::invalid_argument(
+          std::format("ReserveProvision '{}': demand cannot be combined with "
+                      "generator, battery or capacitor",
+                      rp.name));
+    }
+    demand_index_ = ic.element_index(DemandLPSId {*rp.demand});
+    return;
+  }
   if (rp.capacitor) {
     if (has_generator_) {
       throw std::invalid_argument(
@@ -121,11 +132,13 @@ bool ReserveProvisionLP::add_ac_to_lp(const SystemContext& sc,
     if (!gen->is_active(stage)) {
       return true;
     }
-  } else {
+  } else if (capacitor_index_) {
     cap = &sc.element(*capacitor_index_);
     if (!cap->is_active(stage)) {
       return true;
     }
+  } else {
+    return true;
   }
 
   static const Generator no_generator {};

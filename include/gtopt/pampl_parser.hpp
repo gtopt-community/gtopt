@@ -19,13 +19,47 @@
  * **Formal grammar (pseudo-BNF):**
  *
  * ```text
- * pampl_file      := (constraint_stmt | param_stmt | set_stmt | var_stmt)*
+ * pampl_file      := [module_stmt]
+ *                    (constraint_stmt | param_stmt | set_stmt | var_stmt
+ *                     | table_stmt | read_stmt)*
+ *
+ * module_stmt     := 'module' IDENT ';'
+ *                    # first statement only: the file's params are stored
+ *                    # as `IDENT.<param>` (UserParam::module) and its
+ *                    # constraints resolve bare names there first
+ *                    # (UserConstraint::module).  ampl_options.hpp.
  *
  * set_stmt        := 'set' IDENT 'within' 'stage' ':=' (UID [','])* ';'
  *                    # AMPL-style set of stage uids (UID := non-negative
- *                    # integer); `within stage` is mandatory.
+ *                    # integer).
+ *                  | 'set' IDENT [':=' (NUMBER [','])*] ';'
+ *                    # numeric set (OperatingMap axis grid); without data
+ *                    # it is filled by a later table statement.
+ *
+ * mdparam_stmt    := 'param' IDENT '{' NSET (',' NSET)* '}'
+ *                    ( ';'                                # filled by a table
+ *                    | ':=' (NUMBER{n} (NUMBER | '.'))* ';'      # list form
+ *                    | ':' NUMBER+ ':=' (NUMBER (NUMBER | '.')+)* ';' )
+ *                    # n-D param over numeric sets (table form: 2-D);
+ *                    # '.' is a missing entry (absent, never zero).
+ *
+ * table_stmt      := 'table' IDENT 'IN' [STRING] STRING ':'
+ *                    '[' IDENT (',' IDENT)* ']' (',' IDENT ['~' IDENT])* ';'
+ *                    # AMPL table read through Arrow (CSV / Parquet by
+ *                    # extension, relative to the .pampl file): key
+ *                    # columns fill the numeric sets, value columns the
+ *                    # params (`p ~ col` reads column col).
+ *
+ * read_stmt       := 'read' 'table' IDENT ';'     # optional, no-op
  *
  * param_stmt      := 'param' IDENT '=' VALUE_EXPR ';'
+ *                  | 'param' IDENT option_attr* 'default' VALUE_EXPR
+ *                    option_attr* ';'
+ *                    # run-time option `ampl.<module>.IDENT` (needs a
+ *                    # module_stmt); attributes in any order, commas
+ *                    # optional:
+ *                    # option_attr := '>=' VALUE_EXPR | '<=' VALUE_EXPR
+ *                    #              | 'binary' | 'integer' | STRING (doc)
  *                  | 'param' IDENT '[' 'month' ']' '=' '[' VALUE_EXPR
  *                    (',' VALUE_EXPR)* ']' ';'
  *                  | 'param' IDENT '{' SET_IDENT '}' ['default' VALUE_EXPR]
@@ -126,14 +160,19 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include <gtopt/ampl_options.hpp>
 #include <gtopt/pampl_limits.hpp>
+#include <gtopt/resource_limits.hpp>
 #include <gtopt/user_constraint.hpp>
 #include <gtopt/user_param.hpp>
+#include <gtopt/user_table.hpp>
 
 namespace gtopt
 {
@@ -171,6 +210,11 @@ struct PamplParseResult
   std::vector<UserParam> params {};
   std::vector<std::string> declared_vars {};
   std::vector<PamplSet> sets {};
+  /// Numeric sets (`set S := 22 24.21;`, or filled by a `table`).
+  std::vector<UserSet> user_sets {};
+  /// Multi-dimensional params over numeric sets (`param p{S1, S2}`,
+  /// list / table form or AMPL `table ... IN`): OperatingMap data.
+  std::vector<UserTable> user_tables {};
 };
 
 /**
@@ -248,6 +292,13 @@ public:
    * @param start_uid  First UID to assign (default 1); increment by 1 for
    *                   each constraint so UIDs are unique.
    * @param limits    Input limits and validation switches (PamplLimits).
+   * @param ampl      Global run-time option values (`options.ampl` +
+   *                  `--set ampl.*`): substituted for the defaults of the
+   *                  file module's option params before any fold.  Null:
+   *                  the defaults.
+   * @param max_table_bytes  Cap on the decompressed size of a compressed
+   *                  `table ... IN` file (`resource_limits`; nullopt =
+   *                  unlimited).
    * @return Parsed constraints and parameters.
    * @throws std::runtime_error  if the file cannot be opened.
    * @throws PamplParseError  on syntax errors and limit violations, with
@@ -256,7 +307,10 @@ public:
   [[nodiscard]] static PamplParseResult parse_file(
       std::string_view filepath,
       Uid start_uid = Uid {1},
-      const PamplLimits& limits = {});
+      const PamplLimits& limits = {},
+      const AmplOptionMap* ampl = nullptr,
+      std::optional<std::uint64_t> max_table_bytes =
+          ResourceLimits {}.input_file_cap());
 
   /**
    * @brief Parse a `.pampl` string into constraints and parameters.
@@ -265,6 +319,8 @@ public:
    * @param start_uid First UID to assign (default 1).
    * @param limits    Input limits and validation switches (PamplLimits).
    * @param origin    Name of the source in diagnostics (a file path).
+   * @param ampl      Global run-time option values (see parse_file).
+   * @param max_table_bytes  Cap of the table files (see parse_file).
    * @return Parsed constraints and parameters.
    * @throws PamplParseError  on syntax errors and limit violations.
    */
@@ -272,7 +328,10 @@ public:
       std::string_view source,
       Uid start_uid = Uid {1},
       const PamplLimits& limits = {},
-      std::string_view origin = "<pampl>");
+      std::string_view origin = "<pampl>",
+      const AmplOptionMap* ampl = nullptr,
+      std::optional<std::uint64_t> max_table_bytes =
+          ResourceLimits {}.input_file_cap());
 };
 
 }  // namespace gtopt

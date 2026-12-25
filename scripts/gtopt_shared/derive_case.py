@@ -44,6 +44,7 @@ from typing import Any
 import numpy as np
 
 from gtopt_shared.case_reader import GtoptCase
+from gtopt_shared.case_files import merge_system_files
 from gtopt_shared.json_input import load_json, logical_json_path
 
 logger = logging.getLogger(__name__)
@@ -131,6 +132,14 @@ def _load(path: Path) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise DeriveCaseError(f"{path}: not a planning JSON object")
     return data
+
+
+def _full_case(planning: dict[str, Any], case_dir: str | Path) -> dict[str, Any]:
+    """*planning* with its ``system_files`` fragments merged (read-only view)."""
+    if not (planning.get("system") or {}).get("system_files"):
+        return planning
+    # the name of the main file is not needed: fragments resolve from its dir
+    return merge_system_files(planning, Path(case_dir) / "case.json")
 
 
 def resolve_bus(planning: dict[str, Any], ref: int | str) -> tuple[int, str]:
@@ -288,11 +297,14 @@ def add_unit(
     """
     spec.validate()
     out = copy.deepcopy(planning)
-    bus_uid, bus_name = resolve_bus(out, spec.bus)
+    # name / uid checks over the case as gtopt reads it (its system_files
+    # fragments too); the unit goes into the main JSON
+    full = _full_case(out, case_dir)
+    bus_uid, bus_name = resolve_bus(full, spec.bus)
     name = spec.name or spec.default_name()
-    if name in _names(out):
+    if name in _names(full):
         raise DeriveCaseError(f"an element named {name!r} already exists")
-    uid = spec.uid if spec.uid is not None else next_uid(out)
+    uid = spec.uid if spec.uid is not None else next_uid(full)
     system = out.setdefault("system", {})
     source = "n/a"
     if spec.kind in STORAGE_KINDS:

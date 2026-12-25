@@ -442,6 +442,17 @@ alignas(std::atomic_ref<
         int>::required_alignment) constinit int g_solver_interrupt_words[2] = {
     0, 0};
 // NOLINTEND(*-avoid-non-const-global-variables,*-avoid-c-arrays)
+
+/// Plugin interrupt notifiers (internal #1115): lock-free slots, so a
+/// raise never waits for a registration and the table can be read from
+/// any thread (the dispatcher, a solver thread holding the in-flight lock).
+[[nodiscard]] auto& solver_interrupt_notifiers() noexcept
+{
+  static std::array<std::atomic<SolverInterruptNotifier>,
+                    max_solver_interrupt_notifiers>
+      slots {};
+  return slots;
+}
 }  // namespace
 
 int* solver_interrupt_word() noexcept
@@ -453,6 +464,49 @@ void set_solver_interrupt(bool on) noexcept
 {
   std::atomic_ref<int>(g_solver_interrupt_words[0])
       .store(on ? 1 : 0, std::memory_order_release);
+  if (!on) {
+    return;
+  }
+  // After the store: a notified plugin that re-checks the word sees it.
+  for (const auto& slot : solver_interrupt_notifiers()) {
+    if (auto* fn = slot.load(std::memory_order_acquire); fn != nullptr) {
+      fn();
+    }
+  }
+}
+
+bool add_solver_interrupt_notifier(SolverInterruptNotifier fn) noexcept
+{
+  if (fn == nullptr) {
+    return false;
+  }
+  auto& slots = solver_interrupt_notifiers();
+  if (std::ranges::any_of(
+          slots,
+          [fn](const auto& slot)
+          { return slot.load(std::memory_order_acquire) == fn; }))
+  {
+    return true;  // already registered (the same plugin loaded twice)
+  }
+  for (auto& slot : slots) {
+    SolverInterruptNotifier expected = nullptr;
+    if (slot.compare_exchange_strong(expected, fn, std::memory_order_acq_rel)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void remove_solver_interrupt_notifier(SolverInterruptNotifier fn) noexcept
+{
+  if (fn == nullptr) {
+    return;
+  }
+  for (auto& slot : solver_interrupt_notifiers()) {
+    SolverInterruptNotifier expected = fn;
+    std::ignore = slot.compare_exchange_strong(
+        expected, nullptr, std::memory_order_acq_rel);
+  }
 }
 
 bool solver_interrupt_requested() noexcept
@@ -1108,6 +1162,7 @@ public:
       }
       const auto now = std::chrono::steady_clock::now();
       m_estimator_.on_wake(now, last_tick, poll);
+      check_interrupt_stall(now);
       if (stoken.stop_requested()) {
         break;
       }
@@ -1174,6 +1229,7 @@ public:
       // (SIGSTOP from outside); the estimator keeps the recent gap for
       // the SIGCONT that may only arrive at a later wake-up.
       m_estimator_.on_wake(now, last_tick, poll);
+      check_interrupt_stall(now);
       if (sig < 0) {
         last_tick = now;
         continue;
@@ -1291,6 +1347,33 @@ private:
     ::_exit(exit_code::forced_exit);
   }
 
+  /// internal #1115: a stop raised the solver interrupt word but the
+  /// interruptible solve has not returned.  Most backends return within a
+  /// pivot or a node; some phases never check (HiGHS 1.16: the LP
+  /// relaxations inside a MIP run on an inner HiGHS object without the
+  /// interrupt callback), so say once why the stop is not taking effect
+  /// and how to force it.
+  void check_interrupt_stall(std::chrono::steady_clock::time_point now)
+  {
+    const auto& pc = ProcessControl::instance();
+    const bool stalled = pc.stop_requested() && solver_interrupt_requested()
+        && pc.interruptible_solves_in_flight() > 0;
+    const auto waited = m_stall_watch_.on_tick(now, stalled);
+    if (!waited) {
+      return;
+    }
+    post(spdlog::level::warn,
+         std::format(
+             "stop requested {} s ago, but the running solve has not "
+             "returned: its solver does not check the interrupt in its "
+             "current phase (HiGHS: the LP relaxations inside a MIP); it "
+             "stops once that phase ends.  Send the stop signal again to "
+             "escalate (a third SIGTERM or a second Ctrl-C exits "
+             "immediately, exit code {}, with no solution written)",
+             sigmgr_seconds(*waited),
+             exit_code::forced_exit));
+  }
+
   void log_status(std::chrono::steady_clock::time_point now)
   {
     const auto& pc = ProcessControl::instance();
@@ -1372,6 +1455,7 @@ private:
   SignalDispatcherState& m_state_;  // NOLINT(*-avoid-const-or-ref-data-members)
   SignalCounters m_counters_ {};
   detail::SuspensionEstimator m_estimator_ {};
+  detail::InterruptStallWatch m_stall_watch_ {};
 };
 
 }  // namespace

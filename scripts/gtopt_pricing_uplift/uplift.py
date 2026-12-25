@@ -9,6 +9,12 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from gtopt_shared.risk_measure import (
+    physical_dual_scale,
+    read_risk_measure_csv,
+    rescale_duals,
+)
+
 from ._data import (
     Case,
     Period,
@@ -131,9 +137,17 @@ def _load_outputs(results_dir: Path) -> _Outputs:
             f"{results_dir}: Generator/generation_sol and Bus/balance_dual are "
             "required (run gtopt with duals in --write-out)"
         )
+    # mean-CVaR run: the duals carry the risk weight ζ_s of their scenario
+    scale = physical_dual_scale(read_risk_measure_csv(results_dir))
+    unpriced = [s for s, f in scale.items() if f == 0.0]
+    if unpriced:
+        raise ValueError(
+            f"{results_dir}: scenarios {unpriced} have no weight in the risk "
+            "measure (risk_measure.csv): their prices are not determined"
+        )
     return _Outputs(
         gen=gen,
-        price=price,
+        price=rescale_duals(price, scale),
         status=load_series(results_dir, "Commitment/status_sol"),
         startup=load_series(results_dir, "Commitment/startup_sol"),
         shutdown=load_series(results_dir, "Commitment/shutdown_sol"),
@@ -336,6 +350,10 @@ def compute_uplift(
     gtopt with every run); ``case_dir`` anchors a relative
     ``input_directory`` for file-scheduled fields (default: the planning
     file's directory).
+
+    The prices of a mean-CVaR run are first divided by the risk weight of
+    their scenario (``risk_measure.csv``); the uplift is then the
+    expectation under the true probabilities.
     """
     rdir = Path(results_dir)
     ppath = Path(planning) if planning is not None else rdir / "planning.json"

@@ -24,11 +24,13 @@ one junction to another (or out of the modelled system) is an :class:`Arc`:
 ``bypass``
     the opt-in ``FlowRight.use_bypass`` arc.
 ``flow_out``
-    a ``Flow`` with ``direction = -1`` (forced outflow).
+    a ``Flow`` with ``direction = -1`` (forced outflow; with ``fcost``
+    a priced, optional outflow ``[0, discharge]``).
 
-Costs follow the LP: ``Waterway.fcost``, ``Junction.drain_cost`` and
-``Reservoir.spillway_cost`` plus the reservoir's spill O&M cost
-(``spill_om_cost.hpp``) on the reservoir's own spill columns: its storage
+Costs follow the LP: ``Waterway.fcost``, ``Flow.fcost``,
+``Junction.drain_cost`` and ``Reservoir.spillway_cost`` plus the
+reservoir's spill O&M cost (``spill_om_cost.hpp``) on the reservoir's
+own spill columns: its storage
 drain, the drain of its junction and the spill waterways (``_ver`` /
 ``Vert_`` / ``type = "spill"``) leaving its junction.  Scheduled fields
 (inline arrays or ``<input_directory>/<Class>/<name>`` tables) are reduced
@@ -543,13 +545,19 @@ def build_hydro_graph(
         if jun is None:
             continue
         if (_scalar(flow.get("direction")) or 1.0) < 0.0:
+            # A priced Flow (``fcost``) is the band [0, discharge] at
+            # fcost, a decision, not a forced withdrawal (#1161).
+            priced = flow.get("fcost") is not None
             arcs.append(
                 Arc(
                     kind="flow_out",
                     name=name,
                     src=jun,
                     dst=None,
-                    forced=True,
+                    cost=(ext.get("Flow", flow, "fcost", "min") or 0.0)
+                    if priced
+                    else 0.0,
+                    forced=not priced,
                     role="withdrawal",
                     element=flow,
                 )

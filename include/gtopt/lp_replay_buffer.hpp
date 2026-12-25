@@ -196,6 +196,36 @@ public:
     return m_pending_row_low_.size() + m_pending_row_upp_.size();
   }
 
+  /// Approximate heap bytes held by the journal (memory accounting):
+  /// the row / column vectors with their coefficient maps, and the
+  /// pending-update maps at one key + value per entry plus a 32-byte
+  /// red-black node header (libstdc++).
+  [[nodiscard]] auto approx_heap_bytes() const noexcept -> std::size_t
+  {
+    constexpr std::size_t kNode = 32;
+    const auto rows_bytes = [](const std::vector<SparseRow>& rows) noexcept
+    {
+      std::size_t n = rows.capacity() * sizeof(SparseRow);
+      for (const auto& r : rows) {
+        n += r.cmap.size() * (sizeof(ColIndex) + sizeof(double));
+      }
+      return n;
+    };
+    const auto map_bytes = []<typename M>(const M& m) noexcept
+    {
+      return m.size()
+          * (sizeof(typename M::key_type) + sizeof(typename M::mapped_type)
+             + kNode);
+    };
+    return rows_bytes(m_active_cuts_) + rows_bytes(m_dynamic_rows_)
+        + (m_dynamic_cols_.capacity() * sizeof(SparseCol))
+        + map_bytes(m_pending_col_bounds_) + map_bytes(m_pending_coeffs_)
+        + map_bytes(m_pending_rhs_) + map_bytes(m_pending_row_low_)
+        + map_bytes(m_pending_row_upp_) + map_bytes(m_pending_obj_)
+        + (m_pending_obj_dense_.capacity() * sizeof(double))
+        + map_bytes(m_pending_integrality_);
+  }
+
   // ── Mutable spans (used by replay loop in apply_post_load_replay) ───────
 
   /// Mutable reference to the dynamic-cols vector — needed by the

@@ -17,31 +17,36 @@ terminal's `surplus_mode`, never a penalty:
 
 - `"hard"` (take-or-pay): nowhere, the LP is infeasible (a real data /
   physics signal; in SDDP the elastic filter handles it);
-- `"reroute"`: released from the cargo at `diversion_cost`
-  (`cases/lng_diversion_2s`);
-- `"flare"` (this case): flared at the O&M default
-  `LngTerminal.default_flare_cost` = 1.1 \$/m³ (its whole LP cost;
-  capacity default 1 000 m³/h): 20 m³/h in stage 1.
+- `"reroute"`: part of the cargo is sold for its net-back
+  `diversion_value` (`cases/lng_diversion_2s`);
+- `"flare"` (this case): the vaporizers send the 200 m³ to the terminal
+  GasNode `tank_gas` and the flare burns them there as gas, 120 km³
+  (1 m³_LNG = 0.6 km³) at the O&M default
+  `LngTerminal.default_flare_cost` = 1.1/0.6 \$/km³ (1.1 \$/m³_LNG, its
+  whole LP cost): 12 km³/h in stage 1.  `flare_capacity: 30` km³/h is
+  set explicitly: the 12 km³/h default (20 m³_LNG/h, the BOG / upset
+  scale) would bind exactly here and leave the room dual degenerate.
 
 There is no emission zone, and none is needed: the flare emissions are
 **reported, not priced** (even with a priced zone, the LP is unchanged):
 
-- `flare_co2_sol` = 1.224 tCO₂/m³ × 200 m³ = 244.8 tCO₂ (IPCC 2006,
-  56.1 tCO₂/TJ × 22.6 GJ/m³ × 96.5 % combustion efficiency);
-- `flare_ch4_sol` = 0.0083 tCH₄/m³ × 200 m³ = 1.66 tCH₄ (2 % unburnt
-  at 98 % destruction efficiency, 40 CFR 98.233(n));
+- `flare_co2_sol` = 2.04 tCO₂/km³ × 120 km³ = 244.8 tCO₂ (IPCC 2006,
+  56.1 tCO₂/TJ × 22.6 GJ/m³_LNG ÷ 0.6 × 96.5 % combustion efficiency);
+- `flare_ch4_sol` = 0.01383 tCH₄/km³ × 120 km³ = 1.66 tCH₄ (2 % unburnt
+  at 98 % destruction efficiency, 40 CFR 98.233(n); field sensitivity
+  ≈ 91 %, Plant et al. 2022);
 - `flare_co2e_sol` = 244.8 + 29.8 × 1.66 = 294.268 tCO₂-eq (GWP100,
   IPCC AR6).
 
-| Stage | gas [MW] | backup [MW] | flare [m³/h] | tank end [m³] |
+| Stage | gas [MW] | backup [MW] | flare [km³/h] | tank end [m³] |
 |-------|---------:|------------:|-------------:|--------------:|
-| 1 | 30 | 70 | 20 | 400 |
+| 1 | 30 | 70 | 12 | 400 |
 | 2 | 30 | 70 | 0 | 700 |
 
 The objective is **72 020 \$**:
 
 - dispatch: 2 × (30 × 3 + 70 × 50) × 10 = 71 800 \$;
-- flare O&M: 200 m³ × 1.1 \$/m³ = 220 \$.
+- flare O&M: 120 km³ × 1.1/0.6 \$/km³ = 220 \$.
 
 One more m³ of room saves one m³ of flaring, so the room dual is
 −1.1 \$/m³ (`room_dual`), and so is the stage-1 tank value

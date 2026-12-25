@@ -10,7 +10,11 @@
 #     OpenSSL / JSON / ORC / dataset.  The distribution's libarrow.a pulls
 #     all of those in (and their own static chains); a sealed binary must
 #     not carry network clients it never uses.
-#   * HiGHS (the CI pin, commit-verified), static, WITH HiPO (the parallel
+#   * HiGHS: the gtopt fork gtopt-community/HiGHS-dse at the tag and
+#     commit tools/highs_pin.sh pins (what every release ships: upstream
+#     ERGO-Code/HiGHS 1.16.1 + DSE weight carry-over + the MIP user
+#     interrupt forwarded to the inner LP solves), commit-verified,
+#     static, WITH HiPO (the parallel
 #     interior point of gtopt's `barrier`, required since gtopt 1.4.0):
 #     -DHIPO=ON -DBUILD_OPENBLAS=ON -DBUILD_SHARED_EXTRAS_LIB=OFF, so the
 #     prefix holds libhighs.a, libhighs_extras.a (HiPO, METIS, AMD, RCM,
@@ -19,7 +23,7 @@
 #     (cmake_local/FindHiGHS.cmake adds the two archives).
 #
 # --highs-only builds just the pinned HiGHS, as a SHARED library with
-# HiPO (libhighs_extras.so + libopenblas.so.0 next to libhighs; for the
+# HiPO (libhighs_extras.so, OpenBLAS linked in, next to libhighs; for the
 # HiGHS solver plugin): tools/package_sealed_release.sh uses it when a
 # build produced no LP solver plugin at all.
 #
@@ -30,7 +34,7 @@
 #
 # Every download is checked against a pinned digest before it is used:
 # the Arrow release tarball against its SHA-512 (Apache publishes it next
-# to the tarball), HiGHS against the commit its tag must point to.
+# to the tarball), the HiGHS fork against the commit its tag must point to.
 #
 # Usage:
 #   tools/build_sealed_deps.sh --prefix DIR [--work DIR] [-j N]
@@ -50,14 +54,18 @@ ARROW_VERSION=$(awk '$1 == "pkg-config:arrow" {print $2}' "$ROOT/tools/dep_audit
 # Apache publishes; bump together with the dep_audit.lock pin).
 # shellcheck disable=SC2034  # read indirectly: ${!var} below
 ARROW_SHA512_26_0_1=2ee7efc6ae5b1a2d2c4f2daa52110d16d2e64c02f27f341b462459341528bdcdc796c043c4834baa80dbcb4bac0219d1c705741485973e9207656124f83e74dd
-HIGHS_TAG=v1.16.1
-# Keep in sync with install.sh / .github/actions/install-highs.
-HIGHS_COMMIT=ae2dc9ee986af5687dc9c0bf2759f3d5e8b558da
-# The OpenBLAS HiGHS 1.16.1 builds for HiPO (cmake/FindHipoDeps.cmake
+# The HiGHS pin (fork tag + commit): tools/highs_pin.sh, one place.
+# shellcheck source=tools/highs_pin.sh
+. "$ROOT/tools/highs_pin.sh"
+HIGHS_TAG=$HIGHS_FORK_TAG
+HIGHS_COMMIT=$HIGHS_FORK_COMMIT
+HIGHS_URL=$HIGHS_FORK_URL
+# The OpenBLAS HiGHS 1.16.1 (and so the fork) builds for HiPO (cmake/FindHipoDeps.cmake
 # fetches tag v0.3.30 unverified; we fetch it ourselves and verify the
 # commit, then hand it to HiGHS as FETCHCONTENT_SOURCE_DIR_OPENBLAS).
-OPENBLAS_TAG=v0.3.30
-OPENBLAS_COMMIT=993fad6aebbce34a97d3f8c34d6d79d35b64cc48
+# Pinned in tools/highs_pin.sh with the HiGHS fork.
+OPENBLAS_TAG=$HIGHS_OPENBLAS_TAG
+OPENBLAS_COMMIT=$HIGHS_OPENBLAS_COMMIT
 
 PREFIX=""
 WORK=""
@@ -79,7 +87,7 @@ while [ $# -gt 0 ]; do
     --highs-src) HIGHS_SRC=$2; shift ;;
     --openblas-src) OPENBLAS_SRC=$2; shift ;;
     --highs-only) HIGHS_ONLY=1 ;;
-    -h | --help) sed -n '2,38p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,48p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
@@ -159,8 +167,7 @@ highs_shared=OFF
 hsrc=${HIGHS_SRC:-$WORK/HiGHS}
 if [ ! -d "$hsrc" ]; then
   say "Cloning HiGHS $HIGHS_TAG"
-  git clone -q --depth 1 --branch "$HIGHS_TAG" \
-    https://github.com/ERGO-Code/HiGHS.git "$hsrc"
+  git clone -q --depth 1 --branch "$HIGHS_TAG" "$HIGHS_URL" "$hsrc"
 fi
 if [ -d "$hsrc/.git" ]; then
   got=$(git -C "$hsrc" rev-parse HEAD)
@@ -169,6 +176,9 @@ if [ -d "$hsrc/.git" ]; then
     exit 1
   fi
   say "HiGHS $HIGHS_TAG verified (commit $HIGHS_COMMIT)"
+  # HIGHS_GITHASH = `git describe --always`: the commit, not the tag name.
+  git -C "$hsrc" tag -d "$HIGHS_TAG" >/dev/null 2>&1 || true
+  git -C "$hsrc" config core.abbrev 9
 fi
 obsrc=${OPENBLAS_SRC:-$WORK/OpenBLAS}
 if [ ! -d "$obsrc" ]; then
@@ -185,7 +195,17 @@ if [ -d "$obsrc/.git" ]; then
   say "OpenBLAS $OPENBLAS_TAG verified (commit $OPENBLAS_COMMIT)"
 fi
 # Static: HiPO's extras linked into libhighs's consumers (one binary);
-# shared (--highs-only): libhighs_extras.so loaded by libhighs at run time.
+# shared (--highs-only): libhighs_extras.so loaded by libhighs at run
+# time, with OpenBLAS linked into it and hidden, as tools/build_highs_hipo.sh
+# does (a shared libopenblas.so.0 clashes with the distro OpenBLAS).
+blas_private=()
+if [ "$highs_shared" = ON ]; then
+  blas_private=(-DBUILD_STATIC_LIBS=ON
+    "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,--exclude-libs,libopenblas.a")
+fi
+# gtopt-lu in HiGHS (solver_options.basis_lu), shared build only: in the
+# static one gtopt's own gtopt-lu would be linked twice.
+gtlu_args=("-DHIGHS_WITH_GTLU=$highs_shared")
 cmake -S "$hsrc" -B "$WORK/highs-build" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_C_COMPILER="$CC_BIN" -DCMAKE_CXX_COMPILER="$CXX_BIN" \
@@ -194,10 +214,14 @@ cmake -S "$hsrc" -B "$WORK/highs-build" -G Ninja \
   -DBUILD_SHARED_LIBS=$highs_shared -DFAST_BUILD=ON -DBUILD_TESTING=OFF \
   -DBUILD_EXAMPLES=OFF -DBUILD_CXX_EXE=OFF -DHIPO=ON -DBUILD_OPENBLAS=ON \
   -DFETCHCONTENT_SOURCE_DIR_OPENBLAS="$obsrc" \
-  -DBUILD_SHARED_EXTRAS_LIB=$highs_shared \
+  -DBUILD_SHARED_EXTRAS_LIB=$highs_shared "${blas_private[@]}" \
+  "${gtlu_args[@]}" \
   -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_INSTALL_LIBDIR=lib
 cmake --build "$WORK/highs-build" -j "$JOBS"
 cmake --install "$WORK/highs-build"
+if [ "$highs_shared" = ON ]; then
+  rm -f "$PREFIX"/lib/libopenblas.so*  # linked into libhighs_extras.so
+fi
 
 say "Sealed dependencies installed in $PREFIX"
 say "  configure gtopt with -DGTOPT_STATIC_BUILD=ON -DCMAKE_PREFIX_PATH=$PREFIX"

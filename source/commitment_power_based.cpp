@@ -7,12 +7,20 @@
  *            see LICENSING.md
  *
  * PB1–PB6 of docs/unit-commitment.md §4.6:
- *  - PB1  P̂_b = P_b (u_k(b) + E_b v_k⁺) + p_b + Σ f^SU v + Σ f^SD w
+ *  - PB1  P̂_b = P_b u_k(b) + E_b (β_b v_k⁺ − (P_b − δ_b) w_k⁺) + p_b
+ *              + Σ f^SU v + Σ f^SD w
  *  - PB2  g_b = ½ (P̂_{b−1} + P̂_b)
- *  - PB3  p_b + Σr⁺ ≤ (P̄−P)u_k − E_b (P̄−SD) w_k⁺ + E_b (SU−P) v_k⁺
+ *  - PB3  p_b + Σr⁺ ≤ (P̄−P)u_k − E_b (P̄_b − P_b − (SD_b − δ_b)) w_k⁺
+ *                    + E_b (SU_{b+1} − β_b) v_k⁺
  *  - PB4  p_b − Σr⁻ ≥ 0
- *  - PB5  p_b − p_{b−1} + Σr⁺ ≤ RU Δ_b u_k + E_b (SU−P) v_k⁺
- *  - PB6  p_{b−1} − p_b + Σr⁻ ≤ RD Δ_b u_k + F_b (SD−P) w_k
+ *  - PB5  p_b − p_{b−1} + Σr⁺ ≤ RU Δ_b u_k + E_b (SU_{b+1} − β_b) v_k⁺
+ *  - PB6  p_{b−1} − p_b + Σr⁻ ≤ RD Δ_b u_k + F_b (SD_{b−1} − δ_{b−1}) w_k
+ * Time-varying limits: a start-up at the end of block b reaches the
+ * STARTING block's minimum, β_b = min(P_{b+1}, P̄_b⁺) (capped by the off
+ * block's availability: a unit unavailable in b starts from 0 at the
+ * beginning of b+1); a shut-down at the end of block b leaves from the
+ * STOPPING block's minimum, δ_b = min(P_b, P̄_{b+1}⁺).  Both equal P for
+ * constant limits (the literature form).
  * References: Morales-España, Gentile & Ramos, OR Spectrum 37 (2015),
  * eqs. 4–6, 12–15, 26–31; Morales-España, Baldick, García-González &
  * Ramos, IEEE Trans. Sustain. Energy 7(2) (2016), eqs. 13–16.
@@ -148,6 +156,28 @@ PowerBasedResult add_power_based_rows(const PowerBasedUnit& unit,
     }
     return unit.period[b - 1] != unit.period[b];
   };
+  // The block after b: the starting block of a start-up / the first off
+  // block of a shut-down at the end of b (wraps on a cyclic stage).
+  const auto next_block = [&](std::size_t b) { return b + 1 < nb ? b + 1 : 0; };
+  // β_b: power at the end of block b when the unit starts at τ_{b+1}.
+  // It is the STARTING block's minimum P_{b+1} (not P_b: the limits may
+  // vary per block), capped by the availability of the off block b, whose
+  // own boundary column is bounded by P̄_b: a unit unavailable in b
+  // (P̄_b = 0) starts from 0 at the beginning of b+1.
+  const auto start_level = [&](std::size_t b)
+  { return std::min(unit.pmin[next_block(b)], std::max(unit.pmax[b], 0.0)); };
+  // Room of the start-up boundary above β_b: SU of the starting block.
+  const auto start_room = [&](std::size_t b)
+  { return std::max(su_cap(next_block(b)) - start_level(b), 0.0); };
+  // δ_b: least power at the end of block b when the unit stops at τ_{b+1}.
+  // The STOPPING block's minimum P_b, capped by the availability of the
+  // first off block b+1 (P̄_{b+1} = 0: the unit stops from 0, i.e. it is
+  // off at the end of b; the ramp-down energy cannot fall into b+1).
+  const auto stop_level = [&](std::size_t b)
+  { return std::min(unit.pmin[b], std::max(unit.pmax[next_block(b)], 0.0)); };
+  // Room of the shut-down boundary above δ_b: SD of the stopping block.
+  const auto stop_room = [&](std::size_t b)
+  { return std::max(sd_cap(b) - stop_level(b), 0.0); };
 
   // Trajectory terms at boundary time t: (column, coefficient) pairs.
   const auto add_trajectories = [&](SparseRow& row, double t, double sign)
@@ -187,9 +217,16 @@ PowerBasedResult add_power_based_rows(const PowerBasedUnit& unit,
   res.power.reserve(nb);
   res.power_above.reserve(nb);
   for (std::size_t b = 0; b < nb; ++b) {
+    // p_b is measured from P_b u + β_b v⁺ + δ_b w⁺: its range is the
+    // widest of the on (P̄−P), start-up and shut-down rooms (PB3 is the
+    // binding row; the column bound only has to admit all three).
+    double above = std::max(unit.pmax[b] - unit.pmin[b], 0.0);
+    if (next_period(b)) {
+      above = std::max({above, start_room(b), stop_room(b)});
+    }
     res.power_above.push_back(lp.add_col({
         .lowb = 0.0,
-        .uppb = std::max(unit.pmax[b] - unit.pmin[b], 0.0),
+        .uppb = above,
         .class_name = unit.class_name,
         .variable_name = "power_above",
         .variable_uid = unit.uid,
@@ -284,7 +321,7 @@ PowerBasedResult add_power_based_rows(const PowerBasedUnit& unit,
     const double pmin = unit.pmin[b];
     const double pmax = unit.pmax[b];
 
-    // PB1: P̂_b − P u_k − E P v_k⁺ − p_b − traj = 0
+    // PB1: P̂_b − P u_k − E β v_k⁺ + E (P−δ) w_k⁺ − p_b − traj = 0
     {
       auto row =
           SparseRow {
@@ -297,7 +334,10 @@ PowerBasedResult add_power_based_rows(const PowerBasedUnit& unit,
       row[phat] = 1.0;
       row[unit.ucol[k]] += -pmin;
       if (next) {
-        row[unit.vcol[*next]] += -pmin;
+        row[unit.vcol[*next]] += -start_level(b);
+        if (const double drop = pmin - stop_level(b); drop != 0.0) {
+          row[unit.wcol[*next]] += drop;
+        }
       }
       row[pb] += -1.0;
       add_trajectories(row, tau[b + 1], -1.0);
@@ -320,7 +360,8 @@ PowerBasedResult add_power_based_rows(const PowerBasedUnit& unit,
       res.trapezoid_rows.push_back(lp.add_row(std::move(row)));
     }
 
-    // PB3: p_b + Σr⁺ − (P̄−P) u_k + E (P̄−SD) w_k⁺ − E (SU−P) v_k⁺ ≤ 0
+    // PB3: p_b + Σr⁺ − (P̄−P) u_k + E (P̄−P−(SD−δ)) w_k⁺ − E (SU'−β) v_k⁺
+    //      ≤ 0   (SU' = SU of the starting block b+1)
     {
       auto row =
           SparseRow {
@@ -336,8 +377,10 @@ PowerBasedResult add_power_based_rows(const PowerBasedUnit& unit,
       }
       row[unit.ucol[k]] += -(pmax - pmin);
       if (next) {
-        row[unit.wcol[*next]] += pmax - sd_cap(b);
-        row[unit.vcol[*next]] += -(su_cap(b) - pmin);
+        // (P̄−P) − (SD−δ) = (P̄−SD) − (P−δ): written so that it is the
+        // literal P̄ − SD of the published row when δ = P
+        row[unit.wcol[*next]] += (pmax - sd_cap(b)) - (pmin - stop_level(b));
+        row[unit.vcol[*next]] += -start_room(b);
       }
       res.capacity_rows.push_back(lp.add_row(std::move(row)));
     }
@@ -359,7 +402,7 @@ PowerBasedResult add_power_based_rows(const PowerBasedUnit& unit,
       std::ignore = lp.add_row(std::move(row));
     }
 
-    // PB5: p_b − p_{b−1} + Σr⁺ − RU Δ u_k − E (SU−P) v_k⁺ ≤ 0
+    // PB5: p_b − p_{b−1} + Σr⁺ − RU Δ u_k − E (SU'−β) v_k⁺ ≤ 0
     if (unit.has_ramp_up) {
       auto row =
           SparseRow {
@@ -376,12 +419,14 @@ PowerBasedResult add_power_based_rows(const PowerBasedUnit& unit,
       }
       row[unit.ucol[k]] += -unit.ramp_up[b] * unit.dt[b];
       if (next) {
-        row[unit.vcol[*next]] += -(su_cap(b) - pmin);
+        row[unit.vcol[*next]] += -start_room(b);
       }
       res.ramp_up_rows[b] = lp.add_row(std::move(row));
     }
 
-    // PB6: p_{b−1} − p_b + Σr⁻ − RD Δ u_k − F (SD−P) w_k ≤ 0
+    // PB6: p_{b−1} − p_b + Σr⁻ − RD Δ u_k − F (SD−δ)_{b−1} w_k ≤ 0
+    // (the stopping block is b−1; at τ_0 of a non-cyclic stage the
+    // initial boundary has no δ term, so block 0's SD − P is kept)
     if (unit.has_ramp_down) {
       auto row =
           SparseRow {
@@ -398,7 +443,13 @@ PowerBasedResult add_power_based_rows(const PowerBasedUnit& unit,
       }
       row[unit.ucol[k]] += -unit.ramp_down[b] * unit.dt[b];
       if (starts_period(b)) {
-        row[unit.wcol[k]] += -(sd_cap(b) - pmin);
+        double room = sd_cap(b) - pmin;
+        if (b > 0) {
+          room = stop_room(b - 1);
+        } else if (unit.cyclic) {
+          room = stop_room(nb - 1);
+        }
+        row[unit.wcol[k]] += -room;
       }
       res.ramp_down_rows[b] = lp.add_row(std::move(row));
     }
@@ -412,7 +463,7 @@ PowerBasedResult add_power_based_rows(const PowerBasedUnit& unit,
     const bool single =
         next && starts_period(b) && (!wrap || unit.period[nb - 1] != k);
     if (single) {
-      const double su_room = su_cap(b) - pmin;
+      const double su_room = start_room(b);
       if (su_room > 0.0) {
         // p_b + (SU−P) w_k − (P̄−P) u_k ≤ SU − P
         auto row =
@@ -434,11 +485,13 @@ PowerBasedResult add_power_based_rows(const PowerBasedUnit& unit,
       } else if (wrap) {
         pr = nb - 1;
       }
-      const double sd_room = sd_cap(pr) - unit.pmin[pr];
+      const bool known_prev = b == 0 && !unit.cyclic;
+      // the initial boundary τ_0 has no δ term (block 0's SD − P)
+      const double sd_room =
+          known_prev ? sd_cap(0) - unit.pmin[0] : stop_room(pr);
       if (sd_room > 0.0) {
-        // p_{b−1} − (P̄−P) u_{k−1} + (P̄−P) w_k + (SD−P) v_k⁺ ≤ SD − P
+        // p_{b−1} − (P̄−P) u_{k−1} + (P̄−P) w_k + (SD−δ) v_k⁺ ≤ SD − δ
         const double span = unit.pmax[pr] - unit.pmin[pr];
-        const bool known_prev = b == 0 && !unit.cyclic;
         auto row =
             SparseRow {
                 .class_name = unit.class_name,

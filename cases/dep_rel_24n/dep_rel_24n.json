@@ -1,0 +1,886 @@
+{
+  "options": {
+    "annual_discount_rate": 0.0,
+    "model_options": {
+      "use_single_bus": false,
+      "use_kirchhoff": true,
+      "use_line_losses": false,
+      "scale_objective": 1000.0,
+      "network_model": "lindistflow",
+      "ldf_radiality": true,
+      "reliability_mode": "radial_flow",
+      "reliability_upstream_form": "feeder_label"
+    }
+  },
+  "simulation": {
+    "block_array": [
+      {
+        "uid": 1,
+        "duration": 8760
+      }
+    ],
+    "stage_array": [
+      {
+        "uid": 1,
+        "first_block": 0,
+        "count_block": 1
+      }
+    ],
+    "scenario_array": [
+      {
+        "uid": 1,
+        "probability_factor": 1
+      }
+    ]
+  },
+  "system": {
+    "name": "dep_rel_24n",
+    "bus_array": [
+      {
+        "uid": 1,
+        "name": "n1",
+        "voltage": 20.0
+      },
+      {
+        "uid": 2,
+        "name": "n2",
+        "voltage": 20.0
+      },
+      {
+        "uid": 3,
+        "name": "n3",
+        "voltage": 20.0
+      },
+      {
+        "uid": 4,
+        "name": "n4",
+        "voltage": 20.0
+      },
+      {
+        "uid": 5,
+        "name": "n5",
+        "voltage": 20.0
+      },
+      {
+        "uid": 6,
+        "name": "n6",
+        "voltage": 20.0
+      },
+      {
+        "uid": 7,
+        "name": "n7",
+        "voltage": 20.0
+      },
+      {
+        "uid": 8,
+        "name": "n8",
+        "voltage": 20.0
+      },
+      {
+        "uid": 9,
+        "name": "n9",
+        "voltage": 20.0
+      },
+      {
+        "uid": 10,
+        "name": "n10",
+        "voltage": 20.0
+      },
+      {
+        "uid": 11,
+        "name": "n11",
+        "voltage": 20.0
+      },
+      {
+        "uid": 12,
+        "name": "n12",
+        "voltage": 20.0
+      },
+      {
+        "uid": 13,
+        "name": "n13",
+        "voltage": 20.0
+      },
+      {
+        "uid": 14,
+        "name": "n14",
+        "voltage": 20.0
+      },
+      {
+        "uid": 15,
+        "name": "n15",
+        "voltage": 20.0
+      },
+      {
+        "uid": 16,
+        "name": "n16",
+        "voltage": 20.0
+      },
+      {
+        "uid": 17,
+        "name": "n17",
+        "voltage": 20.0
+      },
+      {
+        "uid": 18,
+        "name": "n18",
+        "voltage": 20.0
+      },
+      {
+        "uid": 19,
+        "name": "n19",
+        "voltage": 20.0
+      },
+      {
+        "uid": 20,
+        "name": "n20",
+        "voltage": 20.0
+      },
+      {
+        "uid": 21,
+        "name": "n21",
+        "voltage": 20.0,
+        "reference_theta": 0
+      },
+      {
+        "uid": 22,
+        "name": "n22",
+        "voltage": 20.0,
+        "reference_theta": 0
+      },
+      {
+        "uid": 23,
+        "name": "n23",
+        "voltage": 20.0,
+        "reference_theta": 0
+      },
+      {
+        "uid": 24,
+        "name": "n24",
+        "voltage": 20.0,
+        "reference_theta": 0
+      }
+    ],
+    "generator_array": [
+      {
+        "uid": 1,
+        "name": "sub_n21",
+        "bus": 21,
+        "gcost": 0,
+        "pmax": 768.0832876712328,
+        "qmin": -768.0832876712328,
+        "qmax": 768.0832876712328
+      },
+      {
+        "uid": 2,
+        "name": "sub_n22",
+        "bus": 22,
+        "gcost": 0,
+        "pmax": 768.0832876712328,
+        "qmin": -768.0832876712328,
+        "qmax": 768.0832876712328
+      },
+      {
+        "uid": 3,
+        "name": "sub_n23",
+        "bus": 23,
+        "gcost": 0,
+        "pmax": 768.0832876712328,
+        "qmin": -768.0832876712328,
+        "qmax": 768.0832876712328
+      },
+      {
+        "uid": 4,
+        "name": "sub_n24",
+        "bus": 24,
+        "gcost": 0,
+        "pmax": 768.0832876712328,
+        "qmin": -768.0832876712328,
+        "qmax": 768.0832876712328
+      }
+    ],
+    "demand_array": [
+      {
+        "uid": 1,
+        "name": "d_n1",
+        "bus": 1,
+        "lmax": 4.442915068493151,
+        "customers": 542.0
+      },
+      {
+        "uid": 2,
+        "name": "d_n2",
+        "bus": 2,
+        "lmax": 0.9918684931506849,
+        "customers": 121.0
+      },
+      {
+        "uid": 3,
+        "name": "d_n3",
+        "bus": 3,
+        "lmax": 3.2625095890410956,
+        "customers": 24.0
+      },
+      {
+        "uid": 4,
+        "name": "d_n4",
+        "bus": 4,
+        "lmax": 1.9919342465753427,
+        "customers": 16.0
+      },
+      {
+        "uid": 5,
+        "name": "d_n5",
+        "bus": 5,
+        "lmax": 0.38527123287671233,
+        "customers": 2.0
+      },
+      {
+        "uid": 6,
+        "name": "d_n6",
+        "bus": 6,
+        "lmax": 1.4837041095890413,
+        "customers": 181.0
+      },
+      {
+        "uid": 7,
+        "name": "d_n7",
+        "bus": 7,
+        "lmax": 3.574005479452055,
+        "customers": 436.00000000000006
+      },
+      {
+        "uid": 8,
+        "name": "d_n8",
+        "bus": 8,
+        "lmax": 0.7705424657534247,
+        "customers": 94.0
+      },
+      {
+        "uid": 9,
+        "name": "d_n9",
+        "bus": 9,
+        "lmax": 1.4509150684931507,
+        "customers": 177.0
+      },
+      {
+        "uid": 10,
+        "name": "d_n10",
+        "bus": 10,
+        "lmax": 1.9673424657534244,
+        "customers": 240.0
+      },
+      {
+        "uid": 11,
+        "name": "d_n11",
+        "bus": 11,
+        "lmax": 2.2952328767123285,
+        "customers": 280.0
+      },
+      {
+        "uid": 12,
+        "name": "d_n12",
+        "bus": 12,
+        "lmax": 1.0574465753424658,
+        "customers": 129.0
+      },
+      {
+        "uid": 13,
+        "name": "d_n13",
+        "bus": 13,
+        "lmax": 1.532887671232877,
+        "customers": 187.0
+      },
+      {
+        "uid": 14,
+        "name": "d_n14",
+        "bus": 14,
+        "lmax": 2.5903342465753427,
+        "customers": 316.0
+      },
+      {
+        "uid": 15,
+        "name": "d_n15",
+        "bus": 15,
+        "lmax": 1.3279561643835618,
+        "customers": 162.0
+      },
+      {
+        "uid": 16,
+        "name": "d_n16",
+        "bus": 16,
+        "lmax": 1.0000657534246575,
+        "customers": 122.0
+      },
+      {
+        "uid": 17,
+        "name": "d_n17",
+        "bus": 17,
+        "lmax": 1.9673424657534244,
+        "customers": 240.0
+      },
+      {
+        "uid": 18,
+        "name": "d_n18",
+        "bus": 18,
+        "lmax": 1.7214246575342467,
+        "customers": 210.0
+      },
+      {
+        "uid": 19,
+        "name": "d_n19",
+        "bus": 19,
+        "lmax": 1.4837041095890413,
+        "customers": 2.0
+      },
+      {
+        "uid": 20,
+        "name": "d_n20",
+        "bus": 20,
+        "lmax": 3.1067616438356165,
+        "customers": 379.0
+      }
+    ],
+    "line_array": [
+      {
+        "uid": 1,
+        "name": "l1",
+        "bus_a": 1,
+        "bus_b": 5,
+        "voltage": 20.0,
+        "resistance": 0.666,
+        "reactance": 0.777,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 2.22,
+        "failure_rate": 0.1,
+        "repair_time": 0.9990000000000001,
+        "switching_time": 0.333,
+        "switchable": true
+      },
+      {
+        "uid": 2,
+        "name": "l2",
+        "bus_a": 1,
+        "bus_b": 9,
+        "voltage": 20.0,
+        "resistance": 0.36,
+        "reactance": 0.42,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 1.2,
+        "failure_rate": 0.1,
+        "repair_time": 0.54,
+        "switching_time": 0.18,
+        "switchable": true
+      },
+      {
+        "uid": 3,
+        "name": "l3",
+        "bus_a": 1,
+        "bus_b": 14,
+        "voltage": 20.0,
+        "resistance": 0.36,
+        "reactance": 0.42,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 1.2,
+        "failure_rate": 0.1,
+        "repair_time": 0.54,
+        "switching_time": 0.18,
+        "switchable": true
+      },
+      {
+        "uid": 4,
+        "name": "l4",
+        "bus_a": 1,
+        "bus_b": 21,
+        "voltage": 20.0,
+        "resistance": 0.66,
+        "reactance": 0.77,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 2.2,
+        "failure_rate": 0.1,
+        "repair_time": 0.9900000000000001,
+        "switching_time": 0.33,
+        "switchable": true
+      },
+      {
+        "uid": 5,
+        "name": "l5",
+        "bus_a": 2,
+        "bus_b": 3,
+        "voltage": 20.0,
+        "resistance": 0.6,
+        "reactance": 0.7,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 2.0,
+        "failure_rate": 0.1,
+        "repair_time": 0.9,
+        "switching_time": 0.3,
+        "switchable": true
+      },
+      {
+        "uid": 6,
+        "name": "l6",
+        "bus_a": 2,
+        "bus_b": 12,
+        "voltage": 20.0,
+        "resistance": 0.33,
+        "reactance": 0.385,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 1.1,
+        "failure_rate": 0.1,
+        "repair_time": 0.49500000000000005,
+        "switching_time": 0.165,
+        "switchable": true
+      },
+      {
+        "uid": 7,
+        "name": "l7",
+        "bus_a": 2,
+        "bus_b": 21,
+        "voltage": 20.0,
+        "resistance": 0.51,
+        "reactance": 0.595,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 1.7,
+        "failure_rate": 0.1,
+        "repair_time": 0.765,
+        "switching_time": 0.255,
+        "switchable": true
+      },
+      {
+        "uid": 8,
+        "name": "l8",
+        "bus_a": 3,
+        "bus_b": 10,
+        "voltage": 20.0,
+        "resistance": 0.33,
+        "reactance": 0.385,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 1.1,
+        "failure_rate": 0.1,
+        "repair_time": 0.49500000000000005,
+        "switching_time": 0.165,
+        "switchable": true
+      },
+      {
+        "uid": 9,
+        "name": "l9",
+        "bus_a": 3,
+        "bus_b": 16,
+        "voltage": 20.0,
+        "resistance": 0.36,
+        "reactance": 0.42,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 1.2,
+        "failure_rate": 0.1,
+        "repair_time": 0.54,
+        "switching_time": 0.18,
+        "switchable": true
+      },
+      {
+        "uid": 10,
+        "name": "l10",
+        "bus_a": 3,
+        "bus_b": 23,
+        "voltage": 20.0,
+        "resistance": 0.36,
+        "reactance": 0.42,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 1.2,
+        "failure_rate": 0.1,
+        "repair_time": 0.54,
+        "switching_time": 0.18,
+        "switchable": true
+      },
+      {
+        "uid": 11,
+        "name": "l11",
+        "bus_a": 4,
+        "bus_b": 7,
+        "voltage": 20.0,
+        "resistance": 0.78,
+        "reactance": 0.9099999999999999,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 2.6,
+        "failure_rate": 0.1,
+        "repair_time": 1.1700000000000002,
+        "switching_time": 0.39,
+        "switchable": true
+      },
+      {
+        "uid": 12,
+        "name": "l12",
+        "bus_a": 4,
+        "bus_b": 9,
+        "voltage": 20.0,
+        "resistance": 0.36,
+        "reactance": 0.42,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 1.2,
+        "failure_rate": 0.1,
+        "repair_time": 0.54,
+        "switching_time": 0.18,
+        "switchable": true
+      },
+      {
+        "uid": 13,
+        "name": "l13",
+        "bus_a": 4,
+        "bus_b": 15,
+        "voltage": 20.0,
+        "resistance": 0.48,
+        "reactance": 0.5599999999999999,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 1.6,
+        "failure_rate": 0.10000000000000002,
+        "repair_time": 0.7200000000000001,
+        "switching_time": 0.24,
+        "switchable": true
+      },
+      {
+        "uid": 14,
+        "name": "l14",
+        "bus_a": 4,
+        "bus_b": 16,
+        "voltage": 20.0,
+        "resistance": 0.39,
+        "reactance": 0.45499999999999996,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 1.3,
+        "failure_rate": 0.1,
+        "repair_time": 0.5850000000000001,
+        "switching_time": 0.195,
+        "switchable": true
+      },
+      {
+        "uid": 15,
+        "name": "l15",
+        "bus_a": 5,
+        "bus_b": 6,
+        "voltage": 20.0,
+        "resistance": 0.72,
+        "reactance": 0.84,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 2.4,
+        "failure_rate": 0.1,
+        "repair_time": 1.08,
+        "switching_time": 0.36,
+        "switchable": true
+      },
+      {
+        "uid": 16,
+        "name": "l16",
+        "bus_a": 5,
+        "bus_b": 24,
+        "voltage": 20.0,
+        "resistance": 0.21,
+        "reactance": 0.24499999999999997,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 0.7,
+        "failure_rate": 0.09999999999999999,
+        "repair_time": 0.315,
+        "switching_time": 0.105,
+        "switchable": true
+      },
+      {
+        "uid": 17,
+        "name": "l17",
+        "bus_a": 6,
+        "bus_b": 13,
+        "voltage": 20.0,
+        "resistance": 0.36,
+        "reactance": 0.42,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 1.2,
+        "failure_rate": 0.1,
+        "repair_time": 0.54,
+        "switching_time": 0.18,
+        "switchable": true
+      },
+      {
+        "uid": 18,
+        "name": "l18",
+        "bus_a": 6,
+        "bus_b": 17,
+        "voltage": 20.0,
+        "resistance": 0.66,
+        "reactance": 0.77,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 2.2,
+        "failure_rate": 0.1,
+        "repair_time": 0.9900000000000001,
+        "switching_time": 0.33,
+        "switchable": true
+      },
+      {
+        "uid": 19,
+        "name": "l19",
+        "bus_a": 6,
+        "bus_b": 22,
+        "voltage": 20.0,
+        "resistance": 0.81,
+        "reactance": 0.945,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 2.7,
+        "failure_rate": 0.1,
+        "repair_time": 1.215,
+        "switching_time": 0.405,
+        "switchable": true
+      },
+      {
+        "uid": 20,
+        "name": "l20",
+        "bus_a": 7,
+        "bus_b": 8,
+        "voltage": 20.0,
+        "resistance": 0.6,
+        "reactance": 0.7,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 2.0,
+        "failure_rate": 0.1,
+        "repair_time": 0.9,
+        "switching_time": 0.3,
+        "switchable": true
+      },
+      {
+        "uid": 21,
+        "name": "l21",
+        "bus_a": 7,
+        "bus_b": 11,
+        "voltage": 20.0,
+        "resistance": 0.33,
+        "reactance": 0.385,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 1.1,
+        "failure_rate": 0.1,
+        "repair_time": 0.49500000000000005,
+        "switching_time": 0.165,
+        "switchable": true
+      },
+      {
+        "uid": 22,
+        "name": "l22",
+        "bus_a": 7,
+        "bus_b": 19,
+        "voltage": 20.0,
+        "resistance": 0.36,
+        "reactance": 0.42,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 1.2,
+        "failure_rate": 0.1,
+        "repair_time": 0.54,
+        "switching_time": 0.18,
+        "switchable": true
+      },
+      {
+        "uid": 23,
+        "name": "l23",
+        "bus_a": 7,
+        "bus_b": 23,
+        "voltage": 20.0,
+        "resistance": 0.27,
+        "reactance": 0.315,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 0.9,
+        "failure_rate": 0.1,
+        "repair_time": 0.405,
+        "switching_time": 0.135,
+        "switchable": true
+      },
+      {
+        "uid": 24,
+        "name": "l24",
+        "bus_a": 8,
+        "bus_b": 22,
+        "voltage": 20.0,
+        "resistance": 0.57,
+        "reactance": 0.6649999999999999,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 1.9,
+        "failure_rate": 0.1,
+        "repair_time": 0.855,
+        "switching_time": 0.285,
+        "switchable": true
+      },
+      {
+        "uid": 25,
+        "name": "l25",
+        "bus_a": 10,
+        "bus_b": 16,
+        "voltage": 20.0,
+        "resistance": 0.48,
+        "reactance": 0.5599999999999999,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 1.6,
+        "failure_rate": 0.10000000000000002,
+        "repair_time": 0.7200000000000001,
+        "switching_time": 0.24,
+        "switchable": true
+      },
+      {
+        "uid": 26,
+        "name": "l26",
+        "bus_a": 10,
+        "bus_b": 23,
+        "voltage": 20.0,
+        "resistance": 0.39,
+        "reactance": 0.45499999999999996,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 1.3,
+        "failure_rate": 0.1,
+        "repair_time": 0.5850000000000001,
+        "switching_time": 0.195,
+        "switchable": true
+      },
+      {
+        "uid": 27,
+        "name": "l27",
+        "bus_a": 11,
+        "bus_b": 23,
+        "voltage": 20.0,
+        "resistance": 0.48,
+        "reactance": 0.5599999999999999,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 1.6,
+        "failure_rate": 0.10000000000000002,
+        "repair_time": 0.7200000000000001,
+        "switching_time": 0.24,
+        "switchable": true
+      },
+      {
+        "uid": 28,
+        "name": "l28",
+        "bus_a": 14,
+        "bus_b": 18,
+        "voltage": 20.0,
+        "resistance": 0.3,
+        "reactance": 0.35,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 1.0,
+        "failure_rate": 0.1,
+        "repair_time": 0.45,
+        "switching_time": 0.15,
+        "switchable": true
+      },
+      {
+        "uid": 29,
+        "name": "l29",
+        "bus_a": 15,
+        "bus_b": 17,
+        "voltage": 20.0,
+        "resistance": 0.36,
+        "reactance": 0.42,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 1.2,
+        "failure_rate": 0.1,
+        "repair_time": 0.54,
+        "switching_time": 0.18,
+        "switchable": true
+      },
+      {
+        "uid": 30,
+        "name": "l30",
+        "bus_a": 15,
+        "bus_b": 19,
+        "voltage": 20.0,
+        "resistance": 0.24,
+        "reactance": 0.27999999999999997,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 0.8,
+        "failure_rate": 0.10000000000000002,
+        "repair_time": 0.36000000000000004,
+        "switching_time": 0.12,
+        "switchable": true
+      },
+      {
+        "uid": 31,
+        "name": "l31",
+        "bus_a": 17,
+        "bus_b": 22,
+        "voltage": 20.0,
+        "resistance": 0.44999999999999996,
+        "reactance": 0.5249999999999999,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 1.5,
+        "failure_rate": 0.10000000000000002,
+        "repair_time": 0.675,
+        "switching_time": 0.22499999999999998,
+        "switchable": true
+      },
+      {
+        "uid": 32,
+        "name": "l32",
+        "bus_a": 18,
+        "bus_b": 24,
+        "voltage": 20.0,
+        "resistance": 0.44999999999999996,
+        "reactance": 0.5249999999999999,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 1.5,
+        "failure_rate": 0.10000000000000002,
+        "repair_time": 0.675,
+        "switching_time": 0.22499999999999998,
+        "switchable": true
+      },
+      {
+        "uid": 33,
+        "name": "l33",
+        "bus_a": 20,
+        "bus_b": 24,
+        "voltage": 20.0,
+        "resistance": 0.27,
+        "reactance": 0.315,
+        "tmax_ab": 76.80832876712329,
+        "tmax_ba": 76.80832876712329,
+        "length": 0.9,
+        "failure_rate": 0.1,
+        "repair_time": 0.405,
+        "switching_time": 0.135,
+        "switchable": true
+      }
+    ],
+    "reliability_zone_array": [
+      {
+        "uid": 1,
+        "name": "dep_rel_24n",
+        "eens_cost": 1.0,
+        "saidi_incentive_rate": 1.0,
+        "saidi_benchmark": 0.0,
+        "saifi_incentive_rate": 1.0,
+        "saifi_benchmark": 0.0
+      }
+    ]
+  }
+}

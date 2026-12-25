@@ -1,0 +1,37 @@
+# datacenter_planning_vsk7: user constraints (written by make_case.py; do not edit)
+param redundancy = 1.25;  # capacity redundancy factor [-]
+param air_share = 0.3;  # air share of the server heat [-]
+param q_ads = 0.03387;  # MW_th chill per ADS unit
+constraint cooling_redundancy "installed cooling >= redundancy x air heat load":
+  q_ads * carrier_process('ads').capainst
+  + carrier_process('vcr').capainst
+  - redundancy * air_share * (
+      0.24374 * carrier_process('servers').activity
+    + 0.2694575 * carrier_process('servers').activity_2
+    + 0.30368 * carrier_process('servers').activity_3
+    + 0.3476225 * carrier_process('servers').activity_4
+    + 0.4025 * carrier_process('servers').activity_5
+    + 0.24374 * carrier_process('servers_inter').activity
+    + 0.2694575 * carrier_process('servers_inter').activity_2
+    + 0.30368 * carrier_process('servers_inter').activity_3
+    + 0.3476225 * carrier_process('servers_inter').activity_4
+    + 0.4025 * carrier_process('servers_inter').activity_5
+    + 0.2 * carrier_process('servers_inter').activity_6
+    ) >= 0;
+param n_servers = 5.5;  # kservers
+param rho_max = 0.7;  # interactive busy share [-]
+constraint server_count "both classes share the servers":
+  carrier_process('servers').activity
+  + carrier_process('servers').activity_2
+  + carrier_process('servers').activity_3
+  + carrier_process('servers').activity_4
+  + carrier_process('servers').activity_5
+  + carrier_process('servers_inter').activity
+  + carrier_process('servers_inter').activity_2
+  + carrier_process('servers_inter').activity_3
+  + carrier_process('servers_inter').activity_4
+  + carrier_process('servers_inter').activity_5
+  + carrier_process('servers_inter').activity_6 <= n_servers;
+constraint interactive_headroom "busy <= rho_max x on":
+  (1 - rho_max) * (carrier_process('servers_inter').activity + carrier_process('servers_inter').activity_2 + carrier_process('servers_inter').activity_3 + carrier_process('servers_inter').activity_4 + carrier_process('servers_inter').activity_5)
+  - rho_max * carrier_process('servers_inter').activity_6 <= 0;

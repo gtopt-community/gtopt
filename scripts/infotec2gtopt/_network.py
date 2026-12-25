@@ -1500,10 +1500,14 @@ class Builder:
         if site is None:
             self.q.event(f"{kind}_site_unresolved", name)
             return
+        # the sheet unit counts: an active compensator (a battery PCS)
+        # reports its rating in kW
         q_abs = self._val(kind, "q_absorb", f, SHUNT["q_abs"]).value
         q_inj = self._val(kind, "q_inject", f, SHUNT["q_inj"]).value
+        q_abs = None if q_abs is None else q_abs * f.unit_factor(SHUNT["q_abs"])
+        q_inj = None if q_inj is None else q_inj * f.unit_factor(SHUNT["q_inj"])
         if q_abs is None and q_inj is None:
-            s = f.value(SHUNT["s"]).value or mvar_from_name(name) or mva_from_name(name)
+            s = f.power(SHUNT["s"]).value or mvar_from_name(name) or mva_from_name(name)
             if s:
                 q_abs, q_inj = s, s
                 self.q.event(f"{kind}_q_from_rating", name)

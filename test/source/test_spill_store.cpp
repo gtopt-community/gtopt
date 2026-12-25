@@ -289,8 +289,12 @@ TEST_CASE("SpillStore - cleanup on error and on forced exit")  // NOLINT
       CHECK(temp_registry::is_tracked(dir));
       names.spill("cell", LpLabelMeta {});
       names.drain();
-      // Same on-disk format as before: one Parquet file per key.
+      // One file per key: Parquet, or compressed CSV without Arrow.
+#if GTOPT_USE_ARROW
       CHECK(fs::exists(dir / "cell.parquet"));
+#else
+      CHECK(fs::exists(dir / "cell.csv.zst"));
+#endif
     }
     CHECK_FALSE(fs::exists(dir));
     CHECK_FALSE(temp_registry::is_tracked(dir));

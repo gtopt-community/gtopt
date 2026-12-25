@@ -87,7 +87,9 @@ def test_verdict_when_enabled(repo):
     assert "store it plain" in (ccj.verdict(tiny_zst, 4096) or "")
     assert ccj.verdict(big_zst, 4096) is None
     assert "never committed" in (ccj.verdict(gz, 4096) or "")
-    assert ccj.verdict(cred, 4096) is None
+    # #1214: never compressed, but not exempt from the size cap.
+    assert "stays plain" in (ccj.verdict(cred, 4096) or "")
+    assert ccj.verdict(cred, 1 << 20) is None
     assert "committed plain" in (ccj.verdict(cred_zst, 4096) or "")
     assert "not a valid zstd" in (ccj.verdict(bad, 4096) or "")
 
@@ -130,6 +132,24 @@ def test_raw_bytes_gz(repo):
     assert ccj.raw_bytes(p) == SMALL.encode()
 
 
+def test_decompression_is_capped(repo, monkeypatch):
+    """#1214: a small .json.zst / .json.gz that expands past the cap is a
+    violation, never decoded whole into memory."""
+    monkeypatch.setattr(ccj, "MAX_RAW_JSON_BYTES", 1 << 20)
+    bomb = ("[" + "0," * (2 << 20) + "0]\n").encode()  # ~4 MiB
+    zst = _add(repo, "bomb.json.zst", ccj.zstd_compress(bomb))
+    gz = _add(repo, "bomb.json.gz", gzip.compress(bomb))
+    assert zst.stat().st_size < (1 << 20)
+    for path in (zst, gz):
+        with pytest.raises(ValueError, match="cap"):
+            ccj.raw_bytes(path, max_bytes=1 << 20)
+    why = ccj.verdict(zst, min_bytes=1 << 10)
+    assert why is not None and "cap" in why
+    # Under the cap the content is read whole and exact.
+    assert ccj.raw_bytes(zst, max_bytes=8 << 20) == bomb
+    assert ccj.raw_bytes(gz, max_bytes=8 << 20) == bomb
+
+
 def test_stats_measures_without_enabling(repo, capsys, monkeypatch):
     _add(repo, "big.json", BIG.encode())
     _add(repo, "small.json", SMALL.encode())
@@ -155,3 +175,41 @@ def test_stats_measures_without_enabling(repo, capsys, monkeypatch):
 def test_repository_follows_the_rule():
     """Gate: every committed JSON of this checkout follows the 1 MiB rule."""
     assert ccj.main([]) == 0
+
+
+def test_never_compress_names_are_exact_or_dotted_suffixes() -> None:
+    """``options-catalog.json`` may be compressed; the GUI catalog may not."""
+    assert ccj.never_compress("element_catalog.json")
+    assert ccj.never_compress("units_catalog.json")
+    assert ccj.never_compress("case.cred.json")
+    assert ccj.never_compress("package-lock.json")
+    assert not ccj.never_compress("options-catalog.json")
+    assert not ccj.never_compress("my-package.json")
+
+
+def test_studies_tree_is_not_covered(repo: Path):
+    """``studies/`` is outside the rule: a JSON there is not listed."""
+    _add(repo, "studies/case/big.json", BIG.encode())
+    _add(repo, "data/big.json", BIG.encode())
+    assert ccj.tracked_jsons(repo) == ["data/big.json"]
+
+
+def test_never_compress_json_is_size_capped_and_never_fixed(repo, monkeypatch, capsys):
+    """#1214: a signed / tool-owned JSON stays plain but is not exempt from
+    the size cap: over it, the guard reports it (shrink or allow-list) and
+    --fix leaves it alone instead of compressing it."""
+    monkeypatch.setattr(ccj, "MIN_JSON_ZST_BYTES", 4096)
+    cred = _add(repo, "c/case.cred.json", BIG.encode())
+    _add(repo, "c/package.json", SMALL.encode())
+    assert ccj.main(["-C", str(repo)]) == 1
+    err = capsys.readouterr().err
+    assert "c/case.cred.json" in err and "stays plain" in err
+    assert "c/package.json" not in err
+    assert ccj.main(["-C", str(repo), "--fix"]) == 1
+    assert cred.read_bytes() == BIG.encode()
+    assert not (repo / "c/case.cred.json.zst").exists()
+    (repo / "tools").mkdir()
+    (repo / "tools/json_uncompressed_allow.txt").write_text(
+        "c/case.cred.json | signed, read by name\n", encoding="utf-8"
+    )
+    assert ccj.main(["-C", str(repo)]) == 0

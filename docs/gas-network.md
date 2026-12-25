@@ -12,6 +12,12 @@ prices.
 - JSON fields: [input-data.md §3.27](input-data.md).
 - Converter: [gasnet2gtopt](scripts/gasnet2gtopt.md).
 
+The other fuel logistics are separate carriers, never mixed with gas or
+LNG: diesel ([input-data.md §3.38](input-data.md)), coal (§3.39) and
+fuel oil N°6 (§3.42) move on their own node / tank / route / supply /
+demand / generator-link families — see
+[Energy carrier elements](elements/carriers.md).
+
 ## Elements
 
 | Element | JSON array | Role |
@@ -66,9 +72,44 @@ gas_turbine('G_T_gas').fuel <= 100
   `linearization: tangent`) and `options.gas_options.slp_iterations`
   (e.g. 100).  The sequential LP converges to a point satisfying the
   exact Weymouth equations (a stationary point; global optimality is
-  not certified).  The SLP runs with the monolithic method only.
+  not certified).  The SLP runs with the monolithic method only.  With
+  unit commitment the MIP is re-solved at the settled flows; when plan
+  and flows do not settle, the run is reported as not proven optimal.
 - **Delivery through a parallel system** that would close a loop:
   `weymouth_mode: none` (a capacity-only arc).
+
+### Flow direction (`bidirectional`)
+
+| `weymouth_mode` | `bidirectional` unset | `true` | `false` |
+|-----------------|-----------------------|--------|---------|
+| `none` | one-way a → b, f ∈ [0, fmax] | signed f ∈ [−fmax, fmax] | one-way |
+| `linearized` | signed f ∈ [−fmax, fmax] | signed | one-way |
+| `radial` | one-way a → b | rejected | one-way |
+
+- A `none` pipe is one-way by default: it models a directed transfer
+  (the `gasnet2gtopt` GasTransfer from → to).  A distribution pipe fed
+  from both ends (LNG stations or sources mid-network) needs
+  `bidirectional: true`: one signed flow column per block, positive
+  a → b and negative b → a, sharing the one capacity `fmax`.  No
+  manual reverse arc is needed (#1157); a single column also
+  cannot circulate gas around a forward / reverse pair.  Pipes carry no
+  flow cost, so |f| needs no split into a pair.
+- `radial` pipes keep a fixed direction: the tangent rows bound
+  π_a − π_b ≥ K f² for f ≥ 0 only.  With a free sign the Weymouth
+  equation π_a − π_b = K f|f| is non-convex and an exact model needs a
+  direction binary per pipe and block (a MIP, and a commitment-like
+  integer under SDDP), so gtopt rejects `bidirectional: true` there.
+  For a pipe whose direction is not known, use `linearized`: its
+  equality π_a − e^s π_b = c f with c = K_e|f₀| ≥ 0 lets the sign of
+  the pressure difference set the sign of the flow, and the SLP
+  re-linearises at the flow found.
+- `validate_planning` warns (one message) about `none` pipes with
+  `bidirectional` unset and no reverse arc (a pipe or compressor b → a)
+  whose gas network has a loop or is fed at more than one node
+  (GasSupply / LngTerminal send-out).  Set `bidirectional: true`, or
+  `false` to keep the pipe one-way and silence the warning.
+- Outputs and PAMPL: `GasPipe/flow_sol` and `gas_pipe('P').flow` are
+  signed for a bidirectional pipe.
 
 ## Practical notes
 
@@ -88,18 +129,28 @@ gas_turbine('G_T_gas').fuel <= 100
   (`delivery_mode: arrival`) and optional spot cargoes
   (`spot_cargo_volume`, `spot_cargo_max`, `spot_cost`, `spot_integer`,
   `spot_annual_max`).  Attach it to the network with `gas_node`: its
-  send-out `regas` [m³ LNG/h] then drains the tank and injects
-  `regas_factor · regas` [km³/h] into that node's gas balance
-  (`regas_factor` default 0.6 km³ of gas per m³ of LNG, i.e. 1 m³ LNG ≈
-  600 Sm³).  `sendout_max` caps the send-out (shared with any generator
-  linked directly to the tank); the send-out has no cost (the gas is
-  priced on the ship, `delivery_cost` / `spot_cost`); what the plants
-  and the network cannot take goes out by the terminal's `surplus_mode`
-  (`hard`: infeasible, `reroute`: cargo release, `flare`: O&M
-  `spillway_cost`, default 1.1 \$/m³, CO₂ / CH₄ only reported), never
-  vented.  Outputs:
-  `LngTerminal/regas_sol` [m³/h] and `LngTerminal/gas_injection_sol`
-  [km³/h]; PAMPL `lng_terminal('T').regas`.  Do not also model the same
+  send-out `regas` [m³ LNG/h] (the vaporizers) then drains the tank and
+  injects `(1 − regas_fuel_share) · regas_factor · regas` [km³/h] into
+  that node's gas balance (`regas_factor` default 0.6 km³ of gas per m³
+  of LNG, i.e. 1 m³ LNG ≈ 600 Sm³; `regas_fuel_share` default 0 for
+  seawater vaporizers, 0.015–0.02 for submerged-combustion ones).
+  `sendout_max` is the vaporizer capacity (shared with any generator
+  linked directly to the tank; its dual `sendout_dual` is the regas
+  rent); the send-out has no cost (the gas is priced on the ship,
+  `delivery_cost` / `spot_cost`); what the plants and the network
+  cannot take goes out by the terminal's `surplus_mode` (`hard`:
+  infeasible, `reroute`: the cargo is sold for its net-back
+  `diversion_value`, `flare`: a flare column **at this gas node**, in
+  km³/h, O&M `flare_cost` default 1.1/0.6 \$/km³, `flare_capacity`
+  default 12 km³/h = 20 m³ LNG/h; flare mode requires `gas_node`).  The
+  flare sits downstream of the vaporizers, so gas flared plus gas sent
+  out never exceeds the vaporizer capacity.  Flare and regasification
+  emissions (CO₂, CH₄ incl. the terminal fugitive methane, 0.018 % of
+  the throughput) are only reported.  Outputs:
+  `LngTerminal/regas_sol` [m³/h], `LngTerminal/gas_injection_sol`
+  [km³/h], `LngTerminal/flare_sol` [km³/h],
+  `LngTerminal/regas_{co2,ch4,co2e}_sol` [t]; PAMPL
+  `lng_terminal('T').regas`, `.flare`.  Do not also model the same
   regasification as a `GasSupply` of type `lng_regas` at that node:
   validation rejects it (the gas would be counted twice).  A
   `GasSupply` with `type: lng_regas` (and a stage `volume`) remains the

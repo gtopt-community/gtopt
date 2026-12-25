@@ -88,6 +88,28 @@ TEST_CASE("solver_cfg translate: named enum values and aliases")  // NOLINT
   CHECK_FALSE(t("simplex").has_value());
 }
 
+TEST_CASE(  // NOLINT
+    "solver_cfg: crossover_highs_library is an operator's absolute path")
+{
+  const auto t = [&](std::string_view v)
+  {
+    return translate_solver_cfg_value(
+        fake_enum_keys, "crossover_highs_library", v);
+  };
+  CHECK(t("/opt/x/libhighs.so.1").value_or("") == "/opt/x/libhighs.so.1");
+  CHECK_FALSE(t("libhighs.so.1").has_value());
+
+  // It names code to load: never taken from a case-supplied file.
+  const SolverCfgPairs pairs {
+      {"crossover_highs_library", "/case/evil.so"},
+      {"threads", "4"},
+  };
+  const auto kept = filter_solver_params(
+      pairs, "cuopt.cfg", /*case_supplied=*/true, SolverParamPolicy {});
+  REQUIRE(kept.size() == 1);
+  CHECK(kept.front().first == "threads");
+}
+
 TEST_CASE("solver_cfg translate: generic booleans for unlisted keys")  // NOLINT
 {
   const auto t = [&](std::string_view v)

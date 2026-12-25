@@ -88,9 +88,8 @@ struct SpotCase
                     .emax = emax,
                     .eini = eini,
                     .annual_standing_loss = 0.0,
-                    // No flare: these tests isolate send-out and spot
-                    // cargoes (a flare would make room for a cargo).
-                    .spillway_capacity = 0.0,
+                    // No flare (surplus_mode unset = hard): these tests
+                    // isolate send-out and spot cargoes.
                     .use_state_variable = true,
                     .generators =
                         {

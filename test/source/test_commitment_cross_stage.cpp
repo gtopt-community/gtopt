@@ -365,4 +365,56 @@ TEST_CASE(  // NOLINT
   CHECK(on.starts == doctest::Approx(off.starts));
 }
 
+TEST_CASE(  // NOLINT
+    "commitment_cross_stage: a short outage across the boundary is a hot "
+    "start (#1214)")
+{
+  // Initially on; three 20 MW hours at the end of day 1 (staying on costs
+  // 3 · 120 = 360 $) and a peak at the start of day 2.  The restart after
+  // 3 h offline is HOT (100 $ < 360 $: shut down), as in one stage.  The
+  // start tiers used to look back inside the stage only and price a
+  // first-hour start from initial_status (on): cold, 1000 $ — so the
+  // 2-stage case kept g1 on.
+  const std::vector<std::vector<double>> loads {
+      {80, 80, 80, 20, 20, 20},
+      {80, 80, 80},
+  };
+  const std::string uc = R"(, "initial_status": 1,
+      "hot_start_cost": 100, "warm_start_cost": 500, "cold_start_cost": 1000,
+      "hot_start_time": 4, "cold_start_time": 8)";
+  const auto one = solve({.loads = {concat(loads)}, .uc_extra = uc});
+  const auto two = solve({.loads = loads, .uc_extra = uc});
+  CHECK(one.starts == doctest::Approx(1.0));
+  check_same(two, one);
+  // 6 · 80 · 1 + 6 · 300 (on) + 3 · 20 · 10 (g2) + 100 (hot start)
+  CHECK(two.obj == doctest::Approx(480.0 + 1800.0 + 600.0 + 100.0));
+
+  // A longer outage (5 h, warm) crosses the boundary too.
+  const std::vector<std::vector<double>> warm {
+      {80, 20, 20, 20},
+      {20, 20, 80},
+  };
+  check_same(solve({.loads = warm, .uc_extra = uc}),
+             solve({.loads = {concat(warm)}, .uc_extra = uc}));
+}
+
+TEST_CASE(  // NOLINT
+    "commitment_cross_stage: an inactive stage leaves the unit off "
+    "(#1214)")
+{
+  // initial_status = 1 and the commitment inactive on day 2 (g1 then a
+  // plain generator).  Day 3 comes in OFF: committing g1 for its one
+  // 80 MW hour saves 420 $ < the 1000 $ start, so g2 serves it.  Before,
+  // day 3 restarted from initial_status = 1 — a free start.
+  const std::vector<std::vector<double>> loads {{80}, {80}, {80}};
+  const std::string uc = R"(, "startup_cost": 1000, "initial_status": 1,
+      "active": [1, 0, 1])";
+  const auto r = solve({.loads = loads, .uc_extra = uc});
+  REQUIRE(r.u.size() == 3);
+  CHECK(r.u[0] == doctest::Approx(1.0));
+  CHECK(r.u[2] == doctest::Approx(0.0));
+  // day 1: 80 + 300; day 2: 80 (no commitment); day 3: 80 · 10 by g2
+  CHECK(r.obj == doctest::Approx(380.0 + 80.0 + 800.0));
+}
+
 }  // namespace cross_stage_test

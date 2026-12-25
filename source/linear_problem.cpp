@@ -103,7 +103,7 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
   // where the FlatLinearProblem is discarded.  Returning empty
   // short-circuits the two CSC passes, the row/col bound scans, the
   // label-name materialisation, and the equilibration loop — typically
-  // 5–10× faster on CEN-scale rebuild slices.
+  // 5–10× faster on large-case rebuild slices.
   if (opts.skip_matrix_build) [[unlikely]] {
     return {};
   }
@@ -620,7 +620,7 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
   // `OutputContext` col/row name lookup in `write_out` (or the SDDP
   // error-LP dump in `write_lp`).  Memory budget — see
   // `LinearInterface::drop_label_meta_buffers()`: ~1 MB compressed per
-  // cell, ~3 MB live; on a CEN-scale 816-cell run that is ~800 MB
+  // cell, ~3 MB live; on a Juan-scale 816-cell run that is ~800 MB
   // held until process exit (already freed by
   // `drop_label_meta_buffers()` post-`write_out`, but lazy
   // construction would also save the *peak* during planning, when all
@@ -1303,6 +1303,8 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
       .pin_logic_rows = pin_rows,
       .drop_tiny_cut_coeffs = opts.drop_tiny_cut_coeffs.value_or(
           LpMatrixOptions::default_drop_tiny_cut_coeffs),
+      .cut_coeff_raw_rel_eps = opts.cut_coeff_raw_rel_eps.value_or(
+          LpMatrixOptions::default_cut_coeff_raw_rel_eps),
       .scale_objective = scale_obj,
       // `m_obj_constant_` is on the physical (user-facing) cost
       // scale; convert to the LP raw scale so that

@@ -55,6 +55,7 @@ input reference: [input data §3.3](../input-data.md#33-demand).
 | `type` | string | — | — | Element type tag (free-form metadata; not used by the LP). |
 | `description` | string | — | — | Optional free-text description |
 | `bus` | integer or string (uid or name) | — | required | Connected bus uid or name |
+| `pricing_node` | integer or string (uid or name) | — | — | Pricing node (Pnode bus uid or name) whose marginal cost values this element's energy; unset = the connection bus. Metadata only: not read by the LP. |
 | `lmax` | number \| array \| filename | MW | — | Maximum demand (load) [MW]: scalar, array, or filename |
 | `lmin` | number \| array \| filename | MW | — | Minimum served load [MW] per-(stage, block) — forces dispatch >= lmin every block. |
 | `lossfactor` | number \| array \| filename | p.u. | 0 | Network loss factor [p.u.] (default: 0) |
@@ -83,6 +84,7 @@ input reference: [input data §3.3](../input-data.md#33-demand).
 | `emin_period` | string | — | — | Window of the served-load emin: 'stage' or 'day' (MWh/day, 24 h windows); unset = stage |
 | `lat` | number | deg | — | Latitude [deg], WGS84 decimal degrees, -90..90 (north positive). Map metadata only: not read by the LP; unset = placed at its connection point (bus, generator or junction). |
 | `lon` | number | deg | — | Longitude [deg], WGS84 decimal degrees, -180..180 (east positive). Map metadata only: not read by the LP; unset = placed at its connection point (bus, generator or junction). |
+| `customers` | number \| array \| filename | count | — | Number of customers served per stage [count] (reliability_mode: SAIDI / SAIFI weights; unset = 0) |
 
 <!-- END generated-fields demand_array -->
 
@@ -183,7 +185,7 @@ dual, `_cost` reduced cost of the column; selected with
 |------|-------|---------|---------|
 | `load_sol` | MW | Served load | default |
 | `load_cost` | \$/MWh | Reduced cost of the load column | reduced costs; not with `fail_segments` or `demand_fail_rhs_shift` |
-| `fail_sol` | MW | Unserved load, `lmax − load` | default; priced failure only |
+| `fail_sol` | MW | Unserved load, `lmax − load` (with a profile, `min(profile × capacity, lmax) − load`) | default; priced failure only: a demand whose curtailment costs 0 (`fcost` and `demand_fail_cost` both 0) can be shed and is not listed here nor in the `unserved_demand` indicator; compare `load_sol` with `lmax` |
 | `fail_seg1_sol`, `fail_seg2_sol`, … | MW | Unserved load per failure tranche | `fail_segments` (two or more) |
 | `capacity_dual` | \$/MWh | Dual of `load ≤ capainst` | default; capacity column |
 | `emin_dual` | \$/MWh | Dual of the stage minimum-energy row | default; `emin` without `emin_period` |
@@ -262,7 +264,10 @@ $`q^{\text{prof}}_{d,s,t,b} \ge 0`$.  With a capacity column $`\bar{C}_{d,t}`$
 otherwise the right-hand side is $`\phi_d(s,t,b)\, \overline{L}_{d,t}`$.
 Cost term:
 $`c^{\text{spill}}_{d,t}\, \omega_{s,t,b}\, q^{\text{prof}}_{d,s,t,b}`$
-(`scost`).
+(`scost`), added to the failure cost of the demand.
+
+The load asked for is `min(profile × capacity, lmax)`: only what is
+missing from it is unserved (`Demand/fail_sol`) and pays `fcost`.
 
 See also:
 [formulation §5.4 bis](../formulation/mathematical-formulation.md#54-bis-demand-profile-constraints).
@@ -275,7 +280,7 @@ dual, `_cost` reduced cost of the column; selected with
 
 | File | Units | Meaning | Written |
 |------|-------|---------|---------|
-| `unserved_sol` | MW | Profile load not served | default |
+| `unserved_sol` | MW | Profile load not served, the part above `lmax` included | default |
 | `unserved_dual` | \$/MWh | Dual of the profile row | default |
 | `unserved_cost` | \$/MWh | Reduced cost of the unserved column | reduced costs |
 
@@ -348,6 +353,7 @@ input reference: [input data §3.39](../input-data.md#339-data-center).
 | `active` | integer \| array \| filename | — | 1 | 1 = active, 0 = inactive (default: 1) |
 | `type` | string | — | — | Optional tag; metadata only |
 | `bus` | integer or string (uid or name) | — | required | Bus of the site |
+| `pricing_node` | variant | — | — | — |
 | `cohort_array` | JSON array | Gtok/MWh | required | GPU cohorts {uid, name, tokens_per_mwh [Gtok/MWh], capacity, expcap, expmod, capmax, annual_capcost, overnight_capcost, economic_life, wacc, fixed_om_cost, lifetime, integer_expmod} |
 | `token_tranches` | JSON array | \$/Gtok | — | Token-demand curve: tranches {price [\$/Gtok], quantity [Gtok/h]} |
 | `firm_share` | number | p.u. | 0 | Share of the built IT capacity served every block [p.u.]; default 0 |

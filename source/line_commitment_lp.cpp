@@ -106,10 +106,11 @@ bool LineCommitmentLP::add_to_lp(SystemContext& sc,
     return true;
   }
 
-  // Chronological-stage guard.  Mirrors ``Commitment`` semantics — on
-  // non-chronological stages (duration-weighted representative blocks)
-  // the binary u_l has no cross-block meaning; silently skip so the
-  // line behaves as if no LineCommitment row existed.
+  // Chronological-stage guard: on non-chronological stages
+  // (duration-weighted representative blocks) nothing is built, so the
+  // line behaves as if no LineCommitment row existed.  Not silent:
+  // `validate_planning` warns once per run (or rejects the case) under
+  // `model_options.uc_nonchronological_data` (#1181).
   if (!stage.is_chronological()) {
     return true;
   }
@@ -144,11 +145,11 @@ bool LineCommitmentLP::add_to_lp(SystemContext& sc,
   const bool cyclic = lc.is_cyclic();
   const double cycle_weight = cyclic ? stage.repetitions() : 1.0;
   const auto nblk = blocks.size();
+  // Windows (min up / down, max starts, start tiers) count REAL hours:
+  // on a typical-period stage (`period_hours`) a block's duration is its
+  // weight (× repetitions), not its time step (#1214).
   const auto dur_at = [&](size_t q)
-  {
-    return cyclic ? stage.real_duration(blocks[q % nblk])
-                  : blocks[q].duration();
-  };
+  { return stage.real_duration(blocks[q % nblk]); };
   // walk limit of a forward window starting at t (wraps at most once
   // around the period when cyclic)
   const auto fwd_end = [&](size_t t) { return cyclic ? t + nblk : nblk; };
@@ -160,9 +161,54 @@ bool LineCommitmentLP::add_to_lp(SystemContext& sc,
   map_reserve(cprows, blocks.size());
   map_reserve(cnrows, blocks.size());
 
+  // u/v/w decomposition active (startup / shutdown costs): the gate of
+  // the C1 transition and of the min up / down rows.
+  const bool uvw_active = lc.startup_cost.value_or(0.0) != 0.0
+      || lc.shutdown_cost.value_or(0.0) != 0.0;
+
+  // ── Min up / down carry-over from before the horizon
+  // (`initial_hours`, LineCommitment::initial_carry_hours) ──
+  // First stage of the horizon only, with the min up / down rows (u/v/w):
+  // every block that starts inside the window keeps the t = 0 breaker
+  // state (u bound).  The first block whose data contradicts it ends the
+  // window (warned once per element).
+  constexpr double line_carry_tol = 1e-9;
+  const bool carry_on = lc.initial_status.value_or(0.0) >= 0.5;
+  const double carry_hours =
+      (uvw_active && sc.simulation().prev_stage(stage).first == nullptr)
+      ? lc.initial_carry_hours()
+      : 0.0;
+  bool carry_open = carry_hours > line_carry_tol;
+  double carry_clock = 0.0;
+  const auto carry_cut = [&](BlockUid buid, double t, std::string_view why)
+  {
+    carry_open = false;
+    if (carry_warned_) {
+      return;
+    }
+    carry_warned_ = true;
+    SPDLOG_WARN(
+        "LineCommitment '{}': initial_status {} with initial_hours {} h < "
+        "{} {} h keeps the breaker {} for {} more h, but {} — the "
+        "carry-over window is cut at stage {} block {} (explicit data wins)",
+        lc.name,
+        carry_on ? 1 : 0,
+        std::abs(lc.initial_hours.value_or(0.0)),
+        carry_on ? "min_up_time" : "min_down_time",
+        (carry_on ? lc.min_up_time : lc.min_down_time).value_or(0.0),
+        carry_on ? "closed" : "open",
+        carry_hours - t,
+        why,
+        stage.uid(),
+        buid);
+  };
+
   for (const auto& block : blocks) {
     const auto buid = block.uid();
     const auto ctx = make_block_context(scenario.uid(), stage.uid(), buid);
+    const double block_t = carry_clock;
+    carry_clock += stage.real_duration(block);
+    const bool in_carry = carry_open && block_t < carry_hours - line_carry_tol;
 
     // Locate the flow column(s) owned by the linked LineLP for this
     // (scenario, stage, block).  Two very different cases have no
@@ -191,6 +237,9 @@ bool LineCommitmentLP::add_to_lp(SystemContext& sc,
                   "'piecewise'/'bidirectional'/'tangent_signed_flow' for "
                   "committed lines.  See "
                   "test_line_losses_commitment_leak.cpp.");
+      }
+      if (in_carry && carry_on) {
+        carry_cut(buid, block_t, "the line is out of service");
       }
       continue;
     }
@@ -271,6 +320,17 @@ bool LineCommitmentLP::add_to_lp(SystemContext& sc,
     } else if (is_must_run) {
       u_lowb = 1.0;
     }
+    if (in_carry) {
+      if (carry_on && u_uppb < 0.5) {
+        carry_cut(buid, block_t, "fixed_status = 0 keeps it open");
+      } else if (!carry_on && u_lowb >= 0.5) {
+        carry_cut(buid, block_t, "must_run / fixed_status = 1 keeps it closed");
+      } else if (carry_on) {
+        u_lowb = 1.0;
+      } else {
+        u_uppb = 0.0;
+      }
+    }
 
     // First-block pin: ``LineCommitment.initial_status`` pins the
     // breaker state at ``t = 0``.  Lower-precedence than ``fixed_status``
@@ -288,8 +348,6 @@ bool LineCommitmentLP::add_to_lp(SystemContext& sc,
     // breaker open at ``t = 0`` even when serving demand requires it
     // closed), so the pin is suppressed and the C1₀ row carries the
     // semantics instead.
-    const bool uvw_active = lc.startup_cost.value_or(0.0) != 0.0
-        || lc.shutdown_cost.value_or(0.0) != 0.0;
     if (!has_fixed && !is_must_run && !uvw_active && !cyclic
         && buid == blocks.front().uid() && lc.initial_status.has_value())
     {
@@ -916,7 +974,7 @@ bool LineCommitmentLP::add_to_lp(SystemContext& sc,
           row_open = true;
         }
         window_row[v_it->second] = 1.0;
-        acc_hours += block.duration();
+        acc_hours += stage.real_duration(block);
         window_end_block = buid_b;
         if (window_hours > 0.0 && acc_hours >= window_hours) {
           flush_window();
@@ -949,7 +1007,7 @@ bool LineCommitmentLP::add_to_lp(SystemContext& sc,
         // Pre-stage offline hours used to size t=0's hot/warm windows.
         // Default 1e6 hours when unset ⇒ always cold-start at t=0.
         const auto initial_offline =
-            (initial_u < 0.5) ? lc.initial_hours.value_or(1e6) : 0.0;
+            (initial_u < 0.5) ? std::abs(lc.initial_hours.value_or(1e6)) : 0.0;
 
         const auto tier_factor =
             CostHelper::cost_factor(scenario.probability_factor(),
@@ -975,7 +1033,7 @@ bool LineCommitmentLP::add_to_lp(SystemContext& sc,
         double elapsed_total = 0.0;  // in-horizon hours so far
         for (size_t t = 0; t < blocks.size(); ++t) {
           const double elapsed = elapsed_total;  // hours before block t
-          elapsed_total += blocks[t].duration();
+          elapsed_total += stage.real_duration(blocks[t]);
           const auto buid_t = blocks[t].uid();
           const auto v_it = v_holder->second.find(buid_t);
           if (v_it == v_holder->second.end()) {

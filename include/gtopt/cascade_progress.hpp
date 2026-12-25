@@ -50,7 +50,8 @@ struct CascadeLevelFingerprint
   double convergence_tol {0.0};
   double stationary_tol {0.0};
   int stationary_window {0};
-  double stationary_gap_ceiling {0.0};
+  double stationary_lb_tol {0.0};
+  bool stationary_stop_with_fcuts {true};
   bool simulation_mode {false};
 
   [[nodiscard]] constexpr bool operator==(

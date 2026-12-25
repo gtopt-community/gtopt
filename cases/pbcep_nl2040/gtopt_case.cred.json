@@ -1,0 +1,84 @@
+{
+  "_type": "https://in-toto.io/Statement/v1",
+  "subject": [
+    {
+      "name": "pbcep_nl2040.json",
+      "digest": {
+        "sha256": "33c876b19637c4f78020752d9a906cf943210f52a4b17d42ec7fc77cd3ad30e0"
+      }
+    }
+  ],
+  "predicateType": "https://github.com/gtopt-community/gtopt/blob/master/docs/design/certification-spec.md#case-credential-v1",
+  "predicate": {
+    "format": "gtopt-case-credential",
+    "format_version": 1,
+    "status": "uncertified",
+    "certification": {
+      "level": "",
+      "key_id": ""
+    },
+    "producer": {
+      "tool": "pbcep2gtopt",
+      "version": "unknown+v1.4.0-1389-g8d5bae898a-dirty",
+      "git_sha": "",
+      "created_at": "2026-12-23T16:17:10Z",
+      "author": "Marcelo Matus"
+    },
+    "source": {
+      "description": "",
+      "source_hash": ""
+    },
+    "case": {
+      "name": "pbcep_nl2040",
+      "planning_files": [
+        "pbcep_nl2040.json"
+      ],
+      "model_options_sha256": ""
+    },
+    "expires_at": "",
+    "inputs": [
+      {
+        "path": "pbcep_nl2040.json",
+        "role": "planning_json",
+        "size": 226828
+      }
+    ],
+    "inputs_digest": "77ae6c170a41450309b7979fa08a86af59e85f8a2ba41fec639f96d61e252cae",
+    "sums_file": "SHA256SUMS",
+    "lp_fingerprint": {
+      "level": 0,
+      "cells": []
+    },
+    "cuts": [],
+    "state_variables": [
+      {
+        "class": "Battery",
+        "name": "PSH",
+        "uid": 1,
+        "attribute": "efin",
+        "unit": "MWh"
+      },
+      {
+        "class": "Battery",
+        "name": "CAES",
+        "uid": 2,
+        "attribute": "efin",
+        "unit": "MWh"
+      },
+      {
+        "class": "Battery",
+        "name": "LiION",
+        "uid": 3,
+        "attribute": "efin",
+        "unit": "MWh"
+      },
+      {
+        "class": "Battery",
+        "name": "FES",
+        "uid": 4,
+        "attribute": "efin",
+        "unit": "MWh"
+      }
+    ]
+  }
+}

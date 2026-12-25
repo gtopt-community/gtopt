@@ -21,14 +21,21 @@
 
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
 #include <array>
+#include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <limits>
 #include <memory>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <doctest/doctest.h>
+#include <gtopt/platform/process.hpp>
 #include <gtopt/solver_backend.hpp>
 #include <gtopt/solver_options.hpp>
 #include <gtopt/solver_registry.hpp>
@@ -296,6 +303,66 @@ TEST_CASE("cuOpt open_log / close_log adjust the reported log level")  // NOLINT
   CHECK(backend->get_log_level() == 0);
 }
 
+TEST_CASE(  // NOLINT
+    "cuOpt solution getters always cover the model (no nullptr, no short "
+    "buffer)")
+{
+  // LinearInterface wraps col_solution() / reduced_cost() / row_price() in
+  // a get_numcols() / get_numrows()-sized span.  A nullptr before the first
+  // solve, or the solved snapshot after a row / column was appended, was
+  // read out of bounds (SIGSEGV in FileMipStart::generate, #1095).
+  auto backend = make_cuopt_or_skip();
+  if (!backend) {
+    return;
+  }
+  const CuoptTrivialLP2 lp {backend->infinity()};
+  lp.load_into(*backend);
+
+  SUBCASE("before the first solve: zero buffers")
+  {
+    REQUIRE(backend->col_solution() != nullptr);
+    REQUIRE(backend->reduced_cost() != nullptr);
+    REQUIRE(backend->row_price() != nullptr);
+    const std::span<const double> sol {backend->col_solution(), 2};
+    const std::span<const double> rc {backend->reduced_cost(), 2};
+    const std::span<const double> pi {backend->row_price(), 1};
+    CHECK(sol.back() == 0.0);
+    CHECK(rc.back() == 0.0);
+    CHECK(pi.back() == 0.0);
+  }
+
+  SUBCASE("after a solve, then a new row and column: model-sized buffers")
+  {
+    backend->initial_solve();
+    REQUIRE(backend->is_proven_optimal());
+    const std::array<int, 2> cut_cols {
+        0,
+        1,
+    };
+    const std::array<double, 2> cut_vals {
+        1.0,
+        1.0,
+    };
+    backend->add_row(
+        2, cut_cols.data(), cut_vals.data(), 3.0, backend->infinity());
+    backend->add_col(0.0, 1.0, 1.0);
+    REQUIRE(backend->get_num_cols() == 3);
+    REQUIRE(backend->get_num_rows() == 2);
+    REQUIRE(backend->col_solution() != nullptr);
+    REQUIRE(backend->row_price() != nullptr);
+    const std::span<const double> sol {backend->col_solution(), 3};
+    const std::span<const double> pi {backend->row_price(), 2};
+    CHECK(sol.back() == 0.0);
+    CHECK(pi.back() == 0.0);
+
+    backend->resolve();
+    REQUIRE(backend->is_proven_optimal());
+    CHECK(backend->obj_value() == doctest::Approx(3.0));
+    const std::span<const double> solved {backend->col_solution(), 3};
+    CHECK(solved[0] + solved[1] == doctest::Approx(3.0));
+  }
+}
+
 TEST_CASE("cuOpt warm re-solve stays correct across cuts and bounds")  // NOLINT
 {
   // The SDDP incremental shape: solve, append a cut row, re-solve; then
@@ -468,7 +535,7 @@ TEST_CASE("cuOpt write_lp writes MPS and refuses LP")  // NOLINT
 
 // 0/1 knapsack MIP: max 5a + 4b + 3c  s.t.  2a + 3b + c <= 5, binary
 // → min -(...) = -9 at a = b = 1.  Solved under the plugin's built-in
-// `mip_knapsack_cuts 0` and with a tuning-file override.
+// `mip_knapsack_cuts 0` (#1082) and with a tuning-file override.
 void load_knapsack_mip(SolverBackend& b)
 {
   const std::array<int, 4> matbeg {
@@ -561,7 +628,7 @@ TEST_CASE(
 
 TEST_CASE("cuOpt large objective constant matches HiGHS")  // NOLINT
 {
-  // The constant reaches cuOpt as objective_offset: the
+  // The constant reaches cuOpt as objective_offset (#1082): the
   // stopping tests are relative to |objective|, so |c.x| >> |c.x + offset|
   // must not loosen the result.  min 1e5 x + 1e5 y, x + y >= 2, offset
   // -2e5 + 7 → objective 7 USD-like units; cuOpt vs HiGHS rel <= 1e-6.
@@ -592,3 +659,128 @@ TEST_CASE("cuOpt large objective constant matches HiGHS")  // NOLINT
 }
 
 }  // namespace
+
+TEST_CASE(  // NOLINT
+    "cuOpt PDLP + crossover reads n + m and keeps duals aligned after "
+    "delete_rows + add_rows (T-GPU-1, #1214)")
+{
+  // Needs a GPU (skips without one).  Run it under compute-sanitizer or
+  // ASan (-DUSE_SANITIZER=Address) with cuOpt 26.10.1 and 26.12: PDLP +
+  // crossover writes n + m primal / reduced-cost entries, which the
+  // plugin reads into n + m buffers (cuopt_solution_read.hpp); an
+  // overrun is a hard error there.  The host-side policy is unit-tested
+  // without a GPU in test_cuopt_solution_cache.cpp.
+  auto backend = make_cuopt_or_skip();
+  if (!backend) {
+    MESSAGE("cuOpt plugin or GPU unavailable: T-GPU-1 skipped");
+    return;
+  }
+  struct MethodEnv
+  {
+    std::optional<std::string> old;
+    MethodEnv()
+    {
+      if (const char* v = std::getenv("GTOPT_CUOPT_METHOD"); v != nullptr) {
+        old = v;
+      }
+      (void)platform::set_env("GTOPT_CUOPT_METHOD", "pdlp");
+    }
+    ~MethodEnv()
+    {
+      if (old) {
+        (void)platform::set_env("GTOPT_CUOPT_METHOD", *old);
+      } else {
+        (void)platform::unset_env("GTOPT_CUOPT_METHOD");
+      }
+    }
+    MethodEnv(const MethodEnv&) = delete;
+    MethodEnv(MethodEnv&&) = delete;
+    MethodEnv& operator=(const MethodEnv&) = delete;
+    MethodEnv& operator=(MethodEnv&&) = delete;
+  } const pdlp;
+
+  const double inf = backend->infinity();
+  SolverOptions so;
+  so.crossover = CrossoverMode::primal;
+  backend->apply_options(so);
+  // min x + y  s.t.  x + y >= 2  (row 0), then two cut-like rows
+  const CuoptTrivialLP2 lp {inf};
+  lp.load_into(*backend);
+  const std::array<int, 3> beg {
+      0,
+      2,
+      3,
+  };
+  const std::array<int, 3> ind {
+      0,
+      1,
+      0,
+  };
+  const std::array<double, 3> val {
+      1.0,
+      -1.0,
+      1.0,
+  };
+  const std::array<double, 2> lo {
+      -inf,
+      -inf,
+  };
+  const std::array<double, 2> hi {
+      0.5,
+      1.5,
+  };
+  backend->add_rows(
+      2, beg.data(), ind.data(), val.data(), lo.data(), hi.data());
+
+  const auto solve_and_check = [&](int m)
+  {
+    backend->initial_solve();
+    REQUIRE(backend->is_proven_optimal());
+    CHECK(backend->obj_value() == doctest::Approx(2.0).epsilon(1e-6));
+    REQUIRE(backend->get_num_rows() == m);
+    std::vector<double> x(2, std::numeric_limits<double>::quiet_NaN());
+    std::vector<double> rc(2, std::numeric_limits<double>::quiet_NaN());
+    std::vector<double> y(static_cast<std::size_t>(m),
+                          std::numeric_limits<double>::quiet_NaN());
+    backend->fill_col_sol(x);
+    backend->fill_col_cost(rc);
+    backend->fill_row_dual(y);
+    for (const double v : x) {
+      CHECK(std::isfinite(v));
+    }
+    for (const double v : rc) {
+      CHECK(std::isfinite(v));
+    }
+    for (const double v : y) {
+      CHECK(std::isfinite(v));
+    }
+    // x + y >= 2 is the binding row: its dual is the unit cost
+    CHECK(y[0] == doctest::Approx(1.0).epsilon(1e-5));
+  };
+  solve_and_check(3);
+
+  // delete row 1, add one row: the duals must be the new model's
+  const std::array<int, 1> del {
+      1,
+  };
+  backend->delete_rows(1, del.data());
+  const std::array<int, 2> beg2 {
+      0,
+      1,
+  };
+  const std::array<int, 1> ind2 {
+      1,
+  };
+  const std::array<double, 1> val2 {
+      1.0,
+  };
+  const std::array<double, 1> lo2 {
+      -inf,
+  };
+  const std::array<double, 1> hi2 {
+      1.8,
+  };
+  backend->add_rows(
+      1, beg2.data(), ind2.data(), val2.data(), lo2.data(), hi2.data());
+  solve_and_check(3);
+}

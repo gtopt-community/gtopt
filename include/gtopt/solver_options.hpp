@@ -13,7 +13,10 @@
 
 #pragma once
 
+#include <algorithm>
 #include <optional>
+#include <string_view>
+#include <utility>
 
 #include <gtopt/solver_enums.hpp>
 #include <gtopt/utils.hpp>
@@ -108,6 +111,24 @@ struct SolverOptions
    *  effect on continuous LPs. */
   std::optional<double> mip_gap_abs {};
 
+  /** @brief MIP integrality tolerance (nullopt = use solver default).
+   *
+   *  How far an integer / binary column may sit from an integer and still
+   *  count as integral.  Solver defaults are loose (CPLEX 1e-5, HiGHS
+   *  1e-6): with a big-M row the leak is `M · tolerance`.  In a
+   *  `LineCommitment` (switching / OTS) or `candidate_line_kvl_disjunctive`
+   *  KVL disjunction `M` is `2 · theta_max` (up to 4π rad), so a closed
+   *  line with `u = 1 − 1e-5` may break Kirchhoff by `M · 1e-5 / x_τ`
+   *  — several MW on a 110 kV line (#1167).  Set 1e-9 for
+   *  switching / transmission-expansion MIPs whose flows are checked by a
+   *  power flow.  Backend mapping:
+   *  - CPLEX:  `CPX_PARAM_EPINT` (`CPXPARAM_MIP_Tolerances_Integrality`)
+   *  - HiGHS:  `mip_feasibility_tolerance` (also the MIP row tolerance)
+   *  - Gurobi: `IntFeasTol` (clamped to its 1e-9 minimum)
+   *  - others: ignored (set it through `param_file`).
+   *  Has no effect on continuous LPs. */
+  std::optional<double> integrality_tolerance {};
+
   /** @brief Verbosity level for solver output (0 = none) */
   int log_level {0};
 
@@ -140,7 +161,14 @@ struct SolverOptions
   /** @brief Solver-internal scaling strategy.
    *
    *  Controls how the LP solver scales the constraint matrix before solving.
-   *  When nullopt, the solver keeps its built-in default.
+   *  Unset (nullopt) and `auto_equilibrated` (the JSON default) are the
+   *  equilibration-aware auto mode, resolved per solve by
+   *  `LinearInterface` (solver_scaling_policy.hpp): `none` on a
+   *  gtopt-equilibrated monolithic LP without cut rows where the backend
+   *  gains from it (HiGHS simplex, cuOpt PDLP), else the solver's own
+   *  default.  `automatic` always keeps the solver's default scaling.
+   *  `auto_equilibrated_with_cuts` (opt-in) is the auto mode without the
+   *  cut-row condition (monolithic LPs with boundary cuts).
    *
    *  @see SolverScaling for the available strategies and backend mapping.
    */
@@ -228,7 +256,7 @@ struct SolverOptions
    *  - Gurobi / MindOpt / OSI: force a simplex method (their own
    *    `<solver>_warmstart` siblings where supported).
    *  The flag survives `overlay`, so it reaches the backend through every
-   * `LinearInterface` solve (it used to be dropped there).
+   *  `LinearInterface` solve (#973: it used to be dropped there).
    *
    *  Default: false (no warm start; preserves legacy behaviour).
    */
@@ -273,8 +301,13 @@ struct SolverOptions
    *    parameter reset to its CPLEX default, then the file's values).
    *    Lets users pin the full ~150 CPLEX parameter surface without
    *    growing this struct further.
-   *  - HiGHS / MindOpt / CLP: ignored (each has its own native parser
-   *    that we may wire later via the same field).
+   *  - HiGHS: a HiGHS options file (`name = value`) applied to every
+   *    solve, LP and MIP, after the per-bundle reset and before the typed
+   *    fields: `param_file` itself when its name starts with `highs`,
+   *    else the `highs.opts` sibling (highs_param_file.hpp).  Options the
+   *    linked HiGHS lacks are skipped with a warning.
+   *  - MindOpt / CLP: ignored (each has its own native parser that we
+   *    may wire later via the same field).
    *
    *  Warm-start siblings (``cplex_warmstart.prm``, ``highs_warmstart.opts``,
    *  ``gurobi_warmstart.prm``, ``mindopt_warmstart.prm``) are applied LAST
@@ -302,9 +335,23 @@ struct SolverOptions
    *  When a solve returns non-optimal, the solver cycles through
    *  alternative algorithms (barrier → dual → primal → barrier) up to
    *  this many times.  0 = no fallback (fail immediately).
-   *  Default: 2 (try all three algorithms).
+   *  Default: 2 (try all three algorithms).  A proof of infeasibility is
+   *  always checked by one other algorithm (presolve off); when that one
+   *  proves it too, the cycle ends.
    */
   int max_fallbacks {2};
+
+  /** @brief Check a proof of infeasibility with one more algorithm.
+   *
+   *  Internal, not read from JSON nor carried by `overlay` / `merge`:
+   *  the caller's value is read directly.  `false` ends the solve at the
+   *  first proof (status 2) when the caller judges the verdict itself:
+   *  the SDDP forward pass, whose elastic filter repairs the phase and
+   *  accepts a numerically zero repair as feasible (`NUMERICAL_ACCEPT`),
+   *  a better test of a numerical verdict than a second algorithm.
+   *  Verdicts other than a proof keep the whole fallback cycle.
+   */
+  bool confirm_infeasibility {true};
 
   /** @brief Request a solver-native memory-saving mode.
    *
@@ -374,15 +421,27 @@ struct SolverOptions
 
   /** @brief Interior-point implementation for `algorithm = barrier`.
    *
-   *  Unset ⇒ `auto`.  See `BarrierSolver`.
+   *  Unset ⇒ `auto`: HiPO in the monolithic method, IPX in SDDP and
+   *  cascade.  See `BarrierSolver`.
    *
    *  Backend mapping:
-   *  - HiGHS: `solver` = `ipm` (auto) / `ipx` / `hipo` on barrier LP
-   *    solves, and `mip_ipm_solver` = `choose` / `ipx` / `hipo` for the
+   *  - HiGHS: `solver` = `ipx` / `hipo` on barrier LP
+   *    solves, and `mip_ipm_solver` = `ipx` / `hipo` for the
    *    IPM a MIP falls back to (and for `mip_lp_algorithm = barrier`).
    *  - Every other backend: ignored (one barrier implementation).
    */
   std::optional<BarrierSolver> barrier_solver {};
+
+  /** @brief HiPO engine of a `barrier_solver = hipo` solve.
+   *
+   *  Unset ⇒ `auto` = `adaptive`.  See `HipoEngine`.  A `hipo_engine` line
+   *  in the HiGHS options file wins over `auto`; an explicit `v1` /
+   *  `adaptive` here wins over the file.
+   *
+   *  Backend mapping: the `hipo_engine` option of the gtopt HiGHS fork, on
+   *  LP and MIP solves; a HiGHS without it warns once when an engine was
+   *  asked for.  Every other backend: ignored. */
+  std::optional<HipoEngine> hipo_engine {};
 
   /** @brief LP algorithm of a MIP's root relaxation.
    *
@@ -399,6 +458,53 @@ struct SolverOptions
    */
   std::optional<LPAlgo> mip_lp_algorithm {};
 
+  /** @brief LP method of the fixed-integer polish / dual-recovery LP
+   *  (`mip_polish`, the pass that fixes the incumbent's integers and
+   *  re-solves the LP for the published duals).
+   *
+   *  Unset ⇒ automatic: `barrier` when the LP has at least
+   *  `mip_polish_barrier_min_rows` rows, else the warm simplex.
+   *  - `barrier`: cold barrier + crossover with presolve, the method of
+   *    the MIP-start verify LP.  With every integer fixed, presolve removes
+   *    most of a UC model; on a national weekly UC (1.16 M rows) the same
+   *    fixed LP is more than ten times faster this way than warm.
+   *  - `primal` / `dual`: warm simplex off the incumbent basis (CPLEX
+   *    `CPXPROB_FIXEDMILP` installs it; an advanced basis skips presolve).
+   *    Faster on small models (PCP 12 h / 24 h slices, 104 k / 211 k
+   *    rows: 0.9 s vs 5.2 s, 8.4 s vs 22.6 s).
+   *  - `default`: the former behaviour at every size — warm simplex,
+   *    primal unless `algorithm = dual`.
+   *
+   *  Backend mapping: the CPLEX `CPXPROB_FIXEDMILP` pass, and the portable
+   *  fixed LP of every backend (`cold_fixed_lp_options`), where the
+   *  size-based `barrier` applies to HiGHS and CPLEX when `algorithm` is
+   *  unset.  HiGHS, 8 threads, PCP week 2025-10-05: 112 s by barrier
+   *  (HiPO) vs 879 s with its own choice. */
+  std::optional<LPAlgo> mip_polish_algorithm {};
+
+  /** @brief Crossover of the cold barrier fixed-integer LP (the polish /
+   *  dual-recovery LP after a MIP, and the fixed LP of a verified MIP start
+   *  whose MIP is skipped, `mip_start.skip_proven`).
+   *
+   *  Unset ⇒ today's behaviour: a barrier fixed LP always crosses over
+   *  (vertex duals, a basis left on the problem).  When set, it decides the
+   *  crossover whenever that fixed LP is solved COLD by barrier — the
+   *  barrier picked by `mip_polish_algorithm` or its size rule, and a
+   *  caller `algorithm = barrier` kept as is:
+   *  - `none`: barrier without crossover — the interior optimal point and
+   *    its duals are published, no basis is left (and
+   *    `force_barrier_crossover` is cleared for that solve).  Duals of
+   *    dual-degenerate rows may be an interior (analytic-centre) price
+   *    between two vertex duals instead of one of them.  On a national
+   *    weekly UC (1.38 M rows) the crossover takes most of the fixed LP.
+   *  - `auto` / `primal` / `dual`: cross over with that algorithm.
+   *
+   *  Backend mapping: the portable fixed LP of every backend
+   *  (`cold_fixed_lp_options`) and the CPLEX `CPXPROB_FIXEDMILP` cold
+   *  barrier pass (`CPX_PARAM_SOLUTIONTYPE` / `BARCROSSALG`; HiGHS
+   *  `run_crossover`).  A warm simplex fixed LP is unaffected. */
+  std::optional<CrossoverMode> mip_polish_crossover {};
+
   /** @brief Share of MIP effort spent in primal heuristics, in [0, 1].
    *
    *  Unset ⇒ the backend's default (HiGHS 0.05), except under
@@ -411,6 +517,30 @@ struct SolverOptions
    *  No effect on pure LPs.
    */
   std::optional<double> mip_heuristic_effort {};
+
+  /** @brief Root dive of a MIP solve: `auto`, `off`, `early` or `late`.
+   *
+   *  Unset ⇒ `auto`: the solver decides from the structure of the model.
+   *  See `MipRootDiving`.  A `mip_heuristic_root_diving` line in the HiGHS
+   *  options file wins over `auto`; an explicit value here wins over the
+   *  file.
+   *
+   *  Backend mapping: `mip_heuristic_root_diving` of the gtopt HiGHS fork;
+   *  a HiGHS without it warns once when a dive was asked for.  Every other
+   *  backend: ignored.  No effect on pure LPs. */
+  std::optional<MipRootDiving> mip_root_diving {};
+
+  /** @brief Sparse LU of the simplex basis: `auto`, `native` or `gtlu`.
+   *
+   *  Unset ⇒ `auto` = `gtlu` for an LP where the solver has it, `native`
+   *  for a MIP and for the retries of an LP that failed.  See
+   *  `BasisLu`.  A `simplex_lu_backend` line in the HiGHS options file wins
+   * over `auto`; an explicit value here wins over the file.
+   *
+   *  Backend mapping: `simplex_lu_backend` of a gtopt HiGHS fork built with
+   *  gtopt-lu, on LP and MIP solves; a HiGHS without it warns once when
+   *  `gtlu` was asked for.  Every other backend: ignored. */
+  std::optional<BasisLu> basis_lu {};
 
   /** @brief How kappa (basis condition number) is obtained.
    *
@@ -502,7 +632,12 @@ struct SolverOptions
    *  - CPLEX: `CPXPARAM_Simplex_DGradient` (auto 0, dantzig 1, steepest
    *    2, devex 5).
    *  - HiGHS: `simplex_dual_edge_weight_strategy` (auto -1, dantzig 0,
-   *    devex 1, steepest 2).
+   *    devex 1, steepest 2).  Unset, a warm (`advanced_basis`) solve
+   *    from a set basis skips the exact initial dual steepest edge
+   *    weights (one BTRAN per row, the bulk of a short warm solve on a
+   *    freshly loaded LP): HiGHS-dse `dual_steepest_edge_initial_weights
+   *    = 2` (Devex when no weights are known), or Devex pricing on a
+   *    HiGHS without that option.  `auto` keeps the exact weights.
    *  - Every other backend: ignored, one warning per process.
    */
   std::optional<DualPricing> dual_pricing {};
@@ -521,15 +656,93 @@ struct SolverOptions
    *    runs exactly the bundle it was given.  Plugin session settings
    *    (screen output, an engaged robust solve) are kept.
    *  - `false`: the behaviour before this option: no reset unless a
-   * `param_file` is set.
+   *    `param_file` is set (#1007).
    *
    *  Backend mapping: CPLEX (`CPXsetdefaults`, keeping the screen
    *  indicator and the disabled clone log); HiGHS (the options a bundle
    *  may leave unset, back to their HiGHS defaults; `mip_heuristic_effort`
    *  (a repair MIP start raises it) and `simplex_strategy` (the SDDP
-   * aperture chain depends on it) stay).
+   *  aperture chain depends on it, #1014) stay).
    */
   std::optional<bool> reset_native_params {};
+
+  /** @brief Dual steepest-edge weight carry-over on the gtopt HiGHS fork
+   * (default off — the fork's own default).
+   *
+   * The pinned HiGHS build (gtopt-community/HiGHS-dse) can carry the dual
+   * steepest-edge (DSE) weights of the resident basis across model edits
+   * instead of recomputing them at the next dual simplex solve:
+   *
+   * - `carry_over_dse_weights_when_adding_rows` — new rows join the basis
+   *   as basic slacks, so the existing weights stay valid and the new ones
+   *   get the unit weight of a logical (the SDDP optimality-cut loop:
+   *   add cut rows, warm dual re-solve).
+   * - `carry_over_dse_weights_when_adding_cols` — same when columns are
+   *   added (the new columns nonbasic).
+   * - `carry_over_dse_weights_when_setting_identical_basis` — same when a
+   *   basis is set whose basic variables match the resident basis (the
+   *   SDDP forward-pass coordinated seed).
+   *
+   * One gtopt flag maps to all three fork options (they share the
+   * "experimental, default off" status upstream).  Measured on gtopt LP
+   * dumps (dep86 cell pattern, 30 rounds of 6 biting cuts): ~30-45% fewer
+   * warm dual-simplex iterations (see an internal design note).
+   *
+   * Unset (default) ⇒ the fork options are not written: the fork default
+   * (off) or the value a `highs_warmstart.opts` sibling lists stands.  Set ⇒
+   * written on every apply this bundle reaches, BEFORE the warm-start
+   * sibling, which still wins for a key it lists.
+   *
+   * Backend mapping:
+   * - HiGHS (gtopt-community/HiGHS-dse fork only): the three
+   *   `carry_over_dse_weights_*` options, probed once per process
+   *   (`carry_over_dse_weights_when_adding_rows` exists only in the fork;
+   *   upstream HiGHS ignores this flag).
+   * - Every other backend: ignored (CPLEX keeps DSE weights natively
+   *   across `addRows`-equivalent warm starts).
+   */
+  std::optional<bool> dse_carry_over {};
+
+  /**
+   * @brief HiGHS MIP speed profile (gtopt HiGHS fork only).
+   *
+   * `true` ⇒ every MIP solve of the HiGHS backend runs with the option
+   * set measured fastest on the CEN PCP unit-commitment MIP:
+   * - `ipm_cleanup_simplex_strategy = 4` (primal),
+   *   `ipm_cleanup_near_optimal_max_primal_infeasibility = 1e3`: the
+   *   clean-up of an imprecise crossover after an IPM root LP;
+   * - `carry_over_dse_weights_when_adding_rows`, `_deleting_rows` and
+   *   `_setting_identical_basis` = true: the DSE weights survive the
+   *   cut rows added and removed in every separation round.
+   *
+   * The root LP algorithm stays `mip_lp_algorithm` / `barrier_solver`:
+   * an IPM root (`mip_lp_algorithm: barrier`, `barrier_solver: hipo`;
+   * the fork keeps its crossover basis for the cut loop) wins on the
+   * full 110 h MIP, whose dual-simplex root takes hours, and loses on a
+   * 12 h one (2339 s vs 1523 s to 0.01 %).
+   *
+   * Each option is written only when the loaded libhighs has it (probed
+   * by option type); the others are skipped silently, so upstream HiGHS
+   * runs unchanged.  The options are set right before a MIP `run()` and
+   * restored right after it: continuous LP solves of the same backend
+   * never see them.
+   *
+   * Unset / `false` (default) ⇒ HiGHS's own MIP defaults.  Every other
+   * backend ignores it.
+   */
+  std::optional<bool> mip_speed_profile {};
+
+  /** @brief Algorithm-fallback attempt this option bundle belongs to.
+   *
+   *  0 = the first attempt of a solve; k > 0 = the k-th retry of
+   *  `LinearInterface`'s algorithm-fallback cycle (`initial_solve` /
+   *  `resolve`).  Set by `LinearInterface` only: not a user option, not
+   *  in JSON, never merged or overlaid.  Lets a backend scope a triage
+   *  override to the first attempt (cuOpt `GTOPT_CUOPT_METHOD`, so the
+   *  fallbacks run their own algorithm) and keep one solver log per
+   *  attempt (cuOpt `<stem>.fallback<k>.log`).  Plugin ABI 26.
+   */
+  int fallback_attempt {0};
 
   [[nodiscard]] constexpr bool reset_native_params_enabled() const noexcept
   {
@@ -572,6 +785,7 @@ struct SolverOptions
     merge_opt(barrier_eps, other.barrier_eps);
     merge_opt(mip_gap, other.mip_gap);
     merge_opt(mip_gap_abs, other.mip_gap_abs);
+    merge_opt(integrality_tolerance, other.integrality_tolerance);
     merge_opt(time_limit, other.time_limit);
     merge_opt(log_mode, other.log_mode);
     merge_opt(scaling, other.scaling);
@@ -579,14 +793,21 @@ struct SolverOptions
     merge_opt(mip_polish, other.mip_polish);
     merge_opt(mip_solution_limit, other.mip_solution_limit);
     merge_opt(barrier_solver, other.barrier_solver);
+    merge_opt(hipo_engine, other.hipo_engine);
     merge_opt(mip_lp_algorithm, other.mip_lp_algorithm);
+    merge_opt(mip_polish_algorithm, other.mip_polish_algorithm);
+    merge_opt(mip_polish_crossover, other.mip_polish_crossover);
     merge_opt(mip_heuristic_effort, other.mip_heuristic_effort);
+    merge_opt(mip_root_diving, other.mip_root_diving);
+    merge_opt(basis_lu, other.basis_lu);
     merge_opt(kappa_mode, other.kappa_mode);
     merge_opt(cold_solve_without_basis, other.cold_solve_without_basis);
     merge_opt(deterministic_parallel, other.deterministic_parallel);
     merge_opt(accept_optimal_infeas, other.accept_optimal_infeas);
     merge_opt(dual_pricing, other.dual_pricing);
     merge_opt(reset_native_params, other.reset_native_params);
+    merge_opt(dse_carry_over, other.dse_carry_over);
+    merge_opt(mip_speed_profile, other.mip_speed_profile);
     merge_opt(param_file, other.param_file);
   }
 
@@ -684,7 +905,7 @@ struct SolverOptions
     // Warm (advanced-basis) request, same "user wants ON" sentinel.  Every
     // LinearInterface solve builds its options as
     // `optimal_options().overlay(user)`, so a flag dropped here never
-    // reaches the backend: until the SDDP warm aperture /
+    // reaches the backend: until #973 the SDDP warm aperture /
     // seeded-forward / backward-target re-solves and the root-basis cache
     // lost `advanced_basis`, and with it the backend's warm path — CPLEX
     // `apply_cplex_warmstart` (ADVIND, STARTALG and the
@@ -706,6 +927,7 @@ struct SolverOptions
     merge_opt(barrier_eps, user.barrier_eps);
     merge_opt(mip_gap, user.mip_gap);
     merge_opt(mip_gap_abs, user.mip_gap_abs);
+    merge_opt(integrality_tolerance, user.integrality_tolerance);
     merge_opt(time_limit, user.time_limit);
     merge_opt(log_mode, user.log_mode);
     merge_opt(scaling, user.scaling);
@@ -713,14 +935,21 @@ struct SolverOptions
     merge_opt(mip_polish, user.mip_polish);
     merge_opt(mip_solution_limit, user.mip_solution_limit);
     merge_opt(barrier_solver, user.barrier_solver);
+    merge_opt(hipo_engine, user.hipo_engine);
     merge_opt(mip_lp_algorithm, user.mip_lp_algorithm);
+    merge_opt(mip_polish_algorithm, user.mip_polish_algorithm);
+    merge_opt(mip_polish_crossover, user.mip_polish_crossover);
     merge_opt(mip_heuristic_effort, user.mip_heuristic_effort);
+    merge_opt(mip_root_diving, user.mip_root_diving);
+    merge_opt(basis_lu, user.basis_lu);
     merge_opt(kappa_mode, user.kappa_mode);
     merge_opt(cold_solve_without_basis, user.cold_solve_without_basis);
     merge_opt(deterministic_parallel, user.deterministic_parallel);
     merge_opt(accept_optimal_infeas, user.accept_optimal_infeas);
     merge_opt(dual_pricing, user.dual_pricing);
     merge_opt(reset_native_params, user.reset_native_params);
+    merge_opt(dse_carry_over, user.dse_carry_over);
+    merge_opt(mip_speed_profile, user.mip_speed_profile);
     merge_opt(param_file, user.param_file);
   }
 };
@@ -730,6 +959,76 @@ struct SolverOptions
 /// progress on a large LP / MIP in under a second, and a zero / negative
 /// limit is "no limit" for several backends).
 inline constexpr double min_retry_time_slice_s = 1.0;
+
+/// Slack below a positive @p limit_s within which a non-optimal stop counts
+/// as a stop by that time limit: 5 % of the limit, but at least two
+/// `min_retry_time_slice_s` (and at most half the limit).  The fallback cycle
+/// of `LinearInterface::resolve` stops once less than `min_retry_time_slice_s`
+/// is left, so a solve whose budget ran out can end up to that much short of
+/// the limit, with the status of its last attempt.
+[[nodiscard]] constexpr double time_limit_slack_s(double limit_s) noexcept
+{
+  return std::min(std::max(0.05 * limit_s, 2.0 * min_retry_time_slice_s),
+                  0.5 * limit_s);
+}
+
+/// Whether a non-optimal solve that took @p solve_s seconds was stopped by
+/// its time limit @p limit_s (unset or <= 0: no limit, never).  Status codes
+/// cannot tell (CPLEX reports the time-limit stop as abandoned, HiGHS and CLP
+/// in a catch-all status), so the measured time decides.
+[[nodiscard]] constexpr bool stopped_by_time_limit(
+    double solve_s, std::optional<double> limit_s) noexcept
+{
+  return limit_s.has_value() && *limit_s > 0.0
+      && solve_s >= *limit_s - time_limit_slack_s(*limit_s);
+}
+
+/// Row count from which an unset `SolverOptions::mip_polish_algorithm`
+/// runs the fixed-integer polish LP by cold barrier instead of the warm
+/// simplex (CPLEX, 6 threads).  Measured warm vs barrier: PCP 12 h slice
+/// (104 k rows) 0.9 s vs 5.2 s; PCP 24 h slice with line losses (211 k
+/// rows) 8.4-9.2 s vs 22.6-27.9 s; PCP week 2025-10-05 (1.16 M rows)
+/// 686 s vs 47 s; PCP week 2026-05-17 ~400 s (wall-time remainder) vs
+/// 147 s (its verify LP).  Log-interpolated crossover ~0.3-0.5 M rows.
+inline constexpr int mip_polish_barrier_min_rows = 500'000;
+
+/// Options of a COLD re-solve of the fixed-integer LP on the portable path
+/// (`SolverBackend::fix_at_values_and_resolve`).  `mip_polish_algorithm`
+/// wins when set (its `default` keeps @p opts).  Unset: cold barrier +
+/// crossover from `mip_polish_barrier_min_rows` rows when the caller chose
+/// no `algorithm` and the backend is HiGHS or CPLEX, the measured ones;
+/// otherwise @p opts unchanged.  A barrier picked here crosses over (the
+/// published duals are vertex duals) unless `mip_polish_crossover` says
+/// otherwise.  `mip_polish_crossover`, when set, decides the crossover of
+/// every barrier fixed LP, the caller's `algorithm = barrier` included;
+/// `none` also clears `force_barrier_crossover`.
+[[nodiscard]] inline SolverOptions cold_fixed_lp_options(
+    SolverOptions opts, std::string_view solver, int num_rows)
+{
+  const bool auto_barrier = opts.algorithm == LPAlgo::default_algo
+      && num_rows >= mip_polish_barrier_min_rows
+      && (solver == "highs" || solver == "cplex");
+  const auto algo = opts.mip_polish_algorithm.value_or(
+      auto_barrier ? LPAlgo::barrier : LPAlgo::default_algo);
+  if (algo != LPAlgo::default_algo) {
+    opts.algorithm = algo;
+    if (algo == LPAlgo::barrier) {
+      opts.advanced_basis = false;
+      if (opts.crossover == CrossoverMode::none) {
+        opts.crossover = CrossoverMode::automatic;
+      }
+    }
+  }
+  if (opts.algorithm == LPAlgo::barrier
+      && opts.mip_polish_crossover.has_value())
+  {
+    opts.crossover = *opts.mip_polish_crossover;
+    if (opts.crossover == CrossoverMode::none) {
+      opts.force_barrier_crossover = false;
+    }
+  }
+  return opts;
+}
 
 /// Share of `SolverOptions::time_limit` held back from the MIP for the
 /// post-MIP polish LP (see `SolverOptions::mip_polish`), capped at

@@ -956,14 +956,12 @@ TEST_CASE(  // NOLINT
 }
 
 TEST_CASE(  // NOLINT
-    "StorageLP efin_cost == 0 → behaves identically to unset (hard row)")
+    "StorageLP efin_cost == 0 without efin_mode is an input error (#1104)")
 {
   using namespace gtopt;
 
-  // The slack-creation guard is ``efin_cost.has_value() && *efin_cost > 0``;
-  // setting it to exactly 0 should NOT create the slack column (matching
-  // the existing soft_emin guard pattern).  Same infeasibility as the
-  // unset case.
+  // A bare 0 used to make the efin row HARD; 0 now always means 0, so the
+  // mode must be spelled out: the construction rejects the pair.
   const Array<Battery> battery_array = {
       {
           .uid = Uid {1},
@@ -975,7 +973,7 @@ TEST_CASE(  // NOLINT
           .emax = 100.0,
           .eini = 10.0,
           .efin = 80.0,
-          .efin_cost = 0.0,  // explicit zero — slack guard rejects
+          .efin_cost = 0.0,  // explicit zero, no mode: ambiguous
           .pmax_charge = 5.0,
           .pmax_discharge = 5.0,
           .capacity = 100.0,
@@ -983,11 +981,9 @@ TEST_CASE(  // NOLINT
       },
   };
 
-  auto [sys_lp, options] =
-      make_battery_system(battery_array, make_simple_simulation());
-  auto& li = sys_lp.linear_interface();
-  const auto result = li.resolve();
-  CHECK((!result.has_value() || result.value() != 0));
+  CHECK_THROWS_AS(
+      (void)make_battery_system(battery_array, make_simple_simulation()),
+      std::exception);
 }
 
 TEST_CASE(  // NOLINT

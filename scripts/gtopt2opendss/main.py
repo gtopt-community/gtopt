@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+
 import argparse
 import json
 import logging
@@ -11,8 +12,9 @@ from pathlib import Path
 from typing import Any
 
 from gtopt_config import add_color_argument
+from gtopt_shared.case_files import load_case_planning
 from gtopt_shared.gtopt_binary import find_gtopt_binary, not_found_hint
-from gtopt_shared.json_input import load_json
+from gtopt_shared.check_options import parse_args_checked
 
 from . import slp
 from .convert import planning_to_dss, read_dispatch
@@ -137,7 +139,7 @@ def gtopt_vsq(planning: dict[str, Any], results: Path, block: int) -> dict[str, 
 def run(args: argparse.Namespace) -> int:
     """Execute the export for parsed *args*; return the exit code."""
     try:
-        planning = load_json(args.planning)
+        planning = load_case_planning(args.planning)
     except (OSError, json.JSONDecodeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -300,7 +302,7 @@ def run_slp_cli(args: argparse.Namespace, engine: Any = None) -> int:
     """Execute ``gtopt2opendss slp``; return the exit code."""
 
     try:
-        planning = load_json(args.planning)
+        planning = load_case_planning(args.planning)
     except (OSError, json.JSONDecodeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -377,12 +379,12 @@ def main(argv: list[str] | None = None) -> None:
     """Parse arguments and run (``gtopt2opendss slp ...`` runs the AC SLP)."""
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "slp":
-        sargs = make_slp_parser().parse_args(argv[1:])
+        sargs = parse_args_checked(make_slp_parser(), argv[1:])
         logging.basicConfig(
             level=getattr(logging, sargs.log_level), format="%(levelname)s %(message)s"
         )
         sys.exit(run_slp_cli(sargs))
-    args = make_parser().parse_args(argv)
+    args = parse_args_checked(make_parser(), argv)
     logging.basicConfig(
         level=getattr(logging, args.log_level), format="%(levelname)s %(message)s"
     )

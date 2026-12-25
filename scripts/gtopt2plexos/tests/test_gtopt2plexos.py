@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from gtopt_shared.battery_loss import LITHIUM_ANNUAL_STANDING_LOSS
 from gtopt_shared.case_compare import compare_cases
 from gtopt_shared.case_reader import GtoptCase
 from gtopt_shared.testing.roundtrip import gtopt_binary, run_module, solve_cost
@@ -186,7 +187,7 @@ def test_roundtrip_single_scenario_lossless(tmp_path: Path) -> None:
     assert res["flow_conversion_rate"] == pytest.approx(1.0 / 24.0)
     bat = back.elements("battery_array")[0]
     assert bat["daily_cycle"] is False
-    assert bat["annual_standing_loss"] == pytest.approx(0.48)
+    assert bat["annual_standing_loss"] == pytest.approx(LITHIUM_ANNUAL_STANDING_LOSS)
 
 
 def test_roundtrip_tiny_only_warned_differences(tmp_path: Path) -> None:
@@ -281,6 +282,10 @@ def test_lossy_features_warn(tmp_path: Path) -> None:
     sysm["turbine_array"].append({"uid": 2, "name": "ror", "flow": "q"})
     sysm["flow_array"][0]["direction"] = -1
     sysm["flow_array"].append({"uid": 2, "name": "q", "discharge": 1.0})
+    # priced inflow slack (#1161): a band, not an inflow
+    sysm["flow_array"].append(
+        {"uid": 9, "name": "nphi", "junction": "LAGO", "discharge": 5.0, "fcost": 10.0}
+    )
     sysm["waterway_array"] = [{"uid": 1, "name": "w", "junction_a": 1, "junction_b": 2}]
     sysm["reservoir_production_factor_array"] = [{"uid": 1, "name": "pf"}]
     sysm["user_constraint_array"] = [{"uid": 1, "name": "uc", "expression": "x <= 1"}]
@@ -326,6 +331,7 @@ def test_lossy_features_warn(tmp_path: Path) -> None:
         "ror: only reservoir-fed turbines",
         "direction -1",
         "q: only inflows into a reservoir",
+        "nphi: priced inflow slack (fcost) is not exported",
         "waterway_array is not exported",
         "reservoir_production_factor_array",
         "user_constraint_array is not exported",

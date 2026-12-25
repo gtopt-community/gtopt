@@ -178,6 +178,14 @@ public:
   /// SHA-256 of the options JSON recorded with `set_options_json` (empty
   /// when none).
   [[nodiscard]] std::string options_sha256() const;
+  /// Run-configuration signatures (#1103): RFC 8785 SHA-256 of
+  /// the `model` options (`model_signature`), of the `model` + `numerical`
+  /// options plus the defaults SHA-256 (`result_signature`), and of every
+  /// option plus the defaults SHA-256 (`config_signature`).  Empty when
+  /// no options were recorded.
+  [[nodiscard]] std::string model_signature() const;
+  [[nodiscard]] std::string result_signature() const;
+  [[nodiscard]] std::string config_signature() const;
   [[nodiscard]] std::vector<ManifestEntry> entries() const;
 
   /// SHA-256 over the sorted `role \0 abs_path \0 sha256 \n` lines of
@@ -222,6 +230,9 @@ private:
   std::string m_model_input_path_;
   std::string m_model_input_hash_;
   std::string m_options_json_;
+  std::string m_model_signature_;
+  std::string m_result_signature_;
+  std::string m_config_signature_;
   std::string m_solver_name_;
   std::string m_solver_version_;
   std::map<std::pair<int, int>, std::string> m_fingerprints_;

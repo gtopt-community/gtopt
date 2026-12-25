@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -28,6 +29,8 @@ from gtopt_shared.gtopt_binary import (
     find_plp2gtopt,
     not_found_hint,
 )
+from gtopt_shared.arg_types import int_at_least
+from gtopt_shared.check_options import parse_args_checked
 
 from ._attach import (
     list_runs,
@@ -53,7 +56,7 @@ from ._environment import detect_compression_codec, detect_cpu_count
 from ._export import EXPORT_PROVENANCE, export_provenance
 from ._levelwatch import LevelWatcher
 from ._outcome import NOT_CONVERGED, STOPPED, classify
-from ._paths import remove_stale_run_files, resolve_output_dir
+from ._paths import options_block, remove_stale_run_files, resolve_output_dir
 from ._runner import (
     report_solution,
     run_gtopt,
@@ -87,6 +90,8 @@ from ._signing import (
 )
 from ._stage import (
     CUT_SHARING,
+    MIP_BOUNDARY_MODES,
+    MIP_CUT_FILTERS,
     MIP_SOLVER_OPTIONS,
     STAGE_REPORT,
     STAGES,
@@ -208,7 +213,7 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "-t",
         "--threads",
-        type=int,
+        type=int_at_least(0),
         default=None,
         metavar="N",
         help=(
@@ -715,6 +720,31 @@ def _add_stage_arguments(parser: argparse.ArgumentParser) -> None:
             "(default: %(default)s, each scene its own cuts as in the SDDP)"
         ),
     )
+    g.add_argument(
+        "--mip-boundary-mode",
+        choices=MIP_BOUNDARY_MODES,
+        default="combined",
+        help=(
+            "--stage mip: FutureCost.mode of the imported boundary cuts.  "
+            "Default %(default)s: every scene's cuts on one alpha (their max), "
+            "right when all scenes share the backward apertures (the cuts "
+            "then approximate ONE end-of-week future cost function); "
+            "'phi_expectation' = one phi per source scene (multicut), "
+            "'average' = one averaged cut per complete iteration, 'case' = "
+            "the mode of the case's own FutureCost"
+        ),
+    )
+    g.add_argument(
+        "--mip-cut-filter",
+        choices=MIP_CUT_FILTERS,
+        default="dominated",
+        help=(
+            "--stage mip: FutureCost.cut_filter of the imported boundary cuts "
+            "(default %(default)s: drop the cuts dominated on the state box, "
+            "exact LP test); 'none' keeps every cut, 'case' = the case's own "
+            "value"
+        ),
+    )
 
 
 #: Checks that only run with --enable-check (check_json is slow: it
@@ -969,24 +999,43 @@ def output_check_extra_args(
     ``Line/loss_sol`` (``extras:Line``)."""
     if mode == "off":
         return []
-    options = (planning or {}).get("options", {}) or {}
-    joined = " ".join(gtopt_extra)
+    options = options_block(planning)
+    keys = _set_keys(gtopt_extra)
     extra: list[str] = []
     cascade = options.get("cascade_options", {}) or {}
     if (
         _is_cascade(options, gtopt_extra)
         and "write_level_outputs" not in cascade
-        and "write_level_outputs" not in joined
+        and "cascade_options.write_level_outputs" not in keys
     ):
         extra += LEVEL_OUTPUT_ARGS
     if (
         mode == "full"
         and options.get("write_out") is None
-        and "--write-out" not in joined
-        and "write_out" not in joined
+        and _last_value(gtopt_extra, ("--write-out",)) is None
+        and "write_out" not in keys
     ):
         extra += FULL_WRITE_OUT_ARGS
     return extra
+
+
+def _set_keys(gtopt_extra: list[str]) -> set[str]:
+    """The option keys given to gtopt with ``--set KEY=VALUE`` (also
+    ``--set=KEY=VALUE``), an optional leading ``options.`` dropped.
+
+    The keys are parsed, not searched for as substrings of the joined
+    arguments: a path such as ``/data/write_out_tests/`` named neither."""
+    keys: set[str] = set()
+    for i, arg in enumerate(gtopt_extra):
+        if arg == "--set" and i + 1 < len(gtopt_extra):
+            item = gtopt_extra[i + 1]
+        elif arg.startswith("--set="):
+            item = arg.split("=", 1)[1]
+        else:
+            continue
+        key = item.split("=", 1)[0].strip()
+        keys.add(key.removeprefix("options."))
+    return keys
 
 
 def _planning_or_empty(path: Path) -> dict:
@@ -1175,8 +1224,8 @@ def _sanitize_preview(
         )
         if out is None or out == json_file:
             return None, []
-        before = load_json(json_file).get("options", {})
-        after = json.loads(preview.read_text(encoding="utf-8")).get("options", {})
+        before = options_block(load_json(json_file))
+        after = options_block(json.loads(preview.read_text(encoding="utf-8")))
 
     changes: list[str] = []
 
@@ -1286,6 +1335,8 @@ def _prepare_stage_run(
         deterministic=args.deterministic,
         mip_keep_efin=args.mip_keep_efin,
         mip_cut_sharing=args.mip_cut_sharing,
+        mip_boundary_mode=args.mip_boundary_mode,
+        mip_cut_filter=args.mip_cut_filter,
         mip_solver_options=args.mip_solver_options,
         solver=_stage_solver(args, gtopt_extra),
     )
@@ -1306,6 +1357,65 @@ def _finish_stage_run(run: StageRun, results: Path, rc: int) -> None:
     log.info("stage %s: %s", run.stage, results / STAGE_REPORT)
 
 
+def _resolve_effective(args: argparse.Namespace, gtopt_extra: list[str]) -> None:
+    """Record what the run hands gtopt, so ``--check-options`` shows it:
+    the arguments after ``--`` (``gtopt_args``) and the solver gtopt will
+    use (``effective_solver``: a ``--solver`` after ``--``, else
+    ``--solver``, else ``$GTOPT_SOLVER``, else ``auto``)."""
+    args.gtopt_args = list(gtopt_extra)
+    args.effective_solver = _stage_solver(args, gtopt_extra) or "auto"
+
+
+#: Seconds ``gtopt --check-options`` may take to validate the arguments
+#: after ``--`` (no case is read; it is a parse).
+GTOPT_CHECK_TIMEOUT_S = 60
+
+
+def _gtopt_check(gtopt_bin: str, extra: list[str]) -> tuple[int, str]:
+    """``gtopt --check-options EXTRA``: (rc, last stderr line)."""
+    try:
+        proc = subprocess.run(  # noqa: S603 - argument list, no shell
+            [gtopt_bin, "--check-options", *extra],
+            capture_output=True,
+            text=True,
+            timeout=GTOPT_CHECK_TIMEOUT_S,
+            check=False,
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return -1, str(exc)
+    lines = [ln for ln in proc.stderr.strip().splitlines() if ln.strip()]
+    return proc.returncode, (lines[-1] if lines else f"rc {proc.returncode}")
+
+
+def _validate_gtopt_args(gtopt_extra: list[str]) -> str | None:
+    """``--check-options``: the arguments after ``--`` are gtopt's, so
+    gtopt validates them (``gtopt --check-options ARGS``; no case is
+    read).  A failure counts only when gtopt passes the same check
+    without them: a gtopt without ``--check-options`` (older than 1.5)
+    or one that cannot check without a case leaves them unchecked, with
+    a warning, instead of refusing every argument."""
+    if not gtopt_extra:
+        return None
+    gtopt_bin = find_gtopt_binary()
+    if gtopt_bin is None:
+        log.warning("no gtopt binary: the arguments after -- are not validated")
+        return None
+    rc, reason = _gtopt_check(gtopt_bin, gtopt_extra)
+    if rc == 0:
+        return None
+    base_rc, base_reason = _gtopt_check(gtopt_bin, [])
+    if base_rc != 0:
+        log.warning(
+            "%s --check-options fails without arguments (%s): the arguments "
+            "after -- are not validated",
+            gtopt_bin,
+            base_reason,
+        )
+        return None
+    return f"gtopt arguments after --: {reason}"
+
+
 def main(argv: list[str] | None = None) -> None:
     """Parse arguments and orchestrate the run."""
     signal.signal(signal.SIGINT, _signal_handler)
@@ -1323,7 +1433,12 @@ def main(argv: list[str] | None = None) -> None:
         gtopt_extra = argv[sep + 1 :]
         argv = argv[:sep]
 
-    args = parser.parse_args(argv)
+    args = parse_args_checked(
+        parser,
+        argv,
+        resolve=lambda a: _resolve_effective(a, gtopt_extra),
+        validate=lambda a: _validate_gtopt_args(a.gtopt_args),
+    )
     if args.log_level_short is not None:
         print(
             "run_gtopt: warning: -l is deprecated (gtopt's -l means "

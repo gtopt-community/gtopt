@@ -121,7 +121,7 @@
         "line_losses_mode": "bidirectional",
         "loss_segments": 4,
         "loss_allocation_mode": "split",
-        "loss_cost_eps": 0.0,
+        "loss_thermal_cost": 0.0,
         "line_thermal_limit_mode": "full"
       }
     ]

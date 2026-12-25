@@ -487,12 +487,10 @@ def test_command_packages_bare_shell_line() -> None:
 
 
 def test_real_repo_python_lists() -> None:
-    """The repo's own scripts.yml (and the agent notes, when present)
-    yield non-empty lists."""
-    root = Path(__file__).resolve().parent.parent
-    repo = at.Repo(root)
+    """The repo's own scripts.yml and CLAUDE.md yield non-empty lists."""
+    repo = at.Repo(Path(__file__).resolve().parent.parent)
     lists = [repo.ci_python_lists()]
-    if (root / "CLAUDE.md").is_file():
+    if (repo.root / "CLAUDE.md").is_file():  # not in the public repository
         lists.append(repo.doc_python_lists())
     for pylint, mypy in lists:
         assert pylint and "plp2gtopt" in pylint

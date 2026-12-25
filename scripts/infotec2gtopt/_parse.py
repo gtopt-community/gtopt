@@ -126,6 +126,15 @@ def parse_quantity(text: Any, unit: str) -> float | None:
     return v * have[1] / want[1]
 
 
+def power_unit_factor(unit: Any) -> float:
+    """Factor to MW / MVA / MVAr of a sheet unit (``"[kW]"`` -> 1e-3); 1
+    for a mega unit, a blank one or any other dimension."""
+    have = _UNITS.get(str(unit or "").strip().strip("[]").strip().lower())
+    if have is None or have[0] not in ("active", "apparent", "reactive"):
+        return 1.0
+    return have[1]
+
+
 def kv_from_name(name: Any) -> float | None:
     """Voltage in an installation name (``"BA S/E X 13.2KV BP1"`` -> 13.2)."""
     m = re.search(r"(\d+(?:[.,]\d+)?)\s*k\s*v", str(name or ""), re.IGNORECASE)
@@ -385,6 +394,21 @@ class Ficha:
         """Raw text of the matching row (None if absent)."""
         r = self.find(spec)
         return None if r is None else r.text
+
+    def power(self, spec: Spec) -> Value:
+        """Parsed power of the matching row in MW / MVA / MVAr: a row whose
+        ``unidad_nemo`` is kW, kVA or kVAr is scaled by 1e-3."""
+        val = self.value(spec)
+        if val.value is None:
+            return val
+        return Value(
+            val.value * self.unit_factor(spec), val.status, val.source, val.text
+        )
+
+    def unit_factor(self, spec: Spec) -> float:
+        """:func:`power_unit_factor` of the matching row's unit (1 if none)."""
+        r = self.find(spec)
+        return 1.0 if r is None else power_unit_factor(r.unit)
 
     def value(self, spec: Spec, unit: str | None = None) -> Value:
         """Parsed number of the matching row, with its status."""

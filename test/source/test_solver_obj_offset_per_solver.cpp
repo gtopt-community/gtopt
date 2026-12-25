@@ -421,7 +421,7 @@ TEST_CASE(  // NOLINT
 
   for (const auto& name : gtopt::solver_test::sweep_solvers()) {
     for (const bool integer_y : {false, true}) {
-      if (integer_y && (name == "cuopt" || !reg.supports_mip(name))) {
+      if (integer_y && !reg.supports_mip(name)) {
         continue;
       }
       CAPTURE(name);

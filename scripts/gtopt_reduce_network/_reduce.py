@@ -24,7 +24,14 @@ from gtopt_reduce_network._aggregate import (
     aggregate_lines,
 )
 from gtopt_reduce_network._busmap import AggregatorRow, BusmapRow, LinemapRow
-from gtopt_reduce_network._cluster import build_busmap, select_anchors
+from gtopt_reduce_network._cluster import (
+    build_busmap,
+    has_pricing_metadata,
+    nearest_anchor_busmap,
+    pricing_node_uids,
+    reference_pricing_node_uids,
+    select_anchors,
+)
 from gtopt_reduce_network._components import (
     expand_busmap_with_eliminated,
     rewrite_component_buses,
@@ -51,6 +58,8 @@ from gtopt_reduce_network._topology import (
 
 logger = logging.getLogger(__name__)
 
+_TMAX_FIELDS = ("tmax_ab", "tmax_ba")
+
 
 _LOSS_MODES = ("keep", "linear", "off", "uplift", "gen-lossfactor")
 _COLLISION_MODES = ("replace", "add", "compound")
@@ -59,6 +68,8 @@ _NX_WEIGHTS = ("capacity", "susceptance")
 #: schedules a DC equivalent line takes from its originals (no impedance)
 _DC_SCHEDULE_FIELDS = frozenset({"active", "tmax_ab", "tmax_ba"})
 _REACTANCE_RULES = ("series-parallel", "ptdf-fit")
+_PRICING_PRIORITY = ("auto", "on", "off")
+_RETAIN_MODES = ("", "pricing-nodes")
 
 
 @dataclass(slots=True)
@@ -125,7 +136,7 @@ class ReduceConfig:
     # (capacities summed); lines inside a group vanish.
     bus_groups: dict[int, str] = field(default_factory=dict)
     # --- PTDF-fitted corridor reactances (reactance_rule="ptdf-fit") -------
-    #: fit the AC corridor reactances to the full case's
+    # fit the AC corridor reactances to the full case's
     # own corridor flows (``Line/flow_sol`` of a gtopt output directory),
     # see ``_ptdf_fit``.  Only read with reactance_rule="ptdf-fit".
     fit_flows_dir: str | None = None
@@ -133,6 +144,15 @@ class ReduceConfig:
     fit_regularization_mw: float = 30.0  # MW per decade toward series-parallel
     fit_max_decades: float = 1.0
     fit_weight: str = "duration"  # duration | uniform
+    # --- Pricing nodes (Bus.pricing_node, unset = true) ---------------------
+    # "auto": rank pricing nodes first among the retained buses (anchors)
+    # when some bus carries pricing-node metadata (a converted CEN case);
+    # "on" always, "off" never (the injection-based anchors of before).
+    pricing_node_priority: str = "auto"
+    # "pricing-nodes": retain exactly the pricing nodes (the full DC
+    # network of the market) and fold every other bus onto its nearest
+    # one; ``target_buses`` is ignored.
+    retain: str = ""
 
     def __post_init__(self) -> None:
         if self.reactance_rule not in _REACTANCE_RULES:
@@ -167,6 +187,17 @@ class ReduceConfig:
             raise ValueError(
                 f"nx_weight must be one of {_NX_WEIGHTS}, got {self.nx_weight!r}"
             )
+        if self.pricing_node_priority not in _PRICING_PRIORITY:
+            raise ValueError(
+                f"pricing_node_priority must be one of {_PRICING_PRIORITY}, "
+                f"got {self.pricing_node_priority!r}"
+            )
+        if self.retain not in _RETAIN_MODES:
+            raise ValueError(
+                f"retain must be one of {_RETAIN_MODES[1:]}, got {self.retain!r}"
+            )
+        if self.retain and self.bus_groups:
+            raise ValueError("retain and bus_groups are mutually exclusive")
         if self.dc_reactance_threshold < 0.0:
             raise ValueError(
                 "dc_reactance_threshold must be >= 0, got "
@@ -209,6 +240,8 @@ class ReduceConfig:
             "reduced_tag": self.reduced_tag,
             "parquet_case_dir": self.parquet_case_dir,
             "bus_groups": {str(k): v for k, v in sorted(self.bus_groups.items())},
+            "pricing_node_priority": self.pricing_node_priority,
+            "retain": self.retain,
             # the fit keys only with the rule: the default output is unchanged
             **(
                 {
@@ -293,6 +326,35 @@ def reduce_case(case: Case, config: ReduceConfig) -> ReduceResult:
                 if b is not None:
                     protected_bus_uids.add(int(b))
 
+    # 0b. Pricing nodes ----------------------------------------------------
+    # The CMg reference (Quillota 220 kV) is retained by every reduction;
+    # under ``retain`` every pricing node is, and local simplify must not
+    # eliminate one.
+    pricing_priority = config.pricing_node_priority == "on" or (
+        config.pricing_node_priority == "auto" and has_pricing_metadata(work)
+    )
+    reference_uids: set[int] = (
+        set(reference_pricing_node_uids(work))
+        if pricing_priority or config.retain
+        else set()
+    )
+    retained_pricing: set[int] = (
+        pricing_node_uids(work) if config.retain == "pricing-nodes" else set()
+    )
+    if pricing_priority and not config.retain:
+        # Ratio reduction: local simplify keeps the IDENTIFIED pricing
+        # nodes (an explicit ``pricing_node: true`` or an operator key);
+        # a bare series bus that is a pricing node only by default is
+        # still merged (exact for the DC flows).
+        retained_pricing = {
+            int(b["uid"])
+            for b in work.array("bus_array")
+            if b.get("pricing_node") is True
+            or (b.get("pricing_node_key") and b.get("pricing_node") is not False)
+        }
+    if config.retain and not retained_pricing:
+        raise ValueError("retain='pricing-nodes': the case has no pricing node")
+
     # 1. Local simplify ----------------------------------------------------
     dc_mask = graph.line_is_dc
     assert dc_mask is not None  # noqa: S101 - invariant / type narrowing
@@ -325,7 +387,11 @@ def reduce_case(case: Case, config: ReduceConfig) -> ReduceResult:
         # from the (exact-for-DC-OPF) X-based merges and pin their endpoint
         # buses so degree-2 elimination cannot swallow a converter station.
         injection_set = (
-            _injection_bus_set(work) | _dc_endpoint_bus_uids(graph) | protected_bus_uids
+            _injection_bus_set(work)
+            | _dc_endpoint_bus_uids(graph)
+            | protected_bus_uids
+            | reference_uids
+            | retained_pricing
         )
         xfmr_uids, frozen_uids, line_kv = _line_merge_flags(work)
         sr = simplify_local(
@@ -411,7 +477,14 @@ def reduce_case(case: Case, config: ReduceConfig) -> ReduceResult:
         b for b in protected_bus_uids if b in set(simplified_buses)
     )
     anchor_bus_uids: list[int] = list(config.user_anchor_uids)
-    if not config.bus_groups:
+    if config.retain:
+        # Retained buses: every pricing node, plus the user / protected /
+        # reference anchors (a protected line keeps its two ends).
+        surviving_set = set(simplified_buses)
+        anchor_bus_uids = sorted(
+            (retained_pricing | set(anchor_uids) | reference_uids) & surviving_set
+        )
+    elif not config.bus_groups:
         anchor_bus_uids = list(
             select_anchors(
                 work,
@@ -421,9 +494,31 @@ def reduce_case(case: Case, config: ReduceConfig) -> ReduceResult:
                 min_load_mw=config.min_load_mw,
                 min_gen_capacity_mw=config.min_gen_capacity_mw,
                 include_reservoir_hosts=config.include_reservoir_hosts,
+                pricing_priority=pricing_priority,
+                reference_uids=sorted(reference_uids),
             ).bus_uids
         )
-    if config.bus_groups:
+    # Pricing priority that fills all K slots with retained buses: the
+    # partition is the nearest-retained-bus one (HAC would split a cluster
+    # holding two anchors and leave an anchorless one, K + 1 buses).
+    anchors_fill_k = (
+        pricing_priority
+        and not config.bus_groups
+        and config.partition == "hac"
+        and len(set(anchor_bus_uids) & set(simplified_buses)) >= config.target_buses
+    )
+    if config.retain or anchors_fill_k:
+        # Nearest retained bus by the electrical distance (reactance
+        # shortest path by default): a non-pricing bus (tap, collector,
+        # auxiliary) folds onto the pricing node it is most tightly
+        # coupled to, which moves its injection the shortest electrical
+        # way and leaves the flows between retained buses least changed.
+        busmap = nearest_anchor_busmap(
+            simplified_buses,
+            _distance_matrix(sub_graph, config.distance),
+            anchor_bus_uids,
+        )
+    elif config.bus_groups:
         # Fixed groups: no anchor selection (the groups ARE the partition).
         busmap = busmap_from_groups(
             simplified_buses, config.bus_groups, config.user_anchor_uids
@@ -597,6 +692,7 @@ def reduce_case(case: Case, config: ReduceConfig) -> ReduceResult:
         bus_name_by_uid={
             u: work.bus_name_by_uid.get(u, f"bus_{u}") for u in cluster_bus_uids
         },
+        move_to_pricing_node=bool(config.retain),
     )
 
     # Reindex bus name maps for the reduced case.
@@ -619,6 +715,8 @@ def reduce_case(case: Case, config: ReduceConfig) -> ReduceResult:
         )
 
     # 9. Optional per-line parquet schedule aggregation -------------------
+    if not config.reduced_tag:
+        _warn_static_schedules(original_line_array, agg_lines, merge_trees)
     if config.reduced_tag and config.parquet_case_dir:
         input_directory = work.options.get("input_directory", ".") or "."
         field_to_stem = aggregate_line_schedules(
@@ -629,6 +727,8 @@ def reduce_case(case: Case, config: ReduceConfig) -> ReduceResult:
             original_line_array=original_line_array,
             merge_trees=merge_trees,
             corridor_capacity=config.corridor_capacity,
+            simulation=work.raw.get("simulation"),
+            default_voltage=default_line_voltage(work),
         )
         # Rewrite each reduced line's JSON entry: replace the scalar value
         # of any aggregated field with the new parquet stem.  DC equivalent
@@ -891,6 +991,10 @@ _FROZEN_LINE_FIELDS = (
     "ldf_qloss_a",
     "ldf_qloss_b",
     "ldf_rating_factor",
+    "ldf_phase",
+    "ldf_mutual_lines",
+    "ldf_mutual_resistance",
+    "ldf_mutual_reactance",
 )
 
 
@@ -1020,6 +1124,36 @@ def _members_of(busmap: list[BusmapRow]) -> dict[int, list[int]]:
     for row in busmap:
         out.setdefault(row.cluster_bus_uid, []).append(row.original_bus_uid)
     return out
+
+
+def _warn_static_schedules(
+    line_array: list[dict[str, Any]],
+    agg_lines: list[AggregatedLine],
+    merge_trees: dict[int, MergeNode],
+) -> None:
+    """Warn when equivalents replace lines that change over time by one
+    constant value (no ``reduced_tag``): an expansion counts from stage 1."""
+    fields = ("active", "voltage", "tap_ratio", "reactance", "resistance")
+    varying = {
+        int(ln["uid"])
+        for ln in line_array
+        if any(isinstance(ln.get(f), (str, list)) for f in (*fields, *_TMAX_FIELDS))
+    }
+    hit = 0
+    for eq in agg_lines:
+        members: set[int] = set()
+        for u in eq.absorbed:
+            tree = merge_trees.get(u)
+            members.update(tree.leaf_uids() if tree is not None else [u])
+        hit += bool(members & varying)
+    if hit:
+        logger.warning(
+            "%d equivalent line(s) replace lines with schedules by one constant "
+            "value (in service if ever active, largest capacity, mean X / R): "
+            "expansions count from the first stage.  Pass --reduced-tag to "
+            "write them per stage.",
+            hit,
+        )
 
 
 def _bus_ever_active(

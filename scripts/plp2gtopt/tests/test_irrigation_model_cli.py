@@ -244,3 +244,47 @@ class TestWriterInjection:
         cfg: Dict[str, Any] = {}
         w._inject_spill_refs(cfg, {"a": "LMAULE", "b": "COLBUN"})
         assert cfg == {"a": "waterway('LMAULE_ver_1_3').flow"}
+
+
+class TestSignForm:
+    """--irrigation-sign-form and the method that picks its default."""
+
+    def test_cli_flag(self, monkeypatch):
+        assert _opts([str(_MIN)], monkeypatch)["irrigation_sign_form"] is None
+        for form in ("balance_cost", "legacy"):
+            opts = _opts([str(_MIN), "--irrigation-sign-form", form], monkeypatch)
+            assert opts["irrigation_sign_form"] == form
+
+    def test_method_and_form_stamped(self):
+        w = _Writer({}, {"method": "cascade", "irrigation_sign_form": None})
+        cfg: Dict[str, Any] = {}
+        w._inject_irrigation_model(cfg)
+        assert cfg == {"method": "cascade"}
+        w = _Writer({}, {"method": "cascade", "irrigation_sign_form": "legacy"})
+        cfg = {}
+        w._inject_irrigation_model(cfg)
+        assert cfg == {"method": "cascade", "irrigation_sign_form": "legacy"}
+
+    @pytest.mark.parametrize("where", ["options", "planning"])
+    def test_hydro_use_value_forbidden(self, where):
+        options: Dict[str, Any] = {"method": "cascade"}
+        w = _Writer({}, options)
+        if where == "options":
+            options["model_options"] = {"hydro_use_value": 20.0}
+        else:
+            w.planning["options"] = {"model_options": {"hydro_use_value": 20.0}}
+        with pytest.raises(ValueError, match="hydro_use_value"):
+            w._inject_irrigation_model({})
+
+    def test_hydro_use_value_allowed_under_legacy(self):
+        w = _Writer(
+            {},
+            {
+                "method": "cascade",
+                "irrigation_sign_form": "legacy",
+                "model_options": {"hydro_use_value": 20.0},
+            },
+        )
+        cfg: Dict[str, Any] = {}
+        w._inject_irrigation_model(cfg)
+        assert cfg["irrigation_sign_form"] == "legacy"

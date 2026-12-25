@@ -377,46 +377,6 @@ TEST_CASE("sddp_cut_recovery_mode explicit values")  // NOLINT
   }
 }
 
-// ─── StateVariableLookupMode ────────────────────────────────────────────────
-
-TEST_CASE(
-    "StateVariableLookupMode enum from_name and name round-trip")  // NOLINT
-{
-  using namespace gtopt;
-
-  CHECK(enum_from_name<StateVariableLookupMode>("warm_start")
-            .value_or(StateVariableLookupMode::cross_phase)
-        == StateVariableLookupMode::warm_start);
-  CHECK(enum_from_name<StateVariableLookupMode>("cross_phase")
-            .value_or(StateVariableLookupMode::warm_start)
-        == StateVariableLookupMode::cross_phase);
-  CHECK_FALSE(enum_from_name<StateVariableLookupMode>("unknown").has_value());
-
-  CHECK(enum_name(StateVariableLookupMode::warm_start) == "warm_start");
-  CHECK(enum_name(StateVariableLookupMode::cross_phase) == "cross_phase");
-}
-
-TEST_CASE("sddp_state_variable_lookup_mode default is warm_start")  // NOLINT
-{
-  using namespace gtopt;
-
-  const PlanningOptionsLP opts(PlanningOptions {});
-  CHECK(opts.sddp_state_variable_lookup_mode()
-        == StateVariableLookupMode::warm_start);
-}
-
-TEST_CASE("sddp_state_variable_lookup_mode cross_phase when set")  // NOLINT
-{
-  using namespace gtopt;
-
-  PlanningOptions raw;
-  raw.sddp_options.state_variable_lookup_mode =
-      StateVariableLookupMode::cross_phase;
-  const PlanningOptionsLP opts(std::move(raw));
-  CHECK(opts.sddp_state_variable_lookup_mode()
-        == StateVariableLookupMode::cross_phase);
-}
-
 // ─── MonthType: English + Spanish, full + abbrev, case-insensitive ──────────
 
 TEST_CASE("MonthType accepts English full names, case-insensitive")  // NOLINT

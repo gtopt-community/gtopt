@@ -36,6 +36,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
@@ -63,6 +64,8 @@ inline constexpr std::string_view credential_format = "gtopt-case-credential";
 inline constexpr int credential_format_version = 1;
 inline constexpr std::string_view credential_file_name = "gtopt_case.cred.json";
 inline constexpr std::string_view signature_suffix = ".minisig";
+/// Largest case credential read (about 200 bytes per certified file).
+inline constexpr std::size_t credential_max_bytes = 64UZ * 1024 * 1024;
 
 /// Trust directory of the case-signing keys (see
 /// docs/design/certification-spec.md for why it is separate from the cut keys).

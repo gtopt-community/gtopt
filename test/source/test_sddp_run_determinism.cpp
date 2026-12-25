@@ -6,7 +6,7 @@
  * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
  *            see LICENSING.md
  *
- *: with `basis_cross_mode = full_cross` two runs of the CEN
+ * with `basis_cross_mode = full_cross` two runs of the CEN
  * 2y case gave different per-cell objectives and outputs on an older
  * tree.  Scenes run in parallel, so any dependence on which thread
  * finishes first shows up as a run-to-run difference.  These tests run

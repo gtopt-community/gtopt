@@ -230,6 +230,27 @@ SimulationLP::SimulationLP(const Simulation& simulation,
                 return StrongIndexVector<PhaseIndex, integer_variable_map_t>(
                     m_phase_array_.size());
               })))
+    , m_global_integer_pending_(
+          std::ranges::to<global_integer_variable_pending_t>(
+              iota_range<Size>(0, m_scene_array_.size())
+              | std::views::transform(
+                  [&](const auto&)
+                  {
+                    return StrongIndexVector<PhaseIndex,
+                                             integer_variable_pending_t>(
+                        m_phase_array_.size());
+                  })))
+    , m_aperture_integer_pending_(
+          std::ranges::to<global_integer_variable_pending_t>(
+              iota_range<Size>(0, m_scene_array_.size())
+              | std::views::transform(
+                  [&](const auto&)
+                  {
+                    return StrongIndexVector<PhaseIndex,
+                                             integer_variable_pending_t>(
+                        m_phase_array_.size());
+                  })))
+    , m_integer_cell_sync_(2 * m_scene_array_.size() * m_phase_array_.size())
     , m_ampl_lp_cells_(std::ranges::to<ampl_lp_registry_t>(
           iota_range<Size>(0, m_scene_array_.size())
           | std::views::transform(
@@ -312,6 +333,24 @@ void SimulationLP::log_dropped_term_summary() const
         "value is not carried across phases, so the row is not emitted at "
         "that block (a ramp is not enforced across the phase boundary) "
         "({})",
+        name,
+        total,
+        detail);
+  }
+
+  const auto skipped = skipped_constraint_counts();
+  for (const auto& [name, reasons] : skipped) {
+    std::size_t total = 0;
+    std::string detail;
+    for (const auto& [reason, count] : reasons) {
+      total += count;
+      detail +=
+          std::format("{}{}: {}", detail.empty() ? "" : ", ", reason, count);
+    }
+    SPDLOG_WARN(
+        "user_constraint '{}': not emitted in {} cell(s) — it references "
+        "elements this level does not build, and a row without those terms "
+        "would constrain the rest on its own ({})",
         name,
         total,
         detail);

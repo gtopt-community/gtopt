@@ -14,8 +14,13 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from gtopt_shared.future_cost import resolve_legacy_future_cost_keys
+from gtopt_shared.future_cost import (
+    BOUNDARY_CUT_FILTERS,
+    BOUNDARY_CUTS_MODES,
+    resolve_legacy_future_cost_keys,
+)
 from gtopt_shared.json_input import load_json, logical_json_path
+from ._paths import options_block
 
 log = logging.getLogger(__name__)
 
@@ -39,10 +44,11 @@ _VALID_RECOVERY_MODES = {"none", "cuts", "full"}
 # docs/formulation/sddp-cut-validity.md section 7) -- gtopt now hard-errors.
 # "markov" (opt-in, experimental) additionally requires markov_states +
 # markov_transition in sddp_options (docs/formulation/sddp-markov.md).
-# "one_phi" (opt-in): PLP one-phi sharing; gtopt refuses it at start-up when
-# the scenes do not share the same future.
+# "one_phi" (opt-in): PLP one-phi sharing; gtopt warns at start-up when the
+# scenes do not share the same future (the shared cuts are then an
+# approximation, PLP-like) and runs it anyway.
 _VALID_CUT_SHARING_MODES = {"none", "multicut", "markov", "one_phi", "exchangeable"}
-_VALID_FORWARD_SAMPLING_MODES = {"persistent", "resampled"}
+_VALID_FORWARD_SAMPLING_MODES = {"persistent", "resampled", "apertures"}
 _VALID_INTEGER_CUTS_MODES = {"none", "strengthened"}
 # Canonical names + back-compat aliases (warm_start -> warm,
 # barrier -> reduced_cost); mirrors `aperture_solve_mode_entries`
@@ -69,7 +75,8 @@ _VALID_ELASTIC_MODES = {
     "elastic_recursive",
     "farkas_recursive",  # deprecated alias for elastic_recursive
 }
-_VALID_BOUNDARY_MODES = {"noload", "separated", "combined", "phi_expectation"}
+_VALID_BOUNDARY_MODES = frozenset(BOUNDARY_CUTS_MODES)
+_VALID_CUT_FILTERS = frozenset(BOUNDARY_CUT_FILTERS)
 
 
 def sanitized_path_for(json_path: Path) -> Path:
@@ -285,13 +292,6 @@ def _validate_sddp_options(sddp: dict, messages: list[str]) -> None:
                     "(validate_markov_config)"
                 )
 
-    svlm = sddp.get("state_variable_lookup_mode")
-    if svlm is not None and svlm not in ("warm_start", "cross_phase"):
-        messages.append(
-            f"WARN: sddp state_variable_lookup_mode='{svlm}' not in "
-            "{'warm_start', 'cross_phase'}"
-        )
-
     timeout = sddp.get("aperture_timeout")
     if timeout is not None and timeout < 0:
         messages.append("FIX: sddp aperture_timeout must be >= 0, setting to 0")
@@ -346,6 +346,12 @@ def _validate_future_cost(data: dict, messages: list[str]) -> None:
         messages.append(
             f"WARN: future_cost_array mode='{mode}' not in "
             f"{sorted(_VALID_BOUNDARY_MODES)}"
+        )
+    cut_filter = element.get("cut_filter")
+    if cut_filter and cut_filter not in _VALID_CUT_FILTERS:
+        messages.append(
+            f"WARN: future_cost_array cut_filter='{cut_filter}' not in "
+            f"{sorted(_VALID_CUT_FILTERS)}"
         )
 
 
@@ -606,7 +612,7 @@ def is_certified_case(json_path: Path) -> bool:
         data = load_json(json_path)
     except (OSError, json.JSONDecodeError):
         return False
-    integ = (data.get("options") or {}).get("integrity_options") or {}
+    integ = options_block(data, "integrity_options")
     return bool(isinstance(integ, dict) and integ.get("case_credential"))
 
 
@@ -652,7 +658,7 @@ def certified_overrides(
             log.info("  %s", msg)
 
     sets: list[str] = []
-    orig = data.get("options") or {}
+    orig = options_block(data)
     if compression:
         out_format = str(orig.get("output_format", "parquet")).lower()
         if out_format == "csv" and compression not in _CSV_CODECS:

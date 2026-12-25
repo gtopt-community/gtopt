@@ -54,6 +54,24 @@ inline constexpr StorageStateDefaults ammonia_storage {
     .use_state_variable = true,
     .daily_cycle = false,
 };
+// A diesel tank (terminal, plant, cargo at the berth) carries its stock
+// across stages and phases like stored water.
+inline constexpr StorageStateDefaults diesel_tank {
+    .use_state_variable = true,
+    .daily_cycle = false,
+};
+// A fuel-oil tank (refinery, port, plant day-tank) carries its stock
+// across stages and phases like a diesel tank.
+inline constexpr StorageStateDefaults fuel_oil_tank {
+    .use_state_variable = true,
+    .daily_cycle = false,
+};
+// A coal stockpile (port or plant yard) carries its stock across stages
+// and phases like a diesel tank.
+inline constexpr StorageStateDefaults coal_stockpile {
+    .use_state_variable = true,
+    .daily_cycle = false,
+};
 // A commodity stock (fuel tank, stockpile, the reservoir of a pumped
 // storage in an energy-system model) carries its level across stages.
 inline constexpr StorageStateDefaults commodity_storage {

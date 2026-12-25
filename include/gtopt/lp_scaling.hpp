@@ -300,6 +300,11 @@ struct ScalingState
   /// coefficients whose LP magnitude is below the validator's tiny
   /// threshold.
   bool drop_tiny_cut_coeffs {true};  // ::default_drop_tiny_cut_coeffs
+  /// `LpMatrixOptions::cut_coeff_raw_rel_eps` at load_flat() time: the
+  /// LP-raw (scaled) relative floor of `filter_cut_row` (0 = off).
+  double cut_coeff_raw_rel_eps {
+      1e-9,
+  };  // LpMatrixOptions::default_cut_coeff_raw_rel_eps
   /// Moved from flatten.  `shared_ptr` so shallow clones can share
   /// it with the source instead of value-copying — see `CloneKind`.
   /// Mutated only via `load_flat` (source-side, before any clones)

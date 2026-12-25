@@ -1,0 +1,70 @@
+# datacenter_planning_vsk7: user constraints (written by make_case.py; do not edit)
+param redundancy = 1.25;  # capacity redundancy factor [-]
+param air_share = 0.3;  # air share of the server heat [-]
+param q_ads_1 = 0.03477;  # MW_th/unit at T_gen 45.0 C, T_cond 22.0 C
+constraint ads_mode_1_avail:
+  carrier_process('ads').activity - decision_variable('ads_avail_1').value <= 0;
+param q_ads_2 = 0.02297;  # MW_th/unit at T_gen 45.0 C, T_cond 25.31 C
+constraint ads_mode_2_avail:
+  carrier_process('ads').activity_2 - decision_variable('ads_avail_2').value <= 0;
+param q_ads_3 = 0.04294;  # MW_th/unit at T_gen 47.7 C, T_cond 22.0 C
+constraint ads_mode_3_avail:
+  carrier_process('ads').activity_3 - decision_variable('ads_avail_3').value <= 0;
+param q_ads_4 = 0.03081;  # MW_th/unit at T_gen 47.7 C, T_cond 25.31 C
+constraint ads_mode_4_avail:
+  carrier_process('ads').activity_4 - decision_variable('ads_avail_4').value <= 0;
+param q_ads_5 = 0.05127;  # MW_th/unit at T_gen 50.41 C, T_cond 22.0 C
+constraint ads_mode_5_avail:
+  carrier_process('ads').activity_5 - decision_variable('ads_avail_5').value <= 0;
+param q_ads_6 = 0.03799;  # MW_th/unit at T_gen 50.41 C, T_cond 25.31 C
+constraint ads_mode_6_avail:
+  carrier_process('ads').activity_6 - decision_variable('ads_avail_6').value <= 0;
+param q_ads_7 = 0.05658;  # MW_th/unit at T_gen 52.21 C, T_cond 22.0 C
+constraint ads_mode_7_avail:
+  carrier_process('ads').activity_7 - decision_variable('ads_avail_7').value <= 0;
+param q_ads_8 = 0.04199;  # MW_th/unit at T_gen 51.98 C, T_cond 25.31 C
+constraint ads_mode_8_avail:
+  carrier_process('ads').activity_8 - decision_variable('ads_avail_8').value <= 0;
+constraint ads_avail_total:
+  decision_variable('ads_avail_1').value
+  + decision_variable('ads_avail_2').value
+  + decision_variable('ads_avail_3').value
+  + decision_variable('ads_avail_4').value
+  + decision_variable('ads_avail_5').value
+  + decision_variable('ads_avail_6').value
+  + decision_variable('ads_avail_7').value
+  + decision_variable('ads_avail_8').value
+  - carrier_process('ads').capainst <= 0;
+constraint cooling_redundancy "installed cooling >= redundancy x air heat load":
+  q_ads_1 * decision_variable('ads_avail_1').value + q_ads_2 * decision_variable('ads_avail_2').value + q_ads_3 * decision_variable('ads_avail_3').value + q_ads_4 * decision_variable('ads_avail_4').value + q_ads_5 * decision_variable('ads_avail_5').value + q_ads_6 * decision_variable('ads_avail_6').value + q_ads_7 * decision_variable('ads_avail_7').value + q_ads_8 * decision_variable('ads_avail_8').value
+  + carrier_process('vcr').capainst
+  - redundancy * air_share * (
+      0.24374 * carrier_process('servers').activity
+    + 0.2694575 * carrier_process('servers').activity_2
+    + 0.30368 * carrier_process('servers').activity_3
+    + 0.3476225 * carrier_process('servers').activity_4
+    + 0.4025 * carrier_process('servers').activity_5
+    + 0.24374 * carrier_process('servers_inter').activity
+    + 0.2694575 * carrier_process('servers_inter').activity_2
+    + 0.30368 * carrier_process('servers_inter').activity_3
+    + 0.3476225 * carrier_process('servers_inter').activity_4
+    + 0.4025 * carrier_process('servers_inter').activity_5
+    + 0.2 * carrier_process('servers_inter').activity_6
+    ) >= 0;
+param n_servers = 5.5;  # kservers
+param rho_max = 0.7;  # interactive busy share [-]
+constraint server_count "both classes share the servers":
+  carrier_process('servers').activity
+  + carrier_process('servers').activity_2
+  + carrier_process('servers').activity_3
+  + carrier_process('servers').activity_4
+  + carrier_process('servers').activity_5
+  + carrier_process('servers_inter').activity
+  + carrier_process('servers_inter').activity_2
+  + carrier_process('servers_inter').activity_3
+  + carrier_process('servers_inter').activity_4
+  + carrier_process('servers_inter').activity_5
+  + carrier_process('servers_inter').activity_6 <= n_servers;
+constraint interactive_headroom "busy <= rho_max x on":
+  (1 - rho_max) * (carrier_process('servers_inter').activity + carrier_process('servers_inter').activity_2 + carrier_process('servers_inter').activity_3 + carrier_process('servers_inter').activity_4 + carrier_process('servers_inter').activity_5)
+  - rho_max * carrier_process('servers_inter').activity_6 <= 0;

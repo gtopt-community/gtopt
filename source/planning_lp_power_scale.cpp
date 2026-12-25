@@ -447,7 +447,8 @@ void PlanningLP::auto_scale_power_areas(Planning& planning,
                            LineLP::QflowName,
                            LineLP::QLossDirName,
                            LineLP::QLossSegName,
-                           LineLP::BoundaryQAbsName})
+                           LineLP::BoundaryQAbsName,
+                           LineLP::BoundaryPinName})
     {
       add(line_cls, var, line.uid, line.name, s);
     }

@@ -10,7 +10,7 @@ tangents spread over the signed range, the LP loss must satisfy
 (tangent lower envelope, never above the physical quadratic = no
 fictitious loss).  The same holds when both buses are driven to a
 NEGATIVE price (a -0.4 $/MWh surplus injection at each bus) as long as
-``loss_cost_eps`` (1 $/MWh here) exceeds half the
+``loss_thermal_cost`` (1 $/MWh here, as in the CEN study) exceeds half the
 bus-price pair-sum.  ``piecewise_direct`` -- the PLP-replication mode --
 has no loss rows and burns energy in fictitious losses in that same
 negative-price setting, which is why it is NOT the plp2gtopt default.
@@ -94,7 +94,7 @@ def _solve(
             "output_file": case_json,
             "hydrologies": "1",
             "method": "mono",
-            "model_options": {"line_losses_mode": mode, "loss_cost_eps": 1.0},
+            "model_options": {"line_losses_mode": mode, "loss_thermal_cost": 1.0},
             "loss_tangents": loss_tangents,
         }
     )
@@ -102,7 +102,7 @@ def _solve(
     if negative_prices:
         # A curtailable -0.4 $/MWh surplus at BOTH buses makes it the
         # marginal unit everywhere: both bus prices = -0.4, so dumping
-        # 1 MWh into a loss column earns 0.4 $ (< loss_cost_eps = 1).
+        # 1 MWh into a loss column earns 0.4 $ (< loss_thermal_cost = 1).
         gens = case["system"]["generator_array"]
         for i, bus in enumerate((1, 2)):
             gens.append(

@@ -183,6 +183,11 @@ class DemandWriter(BaseWriter):
             return df, de
 
         df = pd.concat(series, axis=1)
+        if self.block_parser and self.block_parser.items:
+            # Blocks beyond the case horizon are ignored, as PLP does.
+            df = df.loc[
+                df.index.isin([int(b["number"]) for b in self.block_parser.items])
+            ]
         if self.block_parser:
             stage_series = pd.Series(
                 df.index.map(self.block_parser.get_stage_number).astype("int32"),

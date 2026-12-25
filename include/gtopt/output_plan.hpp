@@ -165,6 +165,10 @@ struct OutputPlan
   bool usable {true};
   std::string unusable_reason;
 
+  /// The kept (unplanned) types of this cell are in the
+  /// `SystemLP::output_plan_stats()` kept bytes already.
+  bool kept_counted {false};
+
   /// Compressed entry arrays (`compress`), or the whole plan but `types`
   /// and `usable` (`pack`); empty when resident.
   CompressedBuffer packed {};

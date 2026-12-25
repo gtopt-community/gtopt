@@ -41,6 +41,8 @@ namespace
   Planning pub = planning;
   const auto split = split_confidential(pub);
   pub.options.reserve_market_options.delta_array.clear();
+  // the table names every element, also the ones removed above
+  pub.element_origins.reset();
   std::string json_text;
   try {
     json_text = to_json_text(pub, "planning JSON");
@@ -168,6 +170,22 @@ std::string planning_options_to_json(const PlanningOptions& options)
     return to_json_text(redacted, "planning options");
   }
   return to_json_text(options, "planning options");
+}
+
+std::expected<std::string, std::string> options_json_text(
+    const Planning& planning)
+{
+  try {
+    // Confidential market mode: the operator delta / offer data of a
+    // sealed planning file never goes to stdout in the clear (the same
+    // redaction as every other options echo, `planning_options_to_json`).
+    PlanningOptions options = planning.options;
+    redact_confidential_options(options);
+    return to_json_text(options, "--check-options");
+  } catch (const daw::json::json_exception& ex) {
+    return std::unexpected(std::format(
+        "--check-options: JSON serialization error: {}", ex.what()));
+  }
 }
 
 }  // namespace gtopt

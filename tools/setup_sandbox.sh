@@ -31,6 +31,9 @@
 #                    the optional NLP plugin of the AC-OPF (ac_opf_solver
 #                    = ipopt; docs/methods/ac-opf.md)
 #   --no-highs       Skip the pinned HiGHS with HiPO (built by default)
+#   --highs-upstream Build upstream HiGHS (ERGO-Code tag v<pin>) instead of
+#                    the gtopt DSE fork gtopt-community/HiGHS-dse tag
+#                    gtopt-<pin>-dse.8 (the default, the HiGHS gtopt uses)
 #
 # Dependency groups (see also BUILDING.md):
 #   required  compilers (Clang 22 / GCC 14 fallback), clang-format-22,
@@ -44,10 +47,14 @@
 #             uv, Python scripts[dev,lint] (ruff, pylint, mypy, ty,
 #             pytest-cov, pytest-xdist, actionlint, shellcheck,
 #             pre-commit), ctcache (tools/install_ctcache.sh),
-#             HiGHS 1.16.1 WITH HiPO (+ OpenBLAS; METIS/AMD embedded),
-#             built from source by tools/build_highs_hipo.sh into
-#             ~/opt/highs-1.16.1 (or ~/opt/highs-1.16.1-hipo when the
-#             former holds a build without HiPO: never overwritten)
+#             HiGHS 1.16.1 WITH HiPO (+ OpenBLAS; METIS/AMD embedded):
+#             the gtopt DSE fork (github.com/gtopt-community/HiGHS-dse,
+#             tag gtopt-1.16.1-dse.8) built from source by
+#             tools/build_highs_hipo.sh --fork dse.8 into
+#             ~/opt/highs-1.16.1-dse.8-b2 (FindHiGHS prefers it); with
+#             --highs-upstream upstream 1.16.1 into ~/opt/highs-1.16.1 (or
+#             ~/opt/highs-1.16.1-hipo when the former holds a build
+#             without HiPO: never overwritten)
 #   optional  --with-docs, --with-julia, --with-sparse-lu, --with-ipopt; commercial / GPU LP solvers
 #             (CPLEX, Gurobi, MindOpt, cuOpt) and SCIP are never
 #             auto-installed -- see BUILDING.md.
@@ -104,6 +111,10 @@ WITH_JULIA=false
 WITH_SPARSE_LU=false
 WITH_IPOPT=false
 WITH_HIGHS=true
+# The HiGHS pin (tools/highs_pin.sh): HIGHS_PIN_VERSION and HIGHS_FORK,
+# the fork tag gtopt ships; --highs-upstream: HIGHS_FORK empty = upstream.
+# shellcheck source=tools/highs_pin.sh
+. "$SCRIPT_DIR/highs_pin.sh"
 DO_CONFIGURE=false
 DO_BUILD=false
 BUILD_TYPE=CIFast
@@ -128,6 +139,7 @@ while [[ $# -gt 0 ]]; do
     --with-sparse-lu) WITH_SPARSE_LU=true ;;
     --with-ipopt)   WITH_IPOPT=true ;;
     --no-highs)     WITH_HIGHS=false ;;
+    --highs-upstream) HIGHS_FORK="" ;;
     --no-python)    INSTALL_PYTHON=false ;;
     --configure)    DO_CONFIGURE=true ;;
     --build)        DO_CONFIGURE=true; DO_BUILD=true ;;
@@ -229,6 +241,17 @@ PIP_DOCS=(Pygments jinja2)
 # Optional sparse LU backends of the AC power flow (the builtin LU needs
 # nothing): KLU (LGPL, dlopen'd plugin), SuperLU (plugin), Eigen (headers).
 APT_SPARSE_LU=(libsuitesparse-dev libsuperlu-dev libeigen3-dev)
+# Imported by the integration-test validators (e2e_*_validate*, numstab_*);
+# versions come from scripts/pyproject.toml.
+TEST_PY_DEPS=(pandas pyarrow numpy pynacl)
+test_py_deps_ok() { "$1" -c "import pandas, pyarrow, numpy, nacl" &>/dev/null; }
+# Print the pinned requirement ("pandas>=2.0.0,<3.0") of each TEST_PY_DEPS.
+test_py_dep_specs() {
+  local d
+  for d in "${TEST_PY_DEPS[@]}"; do
+    grep -m1 -oE "\"${d}[<>=~][^\"]*\"" "$REPO_ROOT/scripts/pyproject.toml" | tr -d '"'
+  done
+}
 # Standalone Python CLIs: `uv tool install` (one isolated env per tool,
 # shims in ~/.local/bin -- works where the system Python has no pip).
 UV_TOOLS=(ruff ty==0.0.107 actionlint-py shellcheck-py pre-commit)
@@ -237,24 +260,33 @@ CLANG_TIDY_NEXT=23   # clang-tidy.yml TIDY_VERSION
 
 # ── HiGHS with HiPO (required since gtopt 1.4.0) ─────────────────────────────
 # The pinned HiGHS must have HiPO (the parallel interior point of gtopt's
-# `barrier`).  ~/opt/highs-<pin> is FindHiGHS's default; a host whose
+# `barrier`).  Default: the gtopt DSE fork (gtopt-community/HiGHS-dse, tag
+# gtopt-<pin>-$HIGHS_FORK) in ~/opt/highs-<pin>-$HIGHS_FORK-$HIGHS_RECIPE,
+# the prefix FindHiGHS prefers (a new recipe = a new prefix: an older
+# layout in use by other jobs is never overwritten).  --highs-upstream: upstream HiGHS;
+# ~/opt/highs-<pin> is FindHiGHS's upstream default; a host whose
 # ~/opt/highs-<pin> was built WITHOUT HiPO gets ~/opt/highs-<pin>-hipo
 # instead (FindHiGHS prefers it) -- the old prefix is never overwritten,
 # so jobs using it keep running.
-HIGHS_PIN=1.16.1
+HIGHS_PIN=$HIGHS_PIN_VERSION
 HIGHS_PLAIN_PREFIX="$HOME/opt/highs-${HIGHS_PIN}"
 HIGHS_HIPO_PREFIX="$HOME/opt/highs-${HIGHS_PIN}-hipo"
+HIGHS_FORK_PREFIX="$HOME/opt/highs-${HIGHS_PIN}-${HIGHS_FORK}-${HIGHS_RECIPE}"
 highs_hipo_found() {  # prints the prefix with HiPO, rc 1 if none
-  local d
-  for d in "$HIGHS_HIPO_PREFIX" "$HIGHS_PLAIN_PREFIX"; do
-    if bash "$REPO_ROOT/tools/build_highs_hipo.sh" --check "$d" &>/dev/null; then
+  local d cands=("$HIGHS_HIPO_PREFIX" "$HIGHS_PLAIN_PREFIX")
+  local -a fork_arg=()
+  [[ -n $HIGHS_FORK ]] && cands=("$HIGHS_FORK_PREFIX") fork_arg=(--fork "$HIGHS_FORK")
+  for d in "${cands[@]}"; do
+    if bash "$REPO_ROOT/tools/build_highs_hipo.sh" --check "$d" "${fork_arg[@]}" &>/dev/null; then
       echo "$d"; return 0
     fi
   done
   return 1
 }
 highs_hipo_target() {  # where a missing HiPO build goes
-  if [[ -e "$HIGHS_PLAIN_PREFIX/include/highs/HConfig.h" ]]; then
+  if [[ -n $HIGHS_FORK ]]; then
+    echo "$HIGHS_FORK_PREFIX"
+  elif [[ -e "$HIGHS_PLAIN_PREFIX/include/highs/HConfig.h" ]]; then
     echo "$HIGHS_HIPO_PREFIX"
   else
     echo "$HIGHS_PLAIN_PREFIX"
@@ -335,10 +367,10 @@ if $CHECK_ONLY; then
   # that has them (GTOPT_TEST_PYTHON, venv, then PATH).
   test_py="${GTOPT_TEST_PYTHON:-${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/python}}"
   test_py="${test_py:-python3}"
-  if "$test_py" -c "import pandas, pyarrow, numpy" &>/dev/null; then
-    ok "test Python deps: pandas, pyarrow, numpy ($test_py)"
+  if test_py_deps_ok "$test_py"; then
+    ok "test Python deps: ${TEST_PY_DEPS[*]} ($test_py)"
   else
-    missing_other+=("pandas/pyarrow/numpy for $test_py: uv pip install -e \"./scripts[dev]\" (or set GTOPT_TEST_PYTHON)")
+    missing_other+=("pandas/pyarrow/numpy/pynacl for $test_py: uv pip install -e \"./scripts[dev]\" (or set GTOPT_TEST_PYTHON)")
     req_missing=1
   fi
   ctc="${CTCACHE_HOME:-$HOME/.local/opt/ctcache}"
@@ -355,7 +387,7 @@ if $CHECK_ONLY; then
     if [[ -e "$HIGHS_PLAIN_PREFIX/include/highs/HConfig.h" ]]; then
       warn "$HIGHS_PLAIN_PREFIX has HiGHS WITHOUT HiPO (barrier = serial IPX)"
     fi
-    missing_other+=("HiGHS ${HIGHS_PIN} with HiPO: bash tools/build_highs_hipo.sh --prefix $(highs_hipo_target)  (or bash tools/setup_sandbox.sh)")
+    missing_other+=("HiGHS ${HIGHS_PIN} with HiPO: bash tools/build_highs_hipo.sh --prefix $(highs_hipo_target)${HIGHS_FORK:+ --fork $HIGHS_FORK}  (or bash tools/setup_sandbox.sh)")
     req_missing=1
   fi
   echo "== Optional: --with-docs"
@@ -586,8 +618,21 @@ if $INSTALL_PYTHON; then
   uv pip install --system --break-system-packages -q -e "./scripts[dev,lint]" 2>/dev/null \
     || uv pip install --system -q -e "./scripts[dev,lint]" 2>/dev/null \
     || pip install --break-system-packages -q -e "./scripts[dev,lint]" 2>/dev/null \
-    || { warn "Python scripts dep install failed -- CTest fixture will install them (slower)."; }
-  ok "Python scripts dev dependencies installed"
+    || warn "scripts[dev,lint] was not installed in the system Python (no write access?)"
+  # Without root the system Python is read-only: the user site is enough for
+  # the integration tests.
+  if ! test_py_deps_ok python3; then
+    mapfile -t specs < <(test_py_dep_specs)
+    uv pip install -q --python "$(command -v python3)" --break-system-packages \
+      --target "$(python3 -m site --user-site)" "${specs[@]}" \
+      || warn "could not install ${specs[*]}"
+  fi
+  if test_py_deps_ok python3; then
+    ok "test Python deps: ${TEST_PY_DEPS[*]}"
+  else
+    warn "python3 cannot import ${TEST_PY_DEPS[*]}: the integration tests will fail"
+    exit 1
+  fi
   for t in "${UV_TOOLS[@]}"; do
     uv tool install -q "$t" 2>/dev/null || warn "uv tool install $t failed"
   done
@@ -634,7 +679,9 @@ if $WITH_HIGHS; then
   else
     hp=$(highs_hipo_target)
     log "Building HiGHS ${HIGHS_PIN} with HiPO into $hp (~5-10 min)..."
-    if bash tools/build_highs_hipo.sh --prefix "$hp"; then
+    fork_args=()
+    [[ -n $HIGHS_FORK ]] && fork_args=(--fork "$HIGHS_FORK")
+    if bash tools/build_highs_hipo.sh --prefix "$hp" "${fork_args[@]}"; then
       ok "HiGHS ${HIGHS_PIN} with HiPO at $hp"
     else
       warn "HiGHS with HiPO build failed; see BUILDING.md (HiGHS)"

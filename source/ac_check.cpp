@@ -38,7 +38,9 @@
 #include <variant>
 #include <vector>
 
-#include <arrow/api.h>
+#if GTOPT_USE_ARROW
+#  include <arrow/api.h>
+#endif
 #include <gtopt/ac_check.hpp>
 #include <gtopt/ac_network.hpp>
 #include <gtopt/ac_opf_system.hpp>
@@ -63,6 +65,7 @@
 #include <gtopt/reserve_zone_lp.hpp>
 #include <gtopt/saturating.hpp>
 #include <gtopt/solver_monitor.hpp>
+#include <gtopt/sparse_lu_dump.hpp>
 #include <gtopt/system_lp.hpp>
 #include <gtopt/work_pool.hpp>
 
@@ -443,6 +446,8 @@ AcCheckConfig AcCheckConfig::from(const ModelOptions& mo)
         std::format("ac_check_tie_mode must be merge or floor (got '{}')", tm));
   }
   c.lu_growth_limit = mo.ac_check_lu_growth_limit.value_or(c.lu_growth_limit);
+  c.lu_threshold_fallback =
+      mo.ac_check_lu_threshold_fallback.value_or(c.lu_threshold_fallback);
   if (!std::isfinite(c.lu_growth_limit)
       || (c.lu_growth_limit != 0.0 && c.lu_growth_limit < 1.0))
   {
@@ -658,6 +663,9 @@ struct StageTemplate
   /// tie merge: per AC bus, the planning bus with a `reference_theta`
   /// merged into it (−1: none)
   std::vector<int> ref_bus;
+  /// per AC bus, its `Bus.voltage` [kV] (0: unset); the LU dump's
+  /// physical units (GTOPT_LU_DUMP_DIR), filled only when it is on
+  std::vector<double> bus_kv;
   /// the AC bus of planning bus @p i
   [[nodiscard]] int ac_bus(int i) const noexcept
   {
@@ -670,6 +678,10 @@ struct StageTemplate
 struct BlockData
 {
   BlockUid bu {};
+  /// scenario and stage of the block (the LU dump label: block uids
+  /// repeat across the scenarios / stages solved in parallel)
+  ScenarioUid su {};
+  StageUid tu {};
   double duration {1.0};
   std::vector<double> p_inj;  ///< scheduled net injection [MW]
   std::vector<double> q_cons;  ///< fixed consumed Q [MVAr]
@@ -2176,14 +2188,24 @@ public:
           "no reactive investment");
       return 0;
     }
-    const auto sol = li.get_col_sol();
+    // The deficits are read before any candidate is added: add_col resizes
+    // the backend's solution vector and leaves the get_col_sol() view
+    // dangling (ASan heap-use-after-free, nightly 2026-12-18, "AC check:
+    // voltage deficits invest in reactive support").
+    std::vector<const Key*> deficits;
+    {
+      const auto sol = li.get_col_sol();
+      for (const auto& [key, col] : st.vslack) {
+        const auto c = static_cast<std::size_t>(col.value_of());
+        if (c < sol.size() && sol[col] > 1e-6 && st.vrow.contains(key)) {
+          deficits.push_back(&key);
+        }
+      }
+    }
     const auto first = m_dyn_.size();
     int added = 0;
-    for (const auto& [key, col] : st.vslack) {
-      const auto c = static_cast<std::size_t>(col.value_of());
-      if (c >= sol.size() || !(sol[col] > 1e-6) || !st.vrow.contains(key)) {
-        continue;
-      }
+    for (const auto* key_ptr : deficits) {
+      const auto& key = *key_ptr;
       const auto it = st.vsites.find(key);
       const auto* sg = find_stage(std::get<2>(key));
       if (it == st.vsites.end() || sg == nullptr) {
@@ -2448,6 +2470,7 @@ public:
     ws.lu.profile = m_cfg_.lu_profile;
     ws.lu.pivot_mode = m_cfg_.lu_pivot_mode;
     ws.lu.growth_limit = m_cfg_.lu_growth_limit;
+    ws.lu.threshold_fallback = m_cfg_.lu_threshold_fallback;
     ws.symbolics = &m_symbolics_;
     int changes = 0;
     for (const auto& scenario : m_system_.scene().scenarios()) {
@@ -3255,6 +3278,24 @@ private:
         }
       }
     }
+    if (sparse_lu::dump_enabled()) {
+      const auto nsys = m_buses_.size();
+      std::size_t nac = nsys;
+      if (!tpl.bus_map.empty()) {
+        nac = 0;
+        for (const int a : tpl.bus_map) {
+          nac = std::max(nac, static_cast<std::size_t>(a) + 1);
+        }
+      }
+      tpl.bus_kv.assign(nac, 0.0);
+      for (std::size_t i = 0; i < nsys; ++i) {
+        const auto a =
+            tpl.bus_map.empty() ? i : static_cast<std::size_t>(tpl.bus_map[i]);
+        if (a < nac && tpl.bus_kv[a] == 0.0) {
+          tpl.bus_kv[a] = m_buses_[i]->bus().voltage.value_or(0.0);
+        }
+      }
+    }
     tpl.branches.reserve(net.branches.size());
     for (const auto& lb : net.branches) {
       tpl.branches.push_back({
@@ -3393,6 +3434,8 @@ private:
     { return sol[static_cast<std::size_t>(c.value_of())]; };
     BlockData bd;
     bd.bu = bu;
+    bd.su = scenario.uid();
+    bd.tu = stage.uid();
     bd.duration = block.duration();
     bd.p_inj.assign(nb, 0.0);
     bd.q_cons.assign(nb, 0.0);
@@ -3956,8 +3999,18 @@ private:
       max_rounds += c.controlled && !c.continuous ? c.nmax : 0;
     }
     max_rounds = std::min(max_rounds, 64);
+    int island_no = 0;
     for (const auto& [root, members] : islands) {
       std::ignore = root;
+      // GTOPT_LU_DUMP_DIR: name the Jacobians of this scenario, stage,
+      // block and island (scenarios / stages run in parallel and reuse
+      // block uids: without s / t their dumps overwrote each other)
+      std::optional<sparse_lu::DumpLabel> dump_label;
+      if (sparse_lu::dump_enabled()) {
+        dump_label.emplace(ac_check_lu_dump_label(
+            bd.su, bd.tu, bd.bu, island_no, members.size()));
+      }
+      ++island_no;
       if (!solve_island(tpl,
                         bd,
                         members,
@@ -4557,6 +4610,15 @@ private:
     net.v_set.assign(n, nan_v);
     net.q_min.assign(n, 0.0);
     net.q_max.assign(n, 0.0);
+    if (!tpl.bus_kv.empty()) {
+      // LU dump metadata: P / Q in MW / MVAr (p.u. on 1 MVA), |V| on kV
+      net.base_mva = 1.0;
+      net.v_base_kv.assign(n, 0.0);
+      for (std::size_t q = 0; q < n; ++q) {
+        const auto i = static_cast<std::size_t>(members[q]);
+        net.v_base_kv[q] = i < tpl.bus_kv.size() ? tpl.bus_kv[i] : 0.0;
+      }
+    }
     std::vector<double> gen_p(n, 0.0);
     std::vector<double> pv_pmax(n, 0.0);
     for (std::size_t q = 0; q < n; ++q) {
@@ -5233,6 +5295,7 @@ private:
       ws.lu.profile = m_cfg_.lu_profile;
       ws.lu.pivot_mode = m_cfg_.lu_pivot_mode;
       ws.lu.growth_limit = m_cfg_.lu_growth_limit;
+      ws.lu.threshold_fallback = m_cfg_.lu_threshold_fallback;
       ws.symbolics = &m_symbolics_;
       std::vector<acpf::Complex> prev;  // the previous converged block
       for (const auto c : t.blocks) {
@@ -6514,6 +6577,7 @@ void write_report(const SystemLP& system,
 /// change.  It can reach millions of rows (passes x zones x blocks x
 /// buses with `ac_check_blocks = all`), so it follows `output_format` /
 /// `output_compression` through the element-output writer.
+#if GTOPT_USE_ARROW
 [[nodiscard]] arrow::Result<std::shared_ptr<arrow::Table>> calibration_table(
     const std::vector<AcChecker::CalRecord>& records)
 {
@@ -6564,6 +6628,54 @@ void write_report(const SystemLP& system,
   });
   return arrow::Table::Make(schema, arrays);
 }
+#else
+[[nodiscard]] ArrowTable calibration_table(
+    const std::vector<AcChecker::CalRecord>& records)
+{
+  Int32Builder pass;
+  StringBuilder zone;
+  StringBuilder quantity;
+  Int32Builder scenario;
+  Int32Builder stage;
+  Int32Builder block;
+  StringBuilder bus;
+  DoubleBuilder before;
+  DoubleBuilder after;
+  DoubleBuilder deficit;
+  for (const auto& r : records) {
+    pass.append(r.pass);
+    zone.append(r.zone);
+    quantity.append(r.quantity);
+    scenario.append(r.scenario.value());
+    stage.append(r.stage.value());
+    block.append(r.block.value());
+    bus.append(r.bus);
+    before.append(r.before);
+    after.append(r.after);
+    deficit.append(r.deficit);
+  }
+  return make_table({{.name = "pass", .type = ColumnType::int32},
+                     {.name = "zone", .type = ColumnType::string},
+                     {.name = "quantity", .type = ColumnType::string},
+                     {.name = "scenario", .type = ColumnType::int32},
+                     {.name = "stage", .type = ColumnType::int32},
+                     {.name = "block", .type = ColumnType::int32},
+                     {.name = "bus", .type = ColumnType::string},
+                     {.name = "before", .type = ColumnType::float64},
+                     {.name = "after", .type = ColumnType::float64},
+                     {.name = "deficit", .type = ColumnType::float64}},
+                    {pass.finish(),
+                     zone.finish(),
+                     quantity.finish(),
+                     scenario.finish(),
+                     stage.finish(),
+                     block.finish(),
+                     bus.finish(),
+                     before.finish(),
+                     after.finish(),
+                     deficit.finish()});
+}
+#endif
 
 void write_calibration(const SystemLP& system,
                        const std::vector<AcChecker::CalRecord>& records)
@@ -6577,6 +6689,7 @@ void write_calibration(const SystemLP& system,
                     system.scene().uid(),
                     system.phase().uid());
   const auto table = calibration_table(records);
+#if GTOPT_USE_ARROW
   const auto status = table.ok()
       ? write_output_table(
             options.output_format(), stem, *table, options.output_compression())
@@ -6585,9 +6698,23 @@ void write_calibration(const SystemLP& system,
     SPDLOG_WARN(
         "AC check: cannot write '{}': {}", stem.string(), status.ToString());
   }
+#else
+  if (!table) {
+    SPDLOG_WARN("AC check: cannot write '{}': calibration table failed",
+                stem.string());
+    return;
+  }
+  const auto status = write_output_table(
+      options.output_format(), stem, table, options.output_compression());
+  if (!status.has_value()) {
+    SPDLOG_WARN(
+        "AC check: cannot write '{}': {}", stem.string(), status.error());
+  }
+#endif
 }
 
 /// Column builders of one operating-point table.
+#if GTOPT_USE_ARROW
 class OpTableBuilder
 {
 public:
@@ -6670,6 +6797,82 @@ private:
   std::vector<std::unique_ptr<arrow::DoubleBuilder>> m_nums_;
   arrow::StringBuilder m_text_;
 };
+#else
+class OpTableBuilder
+{
+public:
+  void key(const OperatingPoints::Key3& k, Uid uid)
+  {
+    m_scenario_.append(k.scenario);
+    m_stage_.append(k.stage);
+    m_block_.append(k.block);
+    m_uid_.append(static_cast<std::int32_t>(uid));
+  }
+  void num(std::size_t col, double v) { slot(m_nums_, col).append(v); }
+  void flag(std::size_t col, std::int32_t v) { slot(m_ints_, col).append(v); }
+  void str(std::string_view v) { m_text_.append(v); }
+
+  /// key columns, then the int, number and text columns by name
+  [[nodiscard]] ArrowTable finish(std::string_view uid_name,
+                                  const std::vector<std::string>& int_names,
+                                  const std::vector<std::string>& num_names,
+                                  std::string_view text_name = {})
+  {
+    for (std::size_t c = 0; c < int_names.size(); ++c) {
+      (void)slot(m_ints_, c);
+    }
+    for (std::size_t c = 0; c < num_names.size(); ++c) {
+      (void)slot(m_nums_, c);
+    }
+    std::vector<Field> fields {
+        {.name = "scenario", .type = ColumnType::int32},
+        {.name = "stage", .type = ColumnType::int32},
+        {.name = "block", .type = ColumnType::int32},
+    };
+    std::vector<std::shared_ptr<ColumnArray>> arrays;
+    arrays.push_back(m_scenario_.finish());
+    arrays.push_back(m_stage_.finish());
+    arrays.push_back(m_block_.finish());
+    if (!uid_name.empty()) {
+      fields.push_back(
+          {.name = std::string {uid_name}, .type = ColumnType::int32});
+      arrays.push_back(m_uid_.finish());
+    }
+    for (std::size_t c = 0; c < int_names.size(); ++c) {
+      fields.push_back({.name = int_names[c], .type = ColumnType::int32});
+      arrays.push_back(m_ints_[c]->finish());
+    }
+    for (std::size_t c = 0; c < num_names.size(); ++c) {
+      fields.push_back({.name = num_names[c], .type = ColumnType::float64});
+      arrays.push_back(m_nums_[c]->finish());
+    }
+    if (!text_name.empty()) {
+      fields.push_back(
+          {.name = std::string {text_name}, .type = ColumnType::string});
+      arrays.push_back(m_text_.finish());
+    }
+    return make_table(std::move(fields), std::move(arrays));
+  }
+
+private:
+  template<typename B>
+  static B& slot(std::vector<std::unique_ptr<B>>& cols, std::size_t col)
+  {
+    while (cols.size() <= col) {
+      cols.push_back(std::make_unique<B>());
+    }
+    return *cols[col];
+  }
+
+  Int32Builder m_scenario_;
+  Int32Builder m_stage_;
+  Int32Builder m_block_;
+  Int32Builder m_uid_;
+  std::vector<std::unique_ptr<Int32Builder>> m_ints_;
+  std::vector<std::unique_ptr<DoubleBuilder>> m_nums_;
+  StringBuilder m_text_;
+};
+#endif
 
 /// `ac_check_op_<class>_s*_p*` (`output_format`): the operating points
 /// of `ac_check_emit_operating_points` — units: V [p.u.], angle [rad],
@@ -6681,13 +6884,18 @@ void write_operating_points(const SystemLP& system, const OperatingPoints& op)
   std::error_code ec;
   sandbox_create_directories(dir, ec);
   const auto write = [&](std::string_view cls,
+#if GTOPT_USE_ARROW
                          arrow::Result<std::shared_ptr<arrow::Table>> table)
+#else
+                         const ArrowTable& table)
+#endif
   {
     const auto stem = dir
         / std::format("ac_check_op_{}_s{}_p{}",
                       cls,
                       system.scene().uid(),
                       system.phase().uid());
+#if GTOPT_USE_ARROW
     const auto status = table.ok()
         ? write_output_table(options.output_format(),
                              stem,
@@ -6698,6 +6906,14 @@ void write_operating_points(const SystemLP& system, const OperatingPoints& op)
       SPDLOG_WARN(
           "AC check: cannot write '{}': {}", stem.string(), status.ToString());
     }
+#else
+    const auto status = write_output_table(
+        options.output_format(), stem, table, options.output_compression());
+    if (!status.has_value()) {
+      SPDLOG_WARN(
+          "AC check: cannot write '{}': {}", stem.string(), status.error());
+    }
+#endif
   };
   {
     OpTableBuilder t;
@@ -6909,6 +7125,13 @@ std::expected<AcCheckStats, Error> ac_check_refine(
     SPDLOG_WARN(
         "AC check: ac_check_reoptimize_investment ignored with "
         "ac_check_derate_strategy = freeze");
+  }
+  if (cfg.mode == AcCheckMode::derate && !reopt && li.mip_fixed()) {
+    SPDLOG_WARN(
+        "AC check derate: the integer decisions (commitment, builds) stay "
+        "fixed at the first MIP solution, so the derated plan is optimal "
+        "for them only; ac_check_reoptimize_investment = true re-solves the "
+        "MIP");
   }
   const auto resolve_lp = [&]
   {
@@ -7448,6 +7671,17 @@ std::expected<AcCheckStats, Error> ac_check_refine(
       stats.resolve_seconds,
       stats.report_seconds);
   return stats;
+}
+
+std::string ac_check_lu_dump_label(
+    ScenarioUid su, StageUid tu, BlockUid bu, int island, std::size_t n_buses)
+{
+  return std::format("acpf_s{}_t{}_b{}_isl{}_n{}",
+                     su.value(),
+                     tu.value(),
+                     bu.value(),
+                     island,
+                     n_buses);
 }
 
 }  // namespace gtopt

@@ -1,3 +1,7 @@
 name,capacity_m3s,source_url,date,note
 RALCO,6700,https://www.biobiochile.cl/noticias/nacional/chile/2026/08/05/autoridades-llaman-a-la-calma-por-apertura-controlada-de-compuertas-del-embalse-ralco-en-alto-bio-bio.shtml,2026-08-05,"press report: capacidad maxima de vertimiento controlado; replace with operator/DGA figure when available"
-CIPRESES,400,https://es.wikipedia.org/wiki/Laguna_La_Invernada,2026-12-06,"Laguna La Invernada emergency spillway: puede evacuar 400 m3/s (Wikipedia; replace with operator/DGA data)"
+CIPRESES,400,https://www.memoriachilena.gob.cl/archivos2/pdfs/MC0037321.pdf,2026-12-23,"ENDESA 1955 Sistema hidroelectrico Cipreses p. 20 (same booklet in CEN Infotecnica, central Cipreses): Laguna La Invernada combined spillway, free crest 53 m at 1316 m s.n.m. + one 3.5 x 3 m gate, 400 m3/s, discharging to the rio Cipreses"
+ANGOSTURA,10200,https://api-infotecnica.coordinador.cl/v1/centrales/264/documentos/499565/,2026-12-21,"CEN Infotecnica plant report, 2.1.1: spillway designed for the 1:1000 year flood; bottom outlet 550 m3/s apart"
+PEHUENCHE,3620,https://api-infotecnica.coordinador.cl/v1/centrales/181/documentos/1357/,2026-12-21,"CEN Infotecnica annexes (Melado dam, car_peh.pdf): spillway design flow, 3 sector gates; outlet tunnel 280 m3/s apart"
+CANUTILLAR,450,https://api-infotecnica.coordinador.cl/v1/centrales/90/documentos/499568/,2026-12-21,"CEN Infotecnica plant report (Chapo lake): spillway design flow at 245.5 m a.s.l."
+MACHICURA,280,https://api-infotecnica.coordinador.cl/v1/centrales/94/documentos/499561/,2026-12-21,"CEN Infotecnica plant report, 2.1.1: spillway evacuation capacity"

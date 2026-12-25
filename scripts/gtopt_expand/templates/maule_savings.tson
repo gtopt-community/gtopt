@@ -145,7 +145,8 @@
     {% if sv %}
     {# Savings account in Colbún: deposit x0.98, cap = the season's  #}
     {# volume (<= 250), drained by the return and the spill          #}
-    {# deduction, zeroed at the expiry month (no carry-over, §4.a).  #}
+    {# deduction, zeroed at the expiry month (no carry-over, §4.a),  #}
+    {# also when the horizon starts in that month.                   #}
     {
       "name": "maule_vol_ahorro",
       "purpose": "irrigation",
@@ -154,7 +155,11 @@
       "fmax": {{ sv.vr_fmax }},
       "saving_rate": {{ sv.dep_fmax }},
       "use_state_variable": true,
+      {% if sv.forfeit %}
+      "forfeit": true,
+      {% endif %}
       "reset_month": {{ sv.expiry_month }},
+      "reset_at_start": true,
       "reset_value": 0.0
     }
     {% set first.v = false %}
@@ -168,6 +173,7 @@
       "saving_rate": {{ sv.dep_fmax }},
       "use_state_variable": true,
       "reset_month": {{ sv.pehuenche.expiry_month }},
+      "reset_at_start": true,
       "reset_value": 0.0
     }
     {% endif %}
@@ -183,6 +189,7 @@
       "fmax": 0.0,
       "use_state_variable": true,
       "reset_month": "september",
+      "reset_at_start": true,
       "bound_rule": {
         "reservoir": {{ sv.deficit.res_maule }},
         "segments": [

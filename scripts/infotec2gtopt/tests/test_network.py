@@ -18,6 +18,7 @@ from infotec2gtopt._network import (
     star_from_delta,
     tech_type,
 )
+from infotec2gtopt._parse import power_unit_factor
 from infotec2gtopt._quality import Policy
 from infotec2gtopt.tests.synthetic import (
     ficha,
@@ -761,3 +762,30 @@ def test_transformer2w_forced_rating_not_hidden_by_no_aplica() -> None:
     assert rate([]) == 100.0
     assert rate([na, f1]) == 125.0
     assert rate([f1, f2]) == 150.0
+
+
+def test_active_compensator_rating_in_kw_becomes_mvar() -> None:
+    """Infotécnica lists battery PCS as active compensators with their DC
+    rating in kW: 12800 kW is +-12.8 MVAr, never +-12800."""
+    raw = raw_fixture()
+    raw.lists["compensadores_activos"] = [
+        {"id": 7, "nombre": "CA S/E CENTRO ET1", "id_conexion": 101}
+    ]
+    kw = row(
+        2375, "16.3 Capacidad nominal potencia del banco de baterías (DC)", "12800"
+    )
+    kw["unidad_nemo"] = "[kW]"
+    raw.fichas[("compensadores-activos", 7, "general")] = ficha(
+        kw, row(2376, "16.4 Tensión nominal del punto de conexión al SI", "66")
+    )
+    net = build_network(raw, BuildOptions(as_of=date(2030, 1, 1)))
+    (u,) = [u for u in net.units if u.name == "CA S/E CENTRO ET1"]
+    assert (u.qmin, u.qmax) == (pytest.approx(-12.8), pytest.approx(12.8))
+
+
+def test_power_unit_factor() -> None:
+    assert power_unit_factor("[kW]") == pytest.approx(1e-3)
+    assert power_unit_factor("kVAr") == pytest.approx(1e-3)
+    assert power_unit_factor("[MVA]") == 1.0
+    assert power_unit_factor("[kV]") == 1.0
+    assert power_unit_factor(None) == 1.0

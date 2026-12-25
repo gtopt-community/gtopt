@@ -590,7 +590,7 @@ and resold at 214 USD/m³ (``diversion_value``): the net release cost is
         links=[Link("hydro", HR)],
         delivery_mode="uniform",
         surplus_mode="flare",
-        spillway_cost=0.0,
+        flare_om=0.0,
         room_bound=False,
         as_reservoir=True,
     )
@@ -813,22 +813,23 @@ the real signal that the take-or-pay schedule cannot be honoured.""",
         Cell(
             "lng_econ_room_reroute",
             "R room pressure",
-            "Reroute: part of the cargo is diverted at 3.21 USD/m³",
+            "Reroute: the cargo is sold at its net-back",
             _room_case("lng_econ_room_reroute", "reroute"),
             hand=_ROOM_DATA
             + """
 
-``reroute`` (3.21 USD/m³ < the 10 USD/m³ of burning against free
-solar): 60 % of the cargo (15 000 m³) is diverted, the CCGT stays off,
-solar serves the load.
+``reroute`` with the net-back contract (``diversion_value`` 197.95 =
+214 − 16.05 USD/m³ freight, ``diversion_cost`` 0): the landed gas is
+worth nothing here (free solar serves the load), so the **whole cargo
+is sold** (x = 1), the tank keeps its 30 000 m³ and the CCGT stays off.
 
-* LMP 0 USD/MWh; tank value −3.21 USD/m³ in weeks 1–2;
-* objective 5 350 000 + 48 150 = 5 398 150 USD;
-* diversion only because 3.21 < 10 = VOM / HR.""",
+* LMP 0 USD/MWh, tank value 0 USD/m³: no negative price;
+* objective 5 350 000 − 25 000 · 197.95 = 401 250 USD: the cargo loses
+  only its freight (16.05 USD/m³).""",
             expect={
-                "objective": 5398150.0,
+                "objective": 401250.0,
                 "lmp.b1": [0.0] * 3,
-                "release.gnl": [0.0, 0.6, 0.0],
+                "release.gnl": [0.0, 1.0, 0.0],
                 "gen.ccgt": [0.0] * 3,
             },
             compare=("lmp", "gen", "release"),
@@ -900,7 +901,7 @@ asymmetry tilts the room outlet further towards the flare.""",
         Cell(
             "lng_econ_room_regas_flare",
             "R room pressure",
-            "Regas capped under room pressure: burn to the cap, flare the rest",
+            "Regas capped under room pressure: the flare needs the vaporizers",
             _room_case(
                 "lng_econ_room_regas_flare",
                 "flare",
@@ -911,22 +912,15 @@ asymmetry tilts the room outlet further towards the flare.""",
             hand=_ROOM_DATA.replace("300 MW, free solar 300", "350 MW, free solar 100")
             + """
 
-Here the gas displaces coal (40 USD/MWh), so burning it is worth
-(40 − 3) / 0.3 = 123.33 USD/m³, but the send-out is capped at 60 m³/h
-(200 MW).  The CCGT runs at the cap, coal 50 MW is marginal (LMP 40),
-and the 4 920 m³ the cap leaves are flared (29.29 m³/h).
-
-* tank value −1.1 USD/m³ (week 1), LMP 40 USD/MWh;
-* send-out dual −(40 − 3 + 0.33) / 0.3 = −124.43 USD/m³ (week 1);
-* objective 6 665 812 USD.""",
-            expect={
-                "objective": 6665812.0,
-                "lmp.b1": [40.0] * 3,
-                "value.gnl": [-1.1, 0.0, 0.0],
-                "flare.gnl": [29.2857, 0.0, 0.0],
-                "sendout_dual.gnl": [-124.4333, -123.3333, -123.3333],
-            },
-            compare=("lmp", "value", "room", "flare", "gen"),
+The send-out (vaporizer) capacity is capped at 60 m³/h.  The flare is
+on the gas side, downstream of the vaporizers, so burning and flaring
+share the cap: at most 60 · 168 = 10 080 m³ leave the tank in week 1,
+less than the 15 000 m³ the room bound needs → **infeasible**.  A
+terminal short of vaporizer capacity cannot flare its way out of a
+cargo; the outlet for that is ``reroute`` (the cargo never lands).""",
+            expect={"status": "infeasible"},
+            compare=(),
+            e2e=False,
         ),
         Cell(
             "lng_econ_room_hard_bog",
@@ -944,15 +938,18 @@ and the 4 920 m³ the cap leaves are flared (29.29 m³/h).
 Boil-off 0.1 %/day and week 1 split in two half-weeks.  Holding the
 tank high in the first half-week boils off more gas, which the room
 bound then does not have to burn: the LP burns 287.93 MW, then
-300 MW (the load).  The BOG is a free outlet here (it is not priced),
-so it saves VOM: objective 5 498 157.63 USD (1 842 USD below hard
-without BOG).  In the second half-week the CCGT serves the whole load
-and its tank value is −10.035 USD/m³: LMP 3 − 0.3 · 10.035 =
-−0.0105 USD/MWh — slightly negative, bounded by the boil-off of one
-block (VOM · loss fraction).""",
+300 MW (the load).  The BOG is charged its handling cost
+(``boil_off_handling_cost``, default the flare O&M 1.1 USD/m³), still
+cheaper than burning against solar (VOM / HR = 10 USD/m³), so the
+trajectory is the same and the objective rises by exactly the BOG
+volume × 1.1 (568.5 m³ → 625.35 USD): 5 498 782.98 USD.  In the second
+half-week the CCGT serves the whole load and its tank value is
+−10.0313 USD/m³: LMP 3 − 0.3 · 10.0313 = −0.0094 USD/MWh — slightly
+negative, bounded by the boil-off of one block (VOM · loss fraction,
+less the handling cost the burn saves).""",
             expect={
-                "objective": 5498157.63,
-                "lmp.b1": [0.0, -0.0105, 0.0, 0.0],
+                "objective": 5498782.98,
+                "lmp.b1": [0.0, -0.0094, 0.0, 0.0],
                 "gen.ccgt": [287.927, 300.0, 0.0, 0.0],
             },
             compare=("lmp", "value", "room", "gen"),
@@ -990,15 +987,17 @@ def _d_cells() -> list[Cell]:
     for mode, outlet, obj in (
         ("hard", "burnt in the CCGT (10 USD/m³ of VOM)", 5550000.0),
         ("flare", "flared (1.1 USD/m³)", 5372000.0),
-        ("reroute", "rerouted at the ship (3.21 USD/m³)", 5414200.0),
+        ("reroute", "never landed: the late cargo is sold whole", 401250.0),
     ):
         extra = ""
         compare: tuple[str, ...] = ("lmp",)
         if mode == "reroute":
             extra = (
-                "\n\n``reroute`` is **not degenerate**: the release is a "
-                "decision on the ship itself (80 % of the cargo), "
-                "independent of the week."
+                "\n\n``reroute`` is **not degenerate**: the sale is a "
+                "decision on the ship itself (the net-back 197.95 USD/m³ "
+                "beats a landed value of 0), so the 20 000 m³ need not "
+                "leave; the cargo loses only its freight, "
+                "25 000 · 16.05 USD."
             )
             compare = ("lmp", "release", "gen")
         else:
@@ -1007,9 +1006,13 @@ def _d_cells() -> list[Cell]:
                 "at the same unit cost in any of weeks 1–3; any split is "
                 "optimal (a holding cost ±1e-4 USD/m³ flips it from week 1 to "
                 "week 3).  Only the objective and the prices are unique; "
-                "boil-off breaks the tie towards the latest week (the free "
-                "BOG sink), a small positive ``ecost`` (holding cost) "
-                "towards the earliest."
+                "a small positive ``ecost`` (holding cost) breaks the tie "
+                "towards the earliest week.  Boil-off handled at its "
+                "default cost (the flare O&M, 1.1 USD/m³) breaks it "
+                "towards the latest week under ``hard`` (boiling off is "
+                "cheaper than burning against solar, 10 USD/m³) and "
+                "leaves it tied under ``flare`` (same 1.1 USD/m³); only a "
+                "handling cost above the outlet cost moves the gas early."
             )
         cells.append(
             Cell(
@@ -1131,13 +1134,14 @@ def _s_cells() -> list[Cell]:
 ``hard``: the extra gas is burnt, displacing solar: CCGT 150, 238.19,
 189.74, 300, 150, 150 MW — **the burn rises before each arrival**
 (boil-off pushes it to the last week before the ship).  Tank values
-−9.93, −10, −10, −10.07 USD/m³ before the ships, 0 after; LMP within
-±0.021 USD/MWh of 0 in weeks 1–4 (boil-off), 3 in weeks 5–6; objective
-11 293 673.09 USD.  SDDP must learn the negative tank value through
+−9.94, −10, −10, −10.06 USD/m³ before the ships, ≈ 0 after; LMP within
+±0.019 USD/MWh of 0 in weeks 1–4 (boil-off), ≈ 3 in weeks 5–6;
+objective 11 294 865.53 USD (BOG handled at 1.1 USD/m³: +1 192.44 USD,
+same trajectory).  SDDP must learn the negative tank value through
 the cuts on the tank state: the week-2 cut slope ≈ −10 USD/m³.""",
             expect={
-                "objective": 11293673.09,
-                "value.gnl": [-9.93, -10.0, -10.0, -10.0705, 0.0, 0.0],
+                "objective": 11294865.53,
+                "value.gnl": [-9.9377, -10.0, -10.0, -10.0627, -0.0077, 0.0],
                 "gen.ccgt": [150.0, 238.187, 189.736, 300.0, 150.0, 150.0],
             },
             compare=("lmp", "value", "gen"),
@@ -1153,20 +1157,22 @@ the cuts on the tank state: the week-2 cut slope ≈ −10 USD/m³.""",
         Cell(
             "lng_econ_sddp_reroute",
             "S SDDP multi-stage",
-            "SDDP, reroute: part of both cargoes diverted",
+            "SDDP, reroute: both cargoes sold at the net-back",
             _sddp_case("lng_econ_sddp_reroute", "reroute"),
             hand=_SDDP_DATA
             + """
 
-``reroute``: diverting (3.21 USD/m³) beats burning against solar
-(10 USD/m³): CCGT at net load (150 MW) every week; 17.78 % of ship 1
-and 38.07 % of ship 2 diverted.  Tank values −3.17 … −3.21 USD/m³ before
-the ships (boil-off discounted), LMP 3 − 0.3 · 3.19 ≈ 2.04 USD/MWh;
-objective 11 198 419.29 USD.""",
+``reroute`` with the net-back contract (197.95 USD/m³): the stock in
+the tank is worth at most the coal parity (40 − 3) / 0.3 =
+123.33 USD/m³, less than the net-back, so **both cargoes are sold
+whole**; the 35 000 m³ in the tank feed the CCGT at net load until they
+run out in week 5, coal takes over.  Tank values 119.9 … 123.3 USD/m³
+(boil-off discounted), LMP 39.0 … 40.0 USD/MWh, no negative price;
+objective 2 618 754.24 USD (reference LP; BOG handled at
+1.1 USD/m³).""",
             expect={
-                "objective": 11198419.29,
-                "release.gnl": [0.0, 0.0, 0.1778, 0.0, 0.3807, 0.0],
-                "lmp.b1": [2.0504, 2.0437, 2.0437, 2.037, 3.0, 3.0],
+                "objective": 2618754.24,
+                "release.gnl": [0.0, 0.0, 1.0, 0.0, 1.0, 0.0],
             },
             compare=("lmp", "value", "gen", "release"),
             sddp=True,
@@ -1180,17 +1186,19 @@ objective 11 198 419.29 USD.""",
             hand=_SDDP_DATA
             + """
 
-``flare``: flaring (1.1 USD/m³) beats burning against solar; the flare
-runs in the week before each ship (26.46 and 56.84 m³/h; boil-off
-breaks the timing tie towards the latest week).  Tank values −1.09 …
-−1.1 USD/m³, LMP 3 − 0.33 = 2.67 USD/MWh before the ships, 3 after;
-objective 11 168 992.62 USD.""",
+``flare``: flaring (1.1 USD/m³) beats burning against solar.  The
+boil-off is handled at the same 1.1 USD/m³ (``boil_off_handling_cost``
+default), so letting a m³ boil off or flaring it costs the same: the
+flare timing before each ship is **degenerate** (the reference flares
+84.10 m³/h in week 2; the free-BOG LP flared 26.46 and 56.84 m³/h in
+the week before each ship).  Unique: tank values −1.1 USD/m³ before
+the ships, LMP 3 − 0.33 = 2.67 USD/MWh, ≈ 3 after; objective
+11 170 200.48 USD.""",
             expect={
-                "objective": 11168992.62,
-                "flare.gnl": [0.0, 26.4562, 0.0, 56.8372, 0.0, 0.0],
-                "lmp.b1": [2.6723, 2.67, 2.6723, 2.67, 3.0, 3.0],
+                "objective": 11170200.48,
+                "lmp.b1": [2.67, 2.67, 2.67, 2.67, 2.9977, 3.0],
             },
-            compare=("lmp", "value", "gen", "flare"),
+            compare=("lmp", "value", "gen"),
             sddp=True,
             stochastic=stoch,
         ),
@@ -1227,25 +1235,25 @@ def _loss_case(name: str, mode: str, vom: float, loss: dict[str, Any]) -> Case:
 
 #: The ``model_options`` field of the per-MWh line-loss cost (ε).  The
 #: ONE place to switch when the rename of feat/phantom-sink-costs lands
-#: (``loss_cost_eps`` → a line-loss thermal cost name).
-LOSS_EPS_FIELD = "loss_cost_eps"
+#: (``loss_thermal_cost`` → a line-loss thermal cost name).
+LOSS_THERMAL_COST_FIELD = "loss_thermal_cost"
 
 _TSF = {"line_losses_mode": "tangent_signed_flow", "line_losses_pwl": "centered"}
 _ADAPTIVE = {"line_losses_mode": "adaptive"}
 
 #: Loss settings of the lossy-network variants (ε in USD/MWh).
 LOSS_SETTINGS: dict[str, dict[str, Any]] = {
-    "eps1": {**_ADAPTIVE, LOSS_EPS_FIELD: 1.0},
-    "eps01": {**_ADAPTIVE, LOSS_EPS_FIELD: 0.1},
-    "tsf_eps1": {**_TSF, LOSS_EPS_FIELD: 1.0},
-    "tsf_eps01": {**_TSF, LOSS_EPS_FIELD: 0.1},
+    "eps1": {**_ADAPTIVE, LOSS_THERMAL_COST_FIELD: 1.0},
+    "eps01": {**_ADAPTIVE, LOSS_THERMAL_COST_FIELD: 0.1},
+    "tsf_eps1": {**_TSF, LOSS_THERMAL_COST_FIELD: 1.0},
+    "tsf_eps01": {**_TSF, LOSS_THERMAL_COST_FIELD: 0.1},
 }
 
 
 def _l_cells() -> list[Cell]:
     cells = []
     for mode, lmp1, obj in (
-        ("reroute", -0.963, 5365664.8),
+        ("reroute", 40.0, 1782583.33),
         ("flare", -0.33, 5355368.0),
         ("hard", None, None),
     ):
@@ -1266,8 +1274,22 @@ gtopt run that turns feasible is burning the surplus in **phantom
 losses**."""
             expect: dict[str, Any] = {"status": "infeasible"}
             compare: tuple[str, ...] = ()
+        elif mode == "reroute":
+            hand = """\
+The CCGT (VOM 0 in the worst-case variants, 3 in ``_vom3``) at bus
+``lng`` serves the 300 MW load at ``b1`` over two parallel 220 kV lines
+(5 Ω, 40 Ω, 400 MW).  With the net-back contract (197.95 USD/m³) the
+cargo is **sold whole** (the gas is worth at most the coal parity
+40 / 0.3 = 133.33 USD/m³ here), so there is no room pressure: the tank
+stock runs the CCGT, coal is marginal, LMP 40 USD/MWh at both buses
+and the tank value 133.33 USD/m³.  No negative LMP, so no loss thermal cost can
+make a phantom loss pay (the former pure-cost reroute at 3.21 USD/m³
+gave −0.963 USD/MWh).  Assertion on every lossy run: line loss ≤ the
+physical R f² / V² (PWL tolerance) and no bidirectional flow."""
+            expect = {"objective": obj, "lmp.b1": [lmp1] * 3}
+            compare = ()
         else:
-            bound = "3.21" if mode == "reroute" else "1.1"
+            bound = "1.1"
             hand = f"""\
 The CCGT (VOM 0 in the worst-case variants, 3 in ``_vom3``) at bus
 ``lng`` serves the 300 MW load at ``b1`` over two parallel 220 kV lines
@@ -1276,7 +1298,7 @@ The CCGT (VOM 0 in the worst-case variants, 3 in ``_vom3``) at bus
 marginal unit, prices at 0 + 0.3 · (−{bound}) = {lmp1} USD/MWh
 (lossless reference).  With losses, each extra MWh of loss burns 0.3 m³
 the room needs out anyway, worth {-lmp1:.3f} USD/MWh: **phantom losses
-pay when the loss ε is below {-lmp1:.3f} USD/MWh** (``_eps01``,
+pay when the loss thermal cost is below {-lmp1:.3f} USD/MWh** (``_eps01``,
 0.1 USD/MWh) and not with ε = 1 USD/MWh (main file).  With a realistic
 VOM of 3 USD/MWh (``_vom3``) the LMP stays at 3 − {-lmp1:.3f} > 0 and no
 loss can pay.  Assertion on every lossy run: line loss ≤ the physical
@@ -1322,14 +1344,15 @@ DIVERSION_FREIGHT = 16.05
 #: Net-back of a diverted cargo [USD/m³] = 214 − 16.05 = 197.95.
 NETBACK = PRICE - DIVERSION_FREIGHT
 #: Reroute contract form — THE switch for the reroute redesign.
-#: ``None``: today's LP (``diversion_cost`` only, the hand-solved cells).
-#: A float: every reroute terminal carries ``diversion_value`` = this
-#: net-back [USD/m³] with the freight folded in (``diversion_cost`` 0),
-#: the pure-cost cells (:data:`PURE_COST_REROUTE`) are left out and the
-#: reroute cells are checked by bounds (LMP ≥ 0, ϑ at a cargo ≥
-#: net-back) instead of hand numbers.  Set it to :data:`NETBACK` when the
-#: redesign branch lands, then regenerate the cases.
-REROUTE_NETBACK: float | None = None
+#: ``None``: the former pure-cost LP (``diversion_cost`` only, the
+#: hand-solved cells; gtopt now rejects it: ``diversion_value`` is
+#: required).  A float (the default, :data:`NETBACK`, since the net-back
+#: redesign landed): every reroute terminal carries ``diversion_value`` =
+#: this net-back [USD/m³] with the freight folded in (``diversion_cost``
+#: 0), the pure-cost cells (:data:`PURE_COST_REROUTE`) are left out and
+#: the reroute cells are checked by bounds (LMP ≥ 0, ϑ at a cargo ≥
+#: net-back) instead of hand numbers.
+REROUTE_NETBACK: float | None = NETBACK
 #: Cells that only make sense with a pure-cost reroute.
 PURE_COST_REROUTE = ("lng_econ_room_reroute_dear",)
 
@@ -1359,7 +1382,11 @@ def _apply_reroute_contract(cells: list[Cell]) -> list[Cell]:
             for k in cases:
                 for t in k.terminals:
                     _netback(t)
-            if not any(t.diversion_value == PRICE for t in c.case.terminals):
+            # The hand numbers are written for NETBACK; another net-back
+            # is checked by bounds only.
+            if REROUTE_NETBACK != NETBACK and not any(
+                t.diversion_value == PRICE for t in c.case.terminals
+            ):
                 c.expect = {k: v for k, v in c.expect.items() if k == "status"}
         out.append(c)
     return out

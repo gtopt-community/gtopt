@@ -59,7 +59,7 @@ participation-factor LME on those buses).
 | `--loss-factor-warn X` | Warn when a bus LMP / reference ratio exceeds X (default 2.0) |
 | `--loss-factor-error X` | Abort when the ratio exceeds X (default 5.0) |
 | `--single-bus` | Collapse the zones to one (copper plate) |
-| `--zone-mode {congestion,physical,both}` | How zones are formed |
+| `--zone-mode {congestion,physical,both}` | How zones are formed; accepted but not used yet (zones are always congestion zones) |
 | `--merit-ladder-depth K` | ±K rungs around the marginal unit (default 3; 0 disables) |
 | `--require-cdc-restriction` | Refuse to infer line saturation; needs declared restriction data |
 | `--require-regime-data` | Refuse to run without commitment-regime feed columns |

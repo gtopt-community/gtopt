@@ -45,11 +45,12 @@ def test_level_structure() -> None:
     assert [lv["uid"] for lv in levels] == [1, 2, 3, 4]
     assert len(levels) == 4
     l0, l1, l2, l3 = levels[0], levels[1], levels[2], levels[3]
-    assert l0["model_options"] == {"use_single_bus": True}
+    assert l0["model_options"] == {"use_single_bus": True, "lossless": True}
     assert l1["model_options"] == {
         "use_single_bus": False,
         "use_kirchhoff": False,
         "use_line_losses": False,
+        "lossless": True,
     }
     assert (
         l2["model_options"]["use_kirchhoff"] and l3["model_options"]["use_line_losses"]
@@ -61,7 +62,7 @@ def test_level_structure() -> None:
     # caps: L0 / L3 the final cap, L1 / L2 half; the budget is their sum
     assert [lv["sddp_options"]["max_iterations"] for lv in levels] == [30, 15, 15, 30]
     assert opts["sddp_options"]["max_iterations"] == 90
-    # apertures: 1 head, 34 // 4 and 34 // 2 stride, all on L3
+    # apertures: 1 head, 34 // 4 and 34 // 2 strata, all on L3
     assert l0["sddp_options"]["num_apertures"] == 1
     assert l0["sddp_options"]["aperture_selection_mode"] == "head"
     assert l1["sddp_options"]["num_apertures"] == 8
@@ -72,6 +73,31 @@ def test_level_structure() -> None:
     assert l1["transition"] == {"inherit_optimality_cuts": -1}
     assert l2["transition"] == {"inherit_optimality_cuts": -1}
     assert l3["transition"] == {"inherit_optimality_cuts": 5}
+
+
+@pytest.mark.parametrize("case_lossless", [None, False, True])
+def test_every_level_states_lossless(case_lossless: bool | None) -> None:
+    """Levels inherit model_options cumulatively: each one states lossless.
+
+    L0 / L1 are lossless relaxations; L2 / L3 follow the case (false by
+    default), so the relaxations' lossless never reaches the final level.
+    """
+    model: dict[str, Any] = dict(BASE["model_options"])
+    if case_lossless is not None:
+        model["lossless"] = case_lossless
+    spec = CascadeSpec(iterations=parse_level_iterations(None, 30), scenarios=4)
+    levels = _levels(
+        cascade_options(
+            spec, {"model_options": model}, {"L1": "c.L1.json", "L2": "c.L2.json"}
+        )
+    )
+    final = bool(case_lossless)
+    assert [lv["model_options"]["lossless"] for lv in levels] == [
+        True,
+        True,
+        final,
+        final,
+    ]
 
 
 def test_level_subsets() -> None:

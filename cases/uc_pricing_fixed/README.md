@@ -20,8 +20,8 @@ goldens.
 | Element | Data |
 |---|---|
 | `b1` – `b2` | line `l12`, reactance 0.1, 300 MW (never binding) |
-| `g_slow` @ `b1` | 10 $/MWh, 0–120 MW; commitment: pmin 50 MW, no-load 300 $/h, min up/down 4 h, on for 10 h |
-| `g_fast` @ `b2` | 50 $/MWh, 0–100 MW; commitment: pmin 40 MW, start-up 1000 $, min up/down 1 h, off |
+| `g_slow` @ `b1` | 10 \$/MWh, 0–120 MW; commitment: pmin 50 MW, no-load 300 \$/h, min up/down 4 h, on for 10 h |
+| `g_fast` @ `b2` | 50 \$/MWh, 0–100 MW; commitment: pmin 40 MW, start-up 1000 \$, min up/down 1 h, off |
 | demand @ `b2` | 140 MW, 80 MW (1-hour blocks) |
 
 `g_fast` is fast-start by the auto rule (min up/down 1 h ≤

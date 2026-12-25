@@ -105,6 +105,50 @@ DEFAULT_SEASON = {
     # A25: the savings may be used up to 30 April (expiry in May).
     "return_months": ["jan", "feb", "mar", "apr"],
 }
+#: Fallbacks of the unserved-irrigation costs [USD/(m3/s*h)] when a
+#: hand-authored config omits them: CEN PLP November 2026 plpmaulen.dat
+#: ("Costo Riego no servido Conv Maule & Res 105": 600 / 400).  A
+#: converted case always carries its own values.
+DEFAULT_COSTO_RIEGO_NS_MAULE = 600.0
+DEFAULT_COSTO_RIEGO_NS_RES105 = 400.0
+
+#: Colbún level of A25 §6 (target on 1 Oct) and of the Pehuenche 1.6 gate.
+COLBUN_LEVEL_M = 422.3
+
+
+def colbun_volume_at(curve: dict[str, Any], elevation: float) -> float:
+    """Volume [hm3] at *elevation* [m.s.n.m.] of a cubic elevation-volume
+    curve ``{"coefficients": [c3, c2, c1, c0]}`` (V = c3 h^3 + c2 h^2 +
+    c1 h + c0) valid on ``[h_min, h_max]`` when given."""
+    coeffs = [float(c) for c in curve.get("coefficients") or []]
+    if len(coeffs) != 4:
+        raise ValueError(
+            "maule savings: elevation_volume_curve needs 4 coefficients"
+            " [c3, c2, c1, c0]"
+        )
+    lo, hi = curve.get("h_min"), curve.get("h_max")
+    if (lo is not None and elevation < float(lo)) or (
+        hi is not None and elevation > float(hi)
+    ):
+        raise ValueError(
+            f"maule savings: {elevation:g} m.s.n.m. outside the Colbún curve"
+            f" range [{lo}, {hi}]"
+        )
+    c3, c2, c1, c0 = coeffs
+    return ((c3 * elevation + c2) * elevation + c1) * elevation + c0
+
+
+def colbun_level_config(sav: dict[str, Any]) -> dict[str, Any]:
+    """``colbun_level`` with ``volume_422_3`` filled from the Colbún
+    ``elevation_volume_curve`` when only the curve is given (an explicit
+    ``volume_422_3`` wins)."""
+    lcfg = dict(sav.get("colbun_level") or {})
+    curve = lcfg.get("elevation_volume_curve")
+    if lcfg.get("volume_422_3") is None and isinstance(curve, dict):
+        lcfg["volume_422_3"] = round(colbun_volume_at(curve, COLBUN_LEVEL_M), 3)
+    return lcfg
+
+
 #: Volume-flag scale of the 1 Sep Laguna del Maule snapshot.
 SNAPSHOT_FLAG = 100.0
 #: Upper bound [m³/s] of the spill-deduction columns when the case
@@ -200,6 +244,10 @@ class MauleAgreements2025:
         split_cost: Tie-breaker [$/(m³/s·h)] that replaces the shortfall
             step on a trajectory the hard-first screen cannot prove
             deliverable.
+        balance_cost: ``irrigation_sign_form = balance_cost``: the A25 §6
+            1 Oct Colbún level row is written without the savings STATE
+            (see :meth:`_level_flow_form`), so the balance keeps the
+            sign of a reservoir.  ``False`` = the earlier output.
     """
 
     def __init__(  # noqa: PLR0913
@@ -211,8 +259,10 @@ class MauleAgreements2025:
         hard_first: bool = False,
         report: list[dict[str, Any]] | None = None,
         split_cost: float = 0.1,
+        balance_cost: bool = False,
     ):
         self._hard_first = hard_first
+        self._balance_cost = balance_cost
         self._split_cost = float(split_cost)
         #: saving-stage uid -> static §4.b deficit cap [m³/s] (hard_first)
         self._dep_caps: dict[int, float] = {}
@@ -229,6 +279,10 @@ class MauleAgreements2025:
         #: hard-fixed physical savings return out of Colbún [m³/s] per
         #: stage (mandatory release of the 422.3 m reachability bound)
         self._ret_fixed: list[float] | None = None
+        self._spill_slack_cost = 1000.0
+        self._return_option = str(
+            (cfg.get("irrigation_variant") or {}).get("maule_savings_return", "hard")
+        )
         #: hard-fixed deposit credit [hm³] per stage (the savings balance
         #: the 422.3 m rule deducts, provably present)
         self._dep_credit: list[float] | None = None
@@ -319,6 +373,7 @@ class MauleAgreements2025:
         spill_cost = float(
             sav.get("spill_slack_cost") or (valor if valor > 0 else 1000.0)
         )
+        self._spill_slack_cost = spill_cost
 
         n = len(self._stages)
         dep_fmax = [0.0] * n
@@ -407,10 +462,31 @@ class MauleAgreements2025:
                     " guarantee is NOT applied.",
                     room,
                 )
+            elif self._balance_cost:
+                # balance_cost: no room row.  V_colbun - S <= vmax - 50 is
+                # an upper bound on Colbún tightening with V, met in the LP
+                # only through the priced undeducted spill (cost rising
+                # with V: wrong-sign Colbún cuts).  The savings S lie
+                # inside V, so vmax already bounds them physically; a
+                # deposit that does not fit spills and is deducted (§4.a
+                # 3°).  The 50 hm3 cupo (§4.a 4°) is Colbún's commitment,
+                # screened, not a row.
+                self._hard_first_note(
+                    "maule_savings_room",
+                    "maule_ahorro_cupo_colbun",
+                    "dropped",
+                    f"balance_cost: the {room:g} hm3 cupo is not a row (S is"
+                    " inside V, vmax bounds it; a full Colbún spills and the"
+                    " spill is deducted, §4.a 3°)",
+                )
             else:
                 room_groups = _group((float(vmax) - r, uid) for r, uid in room_rows)
 
         ctx: dict[str, Any] = {
+            # balance_cost: free disposal at the season cap (§4.a 4°: a
+            # larger saving "se ajustará a dicho valor"), so a forced
+            # deposit never makes a high balance infeasible.
+            "forfeit": self._balance_cost,
             "dep_fmax": self._to_tb(dep_fmax),
             "ret_fmax": self._to_tb(ret_fmax),
             "emax": self._to_tb(emax),
@@ -434,7 +510,9 @@ class MauleAgreements2025:
             "plan_penalty": _round(
                 float(
                     sav.get("plan_penalty")
-                    or float(cfg.get("costo_riego_ns_maule", 1000.0) or 1000.0)
+                    or float(
+                        cfg.get("costo_riego_ns_maule") or DEFAULT_COSTO_RIEGO_NS_MAULE
+                    )
                     / HM3_PER_M3S_H
                 )
             ),
@@ -461,6 +539,10 @@ class MauleAgreements2025:
         ctx["accumulation"] = traj["accumulation"]
         ctx["near_term"] = sav.get("near_term")
         ctx["level"] = self._level_context(sav, seasons)
+        if self._balance_cost and ctx["level"]:
+            ctx["level"]["flow_form"] = self._level_flow_form(
+                ctx["level"], seasons, float(ctx["eini"]), expiry
+            )
         ctx["pehuenche"] = self._pehuenche_context(sav, seasons, rain, ret_fmax, expiry)
         return ctx
 
@@ -933,6 +1015,16 @@ class MauleAgreements2025:
         ret_exo, dep_exo = traj["return_exogenous"], traj["accumulation_exogenous"]
         if self._hard_first and (ret_exo or dep_exo):
             return self._finish_hard(traj, ret_exo, dep_exo)
+        if ret_exo:
+            # maule_savings_return acts only on the hard-first path: say
+            # so, a legacy run must not look like it honoured the option.
+            _logger.warning(
+                "maule savings: maule_savings_return=%s ignored under"
+                " rules_mode legacy (e.g. --legacy-profile cen): the return"
+                " keeps the legacy time-ordered shortfall step; pass"
+                " --rules-mode hard_first to apply it",
+                self._return_option,
+            )
         return {
             "ret_fmax": self._to_tb(traj["ret_rate"]),
             "ret_target": self._to_tb(traj["ret_rate"]) if ret_exo else None,
@@ -951,6 +1043,37 @@ class MauleAgreements2025:
             "release": traj["release"],
             "colbun_junction": traj["colbun_junction"],
         }
+
+    def _return_guard(self, ret_rate: list[float]) -> list[dict[str, Any]]:
+        """End-of-stage floor of the balance that keeps the hard return feasible.
+
+        balance_cost with hard deposits and a hard return: the balance
+        must cover the planned return that is still due, less the
+        deposits still to come, ``S.efin(t) >= max(0, R_rem(t) -
+        D_rem(t))``, summed up to the next expiry (the balance resets
+        there).  The hard return implies this floor; written locally,
+        it binds in the stage of the Colbún spill deduction, so a
+        deduction can no longer drain the balance a later hard return
+        needs (an infeasible later stage under SDDP, valued by the
+        elastic slack).  More balance relaxes the row: monotone, and
+        no penalty.
+        """
+        sav = self.savings_cfg or {}
+        expiry = month_number(sav.get("expiry_month", "may"))
+        credit = self._dep_credit or [0.0] * len(ret_rate)
+        rem_ret = rem_dep = 0.0
+        pairs: list[tuple[float, int]] = []
+        for i in reversed(range(len(self._stages))):
+            bound = rem_ret - rem_dep
+            if bound > 1e-9:
+                pairs.append((bound, self._uids[i]))
+            rate = float(ret_rate[i]) if i < len(ret_rate) else 0.0
+            rem_ret += rate * self._stage_hours(i) * HM3_PER_M3S_H
+            rem_dep += float(credit[i]) if i < len(credit) else 0.0
+            if self._months[i] == expiry:
+                rem_ret = rem_dep = 0.0
+        pairs.reverse()
+        return self._with_domain(_group(pairs))
 
     def _deposits_provable(self, dep_rate: list[float]) -> bool:
         """True when the deposit schedule fits every static cap.
@@ -989,6 +1112,13 @@ class MauleAgreements2025:
         """
         dep_hard = dep_exo and self._deposits_provable(traj["dep_rate"])
         ret_hard = ret_exo and dep_hard
+        # balance_cost: --irrigation-option maule_savings_return=hard|soft.
+        # hard keeps the hard return and adds the balance floor
+        # (:meth:`_return_guard`); soft makes the return a target priced
+        # at the irrigation value (the undeducted-spill slack's price).
+        ret_soft = ret_hard and self._balance_cost and self._return_option == "soft"
+        if ret_soft:
+            ret_hard = False
         if dep_hard:
             self._dep_credit = [
                 (self._lam[i] if i < len(self._lam) else 1.0)
@@ -999,12 +1129,21 @@ class MauleAgreements2025:
             ]
         if ret_hard and traj["release"] == "physical":
             self._ret_fixed = [float(r) for r in traj["ret_rate"]]
+        guard = (
+            self._return_guard(traj["ret_rate"])
+            if ret_hard and self._balance_cost
+            else []
+        )
         out: dict[str, Any] = {
             "ret_fmax": self._to_tb(traj["ret_rate"]),
             "ret_target": (
                 self._to_tb(traj["ret_rate"]) if ret_exo and not ret_hard else None
             ),
-            "ret_fcost": self._split_cost if ret_exo and not ret_hard else None,
+            "ret_fcost": (
+                self._spill_slack_cost
+                if ret_soft
+                else (self._split_cost if ret_exo and not ret_hard else None)
+            ),
             "ret_fmin": (
                 self._to_tb(traj["ret_rate"])
                 if ret_hard and any(traj["ret_rate"])
@@ -1024,6 +1163,7 @@ class MauleAgreements2025:
             "accumulation_mode": traj["accumulation_mode"],
             "accumulation_exogenous": dep_exo,
             "plan_adjustments": traj.get("plan_adjustments", []),
+            "return_guard": guard,
             "cap_reports": list(self._cap_reports),
             "vr_rate_max": max(traj["ret_rate"], default=0.0),
             "release": traj["release"],
@@ -1044,6 +1184,12 @@ class MauleAgreements2025:
                 else "not provable (deficit caps / LP-chosen balance): target"
                 f" kept, 1e7 step replaced by the {self._split_cost:g} tie-breaker",
             )
+        if guard:
+            # hard: the balance has no reward of its own (the return is
+            # fixed, the floor only bounds it), so any positive price
+            # makes the LP deduct the spill first; the undeducted slack
+            # `e` takes the tie-breaker instead of the irrigation value.
+            out["spill_cost"] = self._split_cost
         return out
 
     def _hard_first_note(
@@ -1647,13 +1793,18 @@ class MauleAgreements2025:
                 " are emitted in every cap month (deficit_caps.stages=always)."
             )
         natural_q: list[float] = list(natural or [])
+        above = self._above_trigger_curve(dcfg, curve)
         rows: list[tuple[tuple[float, float, bool], int]] = []
         saving = saving or set()
         for i, (month, uid) in enumerate(zip(self._months, self._uids)):
             if month not in caps:
                 continue
-            cap, full = caps[month], curve.get(month, caps[month])
-            if natural_q and natural_q[i] >= full:
+            cap = caps[month]
+            # A25 §4.b: with a deficit, above 800 hm3 on 1 Sep the maxima
+            # are those of the Convenio Riego-Endesa; without a deficit
+            # the Res. 105 curve (the row is skipped below).
+            full = max(above.get(month, curve.get(month, cap)), cap)
+            if natural_q and natural_q[i] >= curve.get(month, full):
                 continue  # no deficit: the Res. 105 maxima apply
             slope = max(full - cap, 0.0) / SNAPSHOT_FLAG
             # in a saving month the cap bounds the immediate right, so it
@@ -1677,12 +1828,44 @@ class MauleAgreements2025:
             "res_maule": self._cfg["central_maule"],
         }
 
+    def _above_trigger_curve(
+        self, dcfg: dict[str, Any], curve: dict[int, float]
+    ) -> dict[int, float]:
+        """Monthly maxima [m3/s] in a deficit with Laguna del Maule above
+        the 1 Sep trigger (A25 §4.b: "los indicados en el Convenio Riego -
+        Endesa").
+
+        ``deficit_caps.above_trigger``:
+
+        * ``convenio`` (default) — the 1947 Convenio irrigation curve,
+          ``pct_riego_mensual x GastoRiegoMax`` (plpmaulen.dat, the same
+          curve the Maule agreement uses), never above Res. 105;
+        * ``res105`` — the Res. 105 curve (the earlier gtopt form).
+
+        Falls back to Res. 105 when the Convenio data are missing.
+        """
+        mode = str(dcfg.get("above_trigger", "convenio"))
+        if mode not in ("convenio", "res105"):
+            raise ValueError(
+                "maule savings: deficit_caps.above_trigger must be convenio|res105"
+            )
+        pct = self._cfg.get("pct_riego_mensual")
+        gmax = self._cfg.get("gasto_riego_max")
+        if mode == "res105" or not pct or gmax is None:
+            return dict(curve)
+        out: dict[int, float] = {}
+        for month in range(1, 13):
+            # plpmaulen.dat order: hydro months Apr..Mar
+            conv = float(pct[(month - 4) % 12]) / 100.0 * float(gmax)
+            out[month] = min(conv, curve.get(month, conv))
+        return out
+
     def _level_context(
         self,
         sav: dict[str, Any],
         seasons: list[dict[str, Any] | None] | None = None,
     ) -> dict[str, Any] | None:
-        lcfg = dict(sav.get("colbun_level") or {})
+        lcfg = colbun_level_config(sav)
         if not lcfg.get("enabled", True) or lcfg.get("volume_422_3") is None:
             if lcfg.get("enabled", False):
                 raise ValueError(
@@ -1697,7 +1880,9 @@ class MauleAgreements2025:
             if self._months[i] == month
             and (i + 1 == len(self._uids) or self._months[i + 1] != month)
         ]
-        ns = float(self._cfg.get("costo_riego_ns_maule", 1000.0) or 1000.0)
+        ns = float(
+            self._cfg.get("costo_riego_ns_maule") or DEFAULT_COSTO_RIEGO_NS_MAULE
+        )
         penalty: Any = _round(float(lcfg.get("penalty") or ns / HM3_PER_M3S_H))
         volume = float(lcfg["volume_422_3"])
         if self._hard_first:
@@ -1731,6 +1916,73 @@ class MauleAgreements2025:
             "penalty": penalty,
             "rows": rows,
         }
+
+    def _level_flow_form(
+        self,
+        level: dict[str, Any],
+        seasons: list[dict[str, Any] | None],
+        eini: float,
+        expiry: int,
+    ) -> bool:
+        """Whether the 1 Oct row can drop the savings state (balance_cost).
+
+        A25 §6: Colbún's trajectory to 422.3 m by 1 Oct is computed
+        "without the volumes stored for irrigation", i.e. Colbún's own
+        water ``V_colbun - S >= V(422.3)``.  Written with the state
+        ``S.efin`` the row makes more balance TIGHTEN it, so the balance
+        is non-monotone (a wrong-sign cut coefficient).  The balance of
+        the end-of-September stage is ``S.eini + 0.0036 * sum_b dur_b *
+        (saving_b - extraction_b)``; when ``S.eini`` is provably 0 the
+        row is written with the stage's own deposit / debit columns
+        only, exactly (no state, no constant):
+
+            V_colbun.efin - 0.0036 sum dur (saving - extraction) >= V(422.3)
+
+        ``S.eini`` is 0 when that stage opens its saving window (the
+        A25 Periodo de Ahorro starts 1 Sep, so with monthly stages the
+        September stage) and the balance was forfeited at the expiry
+        month since the previous window (or the horizon starts with no
+        balance and no earlier window).  Otherwise the earlier row is
+        kept (logged; the documented exception).
+        """
+        idx_of = {uid: i for i, uid in enumerate(self._uids)}
+        uids = list(level["stages"] or []) + [
+            uid for row in level["rows"] for uid in row["stages"]
+        ]
+        runs = self._runs(seasons, "saving_months")
+        failed: list[int] = []
+        for uid in uids:
+            i = idx_of[uid]
+            run = next((r for r in runs if i in r), None)
+            ok = run is not None and run[0] == i
+            if ok:
+                before = [r for r in runs if r[-1] < i]
+                start = before[-1][-1] + 1 if before else 0
+                expired = any(self._months[j] == expiry for j in range(start, i)) or (
+                    start == 0 and self._months[0] == expiry
+                )
+                ok = expired or (not before and eini == 0.0)
+            if not ok:
+                failed.append(uid)
+        if failed:
+            _logger.warning(
+                "maule savings: irrigation_sign_form = balance_cost — the"
+                " 1 Oct Colbún level row keeps the savings state in"
+                " stage(s) %s (the balance entering them is not provably"
+                " 0); maule_vol_ahorro stays non-monotone there.",
+                failed,
+            )
+            return False
+        self._hard_first_note(
+            "maule_colbun_422_3",
+            "maule_ahorro_cota_colbun_1oct",
+            "balance_cost",
+            "A25 §6 Colbún volume without the savings: the end-of-September"
+            " balance is written with the stage's deposit / debit columns"
+            " (the balance entering the saving window is 0), so the"
+            " savings state keeps the reservoir sign",
+        )
+        return True
 
     # ------------------------------------------- 422.3 m reachability
     def _level_deduction(
@@ -1936,7 +2188,7 @@ class MauleAgreements2025:
         }
         pspill = _month_map(pcfg.get("spill_fraction"), {})
         loss = float(sav.get("loss_factor", 0.98))
-        lcfg = dict(sav.get("colbun_level") or {})
+        lcfg = colbun_level_config(sav)
         v4223 = lcfg.get("volume_422_3")
         if v4223 is None:
             low_months = set()  # no level → factor never switches
@@ -2002,7 +2254,9 @@ class MauleAgreements2025:
         reset_months: set[int] = set()
         charged: list[str] | None = None
         mixed: list[dict[str, Any]] = []
-        ns = float(self._cfg.get("costo_riego_ns_maule", 1000.0) or 1000.0)
+        ns = float(
+            self._cfg.get("costo_riego_ns_maule") or DEFAULT_COSTO_RIEGO_NS_MAULE
+        )
         penalty = _round(float(doh.get("mixed_use_penalty") or ns / HM3_PER_M3S_H))
         eini = 0.0
         for rec in records:

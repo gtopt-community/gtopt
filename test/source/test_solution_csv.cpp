@@ -64,11 +64,13 @@ TEST_CASE("solution_status_name maps CLP status codes")  // NOLINT
   CHECK(solution_status_name(4) == "error");
   CHECK(solution_status_name(solution_status_limit_polished)
         == "limit_polished");
+  CHECK(solution_status_name(solution_status_limit_incumbent)
+        == "limit_incumbent");
 
   SUBCASE("out-of-range and the never-solved sentinel report unknown")
   {
     CHECK(solution_status_name(-1) == "unknown");
-    CHECK(solution_status_name(6) == "unknown");
+    CHECK(solution_status_name(7) == "unknown");
     CHECK(solution_status_name(99) == "unknown");
   }
 }

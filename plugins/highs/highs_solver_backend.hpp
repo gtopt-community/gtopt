@@ -11,12 +11,14 @@
 
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include <gtopt/solver_backend.hpp>
+#include <gtopt/solver_backend_prep.hpp>
 #include <gtopt/solver_options.hpp>
 
 class Highs;
@@ -28,13 +30,7 @@ namespace gtopt
 /// instance.  Mirrors the CPLEX plugin's CplexPrep: clone() and any future
 /// recreate-on-load path copy this cache and apply its fields to the new
 /// Highs instance, keeping backend state consistent with the source.
-struct HighsPrep
-{
-  std::optional<SolverOptions> options {};
-  std::string log_filename {};
-  int log_level {0};
-  std::string prob_name {};
-};
+using HighsPrep = SolverBackendPrep;
 
 /**
  * @brief Solver backend using the HiGHS native C++ API.
@@ -59,6 +55,15 @@ public:
   /// with the instance method `infinity()` and the plugin entry
   /// `gtopt_solver_infinity`.  HiGHS uses `kHighsInf = 1e+30`.
   static double plugin_infinity() noexcept;
+
+  /// One-line description of the libhighs actually loaded, e.g.
+  /// "HiGHS 1.16.1 (gtopt-community/HiGHS-dse gtopt-1.16.1-dse.5, githash
+  /// 47258c7ee, HiPO)" (entry `gtopt_solver_library_detail`; see
+  /// gtopt/highs_library_description.hpp).
+  [[nodiscard]] static std::string plugin_library_description();
+
+  /// `highsGithash()` of the libhighs actually loaded.
+  [[nodiscard]] static std::string plugin_githash();
 
   // ---- problem name ----
   void set_prob_name(const std::string& name) override;
@@ -130,6 +135,10 @@ public:
   [[nodiscard]] bool is_continuous(int index) const override;
   [[nodiscard]] bool is_integer(int index) const override;
   int relax_all_integers() override;
+  /// One `changeColsIntegrality` call instead of one `set_integer` per
+  /// column: HiGHS scans the integrality vector (`HighsLp::isMip`) on every
+  /// single-column change, so the per-column default was quadratic.
+  int restore_integers(std::span<const int> integer_cols) override;
 
   // ---- solution access ----
   [[nodiscard]] const double* col_lower() const override;
@@ -169,6 +178,8 @@ public:
   [[nodiscard]] bool has_mip_incumbent() const override;
   [[nodiscard]] bool is_abandoned() const override;
   [[nodiscard]] std::pair<int, std::string> raw_status() const override;
+  [[nodiscard]] std::optional<SolutionQuality> solution_quality()
+      const override;
   [[nodiscard]] bool is_proven_primal_infeasible() const override;
   [[nodiscard]] bool is_proven_dual_infeasible() const override;
   // ---- options ----
@@ -178,6 +189,12 @@ public:
     return m_param_stats_;
   }
   [[nodiscard]] SolverOptions optimal_options() const override;
+  /// True for the simplex methods (dual, primal, `choose`): with gtopt's
+  /// equilibration HiGHS dual simplex ran 1.6-2.8x faster with
+  /// `simplex_scale_strategy = 0` (docs/analysis study 2026-12-17).  IPX /
+  /// HiPO use their own scaling, so barrier keeps HiGHS's default.
+  [[nodiscard]] bool skip_scaling_when_equilibrated(
+      const SolverOptions& opts) const override;
   [[nodiscard]] LPAlgo get_algorithm() const override;
   [[nodiscard]] int get_threads() const override;
   [[nodiscard]] bool get_presolve() const override;
@@ -208,8 +225,12 @@ private:
   /// @p opts with `threads <= 0` resolved for the current model (every
   /// physical core for a MIP, a small pool for an LP).
   [[nodiscard]] SolverOptions resolved_options(const SolverOptions& opts) const;
-  /// Re-resolve an automatic thread count right before run().
-  void refresh_auto_threads();
+  /// Resolve the automatic thread count and basis LU again right before
+  /// run(): both depend on the model being a MIP.
+  void refresh_auto_options();
+  /// `SolverOptions::mip_speed_profile` is on and the model is a MIP: the
+  /// next run() writes the profile (restored right after it).
+  [[nodiscard]] bool mip_speed_profile_enabled() const;
 
   std::unique_ptr<Highs> m_highs_;
   HighsPrep m_prep_;

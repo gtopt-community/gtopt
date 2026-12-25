@@ -13,19 +13,25 @@
 #include <charconv>
 #include <cstdlib>
 #include <filesystem>
+#include <format>
 #include <memory>
 #include <optional>
+#include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 #include <gtopt/enum_option.hpp>
+#include <gtopt/highs_param_file.hpp>
 #include <gtopt/logging.hpp>
 #include <gtopt/path_sandbox.hpp>
 #include <gtopt/platform/process.hpp>
 #include <gtopt/run_manifest.hpp>
+#include <gtopt/solver_options_visit.hpp>
 #include <gtopt/solver_param_file.hpp>
 
 namespace gtopt
@@ -58,21 +64,112 @@ namespace
   return !ec && !rel.empty() && *rel.begin() != "..";
 }
 
+/// Append @p entry to $GTOPT_CASE_SOLVER_PARAM_DIRS unless it is there.
+/// The record crosses the host -> plugin boundary through the environment
+/// (the plugins hold their own copies of the core library); resolution
+/// runs single-threaded at startup.
+void append_solver_param_record(std::string_view entry)
+{
+  const auto* existing =
+      std::getenv(std::string {k_case_solver_param_dirs_env}.c_str());
+  std::string all = existing != nullptr ? existing : "";
+  for (const auto part : all | std::views::split(k_env_list_separator)) {
+    if (std::string_view {part.begin(), part.end()} == entry) {
+      return;
+    }
+  }
+  if (!all.empty()) {
+    all += k_env_list_separator;
+  }
+  all += entry;
+  platform::set_env(std::string {k_case_solver_param_dirs_env}, all);
+}
+
 /// Record the directory of a case-supplied parameter file so the solver
 /// plugins drop the entries that name files or servers from it in the
-/// default policy mode (issue #1079).  The record crosses the host ->
-/// plugin boundary through $GTOPT_CASE_SOLVER_PARAM_DIRS (the plugins
-/// hold their own copies of the core library); appending is idempotent
-/// for the reader and resolution runs single-threaded at startup.
+/// default policy mode (issue #1079).  A directory name that holds the
+/// list separator cannot be an entry: every directory is then case data.
 void note_case_supplied_solver_param_dir(const std::filesystem::path& dir)
 {
   const auto normalized = dir.lexically_normal().string();
-  const auto* existing =
-      std::getenv(std::string {k_case_solver_param_dirs_env}.c_str());
-  const std::string all = existing != nullptr && *existing != '\0'
-      ? std::string {existing} + k_env_list_separator + normalized
-      : normalized;
-  platform::set_env(std::string {k_case_solver_param_dirs_env}, all);
+  append_solver_param_record(normalized.contains(k_env_list_separator)
+                                 ? k_case_solver_param_all
+                                 : std::string_view {normalized});
+}
+
+/// Exempt an operator directory from the `*` entry of a sandboxed run.
+void note_operator_solver_param_dir(const std::filesystem::path& dir)
+{
+  const auto normalized = dir.lexically_normal().string();
+  if (!normalized.contains(k_env_list_separator)) {
+    append_solver_param_record(k_operator_solver_param_mark + normalized);
+  }
+}
+
+/// True when @p p, symlinks resolved, lies under @p dir.
+[[nodiscard]] bool really_under_directory(const std::filesystem::path& p,
+                                          const std::filesystem::path& dir)
+{
+  std::error_code ec;
+  const auto real_p = std::filesystem::weakly_canonical(to_absolute(p), ec);
+  if (ec) {
+    return true;  // unknown: not provably outside
+  }
+  const auto real_dir = std::filesystem::weakly_canonical(to_absolute(dir), ec);
+  return ec || path_is_beneath(real_p, real_dir);
+}
+
+/// The plugins open these siblings of a parameter file by path, without
+/// the sandbox: check the ones that exist here, so a symlink that leads
+/// out of the sandbox is refused.
+void require_param_siblings_in_sandbox(const std::filesystem::path& dir)
+{
+  const auto require = [&](std::string_view name)
+  {
+    const auto file = dir / std::string {name};
+    std::error_code ec;
+    if (std::filesystem::exists(std::filesystem::symlink_status(file, ec))) {
+      sandbox_require(file, SandboxAccess::read, "solver param_file sibling");
+    }
+  };
+  for (const auto& sib : warmstart_siblings) {
+    require(sib.file);
+  }
+  for (const std::string_view name : {k_highs_options_sibling,
+                                      std::string_view {"cuopt.cfg"},
+                                      std::string_view {"cuopt.prm"}})
+  {
+    require(name);
+  }
+}
+
+/// Classify a resolved parameter file for the solver plugins (see
+/// `resolve_solver_param_file`).
+void record_solver_param_source(
+    const ResolvedParamFile& resolved,
+    std::string_view input_directory,
+    std::span<const std::filesystem::path> operator_files)
+{
+  const auto dir = resolved.path.parent_path();
+  const auto sandbox = active_path_sandbox();
+  if (sandbox == nullptr) {
+    if (resolved.source == ParamFileSource::input_directory
+        || path_under_directory(resolved.path, input_directory))
+    {
+      note_case_supplied_solver_param_dir(dir);
+    }
+    return;
+  }
+  const bool from_operator =
+      std::ranges::contains(operator_files, resolved.path)
+      && !really_under_directory(resolved.path, sandbox->root())
+      && !really_under_directory(resolved.path,
+                                 std::filesystem::path {input_directory});
+  if (from_operator) {
+    note_operator_solver_param_dir(dir);
+  } else {
+    note_case_supplied_solver_param_dir(dir);
+  }
 }
 
 std::optional<ResolvedParamFile> resolve_unconfined(
@@ -132,30 +229,33 @@ std::optional<std::filesystem::path> resolve_solver_param_file(
   return std::nullopt;
 }
 
-bool resolve_solver_param_file(SolverOptions& opts,
-                               std::string_view input_directory,
-                               std::string_view where)
+bool resolve_solver_param_file(
+    SolverOptions& opts,
+    std::string_view input_directory,
+    std::string_view where,
+    std::span<const std::filesystem::path> operator_files)
 {
+  // Under a sandbox the default is "case data", also for a file that is
+  // not found here: the plugins still look for its siblings.
+  if (path_sandbox_active()) {
+    append_solver_param_record(k_case_solver_param_all);
+  }
   if (!opts.param_file.has_value() || opts.param_file->empty()) {
     return true;
   }
   const std::string given = *opts.param_file;
+  if (path_sandbox_active()) {
+    const auto file = resolve_solver_param_file(given, input_directory);
+    require_param_siblings_in_sandbox(
+        file.value_or(std::filesystem::path {given}).parent_path());
+  }
   if (const auto resolved =
           resolve_solver_param_file_source(given, input_directory))
   {
     opts.param_file = resolved->path.string();
-    // A parameter file the case supplies — resolved against
-    // input_directory, or an auto-discovered
-    // <input_directory>/solvers/<solver>.prm handed in as an absolute
-    // path — is classified as case data: the solver plugins refuse the
-    // entries that name files or servers in it under the default policy
-    // mode (see solver_cfg.hpp).  Operator files (absolute paths outside
-    // input_directory, the working-directory fallback) are not recorded.
-    if (resolved->source == ParamFileSource::input_directory
-        || path_under_directory(resolved->path, input_directory))
-    {
-      note_case_supplied_solver_param_dir(resolved->path.parent_path());
-    }
+    // The solver plugins refuse the entries that name files or servers in
+    // case data under the default policy mode (see solver_cfg.hpp).
+    record_solver_param_source(*resolved, input_directory, operator_files);
     switch (resolved->source) {
       case ParamFileSource::absolute:
         SPDLOG_INFO("{}.param_file: '{}'", where, given);
@@ -362,77 +462,73 @@ int check_warmstart_algorithm(std::string_view param_file,
   return conflicts;
 }
 
-int resolve_solver_param_files(PlanningOptions& options)
+std::vector<std::filesystem::path> operator_solver_param_files(
+    std::span<const std::string> set_options,
+    const SolverOptions* config,
+    std::string_view input_directory)
+{
+  std::vector<std::filesystem::path> files;
+  const auto add = [&](std::string_view file)
+  {
+    if (file.empty()) {
+      return;
+    }
+    if (auto r = resolve_unconfined(file, input_directory)) {
+      files.push_back(std::move(r->path));
+    }
+  };
+  for (const std::string_view opt : set_options) {
+    const auto eq = opt.find('=');
+    if (eq != std::string_view::npos
+        && opt.substr(0, eq).ends_with(".param_file"))
+    {
+      add(opt.substr(eq + 1));
+    }
+  }
+  if (config != nullptr && config->param_file.has_value()) {
+    add(*config->param_file);
+  }
+  return files;
+}
+
+int resolve_solver_param_files(
+    PlanningOptions& options,
+    std::span<const std::filesystem::path> operator_files)
 {
   const std::string input_dir =
       options.input_directory.value_or(std::string {"input"});
   int missing = 0;
-  const auto resolve = [&](SolverOptions& so, std::string_view where)
-  {
-    if (!resolve_solver_param_file(so, input_dir, where)) {
-      ++missing;
-      return;
-    }
-    if (so.param_file && !so.param_file->empty()) {
-      record_param_file_inputs(*so.param_file);
-    }
-  };
-  const auto resolve_opt =
-      [&](std::optional<SolverOptions>& so, std::string_view where)
-  {
-    if (so.has_value()) {
-      resolve(*so, where);
-    }
-  };
-
-  resolve(options.solver_options, "solver_options");
-  auto& mono = options.monolithic_options;
-  resolve_opt(mono.solver_options, "monolithic_options.solver_options");
-  if (mono.mip_start.has_value()) {
-    resolve_opt(mono.mip_start->relax.solver_options,
-                "monolithic_options.mip_start.relax.solver_options");
-  }
-  resolve_opt(options.sddp_options.forward_solver_options,
-              "sddp_options.forward_solver_options");
-  resolve_opt(options.sddp_options.backward_solver_options,
-              "sddp_options.backward_solver_options");
-  resolve_opt(options.cascade_options.sddp_options.forward_solver_options,
-              "cascade_options.sddp_options.forward_solver_options");
-  resolve_opt(options.cascade_options.sddp_options.backward_solver_options,
-              "cascade_options.sddp_options.backward_solver_options");
+  for_each_solver_options(
+      options,
+      [&](SolverOptions& so, std::string_view where)
+      {
+        if (!resolve_solver_param_file(so, input_dir, where, operator_files)) {
+          ++missing;
+          return;
+        }
+        if (so.param_file && !so.param_file->empty()) {
+          record_param_file_inputs(*so.param_file);
+        }
+      });
 
   // A warm-start sibling applied last must not silently replace the
   // configured algorithm.  Each bundle inherits the global
   // param_file / algorithm when it sets none.
   const auto& global = options.solver_options;
-  const auto check = [&](const SolverOptions& so, std::string_view where)
-  {
-    const auto& file = (so.param_file && !so.param_file->empty())
-        ? so.param_file
-        : global.param_file;
-    const auto algo =
-        so.algorithm != LPAlgo::default_algo ? so.algorithm : global.algorithm;
-    if (file && !file->empty()) {
-      std::ignore = check_warmstart_algorithm(*file, algo, where);
-    }
-  };
-  const auto check_opt =
-      [&](const std::optional<SolverOptions>& so, std::string_view where)
-  {
-    if (so.has_value()) {
-      check(*so, where);
-    }
-  };
-  check(global, "solver_options");
-  check_opt(mono.solver_options, "monolithic_options.solver_options");
-  check_opt(options.sddp_options.forward_solver_options,
-            "sddp_options.forward_solver_options");
-  check_opt(options.sddp_options.backward_solver_options,
-            "sddp_options.backward_solver_options");
-  check_opt(options.cascade_options.sddp_options.forward_solver_options,
-            "cascade_options.sddp_options.forward_solver_options");
-  check_opt(options.cascade_options.sddp_options.backward_solver_options,
-            "cascade_options.sddp_options.backward_solver_options");
+  for_each_solver_options(
+      std::as_const(options),
+      [&global](const SolverOptions& so, std::string_view where)
+      {
+        const auto& file = (so.param_file && !so.param_file->empty())
+            ? so.param_file
+            : global.param_file;
+        const auto algo = so.algorithm != LPAlgo::default_algo
+            ? so.algorithm
+            : global.algorithm;
+        if (file && !file->empty()) {
+          std::ignore = check_warmstart_algorithm(*file, algo, where);
+        }
+      });
   return missing;
 }
 
