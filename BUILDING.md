@@ -508,7 +508,7 @@ HiGHS is a high-performance open-source LP/MIP solver, and the default
 open solver of gtopt.  **gtopt 1.4.0 requires HiGHS built with HiPO**
 (below), so every build and every shipped package can run HiPO.  The
 default barrier is still IPX in every method; HiPO is the opt-in
-`barrier_solver: hipo` (#1111: it stalled the eflow SDDP
+`barrier_solver: hipo` (it stalled the eflow SDDP
 forward pass).  Distribution packages (`libhighs-dev`,
 Ubuntu 25.04+ / Debian 13) are built without HiPO and are upstream
 HiGHS, so they are not used; build the pinned fork from source.

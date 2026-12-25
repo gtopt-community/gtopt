@@ -113,8 +113,8 @@ jobs:
     # (public run 45133362961 was killed at 282/293 targets); warm runs
     # stay at ~6-10 min.  Public run 47281548796 (HiGHS bump + a sync
     # that touched ~150 files, -j2 under the memory cap) hit 60 min at
-    # 298/322 targets.
-    timeout-minutes: 90
+    # 298/322 targets; the 1.5.0 push (cold caches) was cut at 90 min.
+    timeout-minutes: 150
 
     name: build
 

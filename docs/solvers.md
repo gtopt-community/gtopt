@@ -194,7 +194,7 @@ How gtopt's generic solver options map onto HiGHS (1.16):
 |--------------|---------------|
 | `algorithm: default` | `solver=choose` (dual simplex for LPs) |
 | `algorithm: dual` / `primal` | `solver=simplex`, `simplex_strategy=1` / `4` |
-| `algorithm: barrier` | `solver` from `barrier_solver`: `auto` (default) = `hipo` in the monolithic method, `ipx` in SDDP and cascade (#1111); `hipo` = **HiPO** (parallel; IPX if the HiGHS build has none); `ipx` = IPX (serial) |
+| `algorithm: barrier` | `solver` from `barrier_solver`: `auto` (default) = `hipo` in the monolithic method, `ipx` in SDDP and cascade; `hipo` = **HiPO** (parallel; IPX if the HiGHS build has none); `ipx` = IPX (serial) |
 | `crossover: none` | `run_crossover=off` (any other value: `on`), set on every solve |
 | `mip_polish_crossover: none` (MIP) | `run_crossover=off` on the cold barrier fixed-integer LP only (unset: `on` there) |
 | `threads: 0` (default) | 4 for an LP, every physical core for a MIP |
@@ -586,7 +586,7 @@ identity lines when a plugin loads.
 ### Solver library build (`gtopt --version`)
 
 `gtopt --version` ends with one line per open-source solver naming the
-build of its library (#1120):
+build of its library:
 
 ```text
 LP solver libraries:

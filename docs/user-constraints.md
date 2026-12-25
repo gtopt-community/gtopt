@@ -345,7 +345,7 @@ ramp-down row couples the two phases there, and the native `Commitment` ramp
 rows (C4/C5) are not written at a later-phase start either (`initial_power`
 applies at the horizon start only).  Earlier builds read the constant 0
 there: a ramp row `gen − gen_prev ≤ R` became `gen ≤ R`, and with
-`pmin > R` the phase LP was infeasible (#1099, found by a CPLEX IIS
+`pmin > R` the phase LP was infeasible (found by a CPLEX IIS
 of a CEN PCP validation case: the `pangueramp_constraint` row with
 `generation_prev` forced to 0). The LP build logs one WARN per affected
 constraint:
@@ -1751,7 +1751,7 @@ constraint avg_cap "stage-average cap" scope stage:
 
 #### Table data: numeric sets, n-D params and `table` (OperatingMap)
 
-Data for operating maps (internal #1147) uses standard AMPL syntax.  A
+Data for operating maps uses standard AMPL syntax.  A
 numeric set is a sorted list of breakpoints; a multi-dimensional param
 over numeric sets is stored sparse, and `.` marks a missing entry
 (absent, never zero):
@@ -2229,7 +2229,7 @@ absence is a crash or a poisoned LP, which are always on:
   (`rhs [40 -10 60]` used to read as `[30, 60]`);
 - a `penalty` is a finite cost `>= 0` (a negative one used to make the
   constraint hard silently);
-- a bare `penalty 0` is an error (#1104): it used to make the constraint
+- a bare `penalty 0` is an error: it used to make the constraint
   hard, but 0 always means 0 -- write `penalty soft 0` (free slack) or
   `penalty hard`.  `hard` and `soft` are reserved words;
 - control characters (NUL, ESC, newline, ...) inside a quoted string are

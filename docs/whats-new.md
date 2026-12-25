@@ -52,13 +52,13 @@ is the [Changelog](../CHANGELOG.md).
   and stockpiles, blends, useful-heat demand and
   `Generator.fuel_schedule`.  See [Carriers](elements/carriers.md).
 - **SDDP forward sampling and cut validity.**  `forward_sampling_mode =
-  "apertures"` draws forward states from the backward aperture list
-  (#1112); under `resampled` every cut now lands on the column of the
+  "apertures"` draws forward states from the backward aperture list;
+  under `resampled` every cut now lands on the column of the
   realization it was built from, and cuts without data of their own are
   dropped and counted (`foreign_cuts_dropped`).  **1.4.0 resampled
-  studies must be rerun** (#1113).  `exchangeable` does not share cuts
-  between scenes whose LP coefficients depend on the reservoir volume
-  (#1006); `one_phi` warns and still shares across all scenes (the
+  studies must be rerun**.  `exchangeable` does not share cuts
+  between scenes whose LP coefficients depend on the reservoir volume;
+  `one_phi` warns and still shares across all scenes (the
   user's choice, an approximation as in PLP).  See [SDDP §4.2](methods/sddp.md#42-forward-pass).
 - **LNG flare v2 (experimental, breaking).**  The flare is a gas-side
   column (`flare_cost`, `flare_capacity`, `flare_sol`);
@@ -66,16 +66,16 @@ is the [Changelog](../CHANGELOG.md).
   unset means `hard`, and boil-off pays `boil_off_handling_cost`.  See
   [Gas and LNG](elements/gas.md#lng-terminal-lng_terminal_array).
 - **Model fixes that change results.**  A Flow with `discharge` and
-  `fcost` is a priced band `[0, discharge]` (#1161); a `ReserveProvision`
-  cap without a factor provides at factor 1 (#1155); expansion ceilings
+  `fcost` is a priced band `[0, discharge]`; a `ReserveProvision`
+  cap without a factor provides at factor 1; expansion ceilings
   come from the accumulated offers and an expandable storage starts no
-  fuller than what is built (#1152, #1153); a rated LinDistFlow
-  `pf_band` boundary can export and becomes a MIP (#1044).
+  fuller than what is built; a rated LinDistFlow
+  `pf_band` boundary can export and becomes a MIP.
 - **Unit commitment controls.**  `skip_commitment` (SDDP without UC, as
   gtopt-daily's LP levels use it), `uc_nonchronological_data`
   (warn / error / ignore commitment data a non-chronological stage
-  drops) and `solver_options.integrality_tolerance` (big-M KVL leaks,
-  #1167).  A MIP stopped at a limit keeps its incumbent (status `6` /
+  drops) and `solver_options.integrality_tolerance` (big-M KVL
+  leaks).  A MIP stopped at a limit keeps its incumbent (status `6` /
   `limit_incumbent` in `solution.csv`).  See
   [Unit commitment](unit-commitment.md).
 - **New converters and benchmarks.**  `ameba2gtopt`, `almeida2gtopt`,

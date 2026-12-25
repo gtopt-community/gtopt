@@ -91,7 +91,7 @@ gas_turbine('G_T_gas').fuel <= 100
   from both ends (LNG stations or sources mid-network) needs
   `bidirectional: true`: one signed flow column per block, positive
   a → b and negative b → a, sharing the one capacity `fmax`.  No
-  manual reverse arc is needed (#1157); a single column also
+  manual reverse arc is needed; a single column also
   cannot circulate gas around a forward / reverse pair.  Pipes carry no
   flow cost, so |f| needs no split into a pair.
 - `radial` pipes keep a fixed direction: the tangent rows bound

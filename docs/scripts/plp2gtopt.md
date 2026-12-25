@@ -231,7 +231,7 @@ snowmelt stages from `Stage.dependent_hydrology` (legacy base) or from
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `-M, --method METHOD` | `cascade` | `cascade` (5 LP levels: warmup, uninodal, transport, full_network_lossless, full_network — the lossless full network converges the Kirchhoff policy before line losses are priced, internal #1125; every level states `model_options.lossless`: `true` on the four relaxation levels, the case's value, default `false`, on `full_network`, since levels inherit `model_options` cumulatively), `cascade-reduced` (L1/L2 on reduced grids from `gtopt-net`), `sddp` (one phase per stage), `monolithic` (`mono` is a deprecated alias) |
+| `-M, --method METHOD` | `cascade` | `cascade` (5 LP levels: warmup, uninodal, transport, full_network_lossless, full_network — the lossless full network converges the Kirchhoff policy before line losses are priced; every level states `model_options.lossless`: `true` on the four relaxation levels, the case's value, default `false`, on `full_network`, since levels inherit `model_options` cumulatively), `cascade-reduced` (L1/L2 on reduced grids from `gtopt-net`), `sddp` (one phase per stage), `monolithic` (`mono` is a deprecated alias) |
 | `--cut-sharing-mode MODE` | `multicut` (SDDP / cascade) | `multicut` (PLP-faithful, one future-cost column per scene), `none`, or `markov` (experimental; needs Markov data this tool does not write) |
 | `--forward-sampling-mode MODE` | gtopt (`persistent`) | `persistent` or `resampled` |
 | `--integer-cuts-mode MODE` | gtopt (`none`) | `none` or `strengthened` (one extra MIP solve per cut; MIP solver needed) |

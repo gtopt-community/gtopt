@@ -301,7 +301,7 @@ element (generation, flows, volumes, storage levels, decision
 variables), for example a joint export limit, a minimum share of a
 technology or an irrigation agreement.  It may be hard or soft (a
 `penalty` per unit of violation; `penalty_mode: "hard" | "soft"` says
-which in words, and a bare `penalty: 0` is an error, #1104), per block, per 24-hour day, per stage
+which in words, and a bare `penalty: 0` is an error), per block, per 24-hour day, per stage
 or per phase.  Constraints may also be loaded from PAMPL files with
 `user_constraint_file(s)` in the `system` object.
 

@@ -327,7 +327,7 @@ levels skip their simulation pass.  With
 `cascade_options.write_level_outputs: true` every intermediate active
 level runs its simulation pass and writes a complete output set to
 `<output_directory>/<level name>/`.  The directory name is the level
-name made portable (#988): every character outside letters, digits,
+name made portable: every character outside letters, digits,
 space and `- _ . + = , ; ( ) [ ] { } @ # ~ ! $ % & ' ^` becomes `_`
 (`L0 "q"` writes to `L0 _q_/`), leading spaces and trailing dots /
 spaces are dropped, a Windows device name (`CON`, `NUL`, `COM1`, ...)
@@ -871,7 +871,7 @@ is an ERROR: the level inherits almost nothing.  After the level's
 first iteration the cascade checks that the inherited lower bound does
 not exceed the upper bound (`inherit_cuts_lb_tol`); if it does, a
 WARNING names the transition and how its coefficients were resolved.
-`inherit_cuts_lb_failed` decides what happens then (#1100):
+`inherit_cuts_lb_failed` decides what happens then:
 `warn` (default) keeps the cuts — the level iterates on and stops by
 its own rule (UB best no longer improving), possibly with a negative
 gap; the level's log line, the summary and `cascade_levels.csv` /
@@ -887,8 +887,8 @@ the known exception: their negative gap is expected.  Every
 plp2gtopt case loads the PLP boundary cuts through
 `system.future_cost_array`, so a small LB > UB on a plp cascade level is
 this effect, not a transfer error.  Example (a run of the 4-level
-default, before `full_network_lossless` split the terminal level,
-#1125): a 23-year PLP case, first
+default, before `full_network_lossless` split the terminal
+level): a 23-year PLP case, first
 12 stages, 1 hydrology, default 4-level plp2gtopt cascade: every
 inherited coefficient resolves by identity (66 cuts / 484 coefficients
 into L1, 99 / 749 into L2, 132 into L3, none lost or unmapped), and L1
@@ -1258,7 +1258,7 @@ The effective per-level limit is
 `min(per_level_max, remaining_global_budget)`.  When the global budget
 is exhausted, the cascade stops regardless of which level is active.
 
-> **Level-0 default** (#1080): when neither the level nor the
+> **Level-0 default**: when neither the level nor the
 > global budget sets a cap, level 0 falls back to the
 > `[sddp] max-iterations-level0` built-in default (**500**) instead of
 > the plain `max-iterations` default (100) — level 0 builds the global

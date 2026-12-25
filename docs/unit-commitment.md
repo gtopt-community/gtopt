@@ -225,7 +225,7 @@ inter-block datum is ignored on that stage: `ramp_up` / `ramp_down`,
 `initial_power`.
 
 `validate_planning` reports it according to
-`model_options.uc_nonchronological_data` (#1159):
+`model_options.uc_nonchronological_data`:
 
 | Value | Effect |
 |---|---|
@@ -416,8 +416,8 @@ and $SD\cdot w_{t+1}$-type room to C5, so the unit can ramp by up to
 $RU + \tfrac12 SU$ per period — with the default $SU = P^{\max}$, half
 the unit's capacity on top of `ramp_up`.  The only price of the bypass
 is $`x\,(c^{SU} + c^{SD})`$: with no `startup_cost` / `shutdown_cost` it
-costs nothing, and the relaxed ramp is effectively lifted (#1159:
-a unit with `ramp_up` 20 MW/h moved 110 MW in one hour).
+costs nothing, and the relaxed ramp is effectively lifted
+(a unit with `ramp_up` 20 MW/h moved 110 MW in one hour).
 
 This is a valid but weak relaxation, kept on purpose: the rows
 $v \le u$, $w \le 1 - u$ that close it were removed (C3b) because they
@@ -473,9 +473,9 @@ unit brings into the horizon comes from `initial_status` $u_g^0$ and
 `initial_hours` $H_g^0$ (hours already spent in that status):
 
 ```math
-u_{g,p} = 1 \quad orall p:\ t_p < UT_g - H_g^0 \qquad (u_g^0 = 1),
+u_{g,p} = 1 \quad \forall p:\ t_p < UT_g - H_g^0 \qquad (u_g^0 = 1),
 \qquad
-u_{g,p} = 0 \quad orall p:\ t_p < DT_g - H_g^0 \qquad (u_g^0 = 0)
+u_{g,p} = 0 \quad \forall p:\ t_p < DT_g - H_g^0 \qquad (u_g^0 = 0)
 ```
 
 with $t_p$ the start time [h] of period $p$ counted with real durations

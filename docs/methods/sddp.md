@@ -355,7 +355,7 @@ by the `cut_sharing_mode` option:
 | `none` (default) | Each scene uses only its own cuts; scenes are solved independently in parallel with no synchronization.  **Unconditionally valid** — each scene's α bounds its own persistent-path cost-to-go |
 | `multicut` | PLP-faithful: every scene-LP carries N future-cost columns `varphi_0..N-1`, each priced at the M4 weight `w_r = p_s` (the owning scene's normalized probability; = 1/N under uniform probabilities); scene S's cuts land on `varphi_S` in every LP.  **Valid for the resampled process**: a true lower bound for the *stagewise-resampled* process with measure `q_r = p_r`, for any probability vector (M4 pricing fix, 2026-07-08).  See `docs/formulation/sddp-cut-validity.md` §8 |
 | `markov` (opt-in, **experimental**) | Markov-chain SDDP: every scene-LP carries M future-cost columns (one per Markov state), priced `w_{s,m'} = p_s·P[m(s)][m']/pi_{m'}`; scene S's cuts land on `varphi_{m(S)}` in every LP.  Requires `markov_states` + `markov_transition` in `sddp_options`.  **Conditionally valid** for the *Markov-modulated resampled* process (theorem MK1): singleton states are exact; multi-scene states are valid-but-loose under non-negative stage costs.  Generalizes `multicut` (M = N singleton states, transition rows = normalized scene probabilities).  See `docs/formulation/sddp-markov.md` |
-| `one_phi` | PLP's one-phi: every scene keeps one α and every cut of scene S is also installed on every other scene's α, rescaled by $p_D / p_S$.  **Exact only when every scene has the same future** (exchangeability check, §4.6).  Only the cheap checks run under `one_phi` (the input check, the volume-dependent elements of #1006), as WARNINGS; the costly LP comparison never runs (`exchangeability_check = full / sample / both` is ignored with a warning).  A failed check never refuses the run: the cuts are always shared across all scenes, an approximation when the futures differ (PLP does the same).  Refused only without backward apertures |
+| `one_phi` | PLP's one-phi: every scene keeps one α and every cut of scene S is also installed on every other scene's α, rescaled by $p_D / p_S$.  **Exact only when every scene has the same future** (exchangeability check, §4.6).  Only the cheap checks run under `one_phi` (the input check, the volume-dependent elements), as WARNINGS; the costly LP comparison never runs (`exchangeability_check = full / sample / both` is ignored with a warning).  A failed check never refuses the run: the cuts are always shared across all scenes, an approximation when the futures differ (PLP does the same).  Refused only without backward apertures |
 | `exchangeable` | The `one_phi` copy restricted to the groups of scenes the exchangeability check proves to have the same future; the others keep their own cuts.  Never refuses (volume-dependent coefficients put every scene in its own group, with a warning) |
 
 > **Removed modes** (2026-07-08): `broadcast_mean` (formerly
@@ -1866,7 +1866,7 @@ stationary stop, so `convergence_tol` decides (as with
 `stationary_tol = 0`).
 
 `stationary_bound = ub_best_lb` (alias `ub_best_and_lb`, the default
-2026-12-07 .. 2026-12-18, #975) is the strict
+2026-12-07 .. 2026-12-18) is the strict
 variant of `ub_best`: it stops only when the best UB has stopped
 improving **and** the LB has stalled over the same window.  Use it when
 the LB is trustworthy (no foreign or hot-start cuts) and the best UB
@@ -1887,7 +1887,7 @@ The best UB is a raw minimum, so one outlier iteration can freeze it:
 on a national cascade warm-up the second iteration reported UB 26.384 G
 USD with LB −132.5 G USD (gap ≈ 600 %), later iterations settled near
 27.44 G USD, and from then on `ub_best_change = 0`, so the best-UB
-signal was stalled from the start.  `stationary_ub_best_filter` (#975):
+signal was stalled from the start.  `stationary_ub_best_filter`:
 
 - `none` (default): the raw minimum over every iteration, as above.
 - `clean`: the minimum over eligible iterations only, ranked on the
@@ -2142,7 +2142,7 @@ redistributed by `share_cuts_for_phase`
   `production_factor_mode` not `fixed`, a hydro `OperatingMap` not
   `fixed`, `ReservoirSeepage` / `ReservoirDischargeLimit` curves of two
   or more segments) make each scene's LP drift with its own trajectory,
-  so equal input is not enough (#1006).
+  so equal input is not enough.
 
   **Under `one_phi` only the cheap checks run, and they never refuse.**
   Using `one_phi` is the user's decision ("the user must know what they

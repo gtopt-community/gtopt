@@ -261,7 +261,7 @@ check "install_arrow: nothing to install" "$out" 'apt-get' !
 # ---- whole script, --help and --dry-run -----------------------------------
 out=$(bash "$script" --help)
 check "--help shows --solvers" "$out" '--solvers'
-out=$(bash "$script" < /dev/null --help; cat "$script" | bash -s -- --help)
+out=$(bash "$script" < /dev/null --help; bash -s -- --help < "$script")
 check "--help works when piped (curl | bash)" "$out" 'Options:'
 out=$(env HOME="$home" PATH="$bin:/usr/bin:/bin" GTOPT_INSTALL_ROOT="$root" \
   bash "$script" --dry-run --no-deps --prefix "$work/pfx" --solvers highs,cbc 2>&1)
@@ -790,8 +790,11 @@ done
 sed -n 3p "$sig"
 EOF
 chmod +x "$ebin/minisign"
-relkey=$(tail -1 "$here/.github/release-signing/minisign.pub") && [[ -n $relkey ]] ||
-  { echo "FAIL: no release key in $here/.github/release-signing"; exit 1; }
+relkey=$(tail -1 "$here/.github/release-signing/minisign.pub") || relkey=""
+if [[ -z $relkey ]]; then
+  echo "FAIL: no release key in $here/.github/release-signing"
+  exit 1
+fi
 fake_sign() {  # fake_sign <key> <tag>
   printf '%s\n%s\ngtopt %s commit:abc run:1 file:SHA256SUMS\n' "$1" \
     "$(sha256sum <"$rel/SHA256SUMS" | cut -d' ' -f1)" "$2" >"$rel/SHA256SUMS.minisig"

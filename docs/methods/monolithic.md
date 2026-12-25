@@ -607,7 +607,7 @@ operating point from the same LP solution and solved by Newton–Raphson
 **Mixed DC + LinDistFlow networks** (`network_model = "lindistflow"`
 with `ldf_voltage_max`, or all LinDistFlow).  `ac_check` used to skip
 them, and `ldf_ac_check` checks only the LinDistFlow areas, each from a
-reference bus: the DC backbone was never AC-checked (#797).
+reference bus: the DC backbone was never AC-checked.
 `ac_check_lindistflow = "system"` runs the check above over the whole
 network in one power flow per block.  The DC zone is read as in the DC
 model; a LinDistFlow bus takes its P and Q from the LP's own active

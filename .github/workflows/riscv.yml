@@ -78,7 +78,13 @@ jobs:
             riscv64/ubuntu:24.04 bash -euxc '
               apt-get update -q
               DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-                build-essential cmake ninja-build git ca-certificates curl
+                build-essential ninja-build git ca-certificates curl file \
+                python3-venv
+              # Ubuntu 24.04 ships CMake 3.28; gtopt needs >= 3.31.6 and
+              # PyPI has riscv64 wheels.
+              python3 -m venv /opt/cmake
+              /opt/cmake/bin/pip install -q "cmake==4.5.1"
+              export PATH=/opt/cmake/bin:$PATH
               cmake -S all -B build -G Ninja -DCMAKE_BUILD_TYPE=CIFast \
                 -DGTOPT_USE_ARROW=OFF \
                 -DGTOPT_BUILD_TESTS=OFF \

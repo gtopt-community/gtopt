@@ -334,6 +334,8 @@ class Repo:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
     def __init__(self, root: Path) -> None:
         self.root = root
         self._text: dict[str, str] = {}
+        self._glob: dict[tuple[str, str], list[str]] = {}
+        self._mentions: dict[tuple[str, tuple[str, ...], str], list[str]] = {}
         self._includes: dict[str, list[str]] | None = None
         self._closure: dict[str, frozenset[str]] = {}
         self._dependents: dict[str, set[str]] | None = None
@@ -359,15 +361,24 @@ class Repo:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
         return self._text[rel]
 
     def glob(self, base: str, pattern: str) -> list[str]:
-        """Sorted repo-relative paths under ``base`` matching ``pattern``."""
-        top = self.root / base
-        if not top.is_dir():
-            return []
-        return sorted(
-            p.relative_to(self.root).as_posix()
-            for p in top.rglob(pattern)
-            if p.is_file()
-        )
+        """Sorted repo-relative paths under ``base`` matching ``pattern``.
+
+        Cached: a release-sized change asks for the same few directories
+        thousands of times.
+        """
+        key = (base, pattern)
+        if key not in self._glob:
+            top = self.root / base
+            self._glob[key] = (
+                sorted(
+                    p.relative_to(self.root).as_posix()
+                    for p in top.rglob(pattern)
+                    if p.is_file()
+                )
+                if top.is_dir()
+                else []
+            )
+        return list(self._glob[key])
 
     # -- C++ ------------------------------------------------------------------
 
@@ -680,6 +691,10 @@ class Repo:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
         mentions ``context`` (the data root, e.g. ``cases``) -- a bare
         ``c0`` column name does not count.
         """
+        roots = tuple(roots)
+        key = (token, roots, context)
+        if key in self._mentions:
+            return list(self._mentions[key])
         pat = re.compile(rf"""(?:["'/]){re.escape(token)}(?:["'/.])""")
         out = []
         for root in roots:
@@ -689,7 +704,8 @@ class Repo:  # pylint: disable=too-many-instance-attributes,too-many-public-meth
                 text = self.text(rel)
                 if context in text and pat.search(text):
                     out.append(rel)
-        return out
+        self._mentions[key] = out
+        return list(out)
 
 
 # ---------------------------------------------------------------------------

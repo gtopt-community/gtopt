@@ -83,7 +83,7 @@ jobs:
     # Full mode (pytest ~19.9k tests + wheel + ruff + pylint + mypy on a
     # 4-vCPU runner) exceeds 15 min; the job was killed mid-run on
     # 2026-12-16 after the wheel fix unblocked the full gate sequence.
-    timeout-minutes: 20
+    timeout-minutes: 30
     name: unit-tests
 
     steps:

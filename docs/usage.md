@@ -1252,7 +1252,7 @@ SDDP / cascade solves with CPLEX, the `plp2gtopt` case files and
 
 | Solve | Method | Presolve | Comes from |
 |-------|--------|----------|------------|
-| forward pass | barrier, crossover resolved per run (none when nothing needs a vertex; a following simulation pass needs one unless `forward_crossover_with_simulation: false`), threads 1 | on | SDDP pass defaults (`apply_sddp_pass_defaults`, `sddp_forward_crossover.hpp`); a seeded forward (`basis_cross_mode` `warm` / `backward_to_forward` / `full_cross`; HiGHS and CPLEX default to `full_cross`) is a warm dual simplex off the saved basis under the default `forward_param_profile = warm` (barrier + crossover only on the first, unseeded solve of each cell; `forward_warm_fallback_ratio` guards slow cells); under `forward_param_profile = main` it keeps the pass method, and barrier ignores the seed (warning at the start of the solve, `seed unused by barrier` in the summary, internal #1108) |
+| forward pass | barrier, crossover resolved per run (none when nothing needs a vertex; a following simulation pass needs one unless `forward_crossover_with_simulation: false`), threads 1 | on | SDDP pass defaults (`apply_sddp_pass_defaults`, `sddp_forward_crossover.hpp`); a seeded forward (`basis_cross_mode` `warm` / `backward_to_forward` / `full_cross`; HiGHS and CPLEX default to `full_cross`) is a warm dual simplex off the saved basis under the default `forward_param_profile = warm` (barrier + crossover only on the first, unseeded solve of each cell; `forward_warm_fallback_ratio` guards slow cells); under `forward_param_profile = main` it keeps the pass method, and barrier ignores the seed (warning at the start of the solve, `seed unused by barrier` in the summary) |
 | backward, first aperture of a chain | seeded (`backward_seed_source`, `basis_cross_mode`): dual simplex off the saved basis; unseeded: the backward pass method (barrier), or barrier + primal crossover when its basis is captured for the next iteration (cold anchor) | off seeded / on cold | code (`sddp_aperture.cpp`, `sddp_backward_seed.hpp`) + `cplex_warmstart.prm` when seeded |
 | backward, warm aperture chain | dual simplex off the resident basis | off | code (`sddp_aperture.cpp`) + `cplex_warmstart.prm` (`CPXPARAM_Advance 1`) |
 | simulation pass | barrier + primal crossover (vertex duals); states re-optimised (free); a UB departing from the training one is reported by `simulation_ub_check` | on | `sddp_iteration.cpp` (simulation block) |
@@ -1266,7 +1266,7 @@ parameters) for warm (advanced-basis) re-solves, applied last`):
   (advanced-basis) re-solves — SDDP apertures 2..N of a chain, the
   backward target re-solve under `forward_to_backward`, the root-basis
   cache solve and the fixed-MILP dual pass; on top of the typed options,
-  for the keys it lists.  Before #973 the LinearInterface solve
+  for the keys it lists.  Formerly the LinearInterface solve
   path dropped the advanced-basis request, so this file never reached the
   SDDP aperture re-solves.
 
@@ -1312,7 +1312,7 @@ the warm-start file does not reach the SDDP warm aperture solves today
 
 ### Recommended SDDP solver profiles (measured, 1.4.0)
 
-Benchmarks on MLT cases (sin_2026_sddp L3, cen_long_term_1y; #1076,
+Benchmarks on MLT cases (sin_2026_sddp L3, cen_long_term_1y;
 investigation report 2026-12-13):
 
 | Profile | Where it wins | Measured |
@@ -1480,8 +1480,8 @@ useful keys:
 
 | Key | Values | Effect |
 |-----|--------|--------|
-| `presolve` | `default`, `off`, `papilo`, `pslp` (or `-1`/`0`/`1`/`2`) | By default the plugin presolves LPs with `pslp` on cuOpt 26.12 (final) and later and runs them without presolve on older releases and 26.12.0 pre-releases such as the `26.12.0a93` nightly (cuOpt 26.10.1's PSLP can report an infeasible LP as optimal, #1082); MIPs keep cuOpt's default.  For an LP the key is **ignored** (warned once) whenever that policy runs presolve off: on cuOpt < 26.12, and for a lone-barrier LP on >= 26.12, whose barrier returns the vertex only without presolve (#1093); `off` / `0` always passes.  Avoid `papilo` with crossover on LPs: PDLP + crossover then crashes inside cuOpt (26.10.1, 26.12).  Note any non-`off` value disables the plugin's auto warm start for that solve, and the key is ignored (with a warning) while a MIP start is set |
-| `method` | `concurrent`, `pdlp`, `dual_simplex`, `barrier` (or `0`–`3`) | same override as `GTOPT_CUOPT_METHOD` but per-case.  gtopt's `algorithm` maps as named: default / `dual` → `dual_simplex` (a vertex with basic duals), `barrier` → `barrier` (crossover when crossover is on; on a WSL2 host with cuOpt < 26.10 it runs `concurrent` instead, warned once, because that barrier hangs there; on cuOpt >= 26.12 a lone-barrier LP runs without presolve, the only setting that returns the exact vertex), `primal` → `dual_simplex` with a notice (cuOpt has no primal simplex).  `concurrent` and `pdlp` only through this key or `GTOPT_CUOPT_METHOD`; `concurrent` returns the barrier interior point when barrier wins its race (warned once, #1093).  This key and `GTOPT_CUOPT_METHOD` pin the method of the **first** solve attempt only: an algorithm-fallback retry runs the method of its own algorithm (barrier, then dual simplex), so a failed PDLP attempt is not just re-run |
+| `presolve` | `default`, `off`, `papilo`, `pslp` (or `-1`/`0`/`1`/`2`) | By default the plugin presolves LPs with `pslp` on cuOpt 26.12 (final) and later and runs them without presolve on older releases and 26.12.0 pre-releases such as the `26.12.0a93` nightly (cuOpt 26.10.1's PSLP can report an infeasible LP as optimal); MIPs keep cuOpt's default.  For an LP the key is **ignored** (warned once) whenever that policy runs presolve off: on cuOpt < 26.12, and for a lone-barrier LP on >= 26.12, whose barrier returns the vertex only without presolve; `off` / `0` always passes.  Avoid `papilo` with crossover on LPs: PDLP + crossover then crashes inside cuOpt (26.10.1, 26.12).  Note any non-`off` value disables the plugin's auto warm start for that solve, and the key is ignored (with a warning) while a MIP start is set |
+| `method` | `concurrent`, `pdlp`, `dual_simplex`, `barrier` (or `0`–`3`) | same override as `GTOPT_CUOPT_METHOD` but per-case.  gtopt's `algorithm` maps as named: default / `dual` → `dual_simplex` (a vertex with basic duals), `barrier` → `barrier` (crossover when crossover is on; on a WSL2 host with cuOpt < 26.10 it runs `concurrent` instead, warned once, because that barrier hangs there; on cuOpt >= 26.12 a lone-barrier LP runs without presolve, the only setting that returns the exact vertex), `primal` → `dual_simplex` with a notice (cuOpt has no primal simplex).  `concurrent` and `pdlp` only through this key or `GTOPT_CUOPT_METHOD`; `concurrent` returns the barrier interior point when barrier wins its race (warned once).  This key and `GTOPT_CUOPT_METHOD` pin the method of the **first** solve attempt only: an algorithm-fallback retry runs the method of its own algorithm (barrier, then dual simplex), so a failed PDLP attempt is not just re-run |
 | `crossover` | boolean | vertex duals from the PDLP/barrier legs |
 | `simplex_factor_backend` | `native`, `gtlu` (or `0`/`1`) | basis LU for dual simplex, primal clean-up and CPU crossover: `native` (default, cuOpt's right-looking LU + MPF) or `gtlu` (`gtopt-lu::BasisLu`, needs a cuOpt build with `CUOPT_GTLU_FACTOR=ON`). Env overrides: `GTOPT_CUOPT_SIMPLEX_FACTOR_BACKEND`, then cuOpt's `CUOPT_SIMPLEX_FACTOR_BACKEND`. Older cuOpt builds reject the key with a warning and keep native LU |
 | `crossover_backend` | `native`, `highs`, `off` (or `0`/`1`/`2`) | CPU crossover after PDLP/barrier. Default: `highs` for LPs when the loaded cuOpt has this key and gtopt's libhighs has the crossover (else `native`), `native` for MIPs. `native` (cuOpt crossover with `crossover_cleanup`), `highs` (HiGHS/IPX crossover loaded dynamically via the `highs_xover_*` C ABI v1 from libhighs; degrades to `native` with a warning if libhighs lacks the symbols or fails), or `off` (diagnostic: return the interior point with a non-optimal status). Env overrides: `GTOPT_CUOPT_CROSSOVER_BACKEND`, then cuOpt's `CUOPT_CROSSOVER_BACKEND`. Library lookup: `CUOPT_HIGHS_XOVER_LIBRARY`, process symbols, `libhighs.so` |
@@ -1515,7 +1515,7 @@ fails is logged and, under `demote`, treated as a numerical error so the
 fallback chain re-solves it; `warn` keeps it.  The plugin also reads the
 primal and reduced-cost vectors into `n + m` entries and keeps `n`:
 cuOpt's PDLP + crossover returns `n + m` (its crossover slack columns)
-and the getters copy all of them (heap overrun, #1097).
+and the getters copy all of them (heap overrun).
 
 **Version gates and pre-releases**: the fixes gated on a release (PSLP
 presolve and lone-barrier vertex on 26.12, WSL2 barrier on 26.10) need the
@@ -1832,8 +1832,8 @@ CPLEX (`CPXsetterminate`), HiGHS (interrupt callbacks), Gurobi
 (`GRBterminate` from a callback) and CLP / CBC (event handlers) plugins
 return at once with their incumbent; MindOpt (`MDOterminate`) and SCIP
 (`SCIPinterruptSolve`, after the current node) are stopped from the
-signal thread (plugin export `gtopt_solver_interrupt_notify`,
-#1115); cuOpt has no interrupt in its C API and finishes the
+signal thread (plugin export `gtopt_solver_interrupt_notify`);
+cuOpt has no interrupt in its C API and finishes the
 running solve first.  Known gap: HiGHS 1.16 solves the LP relaxations of
 a MIP (root cuts, heuristics, nodes) on an inner HiGHS object that never
 sees the interrupt callback, so a MIP stuck in one of them (dual simplex

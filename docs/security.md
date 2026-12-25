@@ -93,7 +93,7 @@ an opt-in, because these flags steer security switches
 `$GTOPT_SANDBOX_NO_SYMLINKS`).  `$GTOPT_SEALED_REQUIRE_SIGNATURE` is the
 one opt-OUT among them: a sealed install requires a verified install
 manifest signature when it is unset, empty or unparsable (fail closed,
-since 1.5.0, #1214 H11), and only `0` / `false` / `no` / `off` accepts an
+since 1.5.0), and only `0` / `false` / `no` / `off` accepts an
 unsigned or untrusted manifest, with a warning.
 Before 1.4.0 anything but `""` and `0` counted as on, so
 `GTOPT_STRICT_LOADER=false` enabled strict mode.  `$GTOPT_VERIFY_BINARY`
@@ -376,7 +376,7 @@ symlink.
   people and agents (writes the request, waits for the terminal status,
   removes the request).
 
-### Audit (2026-12-08, #1008)
+### Audit (2026-12-08)
 
 Line numbers refer to the code before the fixes (`wip/all-int`
 d9a76076ca).
@@ -580,8 +580,8 @@ Two opt-in controls tighten this for production:
 They cover every plugin kind gtopt loads, not only the LP/MIP solvers:
 the NLP (`libgtopt_nlp_*`), sparse-LU and stability-oracle plugins go
 through the same `strict` owner / mode rule, the same allow-list and the
-signed run policy's `plugin_sha256` before `dlopen` (1.5.0,
-internal #1214; before, they only refused a world-writable file or
+signed run policy's `plugin_sha256` before `dlopen` (since
+1.5.0; before, they only refused a world-writable file or
 directory).
 
 | CLI flag | Environment variable | Effect |

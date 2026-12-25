@@ -712,7 +712,7 @@ tag `s<scene>_p<phase>`:
 | File | Units | Meaning | Written |
 |------|-------|---------|---------|
 | `contingency_rounds_<tag>.csv` | — | Per round: violations, rows added, worst overload (MW), objective, time | `report` / `preventive` |
-| `contingency_summary_<tag>.csv` | — | Counts (contingencies, monitored lines, topologies, rows, islanding skips), residual violations, convergence, `unscreened_blocks` (blocks with a series-compensated, negative-reactance branch in service: the LODF screening skips them in `report` and refuses them in `preventive`, #1129; `converged` is then 0) | `report` / `preventive` |
+| `contingency_summary_<tag>.csv` | — | Counts (contingencies, monitored lines, topologies, rows, islanding skips), residual violations, convergence, `unscreened_blocks` (blocks with a series-compensated, negative-reactance branch in service: the LODF screening skips them in `report` and refuses them in `preventive`; `converged` is then 0) | `report` / `preventive` |
 | `contingency_flows_<tag>.csv` | MW, \$/MWh | One line per added row and residual violation: post-contingency flow, limit, rating used, loading, row dual, violation | `report` / `preventive` |
 
 **PAMPL attributes**

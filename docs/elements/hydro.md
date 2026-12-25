@@ -478,7 +478,7 @@ $`q_{f,s,t,b} = \mu_{f,s,t,b}`$, and enters the junction balance as
 $`\pm Q_f`$.  With `fcost` it is $`0 \le q_{f,s,t,b} \le \mu_{f,s,t,b}`$
 ($`+\infty`$ without a `discharge`) priced at $`c_f\, \omega_{s,t,b}`$:
 the LP takes only the water worth more than $`c_f`$, so a `discharge`
-is a cap, not a forced inflow (#1161; before 1.5.0 it forced
+is a cap, not a forced inflow (before 1.5.0 it forced
 the column).  A priced flow is a decision: `--lp-reduction` never folds
 it, SDDP apertures move only its cap, the reservoir `emin` ramp does not
 count it, and an inflow `fmin_rule` refuses it.  With `inflow_model = {type: "ar1",
