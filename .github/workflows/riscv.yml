@@ -91,7 +91,7 @@ jobs:
                 -DGTOPT_BUILD_WEBSERVICE=OFF \
                 -DGTOPT_BUILD_GUISERVICE=OFF \
                 -DGTOPT_BUILD_FUZZ_REPLAY=OFF
-              cmake --build build --target gtopt -j"$(nproc)"
+              cmake --build build --target gtoptStandalone -j"$(nproc)"
               file build/standalone/gtopt
               build/standalone/gtopt \
                 integration_test/cases/cycle_close_1b/cycle_close_1b.json \
