@@ -711,7 +711,7 @@ def _merge_catalog(catalog: dict[str, Any]) -> None:
                     _enrich(field, gen_fields[field["name"]], key_of)
             for name, gen in gen_fields.items():
                 if name not in have:
-                    extra = dict(gen, advanced=True)
+                    extra: dict[str, Any] = dict(gen, advanced=True)
                     if "ref" in extra:
                         extra["ref"] = key_of.get(extra["ref"], extra["ref"])
                     spec["fields"].append(extra)
