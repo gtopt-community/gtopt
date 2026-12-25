@@ -84,14 +84,25 @@ jobs:
                 file python3 pkg-config libboost-container-dev \
                 libspdlog-dev liblapack-dev libblas-dev zlib1g-dev \
                 libzstd-dev liblz4-dev libsodium-dev
-              cmake -S all -B build -G Ninja -DCMAKE_BUILD_TYPE=CIFast \
+              # QEMU 10.2 sometimes kills cmake or git with SIGILL, each time
+              # at another place.  A retry keeps what is done (clones in the
+              # CPM cache, objects); a real error fails every time.
+              retry() {
+                local n
+                for n in 1 2 3 4; do
+                  "$@" && return 0
+                  echo "attempt $n failed: $1 $2"
+                done
+                return 1
+              }
+              retry cmake -S all -B build -G Ninja -DCMAKE_BUILD_TYPE=CIFast \
                 -DGTOPT_USE_ARROW=OFF \
                 -DGTOPT_BUILD_TESTS=OFF \
                 -DGTOPT_BUILD_SCRIPTS=OFF \
                 -DGTOPT_BUILD_WEBSERVICE=OFF \
                 -DGTOPT_BUILD_GUISERVICE=OFF \
                 -DGTOPT_BUILD_FUZZ_REPLAY=OFF
-              cmake --build build --target gtoptStandalone -j"$(nproc)"
+              retry cmake --build build --target gtoptStandalone -j"$(nproc)"
               file build/standalone/gtopt
               build/standalone/gtopt \
                 integration_test/cases/cycle_close_1b/cycle_close_1b_le.json \
