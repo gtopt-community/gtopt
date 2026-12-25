@@ -475,14 +475,20 @@ jobs:
             --exclude='*.a' --exclude='*.d' \
             --exclude='build/_deps/*-src' --exclude='build/_deps/*-subbuild' \
             build | zstd -T0 -3 -q -o build-tree.tar.zst
-          ls -lh build-tree.tar.zst
+          # gtlu_tests reads its corpus from the source tree of gtopt-lu
+          # (CPM cache: CPM_SOURCE_CACHE in CMakeLists.txt).
+          tar -C "$HOME" -cf - --exclude='.git' .cache/cpm/gtopt_lu \
+            | zstd -T0 -3 -q -o gtlu-tree.tar.zst
+          ls -lh build-tree.tar.zst gtlu-tree.tar.zst
 
       - name: upload build tree for test shards
         if: env.ENABLE_COVERAGE != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: gtopt-build-tree
-          path: build-tree.tar.zst
+          path: |
+            build-tree.tar.zst
+            gtlu-tree.tar.zst
           retention-days: 1
           compression-level: 0
           if-no-files-found: error
@@ -598,8 +604,8 @@ jobs:
   # no longer wait for the tests.
   # ---------------------------------------------------------------------------
   test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    runs-on: ubuntu-24.04  # the image and GCC of `build`, whose tree it runs
+    timeout-minutes: 40
     needs: build
     # Coverage builds run the tests inside `build` (see there).
     if: github.event.inputs.run_coverage != 'true'
@@ -624,6 +630,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      # The binary is built with GCC 15: it needs the libstdc++ of GCC 15,
+      # which the ubuntu-24.04 image does not have.
+      - name: setup gcc (runtime of the shared binary)
+        uses: ./.github/actions/install-gcc
+        with:
+          version: '15'
+          toolchain-ppa: 'true'
+
       - name: install dependencies
         uses: ./.github/actions/install-apt-deps
         with:
@@ -641,8 +655,14 @@ jobs:
       # resolves the plugin's DT_NEEDED libhighs.so.1 from the same
       # $HOME/opt/highs-* prefix the build job linked against.  A cache
       # hit costs seconds.
+      # Same compiler as `build`, so the cache key is the same: a HiGHS
+      # built again here is another library, and the plugin check of gtopt
+      # refuses it.
       - name: install HiGHS (pinned)
         uses: ./.github/actions/install-highs
+        with:
+          compiler: ${{ env.CXX }}
+          c-compiler: ${{ env.CC }}
 
       - name: Pre-install scripts dependencies
         run: uv pip install --system -q -e "./scripts[dev]" graphviz
@@ -655,7 +675,8 @@ jobs:
       - name: unpack build tree
         run: |
           zstd -d -q -c build-tree.tar.zst | tar -xf -
-          rm build-tree.tar.zst
+          zstd -d -q -c gtlu-tree.tar.zst | tar -C "$HOME" -xf -
+          rm build-tree.tar.zst gtlu-tree.tar.zst
           build/standalone/gtopt --version
 
       - name: test
@@ -710,6 +731,14 @@ jobs:
         with:
           name: gtopt-binary-debug
           path: gtopt-install/bin
+
+      # The binary is built with GCC 15: it needs the libstdc++ of GCC 15,
+      # which the ubuntu-24.04 image does not have.
+      - name: setup gcc (runtime of the shared binary)
+        uses: ./.github/actions/install-gcc
+        with:
+          version: '15'
+          toolchain-ppa: 'true'
 
       - name: install gtopt runtime dependencies
         uses: ./.github/actions/install-apt-deps
@@ -785,6 +814,14 @@ jobs:
           node-version: '24'
           cache: "npm"
           cache-dependency-path: webservice/package-lock.json
+
+      # The binary is built with GCC 15: it needs the libstdc++ of GCC 15,
+      # which the ubuntu-24.04 image does not have.
+      - name: setup gcc (runtime of the shared binary)
+        uses: ./.github/actions/install-gcc
+        with:
+          version: '15'
+          toolchain-ppa: 'true'
 
       - name: install gtopt runtime dependencies
         uses: ./.github/actions/install-apt-deps

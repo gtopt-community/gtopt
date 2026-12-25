@@ -409,6 +409,15 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends liblapack3 libblas3
 
+      # The binary is built with GCC 15: it needs the libstdc++ of GCC 15,
+      # which the ubuntu-24.04 image does not have.
+      - name: setup gcc (runtime of the shared binary)
+        if: steps.targets.outputs.targets != ''
+        uses: ./.github/actions/install-gcc
+        with:
+          version: '15'
+          toolchain-ppa: 'true'
+
       - name: Download gtopt binary and install runtime libraries
         if: steps.targets.outputs.targets != ''
         run: |
