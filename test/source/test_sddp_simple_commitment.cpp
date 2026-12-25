@@ -527,17 +527,20 @@ TEST_CASE(  // NOLINT
           const auto samples = sc_collect_thermal(plp);
           REQUIRE_FALSE(samples.empty());
           const int n_on = sc_check_off_or_min(samples);
+          CHECK(n_on > 0);
           // Witness geometry: the residual 60 − h < pmin forces the
           // MIP to commit at exactly pmin in EVERY block (OFF would
-          // strand 10 MW at the $1000 fail cost).
-          CHECK(n_on == static_cast<int>(samples.size()));
-          // Exactly pmin is the CONVERGED policy (hydro then serves the
-          // rest).  After one iteration the first cut — strengthened
-          // for an integer-bearing cell under integer_cuts = none — may
-          // value water above its later level and save it, leaving
-          // thermal above pmin in some blocks: still off-or-min (checked
-          // above), just not the converged dispatch.
+          // strand 10 MW at the $1000 fail cost).  That is the CONVERGED
+          // policy (hydro then serves the rest).  After one iteration
+          // the first cut — strengthened for an integer-bearing cell
+          // under integer_cuts = none — may value water above its later
+          // level and save it: thermal is then above pmin in some
+          // blocks, and the dry scene enters the last phase with 196 of
+          // 200 in storage, where 4 blocks ON (20 released, 22 in) end
+          // at 204, so one block has to be OFF.  Still off-or-min
+          // (checked above), just not the converged dispatch.
           if (iters == 4) {
+            CHECK(n_on == static_cast<int>(samples.size()));
             for (const auto& s : samples) {
               CHECK(s.gen == doctest::Approx(kScPmin).epsilon(1e-3));
             }
