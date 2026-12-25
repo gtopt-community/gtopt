@@ -68,8 +68,9 @@ std::expected<void, std::string> RealTableBuilder::push(
     return std::unexpected(
         std::format("the table already has its {} rows", m_capacity_));
   }
-  m_tile_.append_range(head);
-  m_tile_.append_range(tail);
+  // Not append_range: libstdc++ 14 does not have it.
+  m_tile_.insert(m_tile_.end(), head.begin(), head.end());
+  m_tile_.insert(m_tile_.end(), tail.begin(), tail.end());
   ++m_rows_;
   if (m_rows_ % tile_rows == 0 || full()) {
     return store_tile();
