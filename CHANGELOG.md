@@ -295,6 +295,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   in equal parts, without reactance or direction, and lines merged by the
   local simplification kept their synthetic uid.  Duals and reduced costs
   are no longer split: only a line kept unchanged has them.
+- **`cen2gtopt` heat-rate letters**: "2.939" in the CEN column [kcal/kWh]
+  is 2939, not an ambiguous number: the other reading cannot be a heat
+  rate.  14 tables of the published letters were lost (Guacolda, Andina,
+  Hornitos and others).
 
 - **Scenes without backward apertures no longer count as exchangeable**: a
   case with no `aperture_array` and no list in `sddp_options.apertures` has no

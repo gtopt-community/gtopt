@@ -276,6 +276,23 @@ _ROW = re.compile(r"^\s*(\S+)\s+(\S+?)\s*(\*+|\(\d\))?\s*$")
 _PLAUSIBLE_CEN = (800.0, 20000.0)
 
 
+def _parse_cen(token: str) -> tuple[float | None, str]:
+    """CEN [kcal/kWh] of a row: :func:`parse_es_number`, dot by plausibility.
+
+    ``"2.939"`` alone is ambiguous, but 2.939 kcal/kWh cannot be a heat
+    rate and 2939 can: the dot marks thousands.  It stays ambiguous when
+    both readings are plausible (``"900.500"``) or neither is.
+    """
+    value, note = parse_es_number(token)
+    if note != "ambiguous" or token.count(".") != 1:
+        return value, note
+    low, high = _PLAUSIBLE_CEN
+    decimal, thousands = float(token), float(token.replace(".", ""))
+    if low <= thousands <= high and not low <= decimal <= high:
+        return thousands, "dot_thousands"
+    return None, note
+
+
 @dataclass(slots=True)
 class CenTable:
     """One ``Tabla N`` of a letter, parsed strictly."""
@@ -311,6 +328,8 @@ def parse_tables(text: str) -> list[CenTable]:
 
     The title is the ``Tabla N`` line plus its continuation lines up to
     the column header.  Rows are read until the first non-row line.
+    A dot before three digits in the CEN column marks thousands when only
+    that reading is plausible.
     A row that is not two numbers, an ambiguous number, a non-positive
     power or a CEN outside 800-20000 kcal/kWh sets the table status
     (``bad_row`` / ``ambiguous_number`` / ``implausible_value``); a
@@ -378,7 +397,7 @@ def _read_table(title: str, header: str, lines: list[str], start: int) -> CenTab
                 tab.notes.append(f"row {raw.strip()!r}: not two numbers")
             break
         p, note_p = parse_es_number(m.group(1))
-        cen, note_c = parse_es_number(m.group(2))
+        cen, note_c = _parse_cen(m.group(2))
         k += 1
         if p is None or cen is None:
             tab.status = (

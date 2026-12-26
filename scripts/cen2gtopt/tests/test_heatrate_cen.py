@@ -93,7 +93,7 @@ Tabla 2: Parámetros CEN Central TER Ficticia F2 – Ciclo Abierto Combustible D
                              50,00           12.000,0
 Tabla 3: Parámetros CEN Central TER Ficticia F2 – Ciclo Abierto Combustible Diésel
                        Potencia Neta [MW] CEN [kcal/kWh]
-                             50,00           1.234
+                             50,00           90.123
 Tabla 4: Parámetros CEN Central TER Ficticia F2 – Ciclo Abierto
                        Potencia Neta [MW] CEN [kcal/kWh]
                              50,00           3.000,0
@@ -305,6 +305,21 @@ class TestParseLetter:
         assert status == "ok"
         # only ok / single_point tables yield points
         assert {p["table_index"] for p in points} == {0, 6}
+
+    def test_dot_thousands_in_the_cen_column(self) -> None:
+        text = (
+            "Tabla 1: Parámetros CEN Central TER Ficticia F2 – Combustible Carbón\n"
+            "                       Potencia Neta [MW] CEN [kcal/kWh]\n"
+            "                             60,00           2.939\n"
+            "                             90,00           2.710\n"
+        )
+        tab = hc.parse_tables(text)[0]
+        assert tab.status == "ok"
+        assert tab.points == [(60.0, 2939.0), (90.0, 2710.0)]
+        assert any("dot_thousands" in n for n in tab.notes)
+        # the power column has no such rule: 1.234 MW and 1234 MW both exist
+        tab = hc.parse_tables(text.replace("60,00", "1.234"))[0]
+        assert tab.status == "ambiguous_number"
 
     def test_scanned_and_tableless(self) -> None:
         assert hc.parse_letter("   \n  \x0c ") == ("no_text_needs_ocr", [], [])
