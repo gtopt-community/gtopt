@@ -116,6 +116,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A limit read from an operation table could be lost with CPLEX.**  In a
+  user constraint with one side (`<=` or `>=`), an `operation_table` term
+  above 8192 also moved the open side, which CPLEX writes as 1e20; the row
+  became a range with a wrong limit, without a warning.
 - **`Plant.uniq_mutex` and `Plant.n_units` did nothing, without a warning,**
   when the commitments gave their generator by name.
 - **Maule, `irrigation_sign_form = balance_cost`: the mandatory saving and

@@ -282,6 +282,56 @@ TEST_CASE("operation_table rows follow an aperture inflow")  // NOLINT
   moves("band", false);
 }
 
+TEST_CASE("operation_table keeps the open side of a row open")  // NOLINT
+{
+  // CPLEX's infinity is 1e20, where numbers are 16384 apart: a table value
+  // above 8192 taken off an open side left a finite one, the row became a
+  // range and its limit was lost.  1e6 * cap = 2e7 (wet) or 3e6 (dry).
+  const auto check = [](std::string_view expression, bool upper)
+  {
+    CAPTURE(expression);
+    PlanningLP plp(op_planning(std::string {expression}));
+    auto& sys = plp.system(first_scene_index(), PhaseIndex {0});
+    const auto check_row = [&](double limit)
+    {
+      CAPTURE(limit);
+      const auto row = op_row(sys);
+      const auto& li = sys.linear_interface();
+      if (upper) {
+        CHECK(row.upp == doctest::Approx(limit));
+        CHECK(li.is_neg_inf(li.normalize_bound(row.low)));
+      } else {
+        CHECK(row.low == doctest::Approx(limit));
+        CHECK(li.is_pos_inf(li.normalize_bound(row.upp)));
+      }
+    };
+    check_row(2.0e7);
+
+    // the same after the update of the row in the solver
+    auto& li = sys.linear_interface();
+    const auto& flow = sys.element<FlowLP>(FlowLPSId {Uid {1}});
+    REQUIRE(sys.operation_runner() != nullptr);
+    for (const double q : {kOpDry, kOpWet}) {
+      REQUIRE(flow.update_aperture(
+          li,
+          sys.scene().scenarios().front(),
+          [q](StageUid /*st*/, BlockUid /*bl*/) -> std::optional<double>
+          { return q; },
+          sys.phase().stages().front()));
+      REQUIRE(sys.operation_runner()->apply_inflows(li));
+      check_row(q < 8.0 ? 3.0e6 : 2.0e7);
+    }
+  };
+  check(
+      "generator('hydro_gen').generation"
+      " <= 1000000 * operation_table('limits').cap",
+      true);
+  check(
+      "generator('hydro_gen').generation"
+      " >= 1000000 * operation_table('limits').cap",
+      false);
+}
+
 TEST_CASE("operation_table rows follow the state in SDDP")  // NOLINT
 {
   double upper_off = 0.0;

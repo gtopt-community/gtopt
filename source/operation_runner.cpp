@@ -105,14 +105,23 @@ using OpNameSet = std::set<std::string, std::less<>>;
   };
 }
 
+/// True when @p bound is no limit: `DblMax` or the infinity of the solver
+/// (1e20 in CPLEX), which is a finite number.
+[[nodiscard]] bool op_unbounded(double bound, double solver_infinity)
+{
+  return std::abs(bound) >= std::min(solver_infinity, LinearProblem::DblMax);
+}
+
 /// @p bound of a user constraint row less its table terms; an infinite
-/// bound stays.
+/// bound stays.  Moving it would leave a finite side of about 1e20, and a
+/// solver that stores the row as a range then loses the other side.
 [[nodiscard]] double op_row_bound(
     double bound,
     const std::vector<std::pair<std::string, double>>& terms,
-    const OperationValues& values)
+    const OperationValues& values,
+    double solver_infinity)
 {
-  if (std::abs(bound) >= LinearProblem::DblMax) {
+  if (op_unbounded(bound, solver_infinity)) {
     return bound;
   }
   for (const auto& [key, coef] : terms) {
@@ -170,10 +179,11 @@ void OperationRunner::write_row(LinearInterface& li,
                                 const RowWrite& write,
                                 const OperationValues& values)
 {
-  const double low = op_row_bound(write.low, write.terms, values);
-  const double upp = op_row_bound(write.upp, write.terms, values);
-  const bool has_low = low > -LinearProblem::DblMax;
-  const bool has_upp = upp < LinearProblem::DblMax;
+  const double inf = li.infinity();
+  const double low = op_row_bound(write.low, write.terms, values, inf);
+  const double upp = op_row_bound(write.upp, write.terms, values, inf);
+  const bool has_low = !op_unbounded(low, inf);
+  const bool has_upp = !op_unbounded(upp, inf);
   if (has_low && has_upp) {
     li.set_row_bounds(write.row, low, upp);
   } else if (has_low) {
@@ -580,8 +590,8 @@ void OperationRunner::build(const SystemContext& sc,
   }
   for (const auto& write : cell.row_writes) {
     auto& row = lp.row_at(write.row);
-    row.lowb = op_row_bound(write.low, write.terms, cell.values);
-    row.uppb = op_row_bound(write.upp, write.terms, cell.values);
+    row.lowb = op_row_bound(write.low, write.terms, cell.values, lp.infinity());
+    row.uppb = op_row_bound(write.upp, write.terms, cell.values, lp.infinity());
   }
   m_cells_.insert_or_assign(Key {scenario.uid(), stage.uid()}, std::move(cell));
 }
