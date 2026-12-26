@@ -116,6 +116,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`Plant.uniq_mutex` and `Plant.n_units` did nothing, without a warning,**
+  when the commitments gave their generator by name.
 - **Maule, `irrigation_sign_form = balance_cost`: the mandatory saving and
   return are no longer charged as undelivered Res. 105 water.**  The target of
   `maule_resolucion_105` goes down by the fixed part of the 2025 agreement.

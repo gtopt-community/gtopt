@@ -168,9 +168,11 @@ bool PlantLP::add_to_lp(const SystemContext& sc,
     for (const auto& gidx : generator_indices_) {
       const CommitmentLP* found = nullptr;
       if (gidx != ElementIndex<GeneratorLP> {}) {
-        const ObjectSingleId<GeneratorLP> gsid {sc.element(gidx).uid()};
+        // Compare indices: the commitment may give its generator by name.
         for (const auto& cmt : sc.elements<CommitmentLP>()) {
-          if (cmt.targets_generator() && cmt.generator_sid() == gsid) {
+          if (cmt.targets_generator()
+              && sc.element_index(cmt.generator_sid()) == gidx)
+          {
             found = &cmt;
             break;
           }

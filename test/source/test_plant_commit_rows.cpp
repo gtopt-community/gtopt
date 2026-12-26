@@ -21,6 +21,7 @@
 
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include <doctest/doctest.h>
 #include <gtopt/linear_interface.hpp>
@@ -86,9 +87,22 @@ struct Solved
   std::size_t uniq_rows {};
 };
 
-Solved solve_with_plant(std::string_view plant_json)
+Solved solve_with_plant(std::string_view plant_json, bool by_name = false)
 {
   std::string json {fixture_head};
+  if (by_name) {
+    // The commitments give their generator by name, not by uid.
+    for (const auto& [from, to] :
+         {
+             std::pair {R"("generator": 1,)", R"("generator": "G1",)"},
+             std::pair {R"("generator": 2,)", R"("generator": "G2",)"},
+         })
+    {
+      const auto pos = json.find(from);
+      REQUIRE(pos != std::string::npos);
+      json.replace(pos, std::string_view {from}.size(), to);
+    }
+  }
   json += plant_json;
   json += fixture_tail;
 
@@ -145,6 +159,32 @@ TEST_CASE("Plant n_units defaults missing commit_coeffs to 1")  // NOLINT
   )json");
   CHECK(s.commit_rows == 1);
   CHECK(s.obj == doctest::Approx(201600.0).epsilon(1e-6));
+}
+
+TEST_CASE(
+    "Plant finds commitments that give their generator by name")  // NOLINT
+{
+  // Same optima as the by-uid cases above; without the rows: 1400.
+  SUBCASE("uniq_mutex")
+  {
+    const auto s = solve_with_plant(R"json(
+      { "uid": 1, "name": "P", "generator_names": ["G1", "G2"],
+        "uniq_mutex": true }
+    )json",
+                                    /*by_name=*/true);
+    CHECK(s.uniq_rows == 1);
+    CHECK(s.obj == doctest::Approx(201600.0).epsilon(1e-6));
+  }
+  SUBCASE("n_units with commit_coeffs")
+  {
+    const auto s = solve_with_plant(R"json(
+      { "uid": 1, "name": "P", "generator_names": ["G1", "G2"],
+        "n_units": 1, "commit_coeffs": [1.0, 2.0] }
+    )json",
+                                    /*by_name=*/true);
+    CHECK(s.commit_rows == 1);
+    CHECK(s.obj == doctest::Approx(400600.0).epsilon(1e-6));
+  }
 }
 
 TEST_CASE("Plant with nothing to enforce adds no rows")  // NOLINT
