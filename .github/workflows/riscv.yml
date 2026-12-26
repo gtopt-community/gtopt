@@ -83,7 +83,8 @@ jobs:
                 -DGTOPT_BUILD_WEBSERVICE=OFF \
                 -DGTOPT_BUILD_GUISERVICE=OFF \
                 -DGTOPT_BUILD_FUZZ_REPLAY=OFF
-              retry cmake --build build --target gtoptStandalone -j"$(nproc)"
+              retry cmake --build build -j"$(nproc)" \
+                --target gtoptStandalone gtopt_solver_highs
               file build/standalone/gtopt
               build/standalone/gtopt \
                 integration_test/cases/cycle_close_1b/cycle_close_1b_le.json \
@@ -100,5 +101,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gtopt-riscv64-noarrow
-          path: build/standalone/gtopt
+          path: |
+            build/standalone/gtopt
+            build/plugins/*.so
           retention-days: 14
