@@ -133,7 +133,11 @@ bool ReserveZoneLP::add_ac_requirements(const SystemContext& sc,
                 c = lp.get_col_uppb(it->second);
               }
             }
-            if (std::isfinite(c) && c < LinearProblem::DblMax / 2) {
+            // no pmax: the column holds the solver's infinity, not a size
+            if (std::isfinite(c)
+                && !is_infinity(c,
+                                std::min(lp.infinity(), LinearProblem::DblMax)))
+            {
               eff += scr * c;
             }
           }

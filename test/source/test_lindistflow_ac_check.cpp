@@ -34,6 +34,7 @@
 #include <gtopt/system_lp.hpp>
 
 #include "json_parse_helpers.hpp"
+#include "solver_test_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
@@ -99,9 +100,12 @@ struct Out
   std::string error {};
 };
 
-Out run(const std::string& text)
+Out run(const std::string& text, const std::string& solver = {})
 {
   auto planning = gtopt::test_json::planning_from_json_strict(text);
+  if (!solver.empty()) {
+    planning.options.lp_matrix_options.solver_name = solver;
+  }
   const auto dir = gtopt::test::unique_test_dir("ldf_ac_check");
   planning.options.output_directory = dir.string();
   const PlanningOptionsLP options_lp(planning.options);
@@ -235,6 +239,27 @@ TEST_CASE("LinDistFlow AC check: report mode measures the LDF error")  // NOLINT
     const auto o = run(text);
     REQUIRE(o.error.empty());
     CHECK(o.stats.overload_blocks == 1);  // the 1 MW block only
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "LinDistFlow AC check: a unit without pmax has no slack weight")
+{
+  // `src` has no pmax, so its column is open: weight 0, and the small unit
+  // at b (at its pmax of 0.2 MW) covers the losses beyond its limit.  With
+  // the infinity of the solver (1e20, 1e30) as a size, `src` took all.
+  auto text = json(R"(, "ldf_ac_check": "report", "ldf_ac_slack": "pmax")");
+  const std::string src = R"("pmax": 100,
+        "qmin": -100, "qmax": 100})";
+  REQUIRE(text.contains(src));
+  text.replace(text.find(src), src.size(), R"("qmin": -100, "qmax": 100},
+      {"uid": 2, "name": "small", "bus": 2, "gcost": 1, "pmax": 0.2})");
+  for (const auto& solver : solver_test::infinity_solvers()) {
+    CAPTURE(solver);
+    const auto r = run(text, solver);
+    REQUIRE(r.error.empty());
+    CHECK(r.stats.converged_blocks == 2);
+    CHECK(r.stats.beyond_limit_blocks == 2);
   }
 }
 

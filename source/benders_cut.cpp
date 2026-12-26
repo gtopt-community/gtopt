@@ -3872,10 +3872,10 @@ auto build_elastic_recursive_cut(ElasticSolveResult& elastic,
       const auto dep = link.dependent_col;
       const double rc = rc_raw[dep] * rc_view_factor / kappa;
       const double trial_lp = link.trial_value + info.trial_nudge;
-      if (rc > 0.0 && std::abs(dep_low_raw[dep]) < kInfThreshold) {
+      if (rc > 0.0 && !elastic.clone.is_neg_inf(dep_low_raw[dep])) {
         rc_rhs_view = rc * (trial_lp - dep_low_raw[dep]);
         sigma_view -= rc;
-      } else if (rc < 0.0 && std::abs(dep_upp_raw[dep]) < kInfThreshold) {
+      } else if (rc < 0.0 && !elastic.clone.is_pos_inf(dep_upp_raw[dep])) {
         rc_rhs_view = -rc * (dep_upp_raw[dep] - trial_lp);
         sigma_view -= rc;
       }

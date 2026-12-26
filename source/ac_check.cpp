@@ -3820,8 +3820,13 @@ private:
       }
       bd.unit_on[u] = 1;
       bd.unit_p[u] = at(pit->second);
-      bd.unit_pmin[u] = li.get_col_low()[pit->second];
-      bd.unit_pmax[u] = li.get_col_upp()[pit->second];
+      // an open bound is ±inf here, not the solver's infinity (1e20, 1e30)
+      bd.unit_pmin[u] = li.is_neg_inf(li.get_col_low_raw()[pit->second])
+          ? -std::numeric_limits<double>::infinity()
+          : li.get_col_low()[pit->second];
+      bd.unit_pmax[u] = li.is_pos_inf(li.get_col_upp_raw()[pit->second])
+          ? std::numeric_limits<double>::infinity()
+          : li.get_col_upp()[pit->second];
       bd.vre += us.vre ? bd.unit_p[u] : 0.0;
       bd.solar += us.solar ? bd.unit_p[u] : 0.0;
       if (const auto kcol = gens[us.gen].capacity_col_at(stage);

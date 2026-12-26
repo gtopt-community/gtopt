@@ -54,6 +54,7 @@
 #include "require_value.hpp"
 #include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
+#include "solver_test_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
@@ -682,6 +683,38 @@ TEST_CASE(  // NOLINT
           CHECK(lhs >= cut.lowb * (1.0 - 1e-6));
         }
       }
+    }
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "SDDP links - the box of a reservoir without emax is open")
+{
+  // The raw bound is the infinity of the solver (1e20, 1e30, inf).  Times
+  // the column scale it looked like a finite box, and the edge nudge
+  // (1e-5 of the width) moved an empty reservoir to 1e15 hm3.
+  for (const auto& solver : solver_test::infinity_solvers()) {
+    CAPTURE(solver);
+    auto planning = make_edge_planning();
+    planning.options.lp_matrix_options.solver_name = solver;
+    for (auto& rsv : planning.system.reservoir_array) {
+      rsv.capacity.reset();
+      rsv.emax.reset();
+    }
+    PlanningLP plp(std::move(planning));
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
+    opts.enable_api = false;
+    SDDPMethod sddp(plp, opts);
+    REQUIRE(sddp.ensure_initialized().has_value());
+    const auto& links =
+        sddp.phase_states(first_scene_index())[first_phase_index()]
+            .outgoing_links;
+    REQUIRE(links.size() == 2);
+    for (const auto& link : links) {
+      CAPTURE(link.uid);
+      CHECK(link.source_upp == std::numeric_limits<double>::infinity());
+      CHECK(link.source_low
+            == doctest::Approx(link.uid == Uid {2} ? 10.0 : 0.0));
     }
   }
 }

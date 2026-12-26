@@ -73,6 +73,28 @@ namespace gtopt::solver_test
   return {};
 }
 
+/// One loaded solver per value of its infinity: 1e20 (CPLEX, MindOpt), 1e30
+/// (CBC, CLP) and IEEE inf (HiGHS).  A `LinearProblem` stores an open bound
+/// as that number, so code that reads a bound back and compares it with
+/// `DblMax` is right under HiGHS and wrong under the others.
+[[nodiscard]] inline std::vector<std::string> infinity_solvers()
+{
+  auto& reg = SolverRegistry::instance();
+  reg.load_all_plugins();
+  std::vector<std::string> out;
+  for (const auto& same : {std::vector {"cplex", "mindopt"},
+                           std::vector {"cbc", "clp"},
+                           std::vector {"highs"}})
+  {
+    const auto it = std::ranges::find_if(
+        same, [&](const char* name) { return reg.has_solver(name); });
+    if (it != same.end()) {
+      out.emplace_back(*it);
+    }
+  }
+  return out;
+}
+
 /// `planning` pinned to `first_mip_solver()` when the ambient default
 /// solver (`GTOPT_SOLVER`, e.g. clp in CI) cannot handle integer columns;
 /// unchanged otherwise, so LP-only fixtures keep the ambient solver.

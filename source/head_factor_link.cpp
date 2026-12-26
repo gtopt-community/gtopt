@@ -210,7 +210,7 @@ std::optional<ReservoirRefCache> HeadFactorLink::add_cell(
     const auto& efin = lp.col_at(cache->efin_col);
     const auto lo = efin.lowb;
     auto hi = efin.uppb;
-    if (!std::isfinite(hi) || hi >= LinearProblem::DblMax) {
+    if (hi >= std::min(lp.infinity(), LinearProblem::DblMax)) {
       hi = std::max(lo, curve.max_breakpoint());
       hi = std::max(hi, cache->default_volume);
     }

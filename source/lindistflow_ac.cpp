@@ -868,6 +868,19 @@ private:
     }
     // units: dispatch, limits and distributed-slack weights
     const auto& gens = m_system_.elements<GeneratorLP>();
+    // an open bound is ±inf here, not the solver's infinity (1e20, 1e30)
+    const auto unit_low = [&](ColIndex col)
+    {
+      return li.is_neg_inf(li.get_col_low_raw()[col])
+          ? -std::numeric_limits<double>::infinity()
+          : li.get_col_low()[col];
+    };
+    const auto unit_upp = [&](ColIndex col)
+    {
+      return li.is_pos_inf(li.get_col_upp_raw()[col])
+          ? std::numeric_limits<double>::infinity()
+          : li.get_col_upp()[col];
+    };
     for (std::size_t g = 0; g < gens.size(); ++g) {
       const int bi = m_gen_bus_[g];
       if (bi < 0 || w[static_cast<std::size_t>(bi)] < 0.0) {
@@ -882,15 +895,15 @@ private:
           .gen = g,
           .bus = bi,
           .p = at(pit->second),
-          .pmin = li.get_col_low()[pit->second],
-          .pmax = li.get_col_upp()[pit->second],
+          .pmin = unit_low(pit->second),
+          .pmax = unit_upp(pit->second),
       };
       const auto& qc = gens[g].qgen_cols_at(scenario, stage);
       if (const auto qit = qc.find(bu); qit != qc.end()) {
         u.has_q = true;
         u.q = at(qit->second);
-        u.qmin = li.get_col_low()[qit->second];
-        u.qmax = li.get_col_upp()[qit->second];
+        u.qmin = unit_low(qit->second);
+        u.qmax = unit_upp(qit->second);
       }
       const double head = std::max(u.pmax - u.p, 0.0);
       switch (m_cfg_.slack) {

@@ -55,6 +55,7 @@
 #include <gtopt/system_lp.hpp>
 
 #include "json_parse_helpers.hpp"
+#include "solver_test_helpers.hpp"
 #include "test_paths.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -179,9 +180,12 @@ struct Out
   std::filesystem::path dir {};
 };
 
-Out run(const std::string& text)
+Out run(const std::string& text, const std::string& solver = {})
 {
   auto planning = gtopt::test_json::planning_from_json_strict(text);
+  if (!solver.empty()) {
+    planning.options.lp_matrix_options.solver_name = solver;
+  }
   Out r;
   r.dir = gtopt::test::unique_test_dir("ac_check");
   planning.options.output_directory = r.dir.string();
@@ -465,6 +469,26 @@ TEST_CASE("AC check: reproduces the hand-built AC point")  // NOLINT
     for (std::size_t i = 0; i < 3; ++i) {
       CHECK(hd.blk[0].v[i] == doctest::Approx(r.blk[0].v[i]).epsilon(1e-9));
     }
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "AC check: a unit without pmax has no distributed-slack weight")
+{
+  // g1 has no pmax, so its column is open: weight 0, and g2 (fixed at its
+  // pmax of 50 MW) covers the AC losses beyond its limit in both blocks.
+  // With the infinity of the solver (1e20, 1e30) as a size, g1 took all.
+  auto text =
+      json({.opts = R"(, "ac_check": "report", "ac_check_slack": "pmax")"});
+  const std::string pmax = R"("pmax": 500,)";
+  REQUIRE(text.contains(pmax));
+  text.erase(text.find(pmax), pmax.size());
+  for (const auto& solver : solver_test::infinity_solvers()) {
+    CAPTURE(solver);
+    const auto r = run(text, solver);
+    REQUIRE(r.error.empty());
+    CHECK(r.stats.converged == 2);
+    CHECK(r.stats.beyond_limit_blocks == 2);
   }
 }
 

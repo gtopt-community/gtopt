@@ -23,6 +23,7 @@
 #include <filesystem>
 #include <format>
 #include <functional>
+#include <limits>
 #include <map>
 #include <ranges>
 #include <set>
@@ -1467,6 +1468,20 @@ void SDDPMethod::collect_state_variable_links(SceneIndex scene_index)
         planning_lp().system(scene_index, phase_index).linear_interface();
     const auto col_lo = src_li.get_col_low_raw();
     const auto col_hi = src_li.get_col_upp_raw();
+    // An open bound is ±inf in the link: raw, it is the solver's infinity
+    // (1e20, 1e30), which times the column scale looks like a finite box.
+    const auto box_low = [&](ColIndex col, double scale)
+    {
+      return src_li.is_neg_inf(col_lo[col])
+          ? -std::numeric_limits<double>::infinity()
+          : col_lo[col] * scale;
+    };
+    const auto box_upp = [&](ColIndex col, double scale)
+    {
+      return src_li.is_pos_inf(col_hi[col])
+          ? std::numeric_limits<double>::infinity()
+          : col_hi[col] * scale;
+    };
     const auto scale_obj = src_li.scale_objective();
 
     const auto next_phase_index = next(phase_index);
@@ -1630,8 +1645,8 @@ void SDDPMethod::collect_state_variable_links(SceneIndex scene_index)
             .dependent_col = dep.col(),
             .source_phase_index = phase_index,
             .target_phase_index = dep.phase_index(),
-            .source_low = col_lo[svar.col()] * src_col_scale,
-            .source_upp = col_hi[svar.col()] * src_col_scale,
+            .source_low = box_low(svar.col(), src_col_scale),
+            .source_upp = box_upp(svar.col(), src_col_scale),
             .var_scale = svar_scale,
             .elastic_cost = link_elastic_cost,
             .elastic_cost_ref = link_elastic_cost_ref,
@@ -2143,7 +2158,7 @@ std::optional<SDDPMethod::ElasticResult> SDDPMethod::elastic_solve(
       for (const auto& [col, uid] : alpha_cols_on_cell(
                planning_lp().simulation(), scene_index, phase_index))
       {
-        if (upp[col] < 0.5 * LinearProblem::DblMax) {
+        if (!li.is_pos_inf(upp[col])) {
           SPDLOG_WARN(
               "SDDP elastic [s{} p{}]: future-cost column {} is bounded "
               "above ({:.6g}) with optimality cuts installed — the "

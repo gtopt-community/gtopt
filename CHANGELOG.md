@@ -116,6 +116,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Overflow spill on periodic stages** (`spill_mode = overflow` or
+  `overflow_mip` with `periodic_bounds = last`, the default for monthly
+  stages): the spill law reads the volume limits of the last cycle again.
+  It used the solver's infinity (1e20) as a volume, so the rows had
+  coefficients of 1e-19, the spill was capped at half the spillway
+  capacity and did not depend on the level, and `overflow_mip` allowed no
+  spill at all.
+- **An unlimited bound was read as a number** (1e20 with CPLEX, 1e30 with
+  CLP and CBC; HiGHS was not affected):
+  - `ReserveZone.scr_min`: an inverter-based generator without `pmax` added
+    `scr_min` x 1e20 to the fault-level requirement; it adds nothing now.
+  - an `OperatingMap` on a hydro turbine rejected a reservoir without `emax`
+    ("a volume axis covering the reservoir's volume range").
+  - `production_factor_mode = taylor` with a reservoir without `emax` put
+    the production factor at 1e20 hm3 in the guard row of the turbine.
+  - SDDP feasibility cuts: an empty reservoir without `emax` could be moved
+    to 1e15 hm3 before the elastic solve.
+  - `ac_check` and `ldf_ac_check`: a generator without `pmax` took the whole
+    distributed slack.
 - **`plexos2gtopt --uc-fuel-variants merge` (the default) halved four
   units.**  A variant whose status is the sum of other variants (PLEXOS
   `CANDELARIA_1_CA_GNL`, `QUINTERO_1A_CA_GNL` and their twins) was merged with

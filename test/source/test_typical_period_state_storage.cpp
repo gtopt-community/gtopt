@@ -25,6 +25,7 @@
 #include <doctest/doctest.h>
 #include <gtopt/validate_planning.hpp>
 
+#include "solver_test_helpers.hpp"
 #include "typical_period_storage_cases.hpp"
 
 using namespace gtopt;
@@ -334,55 +335,58 @@ TEST_CASE(  // NOLINT
   constexpr double kSpan = 100.0;  // emax - emin
   constexpr double kShift = 9.0;  // n - 1 repetitions
 
-  for (const std::string_view mode : {"overflow", "overflow_mip"}) {
-    CAPTURE(mode);
-    const auto spill =
-        std::format(R"(, "spill_mode": "{}", "spillway_capacity": 50)", mode);
-    const auto planning =
-        parse_planning_json(full_start_json(95.0, "last", spill));
-    const PlanningOptionsLP options {planning.options};
-    SimulationLP simulation_lp(planning.simulation, options);
-    SystemLP system_lp(planning.system, simulation_lp);
-    const auto& lp = system_lp.linear_interface();
-    const auto& scenario = simulation_lp.scenarios().front();
-    const auto& stage = simulation_lp.stages().front();
-    const auto& rsv = system_lp.elements<ReservoirLP>().front();
+  for (const auto& solver : solver_test::infinity_solvers()) {
+    CAPTURE(solver);
+    for (const std::string_view mode : {"overflow", "overflow_mip"}) {
+      CAPTURE(mode);
+      const auto spill =
+          std::format(R"(, "spill_mode": "{}", "spillway_capacity": 50)", mode);
+      auto planning = parse_planning_json(full_start_json(95.0, "last", spill));
+      planning.options.lp_matrix_options.solver_name = solver;
+      const PlanningOptionsLP options {planning.options};
+      SimulationLP simulation_lp(planning.simulation, options);
+      SystemLP system_lp(planning.system, simulation_lp);
+      const auto& lp = system_lp.linear_interface();
+      const auto& scenario = simulation_lp.scenarios().front();
+      const auto& stage = simulation_lp.stages().front();
+      const auto& rsv = system_lp.elements<ReservoirLP>().front();
 
-    const auto& ecols = rsv.energy_cols_at(scenario, stage);
-    const auto start = rsv.find_eini_col(scenario, stage);
-    const auto* dcols = rsv.find_drain_cols(scenario, stage);
-    REQUIRE(start.has_value());
-    REQUIRE(dcols != nullptr);
-    const auto first = stage.blocks().front().uid();
-    const auto last = stage.blocks().back().uid();
+      const auto& ecols = rsv.energy_cols_at(scenario, stage);
+      const auto start = rsv.find_eini_col(scenario, stage);
+      const auto* dcols = rsv.find_drain_cols(scenario, stage);
+      REQUIRE(start.has_value());
+      REQUIRE(dcols != nullptr);
+      const auto first = stage.blocks().front().uid();
+      const auto last = stage.blocks().back().uid();
 
-    // Level of the last cycle: x_b + 9 (x_last - s), times `factor`.
-    const auto check_level = [&](RowIndex row, BlockUid buid, double factor)
-    {
-      const double at_last = buid == last ? kShift + 1.0 : kShift;
-      CHECK(lp.get_coeff(row, ecols.at(last))
-            == doctest::Approx(factor * at_last));
-      CHECK(lp.get_coeff(row, start.value_or(ColIndex {0}))
-            == doctest::Approx(-factor * kShift));
-      if (buid != last) {
-        CHECK(lp.get_coeff(row, ecols.at(buid)) == doctest::Approx(factor));
-      }
-    };
+      // Level of the last cycle: x_b + 9 (x_last - s), times `factor`.
+      const auto check_level = [&](RowIndex row, BlockUid buid, double factor)
+      {
+        const double at_last = buid == last ? kShift + 1.0 : kShift;
+        CHECK(lp.get_coeff(row, ecols.at(last))
+              == doctest::Approx(factor * at_last));
+        CHECK(lp.get_coeff(row, start.value_or(ColIndex {0}))
+              == doctest::Approx(-factor * kShift));
+        if (buid != last) {
+          CHECK(lp.get_coeff(row, ecols.at(buid)) == doctest::Approx(factor));
+        }
+      };
 
-    for (const auto buid : {first, last}) {
-      CAPTURE(buid);
-      const auto found = rsv.find_spill_overflow_row(scenario, stage, buid);
-      REQUIRE(found.has_value());
-      const auto row = found.value_or(RowIndex {0});
-      CHECK(lp.get_coeff(row, dcols->at(buid)) == doctest::Approx(1.0));
-      CHECK(lp.get_row_upp()[row] == doctest::Approx(0.0));
-      if (mode == "overflow") {
-        check_level(row, buid, -kQ / kSpan);
-      } else {
-        // The level row e - 100 y >= 0 follows the capacity row.
-        const RowIndex level_row {row + 1};
-        check_level(level_row, buid, 1.0);
-        CHECK(lp.get_row_low()[level_row] == doctest::Approx(0.0));
+      for (const auto buid : {first, last}) {
+        CAPTURE(buid);
+        const auto found = rsv.find_spill_overflow_row(scenario, stage, buid);
+        REQUIRE(found.has_value());
+        const auto row = found.value_or(RowIndex {0});
+        CHECK(lp.get_coeff(row, dcols->at(buid)) == doctest::Approx(1.0));
+        CHECK(lp.get_row_upp()[row] == doctest::Approx(0.0));
+        if (mode == "overflow") {
+          check_level(row, buid, -kQ / kSpan);
+        } else {
+          // The level row e - 100 y >= 0 follows the capacity row.
+          const RowIndex level_row {row + 1};
+          check_level(level_row, buid, 1.0);
+          CHECK(lp.get_row_low()[level_row] == doctest::Approx(0.0));
+        }
       }
     }
   }

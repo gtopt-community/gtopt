@@ -385,14 +385,14 @@ bool OperatingMapLP::add_hydro_to_lp(SystemContext& sc,
   if (!m_clamp_) {
     if (const auto rc = find_reservoir_ref_cache(reservoir, scenario, stage)) {
       const auto& efin = lp.col_at(rc->efin_col);
+      // an open bound holds the solver's infinity (1e20, 1e30, inf)
+      const auto inf_lim = std::min(lp.infinity(), LinearProblem::DblMax);
       const auto tol = [](double x)
       { return 1e-9 * std::max(1.0, std::abs(x)); };
-      const bool low_ok = !std::isfinite(efin.lowb)
-          || efin.lowb <= -LinearProblem::DblMax
-          || efin.lowb >= gv.front() - tol(gv.front());
-      const bool upp_ok = !std::isfinite(efin.uppb)
-          || efin.uppb >= LinearProblem::DblMax
-          || efin.uppb <= gv.back() + tol(gv.back());
+      const bool low_ok =
+          efin.lowb <= -inf_lim || efin.lowb >= gv.front() - tol(gv.front());
+      const bool upp_ok =
+          efin.uppb >= inf_lim || efin.uppb <= gv.back() + tol(gv.back());
       if (!low_ok || !upp_ok) {
         fail_lp(
             *this,

@@ -17,6 +17,7 @@
  * an OperatingMap with the two points (0, 1) and (1000, 10001).
  */
 
+#include <cmath>
 #include <concepts>
 #include <exception>
 #include <optional>
@@ -39,6 +40,8 @@
 #include <gtopt/reservoir_production_factor_lp.hpp>
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
+
+#include "solver_test_helpers.hpp"
 
 using namespace gtopt;
 
@@ -610,6 +613,54 @@ TEST_CASE("OperatingMap hydro: taylor gives stored water its head value")
   CHECK(d_tay / d_iter
         == doctest::Approx(1.0 + (0.5 * 10.0 * q0_tay * 0.0036 / pf0))
                .epsilon(1e-4));
+}
+
+TEST_CASE(  // NOLINT
+    "OperatingMap hydro: a reservoir without emax has an open volume range")
+{
+  // Its efin bound is the infinity of the solver (1e20, 1e30, inf).
+  const auto open_reservoir = [](HydroCase c)
+  {
+    auto& rsv = c.system.reservoir_array.front();
+    rsv.capacity.reset();
+    rsv.emax.reset();
+    return c;
+  };
+  for (const auto& solver : solver_test::infinity_solvers()) {
+    CAPTURE(solver);
+    PlanningOptions po;
+    po.model_options.scale_objective = 1.0;
+    po.model_options.production_factor_mode = "taylor";
+    po.lp_matrix_options.solver_name = solver;
+    const PlanningOptionsLP opts {po};
+
+    // `extrapolate: error` has no upper volume to compare with
+    {
+      const auto c = open_reservoir(map_case(1.0, "iterative"));
+      SimulationLP sim(c.simulation, opts);
+      CHECK_NOTHROW(SystemLP(c.system, sim));
+    }
+    // taylor guard row `gen <= eff * pf_cap * q`: pf_cap is the curve at its
+    // last break-point (1 + 10 * 500), not at 1e20 hm3
+    {
+      auto c = open_reservoir(rpf_case(1.0));
+      c.system.reservoir_production_factor_array.front().segments = {
+          {.volume = 0.0, .slope = 10.0, .constant = 1.0},
+          {.volume = 500.0, .slope = 5.0, .constant = 5001.0},
+      };
+      SimulationLP sim(c.simulation, opts);
+      SystemLP sys(c.system, sim);
+      const auto& ci = sys.elements<ReservoirProductionFactorLP>()
+                           .front()
+                           .coeff_indices_at(suid, tuid)
+                           .begin()
+                           ->second;
+      REQUIRE(ci.cap_row.has_value());
+      CHECK(std::abs(sys.linear_interface().get_coeff(
+                ci.cap_row.value_or(ci.row), ci.col))
+            == doctest::Approx(5001.0));
+    }
+  }
 }
 
 TEST_CASE("OperatingMap hydro: 2-D hill chart over volume and flow")  // NOLINT

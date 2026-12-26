@@ -44,6 +44,7 @@
 #include <gtopt/system_lp.hpp>
 
 #include "json_parse_helpers.hpp"
+#include "solver_test_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
@@ -99,12 +100,17 @@ struct RacBuilt
 
 /// Parse, expand (batteries, calibration zones), build, solve and (with
 /// `ac_check`) run the AC check.
-std::unique_ptr<RacBuilt> rac_build(const std::string& text, bool ac = false)
+std::unique_ptr<RacBuilt> rac_build(const std::string& text,
+                                    bool ac = false,
+                                    const std::string& solver = {})
 {
   auto b = std::make_unique<RacBuilt>();
   b->planning = gtopt::test_json::planning_from_json_strict(text);
   b->planning.options.output_directory =
       gtopt::test::unique_test_dir("reserve_ac").string();
+  if (!solver.empty()) {
+    b->planning.options.lp_matrix_options.solver_name = solver;
+  }
   b->options = std::make_unique<PlanningOptionsLP>(b->planning.options);
   b->planning.system.expand_batteries();
   b->planning.system.expand_ac_reserve(*b->options);
@@ -526,6 +532,28 @@ TEST_CASE("ReserveZone fault level: SCR term, condenser vs BESS")  // NOLINT
     CHECK_FALSE(b->prov("p_bess")
                     .lookup_ac_col(fl, b->scenario(), b->stage(), rac_bu1)
                     .has_value());
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "ReserveZone fault level: an IBR without pmax adds no SCR term")
+{
+  // The column of `pv` is open: its bound is the infinity of the solver
+  // (1e20, 1e30, inf), not a size.  Read as one, the requirement was 3e20.
+  auto text = rac_strength("1000");
+  const std::string cap = R"("gcost": 0, "capacity": 100})";
+  REQUIRE(text.contains(cap));
+  text.replace(text.find(cap), cap.size(), R"("gcost": 0})");
+  for (const auto& solver : solver_test::infinity_solvers()) {
+    CAPTURE(solver);
+    const auto b = rac_build(text, /*ac=*/false, solver);
+    CHECK(b->zone("sz")
+              .ac_requirement(AcQuantity::fault_level,
+                              b->scenario().uid(),
+                              b->stage().uid(),
+                              rac_bu1)
+              .value_or(-1.0)
+          == doctest::Approx(0.0));
   }
 }
 
