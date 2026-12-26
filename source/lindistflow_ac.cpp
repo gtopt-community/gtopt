@@ -389,7 +389,9 @@ public:
   }
 
   /// Feed the AC terms of `pt` into the LP rows (see lindistflow_ac.hpp).
-  void apply(const CheckResult& pt, SlpState& st)
+  /// A NaN / Inf term is an error and is not written: the caller stops
+  /// the run, no re-solve.
+  [[nodiscard]] std::optional<Error> apply(const CheckResult& pt, SlpState& st)
   {
     auto& li = m_system_.linear_interface();
     const double beta = m_cfg_.damping;
@@ -442,6 +444,15 @@ public:
           cit->second = (beta * c) + ((1.0 - beta) * cit->second);
         }
         rhs = cit->second;
+        for (const double coef : {fit->second.alpha, fit->second.beta}) {
+          if (auto err = detail::non_finite_slp_term(
+                  "calibrated drop coefficient (line uid)",
+                  static_cast<int>(line.uid()),
+                  coef))
+          {
+            return err;
+          }
+        }
       }
       for (const auto row : line.ldf_ac_drop_rows(*sc, *sg, bu)) {
         shift[row] += rhs + rec->offset;
@@ -486,6 +497,13 @@ public:
       shift.try_emplace(row, 0.0);
     }
     for (const auto& [row, d] : shift) {
+      if (auto err = detail::non_finite_slp_term(
+              "row shift (LP row)", row.value_of(), d))
+      {
+        return err;
+      }
+    }
+    for (const auto& [row, d] : shift) {
       auto [bit, fresh] = st.row_base.try_emplace(row);
       if (fresh) {
         bit->second = {li.get_row_low()[row], li.get_row_upp()[row]};
@@ -522,10 +540,16 @@ public:
       const auto& q =
           m_buses_[static_cast<std::size_t>(b)]->qbalance_rows_at(*sc, *sg);
       if (const auto qit = q.find(bu); qit != q.end()) {
-        li.set_coeff(
-            qit->second, nit->second, cap.q_step_at(*sc, *sg) * it->second);
+        const double coef = cap.q_step_at(*sc, *sg) * it->second;
+        if (auto err = detail::non_finite_slp_term(
+                "capacitor coefficient (LP row)", qit->second.value_of(), coef))
+        {
+          return err;
+        }
+        li.set_coeff(qit->second, nit->second, coef);
       }
     }
+    return std::nullopt;
   }
 
   /// Bound the bus w columns to ±trust around the current solution.
@@ -736,9 +760,17 @@ private:
       }
       double qa = 0.0;
       double qb = 0.0;
+      // The reactive flow column itself is lossless.  It is left out of
+      // the LP's own reactive loss, because the DC end of a boundary
+      // branch has no reactive balance: there qa + qb is the whole flow,
+      // and the SLP would withdraw it once more at every iteration.
+      double q_net = 0.0;
       for (const auto& [col, ca, cb] : rec->qterms) {
         qa += ca * at(col);
         qb += cb * at(col);
+        if (col != rec->drop_q) {
+          q_net += (ca + cb) * at(col);
+        }
       }
       // the reactive-loss secants' active draw (`ldf_q_loss_segments`)
       // leaves the bus into the line, like a flow term
@@ -787,7 +819,7 @@ private:
       bc.branch_line.push_back(k);
       // the LP's own loss of the line (terms + booked constants + the
       // reactive-loss secants' draw)
-      bc.model_loss.emplace_back(-(pa + pb + da + db), -(qa + qb));
+      bc.model_loss.emplace_back(-(pa + pb + da + db), -q_net);
       bc.model_draw.emplace_back(-da, -db);
       double rating = line.param_tmax_ab(stage.uid(), bu).value_or(0.0);
       if (rec->cap_max > 0.0) {
@@ -1554,7 +1586,11 @@ std::expected<LdfAcStats, Error> run_ldf_ac(SystemLP& system,
     double best = pt.max_dv;
     stats.converged = pt.max_dv < cfg.tolerance;
     for (int it = 1; it <= cfg.max_iterations && !stats.converged; ++it) {
-      checker.apply(pt, state);
+      if (auto err = checker.apply(pt, state)) {
+        err->message =
+            std::format("LinDistFlow SLP iteration {}: {}", it, err->message);
+        return std::unexpected(std::move(*err));
+      }
       const bool tr = cfg.trust_region > 0.0;
       if (tr) {
         checker.trust_region(state, /*on=*/true);
@@ -1676,6 +1712,24 @@ std::expected<LdfAcStats, Error> run_ldf_ac(SystemLP& system,
 
 }  // namespace ldf
 }  // namespace
+
+std::optional<Error> detail::non_finite_slp_term(std::string_view what,
+                                                 int row,
+                                                 double value)
+{
+  if (std::isfinite(value)) {
+    return std::nullopt;
+  }
+  return Error {
+      .code = ErrorCode::SolverError,
+      .message =
+          std::format("non-finite {} {}: {}; the AC power flow gave no usable "
+                      "point there, the LP is not re-solved",
+                      what,
+                      row,
+                      value),
+  };
+}
 
 std::expected<LdfAcStats, Error> ldf_ac_refine(
     SystemLP& system, const SolverOptions& solver_options)

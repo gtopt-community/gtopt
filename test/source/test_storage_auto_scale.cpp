@@ -146,7 +146,13 @@ void check_same_physics(const std::vector<StorageSnapshot>& a,
 //
 // One bus, one 24 h stage of hourly blocks.  Off-peak (blocks 1-8) is
 // served by a cheap unit; peak (9-24) needs a peak unit whose price
-// rises by block, so charge/discharge hours are unique.  Three batteries:
+// rises by block, so charge/discharge hours are unique.  The peak load
+// (700 MW) exceeds the cheap unit, the batteries and the hydro together
+// (575.25 MW): the peak unit is marginal in EVERY peak hour and two hours
+// differ by 1 $/MWh.  With 400 MW the storages covered hours 11-24 alone,
+// those prices differed by the standing loss only (about 0.003 $/MWh, a few
+// 1e-6 of the scaled objective) and the solver tolerance decided which
+// storage served which hour.  Three batteries:
 // 5000 MWh (auto scale 10), 100 MWh (inside the band, scale 1) and
 // 0.5 MWh (scale 0.1).  A 10 TWh-class reservoir (emax 1e7 hm³ with a
 // unit flow conversion, auto scale 1e4) must end where it started, so
@@ -162,7 +168,7 @@ void check_same_physics(const std::vector<StorageSnapshot>& a,
   for (int b = 1; b <= 24; ++b) {
     const bool peak = b > 8;
     blocks += std::format(R"({{"uid": {}, "duration": 1}})", b);
-    lmax += peak ? "400" : "100";
+    lmax += peak ? "700" : "100";
     peak_cost += std::format("{}", peak ? 100.0 + b : 200.0 + b);
     // Off-peak: the cheap unit gets a tie-breaking slope too.
     if (b != 24) {

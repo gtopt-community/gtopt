@@ -86,7 +86,7 @@ auto write_three_iteration_cuts(const std::string& path) -> void
   return last_phase_cut_count(planning_lp);
 }
 
-[[nodiscard]] auto run_sddp(Planning planning) -> std::size_t
+[[nodiscard]] auto run_future_cost_sddp(Planning planning) -> std::size_t
 {
   planning.options.method = MethodType::sddp;
   PlanningLP planning_lp(std::move(planning));
@@ -460,7 +460,7 @@ TEST_CASE("SDDPMethod loads boundary cuts from FutureCost")  // NOLINT
   {
     auto planning = make_3phase_hydro_planning();
     planning.system.future_cost_array = {make_fcf(cuts_file)};
-    CHECK(run_sddp(std::move(planning)) == 3);
+    CHECK(run_future_cost_sddp(std::move(planning)) == 3);
   }
 
   SUBCASE("sddp_options alias still loads under sddp")
@@ -471,7 +471,7 @@ TEST_CASE("SDDPMethod loads boundary cuts from FutureCost")  // NOLINT
     planning.options.sddp_options.boundary_cuts_mode =
         BoundaryCutsMode::combined;
     REQUIRE(resolve_future_cost_aliases(planning).has_value());
-    CHECK(run_sddp(std::move(planning)) == 3);
+    CHECK(run_future_cost_sddp(std::move(planning)) == 3);
   }
 
   SUBCASE("monolithic_options alias is ignored under sddp")
@@ -480,7 +480,7 @@ TEST_CASE("SDDPMethod loads boundary cuts from FutureCost")  // NOLINT
     planning.options.method = MethodType::sddp;
     planning.options.monolithic_options.boundary_cuts_file = cuts_file;
     REQUIRE(resolve_future_cost_aliases(planning).has_value());
-    CHECK(run_sddp(std::move(planning)) == 0);
+    CHECK(run_future_cost_sddp(std::move(planning)) == 0);
   }
 
   std::filesystem::remove(cuts_file);
@@ -504,7 +504,7 @@ TEST_CASE("FutureCost.iteration_limit filters in both methods")  // NOLINT
 
     auto sddp = make_3phase_hydro_planning();
     sddp.system.future_cost_array = {fc};
-    CHECK(run_sddp(std::move(sddp)) == expected);
+    CHECK(run_future_cost_sddp(std::move(sddp)) == expected);
   }
 
   SUBCASE("legacy boundary_max_iterations alias reaches the loader")
@@ -534,7 +534,7 @@ TEST_CASE(  // NOLINT
     auto planning = make_3phase_hydro_planning();
     planning.options.input_directory = dir.string();
     planning.system.future_cost_array = {make_fcf("bc.csv")};
-    const auto n = sddp ? run_sddp(std::move(planning))
+    const auto n = sddp ? run_future_cost_sddp(std::move(planning))
                         : run_monolithic(std::move(planning));
     CHECK(n == 3);
   }

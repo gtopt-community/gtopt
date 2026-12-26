@@ -293,6 +293,49 @@ highs_hipo_target() {  # where a missing HiPO build goes
   fi
 }
 
+# ── ccache configuration (advisory) ──────────────────────────────────────────
+CCACHE_MIN_GB=20
+# home_is_shared: $HOME is an NFS mount, or this host exports it over NFS
+# (the server sees a local disk).  NFS_ETAB: the server's export table.
+home_is_shared() {
+  local path
+  [[ $(stat -f -c %T "$HOME" 2>/dev/null) == nfs* ]] && return 0
+  while read -r path _; do
+    [[ $path != / && "$HOME/" == "${path%/}/"* ]] && return 0
+  done < <(cat "${NFS_ETAB:-/var/lib/nfs/etab}" 2>/dev/null)
+  return 1
+}
+# check_ccache_config: warn when the EFFECTIVE configuration (`ccache -p`,
+# so environment included) has a small cache, or no second level on hosts
+# that share $HOME.  CCACHE_DIR makes ccache read $CCACHE_DIR/ccache.conf
+# and skip ~/.config/ccache/ccache.conf: settings there are then lost.
+check_ccache_config() {
+  command -v ccache &>/dev/null || return 0
+  local conf size remote gb good=true hint=""
+  conf=$(ccache -p 2>/dev/null) || { warn "ccache -p failed"; return 0; }
+  size=$(sed -n 's/^([^)]*) max_size = //p' <<<"$conf")
+  remote=$(sed -n 's/^([^)]*) remote_storage = *//p' <<<"$conf")
+  if [[ -n "${CCACHE_DIR:-}" ]]; then
+    hint=" (CCACHE_DIR is set: ccache reads $CCACHE_DIR/ccache.conf, not ~/.config/ccache/ccache.conf)"
+  fi
+  # "120.0 GB", "5.0G", "30.0 GiB", "500.0 MB"; 0 = no limit.
+  gb=$(awk '{
+      n = $1 + 0; u = toupper($0); gsub(/[^KMGT]/, "", u); u = substr(u, 1, 1)
+      f = u == "T" ? 1000 : u == "M" ? 0.001 : u == "K" ? 0.000001 : 1
+      printf "%.3f", n * f
+    }' <<<"$size")
+  if [[ -n "$size" ]] &&
+     awk -v g="$gb" -v m="$CCACHE_MIN_GB" 'BEGIN { exit !(g > 0 && g < m) }'; then
+    good=false
+    warn "ccache max_size is $size, below ${CCACHE_MIN_GB} GB: concurrent builds evict each other  -> ccache --max-size=30G$hint"
+  fi
+  if [[ -z "$remote" ]] && home_is_shared; then
+    good=false
+    warn "ccache has no remote_storage, and \$HOME is shared between hosts: each host compiles everything again  -> ccache --set-config 'remote_storage=file:$HOME/.cache/ccache-shared|update-mtime=true'$hint"
+  fi
+  if $good; then ok "ccache config: max_size ${size:-default}, remote_storage ${remote:-none}"; fi
+}
+
 # ── --check: report only, install nothing ────────────────────────────────────
 if $CHECK_ONLY; then
   missing_apt=() missing_other=() req_missing=0
@@ -380,6 +423,8 @@ if $CHECK_ONLY; then
     missing_other+=("ctcache: bash tools/install_ctcache.sh")
     req_missing=1
   fi
+  echo "== ccache configuration (advisory)"
+  check_ccache_config
   echo "== HiGHS ${HIGHS_PIN} with HiPO (required)"
   if hp=$(highs_hipo_found); then
     ok "HiGHS ${HIGHS_PIN} with HiPO at $hp"

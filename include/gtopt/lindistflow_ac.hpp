@@ -42,6 +42,8 @@
 
 #include <cstdint>
 #include <expected>
+#include <optional>
+#include <string_view>
 
 #include <gtopt/ac_power_flow.hpp>
 #include <gtopt/builtin_defaults.hpp>
@@ -123,6 +125,17 @@ struct LdfAcStats
   double loss_ac_mwh {0.0};
   double loss_ldf_mwh {0.0};
 };
+
+namespace detail
+{
+/// The guard of every value the sequential LP writes into the LP (row
+/// shift, drop coefficient, capacitor coefficient): a NaN / Inf @p value
+/// is a `SolverError` naming @p what and its row @p row, so it never
+/// reaches the solver; nullopt when the value is finite.
+[[nodiscard]] std::optional<Error> non_finite_slp_term(std::string_view what,
+                                                       int row,
+                                                       double value);
+}  // namespace detail
 
 /// Run the AC check (and the SLP) of a solved (scene, phase) system.
 [[nodiscard]] std::expected<LdfAcStats, Error> ldf_ac_refine(

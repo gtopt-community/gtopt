@@ -124,6 +124,9 @@ struct option_definition
   char short_name = '\0';  // e.g. 'h'
   std::string description;  // help text
 
+  // Accepted by the parser but left out of the printed option list.
+  bool hidden = false;
+
   // Does this option accept a value argument?
   bool takes_value = false;
 
@@ -272,6 +275,11 @@ public:
 
   void add(option_definition def);
 
+  /// Leave the option @p long_name out of the printed list; the parser
+  /// still accepts it.  Throws `std::invalid_argument` for a name that was
+  /// not added.
+  void hide(const std::string& long_name);
+
   [[nodiscard]] const option_definition* find_long(
       const std::string& name) const;
 
@@ -284,7 +292,8 @@ public:
 
   [[nodiscard]] const std::string& caption() const { return caption_; }
 
-  /// Pretty-print the options (like boost's operator<<).
+  /// Pretty-print the options (like boost's operator<<), without the
+  /// hidden ones and those with an empty description.
   friend std::ostream& operator<<(std::ostream& os,
                                   const options_description& desc);
 

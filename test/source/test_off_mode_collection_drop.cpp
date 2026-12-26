@@ -73,8 +73,9 @@ struct RunResult
   bool dropped_after_build {false};
 };
 
-[[nodiscard]] auto run_sddp(bool drop, DataFormat fmt, const std::string& tag)
-    -> RunResult
+[[nodiscard]] auto run_collection_drop_sddp(bool drop,
+                                            DataFormat fmt,
+                                            const std::string& tag) -> RunResult
 {
   const auto dir = fs::temp_directory_path()
       / std::format("gtopt_off_drop_{}_{}_{}",
@@ -165,8 +166,8 @@ TEST_CASE(  // NOLINT
 {
   for (const auto fmt : {DataFormat::parquet, DataFormat::csv}) {
     CAPTURE(static_cast<int>(fmt));
-    const auto keep = run_sddp(/*drop=*/false, fmt, "sddp");
-    const auto drop = run_sddp(/*drop=*/true, fmt, "sddp");
+    const auto keep = run_collection_drop_sddp(/*drop=*/false, fmt, "sddp");
+    const auto drop = run_collection_drop_sddp(/*drop=*/true, fmt, "sddp");
     CHECK_FALSE(keep.dropped_after_build);
     CHECK(drop.dropped_after_build);
     REQUIRE(keep.lb.size() == drop.lb.size());

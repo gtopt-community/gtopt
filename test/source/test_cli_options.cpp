@@ -13,6 +13,7 @@
 
 #include <array>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -178,6 +179,33 @@ TEST_CASE("cli options_description - streaming output")
   CHECK(output.find("-h") != std::string::npos);
   CHECK(output.find("--count") != std::string::npos);
   CHECK(output.find("show help") != std::string::npos);
+}
+
+TEST_CASE("cli options_description - hidden option is parsed, not printed")
+{
+  options_description desc("Opts");
+  desc.add_options()("new-flag", "the new flag")(
+      "old-flag,o", value<int>(), "the old flag");
+  desc.hide("old-flag");
+
+  std::ostringstream oss;
+  oss << desc;
+  const auto output = oss.str();
+  CHECK(output.contains("--new-flag"));
+  CHECK_FALSE(output.contains("--old-flag"));
+  CHECK_FALSE(output.contains("the old flag"));
+
+  for (const std::string name : {"--old-flag", "-o"}) {
+    CAPTURE(name);
+    const command_line_parser parser =
+        command_line_parser(std::vector<std::string> {name, "7"}).options(desc);
+    variables_map vm;
+    store(parser, vm);
+    REQUIRE(vm.contains("old-flag"));
+    CHECK(vm["old-flag"].as<int>() == 7);
+  }
+
+  CHECK_THROWS_AS(desc.hide("no-such-flag"), std::invalid_argument);
 }
 
 TEST_CASE("cli options_description - streaming value-part rendering")

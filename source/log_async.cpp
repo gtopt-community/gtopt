@@ -899,6 +899,11 @@ std::shared_ptr<spdlog::logger> GtoptAsyncLogger::clone(std::string new_name)
 
 void GtoptAsyncLogger::sink_it_(const spdlog::details::log_msg& msg)
 {
+  if (writes_directly()) {
+    // Fork child: synchronous, through the redirected front sinks.
+    spdlog::logger::sink_it_(msg);
+    return;
+  }
   if (m_policy_ == LogAsyncPolicy::nonblocking
       && msg.level >= spdlog::level::warn)
   {
@@ -945,6 +950,10 @@ void GtoptAsyncLogger::post_priority_(
 
 void GtoptAsyncLogger::flush_()
 {
+  if (writes_directly()) {
+    spdlog::logger::flush_();
+    return;
+  }
   // Through the warn+ logger: posted with its policy (never blocking
   // under `nonblocking`).
   m_high_->flush();
@@ -1245,14 +1254,19 @@ void redirect_logger_sinks(spdlog::logger* logger, const spdlog::sink_ptr& sink)
     return;
   }
   auto& sinks = logger->sinks();
-  if (sinks.size() == 1 && sinks.front() == sink) {
-    return;  // already redirected
+  if (sinks.size() != 1 || sinks.front() != sink) {
+    auto& kept = log_kept_sinks();
+    kept.reserve(kept.size() + sinks.size());
+    std::ranges::move(sinks, std::back_inserter(kept));
+    // Non-empty `sinks` keeps its capacity: no allocation, cannot throw.
+    sinks.assign(1, sink);
   }
-  auto& kept = log_kept_sinks();
-  kept.reserve(kept.size() + sinks.size());
-  std::ranges::move(sinks, std::back_inserter(kept));
-  // Non-empty `sinks` keeps its capacity: no allocation, cannot throw.
-  sinks.assign(1, sink);
+  // Only once the front sinks are the safe one: the inner async loggers
+  // of a `GtoptAsyncLogger` keep their own copy of the old sinks and
+  // post to a queue that has no worker in the child.
+  if (auto* front = dynamic_cast<GtoptAsyncLogger*>(logger)) {
+    front->write_directly_after_fork();
+  }
 }
 
 }  // namespace

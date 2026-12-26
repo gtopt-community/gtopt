@@ -315,6 +315,53 @@ TEST_CASE(  // NOLINT
   }
 }
 
+TEST_CASE(  // NOLINT
+    "LinDistFlow AC check: report loads the demand only, not the LP losses")
+{
+  // The AC flow computes the losses itself: the loss withdrawals of the
+  // LP (piecewise r·P²/V², reactive-loss secants r·Q²/V²) are line terms,
+  // not bus loads.  Loaded as demand they raise the AC loss of the feeder
+  // and lower its voltages.
+  const auto with = [](const std::string& opts, bool p_losses)
+  {
+    auto text = json(R"(, "ldf_ac_check": "report")" + opts);
+    const std::string line = R"("reactance": 2.0})";
+    text.replace(text.find(line),
+                 line.size(),
+                 R"("reactance": 2.0, "tmax_ab": 5, "tmax_ba": 5})");
+    if (p_losses) {
+      const std::string off = R"("use_line_losses": false)";
+      text.replace(text.find(off),
+                   off.size(),
+                   R"("use_line_losses": true, "line_losses_mode": "piecewise",
+             "loss_segments": 16, "loss_thermal_cost": 0.0)");
+    }
+    return text;
+  };
+  const auto plain = run(with("", false));
+  REQUIRE(plain.error.empty());
+  CHECK(plain.stats.loss_ldf_mwh == doctest::Approx(0.0));
+
+  for (const bool p_losses : {false, true}) {
+    for (const int q_segments : {0, 16}) {
+      if (!p_losses && q_segments == 0) {
+        continue;
+      }
+      CAPTURE(p_losses);
+      CAPTURE(q_segments);
+      const auto r = run(with(
+          std::format(R"(, "ldf_q_loss_segments": {})", q_segments), p_losses));
+      REQUIRE(r.error.empty());
+      CHECK(r.stats.converged_blocks == 2);
+      // the LP does book losses ...
+      CHECK(r.stats.loss_ldf_mwh > 1e-3);
+      // ... and the AC flow still sees the 1 + 0.5 MW demand
+      CHECK(r.stats.loss_ac_mwh
+            == doctest::Approx(plain.stats.loss_ac_mwh).epsilon(1e-7));
+    }
+  }
+}
+
 TEST_CASE("LinDistFlow AC check: a bus shunt")  // NOLINT
 {
   // a 0.3 MVAr shunt at b (the LP injects 0.3·w, AC 0.3·|V|²)

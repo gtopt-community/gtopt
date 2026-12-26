@@ -1342,18 +1342,22 @@ struct ElasticAcceptRepair
   double short_energy {0.0};
   /// Links whose state moved.
   int n_moved {0};
-  /// Clone optimum, physical objective units (cost + penalty).
+  /// Clone optimum, physical objective units: the priced repair alone
+  /// (the clone carries no operating or future cost).
   double clone_value {0.0};
 };
 
-/// Repair of an infeasible phase that keeps its objective
-/// (`forward_accept_elastic`).  The incoming states of @p links stay in
-/// their source box (as in every elastic clone), relaxed with slacks
-/// priced at `link.accept_cost` (demand_fail_cost × energy factor × cost
-/// factor / scale_objective per physical unit; `penalty` × col scale for
-/// a link with accept_cost 0); the requirement rows @p rows (the
-/// installed fcuts of the phase, which may demand more than the box
-/// holds) get a `+z` slack priced at `AcceptRowRelax::price` — the
+/// Cheapest repair of an infeasible phase (`forward_accept_elastic`).
+/// The clone minimises the priced repair ALONE: its operating and future
+/// cost are zeroed, because with them a state worth more than its slack
+/// price is moved far beyond the shortfall; the caller re-solves the
+/// phase at its own cost at the repaired state.  The incoming states
+/// of @p links stay in their source box (as in every elastic clone),
+/// relaxed with slacks priced at `link.accept_cost` (demand_fail_cost ×
+/// energy factor × cost factor / scale_objective per physical unit;
+/// `penalty` × col scale for a link with accept_cost 0); the requirement
+/// rows @p rows (the installed fcuts of the phase, which may demand more
+/// than the box holds) get a `+z` slack priced at `AcceptRowRelax::price` — the
 /// shortfall no in-box state can cover lands on the requirement, never
 /// on a state outside its box.  The clone of @p li is solved
 /// (`elastic_value_solve` slacks, warm @p second_pass when set).

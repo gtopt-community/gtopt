@@ -259,10 +259,10 @@ struct SddpOutcome
   int scale_mismatches {0};
 };
 
-[[nodiscard]] auto run_sddp(std::string_view equilibration,
-                            std::string_view extra_options,
-                            double scale_objective,
-                            LPAlgo algorithm) -> SddpOutcome
+[[nodiscard]] auto run_ruiz_sddp(std::string_view equilibration,
+                                 std::string_view extra_options,
+                                 double scale_objective,
+                                 LPAlgo algorithm) -> SddpOutcome
 {
   PlanningLP plp(
       parse_planning_json(make_case_json(
@@ -284,7 +284,7 @@ struct SddpOutcome
   opts.enable_api = false;
   // Bounds of the training only.  The simulation runs after one more set of
   // cuts, so its LPs may return another tied optimum of a stage, where the
-  // cuts are not tight yet (0.9 % dearer with HiGHS dual, internal #1254).
+  // cuts are not tight yet (0.9 % dearer with HiGHS dual).
   opts.skip_simulation_pass = true;
   // A fixed method on one thread returns the same vertices on every run.
   opts.forward_solver_options = SolverOptions {
@@ -389,7 +389,7 @@ void check_sddp_matches_single_lp(std::string_view equilibration,
   const double ref =
       single_lp_optimum(equilibration, extra_options, scale_objective);
   const auto out =
-      run_sddp(equilibration, extra_options, scale_objective, algorithm);
+      run_ruiz_sddp(equilibration, extra_options, scale_objective, algorithm);
   INFO("algorithm=",
        enum_name(algorithm),
        " eq=",

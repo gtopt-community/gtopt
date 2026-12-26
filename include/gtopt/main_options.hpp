@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <array>
 #include <charconv>
 #include <cstdlib>
 #include <filesystem>
@@ -242,8 +243,38 @@ inline void check_cli_string_numbers(const po::variables_map& vm)
   }
 }
 
+/// Deprecated flags: accepted, not listed by `--help`.  Each one gives
+/// the warning of `warn_deprecated_cli_flags`, except `--sddp-cpu-factor`,
+/// a silent alias of `--cpu-factor`.
+inline constexpr std::array deprecated_cli_flags {
+    std::string_view {"sddp-cpu-factor"},
+    std::string_view {"input-directory"},
+    std::string_view {"input-format"},
+    std::string_view {"output-directory"},
+    std::string_view {"output-format"},
+    std::string_view {"output-compression"},
+    std::string_view {"use-single-bus"},
+    std::string_view {"use-kirchhoff"},
+    std::string_view {"lp-debug"},
+    std::string_view {"lp-error"},
+    std::string_view {"lp-compression"},
+    std::string_view {"lp-coeff-ratio"},
+    std::string_view {"algorithm"},
+    std::string_view {"threads"},
+    std::string_view {"cut-directory"},
+    std::string_view {"log-directory"},
+    std::string_view {"sddp-max-iterations"},
+    std::string_view {"sddp-min-iterations"},
+    std::string_view {"sddp-convergence-tol"},
+    std::string_view {"sddp-elastic-penalty"},
+    std::string_view {"sddp-elastic-mode"},
+};
+
 /**
  * @brief Create the command-line options description for the gtopt application
+ *
+ * The flags of `deprecated_cli_flags` are parsed but hidden from the
+ * printed list.
  *
  * @return po::options_description The options description containing all
  * supported options
@@ -919,7 +950,7 @@ inline void check_cli_string_numbers(const po::variables_map& vm)
        "heuristic), so the cached basis is exact.  Shorthand for --set "
        "monolithic_options.mip_start.root_basis_cache_file=<path>.")
       //
-      // ---- deprecated options (still parsed; `--help` marks them) ----
+      // ---- deprecated options (still parsed; hidden from `--help`) ----
       //
       // Each flag below emits a deprecation warning via `warn_deprecated_cli`
       // and points the user at the canonical `--set <path>=<value>` form.
@@ -1080,6 +1111,9 @@ inline void check_cli_string_numbers(const po::variables_map& vm)
        "with `plexos2gtopt --lax-uc-refs` for the matching converter-side "
        "leniency).  Shorthand for --set "
        "planning_options.constraint_mode=<mode>");
+  for (const auto flag : deprecated_cli_flags) {
+    desc.hide(std::string {flag});
+  }
   return desc;
 }
 

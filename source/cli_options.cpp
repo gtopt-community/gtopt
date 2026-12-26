@@ -64,6 +64,16 @@ void options_description::add(option_definition def)
   options_.push_back(std::move(def));
 }
 
+void options_description::hide(const std::string& long_name)
+{
+  const auto it = long_index_.find(long_name);
+  if (it == long_index_.end()) {
+    throw std::invalid_argument(
+        std::format("hide: unknown option '--{}'", long_name));
+  }
+  options_[it->second].hidden = true;
+}
+
 const option_definition* options_description::find_long(
     const std::string& name) const
 {
@@ -81,8 +91,8 @@ std::ostream& operator<<(std::ostream& os, const options_description& desc)
 {
   os << std::format("{}:\n", desc.caption_);
   for (const auto& opt : desc.options_) {
-    // Skip deprecated options (empty description)
-    if (opt.description.empty()) {
+    // Deprecated options: hidden, or an alias with an empty description
+    if (opt.hidden || opt.description.empty()) {
       continue;
     }
     const auto name_part = (opt.short_name != '\0')

@@ -1303,10 +1303,11 @@ cuopt_wheel() {
   if [[ -n $cuda ]] && ((cuda >= 13)); then echo libcuopt-cu13; else echo libcuopt-cu12; fi
 }
 
-# >= 26.10: the C API the plugin is built and validated against (26.10
-# renumbered the method enum).  From 26.10 the headers and the C API live
-# in the libcuopt_mathopt wheel (pulled in by libcuopt).
-CUOPT_SPEC=">=26.10"
+# The exact cuOpt release gtopt is tested with (docs/solvers.md), so an
+# install never picks up a newer, untested one.  The plugin itself accepts
+# >= 26.10 (26.10 renumbered the method enum).  From 26.10 the headers and
+# the C API live in the libcuopt_mathopt wheel (pulled in by libcuopt).
+CUOPT_SPEC="==26.10.1"
 cuopt_venv() { echo "$1/lib/gtopt/cuopt"; }
 
 # Sets CUOPT_DIR (root with include/ + lib64/) and CUOPT_PY (a python that

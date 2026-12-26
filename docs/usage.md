@@ -194,7 +194,8 @@ Multiple system files can be provided and will be merged.
 > **Flags not in the table above** — `--use-single-bus`, `--use-kirchhoff`,
 > `--input-directory`, `--output-directory`, `--input-format`,
 > `--output-format`, `--output-compression`, etc. — are still accepted as
-> deprecated aliases but emit a warning (full list below). Prefer
+> deprecated aliases but emit a warning (full list below); `gtopt --help`
+> does not list them. Prefer
 > `--set <path>=<value>`.  There are no `--method`, `--demand-fail-cost`
 > or `--scale-objective` flags: use `--set method=sddp`,
 > `--set model_options.demand_fail_cost=500` and

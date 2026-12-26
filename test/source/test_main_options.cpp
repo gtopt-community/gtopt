@@ -110,6 +110,27 @@ TEST_CASE("make_options_description - contains expected options")
   CHECK_NOTHROW(parse_args({"--lp-only"}, desc));
 }
 
+TEST_CASE("make_options_description - deprecated flags hidden but accepted")
+{
+  const auto desc = make_options_description();
+  for (const auto flag : deprecated_cli_flags) {
+    CAPTURE(flag);
+    const auto* const opt = desc.find_long(std::string {flag});
+    REQUIRE(opt != nullptr);
+    CHECK(opt->hidden);
+    CHECK_FALSE(opt->description.empty());
+  }
+  const auto* const set_opt = desc.find_long("set");
+  REQUIRE(set_opt != nullptr);
+  CHECK_FALSE(set_opt->hidden);
+
+  const auto vm = parse_args(
+      {"--threads", "4", "-a", "barrier", "--sddp-max-iterations", "9"}, desc);
+  CHECK(get_opt<int>(vm, "threads").value_or(-1) == 4);
+  CHECK(get_opt<std::string>(vm, "algorithm").value_or("") == "barrier");
+  CHECK(get_opt<int>(vm, "sddp-max-iterations").value_or(-1) == 9);
+}
+
 TEST_CASE("make_options_description - short options work")
 {
   auto desc = make_options_description();

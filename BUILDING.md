@@ -126,7 +126,7 @@ How each solver is obtained:
 - **cuOpt** (NVIDIA GPU detected via `nvidia-smi` or
   `/proc/driver/nvidia`): the PyPI wheel `libcuopt-cu13` (driver CUDA
   13+) or `libcuopt-cu12`, in a dedicated venv `PREFIX/lib/gtopt/cuopt`;
-  (~3.5 GB with its CUDA libraries; `>=26.10`; the headers
+  (~3.5 GB with its CUDA libraries; pinned to `==26.10.1`; the headers
   and C API come from the `libcuopt_mathopt` wheel that `libcuopt`
   pulls in, and `FindCuOpt.cmake` searches both layouts).  An existing
   install (`CUOPT_HOME`, or `libcuopt_mathopt`/`libcuopt` importable)
@@ -799,6 +799,39 @@ reducing compile times by ~30%.
 
 > **Tip**: For the best development experience, combine all four:
 > Ninja + Unity + lld + PCH + ccache.
+
+### Switching a solver version
+
+The solver headers are used only by the solver's plugin, so a new solver
+version needs no full rebuild.  Reconfigure the **same** build directory
+with the new location, then build: Ninja recompiles the plugin and
+relinks what depends on it.  A fresh build directory compiles everything
+again (or, at best, reads it all back from ccache).
+
+```bash
+# HiGHS: a new HIGHS_ROOT_DIR drops the cached paths of the old one
+cmake -S all -B build -DHIGHS_ROOT_DIR=$HOME/opt/highs-<version>
+cmake --build build --target gtopt_solver_highs
+
+# cuOpt: the cached paths must be dropped by hand (-U), otherwise CMake
+# keeps the old cuOpt without a message
+cmake -S all -B build -UCUOPT_LIBRARY -UCUOPT_INCLUDE_DIR \
+  -UCUOPT_CONSTANTS_INCLUDE_DIR -D_CUOPT_PYTHON=<venv>/bin/python3
+cmake --build build --target gtopt_solver_cuopt
+```
+
+- Read the `Solver plugin: ...` lines of the configure output: they name
+  the version that was found.
+- Pass `HIGHS_ROOT_DIR`, not `highs_DIR`, which is ignored when
+  `FindHiGHS.cmake` finds a HiGHS.  The path is cached, so an existing
+  build directory does not move to a newer `~/opt/highs-*` by itself.
+- After a HiGHS switch also rebuild `gtopt_solver_cuopt` when it is
+  built: it stores the path of the HiGHS library.
+- Before running `ctest`, build everything (`cmake --build build`); this
+  is also needed when a header of `include/gtopt/` or the HiGHS pin
+  (`GTOPT_HIGHS_PIN_VERSION`) changed.
+- `build/standalone/gtopt --solvers` shows the library that each plugin
+  loads.
 
 ## Building Everything (Unified)
 

@@ -4127,7 +4127,10 @@ model's own loss includes the active draw of the reactive-loss secants
 of `ldf_q_loss_segments`, so the converged point books the AC loss
 $`r\,\ell`$ exactly once; their sending-end half is moved to the
 receiving end, so the flow $`P`$ of the drop row stays the AC sending
-power) and the
+power; the reactive loss is $`x\,\ell`$ minus the reactive loss the LP
+books itself, and the flow column $`Q`$ is no loss: at the DC end of a
+boundary branch, which has no reactive balance row, it appears in one
+row only) and the
 capacitor coefficient is $`q_c\lvert V^k_i\rvert^2`$ instead of
 $`q_c\underline{v}_i^2`$.  The same terms are the input fields
 `Line.ldf_drop_offset`, `Line.ldf_{p,q}loss_{a,b}` and `Capacitor.ldf_vsq`

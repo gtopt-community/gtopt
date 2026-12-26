@@ -1,5 +1,5 @@
 /**
- * 
+ *
 @file      log_async.hpp
  * @brief     Logging that can neither crash nor hang gtopt: async policy,
  *            bounded flushes, guarded sinks, crash / terminate flush
@@ -75,6 +75,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -277,6 +278,21 @@ public:
 
   std::shared_ptr<spdlog::logger> clone(std::string new_name) override;
 
+  /// Fork child only: stop posting to the inherited queue (the child has
+  /// no worker to drain it, and its mutex may be held for good) and write
+  /// through the front logger's own `sinks()` on the calling thread.
+  /// `redirect_loggers_after_fork` calls it after replacing those sinks.
+  void write_directly_after_fork() noexcept
+  {
+    m_direct_.store(true, std::memory_order_release);
+  }
+
+  /// Whether `write_directly_after_fork` was called.
+  [[nodiscard]] bool writes_directly() const noexcept
+  {
+    return m_direct_.load(std::memory_order_acquire);
+  }
+
 protected:
   void sink_it_(const spdlog::details::log_msg& msg) override;
   void flush_() override;
@@ -289,6 +305,8 @@ private:
   std::shared_ptr<spdlog::async_logger> m_low_;
   std::shared_ptr<spdlog::async_logger> m_high_;
   std::mutex m_priority_mutex_;
+  /// Set in a fork child (`write_directly_after_fork`).
+  std::atomic<bool> m_direct_ {false};
 };
 
 /// Name of every async default logger gtopt installs.
@@ -396,7 +414,10 @@ bool restart_log_thread_pool_after_fork() noexcept;
  *
  * Replaces the sinks of the default logger, of every logger in spdlog's
  * registry (`spdlog::apply_all`) and of the retired default loggers kept
- * alive by `install_default_logger`, so a call through any of them —
+ * alive by `install_default_logger`, and makes every `GtoptAsyncLogger`
+ * among them write directly (`write_directly_after_fork`: its inner
+ * loggers post to a queue without a worker in the child and keep their
+ * own copy of the old sinks), so a call through any of them —
  * by name, through a pointer taken before the fork, or as the default —
  * writes to @p sink and never reaches a sink whose lock another parent
  * thread may have held at `fork()` time (spdlog's process-wide console

@@ -198,7 +198,7 @@ void collect(PlanningLP& plp, Result& r)
   return PlanningLP(std::move(planning));
 }
 
-[[nodiscard]] Result run_sddp()
+[[nodiscard]] Result run_no_abs_sddp()
 {
   auto plp = build(/*sddp=*/true);
   Result r;
@@ -257,7 +257,7 @@ TEST_CASE(  // NOLINT
     "bounds lower by the pin toll")
 {
   using namespace tsf_sddp_no_abs_test;
-  const auto now = run_sddp();
+  const auto now = run_no_abs_sddp();
   const auto mono = run_mono(/*former=*/false);
   const auto before = run_mono(/*former=*/true);
 

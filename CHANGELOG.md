@@ -153,6 +153,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`dive.sub_mip_time_limit`).  When nothing more can be freed, those
   integers go back to the first candidate and are held, and the elastic
   repair rounds run once more on the others.
+- `gtopt --solvers`, solver validation: a message logged in the child
+  process through the logger of the parent could be lost, or block the
+  child until the probe timeout.  It is now written directly.
+- LinDistFlow SLP in the mixed DC / LinDistFlow model: the reactive flow of
+  a boundary branch was withdrawn again at every iteration, so voltages
+  drifted and the re-solve could become infeasible.
+- LinDistFlow SLP: a NaN or infinite AC term stops the run with an error
+  and never reaches the solver.
+- `install.sh` installs exactly cuOpt 26.10.1, the tested release, not the
+  newest one on PyPI.
+- `gtopt --help` no longer lists the deprecated flags; they are still
+  accepted, with their warning.
+- The build without Arrow (`GTOPT_USE_ARROW=OFF`) works again with unity
+  batches and g++.
+- guiservice-plus: `parse5` 8.1.1 fixes a denial-of-service advisory
+  (GHSA-wp8c-jm64-5g84) in a development-only dependency.
+- `tools/setup_sandbox.sh --check` warns about a small ccache or a missing
+  shared level, and BUILDING.md explains how to switch a solver version.
 
 ## [1.5.0] - 2026-12-25
 

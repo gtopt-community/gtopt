@@ -398,7 +398,7 @@ constexpr double kEini2 = 5000.0;  // reservoir 2 initial volume
 /// Run SDDP (cut_sharing=none) on `plp` in place.  `PlanningLP` is not movable,
 /// so the caller owns it and keeps it alive afterwards — the per-phase
 /// forward-pass solutions stay readable from each (scene, phase) SystemLP.
-void run_sddp(PlanningLP& plp)
+void run_trajectory_sddp(PlanningLP& plp)
 {
   SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 16;
@@ -529,9 +529,9 @@ TEST_CASE(
   using namespace user_storage_traj_test;
 
   PlanningLP native(as_sddp(make_unique_trajectory_two_reservoir_planning()));
-  run_sddp(native);
+  run_trajectory_sddp(native);
   PlanningLP candidate(as_sddp(make_ampl_trajectory_candidate()));
-  run_sddp(candidate);
+  run_trajectory_sddp(candidate);
 
   // Reservoir-1 trajectory: native per-block energy vs the AMPL block_state.
   const auto rsv1_native = native_reservoir_trajectory(native, Uid {1});

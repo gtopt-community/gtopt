@@ -213,6 +213,14 @@ fake_smi 13.2
 out=$(sel -- --solvers cuopt)
 check "GPU + CUDA 13 -> cu13 wheel" "$out" '^GPU=1 WHEEL=libcuopt-cu13$'
 check "--solvers cuopt with GPU" "$out" '^SELECTED=\[cuopt \]$'
+out=$(env HOME="$home" PATH="$bin:/usr/bin:/bin" GTOPT_INSTALL_ROOT="$root" \
+  bash "$script" --dry-run --no-deps --prefix "$work/pfxgpu" --solvers cuopt 2>&1)
+cuopt_pin=$(sed -n 's/^CUOPT_SPEC="==\([0-9.]*\)"$/\1/p' "$script")
+check "cuOpt: exact pin" "$cuopt_pin" '^[0-9]+\.[0-9]+\.[0-9]+$'
+check "cuOpt: the plan names the pinned wheel" "$out" \
+  "will pip-install libcuopt-cu13==${cuopt_pin//./\\.} into"
+check "cuOpt: the pin is the tested version of docs/solvers.md" \
+  "$(grep '^| cuOpt |' "$(dirname "$script")/docs/solvers.md")" "^\| cuOpt \| ${cuopt_pin//./\\.}[;| ]"
 
 # GPU visible only through /proc (no nvidia-smi).
 fake_smi none

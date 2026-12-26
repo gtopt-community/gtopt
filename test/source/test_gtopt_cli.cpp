@@ -29,6 +29,7 @@
 #include <gtopt/json/json_option_registry.hpp>
 #include <gtopt/json_schema.hpp>
 #include <gtopt/kappa_mode.hpp>
+#include <gtopt/main_options.hpp>
 #include <gtopt/names_registry.hpp>
 #include <gtopt/path_sandbox.hpp>
 #include <gtopt/platform/dynlib.hpp>
@@ -137,6 +138,22 @@ TEST_CASE("gtopt_cli_main - informational commands")  // NOLINT
   SUBCASE("-h short flag is the same as --help")
   {
     CHECK(run_cli({"-h"}).out == run_cli({"--help"}).out);
+  }
+
+  SUBCASE("--help does not list the deprecated flags")
+  {
+    const auto r = run_cli({"--help"});
+    // Only the option list: the examples below it are free text.
+    const auto options = r.out.substr(0, r.out.find("Examples\n========"));
+    for (const auto flag : deprecated_cli_flags) {
+      CAPTURE(flag);
+      CHECK_FALSE(contains(options, std::format("     --{} ", flag)));
+      CHECK_FALSE(contains(options, std::format("[ --{} ]", flag)));
+    }
+    CHECK_FALSE(contains(options, "deprecated shorthand"));
+    // Their replacements are listed.
+    CHECK(contains(options, "--set"));
+    CHECK(contains(options, "--cpu-factor"));
   }
 
   SUBCASE("--help shows the compiled-in --plugin-check default")

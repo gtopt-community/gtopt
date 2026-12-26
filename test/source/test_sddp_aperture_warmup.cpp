@@ -199,7 +199,7 @@ namespace
   return total;
 }
 
-struct SddpBounds
+struct ApertureWarmupBounds
 {
   double lb {};
   double ub {};
@@ -217,9 +217,8 @@ struct SddpBounds
   return opts;
 }
 
-[[nodiscard]] SddpBounds run_sddp(Planning planning,
-                                  int num_apertures,
-                                  ApertureSelectionMode mode)
+[[nodiscard]] ApertureWarmupBounds run_aperture_warmup_sddp(
+    Planning planning, int num_apertures, ApertureSelectionMode mode)
 {
   PlanningLP plp(std::move(planning));
   SDDPMethod sddp(plp, warmup_sddp_opts(num_apertures, mode));
@@ -227,7 +226,7 @@ struct SddpBounds
   REQUIRE(results.has_value());
   REQUIRE_FALSE(results->empty());
   const auto& last = results->back();
-  return SddpBounds {.lb = last.lower_bound, .ub = last.upper_bound};
+  return ApertureWarmupBounds {.lb = last.lower_bound, .ub = last.upper_bound};
 }
 
 [[nodiscard]] bool wetness_warning_fired(Planning& planning)
@@ -256,8 +255,8 @@ TEST_CASE(
   // wettest → driest: head selects aperture uid 1, the same trajectory.
   auto wet_first = warmup_planning("1, 2, 3, 4", 1, 1, "head");
   CHECK_FALSE(wetness_warning_fired(wet_first));
-  const auto sddp =
-      run_sddp(std::move(wet_first), 1, ApertureSelectionMode::head);
+  const auto sddp = run_aperture_warmup_sddp(
+      std::move(wet_first), 1, ApertureSelectionMode::head);
   CAPTURE(sddp.lb);
   CAPTURE(sddp.ub);
   CHECK(sddp.lb <= sddp.ub * (1.0 + 1e-6));
@@ -276,8 +275,8 @@ TEST_CASE(
   // first: head silently selects aperture uid 4 (5 m³/s).
   auto dry_first = warmup_planning("4, 3, 2, 1", 1, 1, "head");
   CHECK(wetness_warning_fired(dry_first));
-  const auto sddp =
-      run_sddp(std::move(dry_first), 1, ApertureSelectionMode::head);
+  const auto sddp = run_aperture_warmup_sddp(
+      std::move(dry_first), 1, ApertureSelectionMode::head);
   CAPTURE(mono_wet);
   CAPTURE(mono_dry);
   CAPTURE(sddp.lb);
@@ -307,8 +306,8 @@ TEST_CASE(
 
   auto dry_first = warmup_planning("4, 3, 2, 1", 1, 1, "head", "auto");
   CHECK_FALSE(wetness_warning_fired(dry_first));
-  const auto sddp =
-      run_sddp(std::move(dry_first), 1, ApertureSelectionMode::head);
+  const auto sddp = run_aperture_warmup_sddp(
+      std::move(dry_first), 1, ApertureSelectionMode::head);
   CAPTURE(mono_wet);
   CAPTURE(sddp.lb);
   CAPTURE(sddp.ub);

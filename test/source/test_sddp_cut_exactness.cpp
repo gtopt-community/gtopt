@@ -752,9 +752,9 @@ template<typename Key>
   return out;
 }
 
-[[nodiscard]] auto run_sddp(const Case& c,
-                            const Knobs& k,
-                            int max_iterations = 30) -> ExactSddpRun
+[[nodiscard]] auto run_exact_sddp(const Case& c,
+                                  const Knobs& k,
+                                  int max_iterations = 30) -> ExactSddpRun
 {
   PlanningLP plp(parse_planning_json(make_json(c, k, /*single_lp=*/false)));
   auto opts = sddp_options(max_iterations);
@@ -884,7 +884,7 @@ void sweep(const Case& c,
           CAPTURE(xs);
           CAPTURE(th.value_or(-1.0));
           CHECK(monolithic_optimum(c, k) == doctest::Approx(opt).epsilon(1e-8));
-          const auto run = run_sddp(c, k);
+          const auto run = run_exact_sddp(c, k);
           if (eq == "ruiz" && !xs) {
             // The bug trigger: src (efin) and dep (sini) scales differ.
             // (With explicit energy scales ruiz settles both columns at
@@ -1111,7 +1111,7 @@ TEST_CASE(  // NOLINT
       CAPTURE(wt);
       CAPTURE(ds);
       CHECK(monolithic_optimum(c, k) == doctest::Approx(kOptP).epsilon(1e-8));
-      const auto run = run_sddp(c, k);
+      const auto run = run_exact_sddp(c, k);
       check_bounds(run, kOptP, 0);
       check_cuts(run, truth, kOptP);
       for (std::size_t p = 0; p < truth.size(); ++p) {
@@ -1476,7 +1476,7 @@ TEST_CASE(  // NOLINT
       CAPTURE(eq);
       CAPTURE(th.value_or(-1.0));
       CHECK(monolithic_optimum(c, k) == doctest::Approx(opt).epsilon(1e-8));
-      const auto run = run_sddp(c, k);
+      const auto run = run_exact_sddp(c, k);
       check_bounds(run, opt, 0);
       check_cuts(run, truth, opt);
     }
@@ -1638,7 +1638,7 @@ struct BoundaryOutcome
                                 const std::vector<Cut>& fcf) -> BoundaryOutcome
 {
   // gap < 0 never counts as converged, so run a fixed budget.
-  auto run = run_sddp(c, k, 12);
+  auto run = run_exact_sddp(c, k, 12);
   BoundaryOutcome out {
       .lb = run.iters.back().lower_bound,
       .ub = run.iters.back().upper_bound,
@@ -1669,7 +1669,7 @@ TEST_CASE(  // NOLINT
       .inflow = {0.0, 0.0, 0.0},
       .pmax = {1000.0, 1000.0, 1000.0},
   }});
-  const auto trained = run_sddp(full, Knobs {.eq = "none"});
+  const auto trained = run_exact_sddp(full, Knobs {.eq = "none"});
   REQUIRE(trained.iters.back().converged);
   const auto& fcf = trained.cuts[1];
   REQUIRE_FALSE(fcf.empty());
@@ -1867,7 +1867,7 @@ TEST_CASE(  // NOLINT
                 .mean_shift = ms,
                 .fcf_mode = mode,
             };
-            const auto run = run_sddp(c, k, 15);
+            const auto run = run_exact_sddp(c, k, 15);
             const double lb = run.iters.back().lower_bound;
             const double ub = run.iters.back().upper_bound;
             const double mono = monolithic_optimum(c, k);
@@ -1951,7 +1951,7 @@ TEST_CASE(  // NOLINT
                   .apertures = ap,
                   .cut_sharing = cs,
               };
-              const auto run = run_sddp(c, k, 15);
+              const auto run = run_exact_sddp(c, k, 15);
               const double lb = run.iters.back().lower_bound;
               const double ub = run.iters.back().upper_bound;
               CAPTURE(ap);
@@ -2019,7 +2019,7 @@ TEST_CASE(  // NOLINT
             .eq = eq,
             .fcf_file = fcf ? file : std::string {},
         };
-        const auto run = run_sddp(c, k, 15);
+        const auto run = run_exact_sddp(c, k, 15);
         CHECK(monolithic_optimum(c, k) == doctest::Approx(opt).epsilon(1e-8));
         CHECK(run.iters.back().lower_bound
               == doctest::Approx(opt).epsilon(1e-8));
@@ -2132,7 +2132,7 @@ TEST_CASE(  // NOLINT
       .inflow = {0.0, 0.0, 0.0},
       .pmax = {1000.0, 1000.0, 1000.0},
   }});
-  const auto trained = run_sddp(full, Knobs {.eq = "none"});
+  const auto trained = run_exact_sddp(full, Knobs {.eq = "none"});
   REQUIRE(trained.iters.back().converged);
   const auto& fcf = trained.cuts[1];
   const auto two = truncate_to_two(full);
@@ -2147,7 +2147,7 @@ TEST_CASE(  // NOLINT
       CAPTURE(eq);
       CAPTURE(ms);
       const Knobs k {.eq = eq, .fcf_file = file, .mean_shift = ms};
-      const auto run = run_sddp(two, k, 12);
+      const auto run = run_exact_sddp(two, k, 12);
       const double tol = 1e-8 * kOptP;
       for (const auto& it : run.iters) {
         CAPTURE(it.iteration_index.value_of());
@@ -2359,7 +2359,7 @@ TEST_CASE(  // NOLINT
           .fcf_mode = mode,
       };
       const double mono = monolithic_optimum(c, k);
-      const auto run = run_sddp(c, k, 20);
+      const auto run = run_exact_sddp(c, k, 20);
       const auto& it = run.iters.back();
       const auto& bd = it.boundary;
       CAPTURE(it.lower_bound);

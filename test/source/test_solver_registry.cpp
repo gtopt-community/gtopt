@@ -362,6 +362,95 @@ TEST_CASE(
   CHECK(WEXITSTATUS(st) == 0);
 }
 
+TEST_CASE(
+    "isolate_logging_after_fork makes an async front logger of the "
+    "parent write directly in the child")  // NOLINT
+{
+  // The default logger of a normal run is a `GtoptAsyncLogger`: its inner
+  // loggers post to the thread-pool queue and keep their own copy of the
+  // sinks.  A fork child has the queue but no worker, so a line logged
+  // through a pointer taken before the fork was never written (and the
+  // post blocks for good when a parent thread held the queue mutex at
+  // fork() time, or under `block` once the queue is full).  After the
+  // isolation such a logger must write on the calling thread, to fd 2.
+  for (const auto policy :
+       {
+           LogAsyncPolicy::nonblocking,
+           LogAsyncPolicy::block,
+           LogAsyncPolicy::overrun_oldest,
+       })
+  {
+    CAPTURE(log_async_policy_name(policy));
+    const auto saved = spdlog::default_logger();
+    const auto async_front = make_gtopt_logger(
+        {
+            std::make_shared<spdlog::sinks::stderr_color_sink_mt>(),
+        },
+        policy,
+        spdlog::level::info);
+    REQUIRE(dynamic_cast<GtoptAsyncLogger*>(async_front.get()) != nullptr);
+    install_default_logger(async_front);
+
+    std::array<int, 2> fds {
+        -1,
+        -1,
+    };
+    REQUIRE(::pipe(fds.data()) == 0);
+
+    std::optional<int> status;
+    {
+      const ConsoleMutexHeld held;
+      const pid_t pid = ::fork();
+      REQUIRE(pid != -1);
+      if (pid == 0) {
+        (void)::close(fds[0]);
+        (void)::dup2(fds[1], 2);  // the child's log goes to the pipe
+        (void)::close(fds[1]);
+        SolverRegistry::isolate_logging_after_fork();
+        // info: below the level that takes the raw stderr fallback.
+        async_front->info("async front info after fork");
+        async_front->error("async front error after fork");
+        async_front->flush();  // must not post to the dead queue
+        const auto* front =
+            dynamic_cast<const GtoptAsyncLogger*>(async_front.get());
+        ::_exit(front != nullptr && front->writes_directly() ? 0 : 1);
+      }
+      (void)::close(fds[1]);
+      status = SolverRegistry::wait_child_with_timeout(pid, child_must_finish);
+    }
+
+    // The child is gone (exited or killed), so the pipe has its EOF.
+    std::string text;
+    std::array<char, 512> buf {};
+    while (true) {
+      const auto n = ::read(fds[0], buf.data(), buf.size());
+      if (n < 0 && errno == EINTR) {
+        continue;
+      }
+      if (n <= 0) {
+        break;
+      }
+      text.append(buf.data(), static_cast<std::size_t>(n));
+    }
+    (void)::close(fds[0]);
+
+    install_default_logger(saved);
+
+    // The parent's logger is untouched: still on the queue.
+    const auto* parent_front =
+        dynamic_cast<const GtoptAsyncLogger*>(async_front.get());
+    REQUIRE(parent_front != nullptr);
+    CHECK_FALSE(parent_front->writes_directly());
+
+    REQUIRE(status.has_value());  // finished: blocked on nothing
+    const int st = status.value_or(-1);  // lvalue for Darwin's W* macros
+    CHECK(WIFEXITED(st));
+    CHECK(WEXITSTATUS(st) == 0);
+    CHECK(text.contains("async front info after fork"));
+    CHECK(text.contains("async front error after fork"));
+  }
+}
+
 TEST_CASE("parse_solver_probe_timeout accepts positive seconds")  // NOLINT
 {
   using std::chrono::milliseconds;

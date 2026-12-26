@@ -638,7 +638,7 @@ struct TableStreamWriter::Impl
   std::shared_ptr<Schema> schema;
   TableWriteOptions options;
   StagedOutputStream staged;
-  CsvCodec codec {};
+  TableCsvCodec codec {TableCsvCodec::uncompressed};
   bool open {false};  ///< the staging file exists
 
   Impl() = default;
@@ -658,7 +658,7 @@ struct TableStreamWriter::Impl
       return {std::format("unknown CSV compression '{}' (zstd, gzip, none)",
                           options.compression)};
     }
-    codec = *named;
+    codec = named->codec;
     return put(render_csv_table(Table {schema, {}, 0}));
   }
 
@@ -692,9 +692,8 @@ private:
   /// @p text as one member / frame of the file's codec.
   [[nodiscard]] TableTextStatus put(std::string text)
   {
-    if (codec.codec != TableCsvCodec::uncompressed) {
-      auto packed =
-          compress_table_csv(text, codec.codec, options.compression_level);
+    if (codec != TableCsvCodec::uncompressed) {
+      auto packed = compress_table_csv(text, codec, options.compression_level);
       if (!packed) {
         return {std::move(packed.error())};
       }

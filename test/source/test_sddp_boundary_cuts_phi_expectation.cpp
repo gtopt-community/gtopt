@@ -51,14 +51,15 @@ using namespace gtopt;
 
 namespace
 {
-struct SolveOutcome
+struct PhiExpectationOutcome
 {
   double ub {};
   double lb {};
   std::vector<double> scene_ubs;
 };
 
-SolveOutcome run_sddp(const std::string& cuts_file, BoundaryCutsMode mode)
+PhiExpectationOutcome run_phi_expectation_sddp(const std::string& cuts_file,
+                                               BoundaryCutsMode mode)
 {
   auto planning = make_2scene_3phase_hydro_planning(/*prob1=*/0.7,
                                                     /*prob2=*/0.3);
@@ -78,7 +79,7 @@ SolveOutcome run_sddp(const std::string& cuts_file, BoundaryCutsMode mode)
   auto results = sddp.solve();
   REQUIRE(results.has_value());
   REQUIRE_FALSE(results->empty());
-  return SolveOutcome {
+  return PhiExpectationOutcome {
       .ub = results->back().upper_bound,
       .lb = results->back().lower_bound,
       .scene_ubs = results->back().scene_upper_bounds,
@@ -111,8 +112,9 @@ TEST_CASE(  // NOLINT
   CHECK(boundary_cut_scene_count(cuts_file) == 3);
 
   // ── Baseline (no boundary cuts) vs phi_expectation ─────────────
-  const auto base = run_sddp("", BoundaryCutsMode::separated);
-  const auto phi = run_sddp(cuts_file, BoundaryCutsMode::phi_expectation);
+  const auto base = run_phi_expectation_sddp("", BoundaryCutsMode::separated);
+  const auto phi =
+      run_phi_expectation_sddp(cuts_file, BoundaryCutsMode::phi_expectation);
 
   CHECK(std::isfinite(base.ub));
   CHECK(std::isfinite(phi.ub));

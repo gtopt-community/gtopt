@@ -379,6 +379,25 @@ setup error.  A per-id count is printed.  Silence a false positive with
 `// cppcheck-suppress <id>` on the line before, or an entry in
 `tools/cppcheck.supp` with a one-line reason; never a blanket id.
 
+The report header shows the date of the previous report (in bold with the
+number of missing nights when there is a gap), and a "Leftover broken
+worktrees" section lists the `gtopt-nightly-src.broken-*` directories a
+past run moved aside, with their sizes; nothing deletes them.
+
+### `check_nightly.py`
+
+Warns when the nightly did not finish; independent of it, so run it from
+cron on another host that sees the report directory.  It warns (exit 1)
+when the report of the last night is missing and its run wrote nothing
+for 6 hours (`--stale-hours`), or when `cron.log` ends in a fatal error.
+`--issue N --repo owner/name` also posts the warning as an issue comment.
+
+```bash
+python3 tools/check_nightly.py          # check now
+# crontab, once a day -- not installed automatically:
+# 0 14 * * * python3 <checkout>/tools/check_nightly.py --issue <N> --repo <owner/name> >> ~/tmp/nightly-check.log 2>&1
+```
+
 ---
 
 ### `dep_monitor.py`
