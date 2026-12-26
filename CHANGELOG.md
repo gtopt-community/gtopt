@@ -116,6 +116,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`plexos2gtopt --uc-fuel-variants merge` (the default) halved four
+  units.**  A variant whose status is the sum of other variants (PLEXOS
+  `CANDELARIA_1_CA_GNL`, `QUINTERO_1A_CA_GNL` and their twins) was merged with
+  them, so the unit could give at most half of its output.  It now stays apart.
 - **A limit read from an operation table could be lost with CPLEX.**  In a
   user constraint with one side (`<=` or `>=`), an `operation_table` term
   above 8192 also moved the open side, which CPLEX writes as 1e20; the row

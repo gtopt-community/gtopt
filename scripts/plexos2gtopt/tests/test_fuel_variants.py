@@ -524,3 +524,30 @@ def test_cli_config_startup() -> None:
     assert parser.parse_args(["-i", "x"]).uc_config_startup == "member"
     args = parser.parse_args(["-i", "x", "--uc-config-startup", "min"])
     assert args.uc_config_startup == "min"
+
+
+def test_sum_of_the_variants_stays_apart() -> None:
+    """The machine of a unit as a member would halve it: its share is the sum
+    of the others and all the shares add up to 1."""
+    planning = _planning(
+        [_gen(1, "U_DIE"), _gen(2, "U_GNL_A"), _gen(3, "U_CA_GNL")],
+        [_uc(1, "U_DIE"), _uc(2, "U_GNL_A"), _uc(3, "U_CA_GNL")],
+        [
+            {
+                "uid": 1,
+                "name": "U_ConfCA",
+                "expression": "-1 * commitment('uc_U_CA_GNL').status"
+                " + 1 * commitment('uc_U_DIE').status"
+                " + 1 * commitment('uc_U_GNL_A').status = 0",
+            }
+        ],
+    )
+    report = merge_fuel_variants(planning)
+    assert report.groups == {"uc_cfg_U": ["uc_U_DIE", "uc_U_GNL_A"]}
+    assert "sum of other variants (U_ConfCA)" in report.excluded["uc_U_CA_GNL"]
+    system = planning["system"]
+    assert [c["name"] for c in system["commitment_array"]] == [
+        "uc_cfg_U",
+        "uc_U_CA_GNL",
+    ]
+    assert len(system["user_constraint_array"]) == 1

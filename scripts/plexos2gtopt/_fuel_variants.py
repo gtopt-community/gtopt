@@ -38,6 +38,11 @@ coefficients).  A group whose commitment grid (``cycle``,
 ``commitment_period``, ``commitment_grid``, ``commitment_breaks``,
 ``long_transition``, ``active``) differs between variants is not merged.
 
+A variant whose status is the sum of other variants of its group (the row
+``-status(X_CA_GNL) + Σ status(others) = 0``) is not one more fuel: it stands
+for the machine.  As a member it would take half of the unit, because the
+shares add up to 1.  It stays apart, with its row.
+
 **Merged commitment** ``uc_cfg_<stem>`` (uid of the first variant):
 
 * members: ``{generator, name, pmin, noload_cost, startup_cost}`` —
@@ -95,6 +100,7 @@ from ._trivial_commitments import (
     referenced_commitment_names,
     strings_in,
 )
+from ._uc_simplify import Row, read_row
 
 logger = logging.getLogger(__name__)
 
@@ -335,6 +341,48 @@ def _rewrite_transitions(
     if lhs.startswith("+"):
         lhs = lhs[1:].lstrip()
     return f"{lhs} {plan.op} {plan.rhs}", set(), member_start
+
+
+def _machine_terms(row: Row) -> tuple[str, dict[str, float]] | None:
+    """``machine = Σ coef status(others)`` of an equality row of statuses.
+
+    The machine is the only term with its sign; with two terms, the
+    negative one (the PLEXOS form).
+    """
+    if not row.equality or any(row.rhs) or len(row.terms) < 2:
+        return None
+    if any((k, a) != ("commitment", "status") for k, _, a in row.terms):
+        return None
+    minus = {n: c for (_, n, _), c in row.terms.items() if c < 0.0}
+    plus = {n: c for (_, n, _), c in row.terms.items() if c > 0.0}
+    one, others = (minus, plus) if len(minus) == 1 else (plus, minus)
+    if len(one) != 1 or not others:
+        return None
+    ((machine, own),) = one.items()
+    return machine, {n: abs(c / own) for n, c in others.items()}
+
+
+def _machine_variants(
+    ucs: Sequence[Mapping[str, Any]],
+    candidates: Mapping[tuple[str, str], list[tuple[dict[str, Any], str, bool]]],
+) -> dict[str, str]:
+    """Commitment name -> row, for the variants whose status is the sum of
+    other variants of their group."""
+    group_of = {
+        str(c.get("name")): key
+        for key, entries in candidates.items()
+        for c, _, _ in entries
+    }
+    out: dict[str, str] = {}
+    for uc in ucs:
+        row = read_row(uc)
+        split = _machine_terms(row) if row is not None else None
+        if split is None or split[0] not in group_of:
+            continue
+        machine, terms = split
+        if any(group_of.get(n) == group_of[machine] for n in terms):
+            out[machine] = str(uc.get("name"))
+    return out
 
 
 def _le_one_sets(ucs: Sequence[Mapping[str, Any]], names: set[str]) -> list[set[str]]:
@@ -703,6 +751,8 @@ def merge_fuel_variants(  # noqa: PLR0912, PLR0915 - one linear pass
     ]
     rows = _le_one_sets(ucs, names)
     candidates = _candidates(commitments, gen_index, report)
+    for name, uc_name in _machine_variants(ucs, candidates).items():
+        blocked[name] = f"its status is the sum of other variants ({uc_name})"
 
     # Choose the groups; a row that cannot be rewritten for them blocks
     # its variants and the choice is made again (monotone, so it ends).
