@@ -504,7 +504,9 @@ TEST_CASE("periodic_bounds_at reads one name per stage")  // NOLINT
   CHECK(periodic_bounds_at(sched, 0) == PeriodicBounds::last);
   CHECK_FALSE(periodic_bounds_at(sched, 1).has_value());
   CHECK(periodic_bounds_at(sched, 2) == PeriodicBounds::none);
-  CHECK_FALSE(periodic_bounds_at(sched, 3).has_value());
+  // Not a constant: g++-15 -O3 reports the guarded read as out of bounds.
+  const volatile std::size_t past_end = 3;
+  CHECK_FALSE(periodic_bounds_at(sched, past_end).has_value());
 }
 
 TEST_CASE("validate_planning checks Reservoir.periodic_bounds")  // NOLINT
