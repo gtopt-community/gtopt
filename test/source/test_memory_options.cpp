@@ -35,6 +35,7 @@
 #include <gtopt/sddp_types.hpp>
 #include <gtopt/solver_options.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -66,7 +67,7 @@ template<typename Tune, typename TuneSddp, typename Probe>
   std::forward<Tune>(tune)(planning.options);
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 5;
   opts.convergence_tol = 1e-9;
   opts.stationary_tol = 0.0;

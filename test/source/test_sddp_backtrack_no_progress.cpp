@@ -63,6 +63,7 @@
 #include <gtopt/signal_manager.hpp>
 
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -239,7 +240,7 @@ auto make_backtrack_options(ElasticFilterMode mode,
                             bool no_progress_stop,
                             int max_attempts) -> SDDPOptions
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 1;
   opts.elastic_filter_mode = mode;
   opts.multi_cut_threshold = -1;

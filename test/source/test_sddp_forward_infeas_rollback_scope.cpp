@@ -22,6 +22,7 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/sddp_types.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -75,7 +76,7 @@ TEST_CASE(  // NOLINT
 {
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP plp(std::move(planning));
-  SDDPOptions o;
+  SDDPOptions o = gtopt::test::engine_sddp_options();
   o.max_iterations = 0;
   o.enable_api = false;
   SDDPMethod sddp(plp, o);

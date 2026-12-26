@@ -27,6 +27,8 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "sddp_engine_test_options.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -131,7 +133,7 @@ TEST_CASE(  // NOLINT
     "Global DecisionVariable: SDDP over 2 phases matches the monolithic LP")
 {
   PlanningLP plp(lng_planning(lng_two_phases));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 20;
   opts.convergence_tol = 1.0e-6;
   opts.cut_sharing = CutSharingMode::none;
@@ -199,7 +201,7 @@ TEST_CASE(  // NOLINT
   planning.options.lp_matrix_options.equilibration_method =
       LpEquilibrationMethod::ruiz;
   PlanningLP plp(std::move(planning));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 30;
   opts.convergence_tol = 1.0e-6;
   opts.cut_sharing = CutSharingMode::none;

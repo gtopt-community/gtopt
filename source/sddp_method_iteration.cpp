@@ -34,6 +34,7 @@
 #include <vector>
 
 #include <gtopt/as_label.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/coordinator_pool.hpp>
 #include <gtopt/future_cost_lp.hpp>
 #include <gtopt/hardware_info.hpp>
@@ -110,14 +111,14 @@ void SDDPMethod::update_max_kappa(SceneIndex scene_index,
   record_kappa(scene_index, phase_index, iteration_index, kappa);
 
   const auto& sim = planning_lp().planning().simulation;
-  const auto mode = sim.kappa_warning.value_or(KappaWarningMode::warn);
+  const auto mode = sim.kappa_warning.value_or(
+      DefaultRef<KappaWarningMode> {"simulation", "kappa-warning"});
   if (mode == KappaWarningMode::none) {
     return;
   }
 
-  constexpr double default_kappa_threshold = 1e9;
-  const double threshold =
-      sim.kappa_threshold.value_or(default_kappa_threshold);
+  const double threshold = sim.kappa_threshold.value_or(
+      DefaultRef<double> {"simulation", "kappa-threshold"});
   if (kappa <= threshold) {
     return;
   }

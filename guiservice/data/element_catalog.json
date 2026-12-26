@@ -2529,6 +2529,13 @@
      "description": "Start-up / shut-down ramp allowance: ``boundary`` (default, only on ramp rows crossing a commitment-period boundary) or ``period`` (every block of the commitment period)."
     },
     {
+     "name": "reserve_ramp_minutes",
+     "type": "number",
+     "required": false,
+     "description": "Delivery time of the scheduled reserve [min]: the hourly ramp used within that time plus the reserve stay within the unit's ramp (``ramp_up`` / ``ramp_down``). Unset (default): no coupling beyond the ramp rows.",
+     "unit": "min"
+    },
+    {
      "name": "commitment_breaks",
      "type": "json",
      "required": false,
@@ -10482,6 +10489,12 @@
      "description": "Per-stage close without a state variable: equal (default), le or none; one name or one per active stage"
     },
     {
+     "name": "periodic_bounds",
+     "type": "json",
+     "required": false,
+     "description": "Cycles of a periodic stage that hold the volume limits: first_last, last or none; one name or one per active stage"
+    },
+    {
      "name": "storage_integration",
      "type": "string",
      "required": false,
@@ -12491,7 +12504,7 @@
     {
      "name": "output_drop_rounded_zeros",
      "type": "boolean",
-     "description": "Sparse result streams (_sol, _cost) drop rows whose stored value is 0 after rounding, not only exact zeros (default true; false = former writer)"
+     "description": "Sparse result streams (output_dense_continuous / output_dense_integer = false) drop rows whose stored value is 0 after rounding, not only exact zeros (default true; false = former writer); dense streams keep them as 0 rows"
     },
     {
      "name": "output_write_empty",
@@ -12576,7 +12589,12 @@
     {
      "name": "output_dense_integer",
      "type": "boolean",
-     "description": "Write the _sol streams of integer / binary columns (commitment status, startup, shutdown, line switching, ...) dense, with explicit 0 rows; continuous streams stay sparse (default true; false = former all-sparse output)"
+     "description": "Write the _sol streams of integer / binary columns (commitment status, startup, shutdown, line switching, ...) dense, with explicit 0 rows (default true; false = sparse, zero rows omitted); the other streams follow output_dense_continuous"
+    },
+    {
+     "name": "output_dense_continuous",
+     "type": "boolean",
+     "description": "Write the _sol streams of continuous columns and every _cost stream dense: one row per (scenario, stage, block) cell where the variable exists, 0 values included, and no row where it does not (default true; false = former sparse output, zero rows omitted)"
     },
     {
      "name": "use_uid_fname",
@@ -13525,7 +13543,7 @@
     {
      "name": "reservoir_periodic_bounds",
      "type": "string",
-     "description": "Cycles of a periodic stage that hold the volume limits of a reservoir with a state variable, under periodic_storage: first_last (default) or last (the last cycle only)"
+     "description": "Cycles of a periodic stage that hold the volume limits of a reservoir with a state variable, under periodic_storage: last (default, the last cycle only), first_last or none (only the stage start and end)"
     },
     {
      "name": "storage_cap_margin",

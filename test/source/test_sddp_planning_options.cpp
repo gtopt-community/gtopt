@@ -28,6 +28,7 @@
 #include <gtopt/validate_planning.hpp>
 #include <unistd.h>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -282,7 +283,7 @@ TEST_CASE("SDDPMethod API - monitoring API stop-request file")  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 100;
   sddp_opts.convergence_tol = 1e-12;  // very tight — won't converge in 2
   sddp_opts.api_stop_request_file = stop_request_path.string();
@@ -398,7 +399,7 @@ TEST_CASE("SDDPIterationResult contains timing information")  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 3;
   sddp_opts.convergence_tol = 1e-3;
 
@@ -430,7 +431,7 @@ TEST_CASE("SDDPMethod API - status file contains timing fields")  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 2;
   sddp_opts.convergence_tol = 1e-3;
   sddp_opts.enable_api = true;
@@ -470,7 +471,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
   sddp_opts.convergence_tol = 1e-12;
   sddp_opts.enable_api = true;

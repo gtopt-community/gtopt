@@ -33,6 +33,7 @@
 #include <gtopt/validate_planning.hpp>
 
 #include "output_stream_paths.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "test_csv_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -451,7 +452,7 @@ TEST_CASE(  // NOLINT
   Planning sddp_p;
   sddp_p.merge(parse_planning_json(make(true)));
   PlanningLP plp(std::move(sddp_p));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 10;
   opts.convergence_tol = 1e-6;
   SDDPMethod sddp(plp, opts);

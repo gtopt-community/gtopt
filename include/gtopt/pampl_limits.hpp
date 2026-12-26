@@ -37,6 +37,7 @@
 #include <limits>
 
 #include <gtopt/basic_types.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/utils.hpp>
 
 namespace gtopt
@@ -90,16 +91,40 @@ struct PamplLimits
   /// Reject input that is not valid UTF-8 (strings, comments, names).
   OptBool require_utf8 {};
 
-  static constexpr Int default_max_file_bytes = 64 * 1024 * 1024;
-  static constexpr Int default_max_statements = 1'000'000;
-  static constexpr Int default_max_expression_tokens = 1'000'000;
-  static constexpr Int default_max_nesting_depth = 256;
+  static constexpr DefaultRef<Int> default_max_file_bytes {
+      "sanity.pampl-limits",
+      "max-file-bytes",
+  };
+  static constexpr DefaultRef<Int> default_max_statements {
+      "sanity.pampl-limits",
+      "max-statements",
+  };
+  static constexpr DefaultRef<Int> default_max_expression_tokens {
+      "sanity.pampl-limits",
+      "max-expression-tokens",
+  };
+  static constexpr DefaultRef<Int> default_max_nesting_depth {
+      "sanity.pampl-limits",
+      "max-nesting-depth",
+  };
   static constexpr Int hard_max_nesting_depth = 1024;
-  static constexpr Int default_max_identifier_length = 256;
-  static constexpr Int default_max_string_length = 4096;
-  static constexpr Int default_max_expansion_size = 1'000'000;
+  static constexpr DefaultRef<Int> default_max_identifier_length {
+      "sanity.pampl-limits",
+      "max-identifier-length",
+  };
+  static constexpr DefaultRef<Int> default_max_string_length {
+      "sanity.pampl-limits",
+      "max-string-length",
+  };
+  static constexpr DefaultRef<Int> default_max_expansion_size {
+      "sanity.pampl-limits",
+      "max-expansion-size",
+  };
   static constexpr Int hard_max_expansion_size = 10'000'000;
-  static constexpr Real default_max_abs_value = 1e15;
+  static constexpr DefaultRef<Real> default_max_abs_value {
+      "sanity.pampl-limits",
+      "max-abs-value",
+  };
 
   constexpr void merge(const PamplLimits& other) noexcept
   {
@@ -119,7 +144,7 @@ struct PamplLimits
 
   [[nodiscard]] constexpr bool effective_enable() const noexcept
   {
-    return enable.value_or(true);
+    return enable.value_or(DefaultRef<bool> {"sanity.pampl-limits", "enable"});
   }
 
   [[nodiscard]] constexpr std::size_t effective_max_file_bytes() const noexcept
@@ -140,7 +165,7 @@ struct PamplLimits
   {
     const Int v = effective_enable()
         ? max_nesting_depth.value_or(default_max_nesting_depth)
-        : default_max_nesting_depth;
+        : default_max_nesting_depth.value();
     return v < 1 ? 1
                  : (v > hard_max_nesting_depth ? hard_max_nesting_depth : v);
   }
@@ -170,20 +195,26 @@ struct PamplLimits
       return std::numeric_limits<Real>::infinity();
     }
     const Real v = max_abs_value.value_or(default_max_abs_value);
-    return v > 0.0 ? v : default_max_abs_value;
+    return v > 0.0 ? v : default_max_abs_value.value();
   }
   [[nodiscard]] constexpr bool effective_reject_reserved_names() const noexcept
   {
-    return effective_enable() && reject_reserved_names.value_or(true);
+    return effective_enable()
+        && reject_reserved_names.value_or(
+            DefaultRef<bool> {"sanity.pampl-limits", "reject-reserved-names"});
   }
   [[nodiscard]] constexpr bool effective_reject_trivial_constraints()
       const noexcept
   {
-    return effective_enable() && reject_trivial_constraints.value_or(true);
+    return effective_enable()
+        && reject_trivial_constraints.value_or(DefaultRef<bool> {
+            "sanity.pampl-limits", "reject-trivial-constraints"});
   }
   [[nodiscard]] constexpr bool effective_require_utf8() const noexcept
   {
-    return effective_enable() && require_utf8.value_or(true);
+    return effective_enable()
+        && require_utf8.value_or(
+            DefaultRef<bool> {"sanity.pampl-limits", "require-utf8"});
   }
 
 private:

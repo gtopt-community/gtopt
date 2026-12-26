@@ -58,6 +58,7 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/sddp_types.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -77,7 +78,7 @@ constexpr int kMaxIters = 25;
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = kMaxIters;
   opts.convergence_tol = kConvTol;
   opts.enable_api = false;

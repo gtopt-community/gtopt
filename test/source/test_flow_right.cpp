@@ -4,6 +4,7 @@
 #include <gtopt/flow_right_lp.hpp>
 #include <gtopt/linear_interface.hpp>
 #include <gtopt/linear_problem.hpp>
+#include <gtopt/output_context.hpp>
 #include <gtopt/planning_options.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/simulation_lp.hpp>
@@ -693,6 +694,77 @@ TEST_CASE(  // NOLINT
   const auto col_low = lp.get_col_low();
   for (const auto& [buid, col] : flow_cols) {
     CHECK(col_low[col] == doctest::Approx(0.0));
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "FlowRightLP - reconstructed fail rows follow output_dense_continuous")
+{
+  // The deficit slack is folded into the flow column, so `fail_sol` is
+  // rebuilt at output time: one value per block (0 when the target is met)
+  // by default, only the positive ones with the sparse output.  The
+  // surplus side has no slack here: never a row.
+  const FlowRightHydroFixture fx;
+  const Array<FlowRight> frs = {
+      {
+          .uid = Uid {1},
+          .name = "fr_with_deficit",
+          .junction_a = Uid {1},
+          .direction = -1,
+          .target = 40.0,
+          .fcost = 5000.0,
+      },
+  };
+  const auto simulation = make_flow_right_simulation();
+  const auto system = make_flow_right_system(fx, frs, "FailRowsDense");
+
+  for (const bool dense : {true, false}) {
+    CAPTURE(dense);
+    PlanningOptions popts;
+    popts.model_options.demand_fail_cost = 1000.0;
+    popts.output_dense_continuous = dense;
+    const PlanningOptionsLP options(popts);
+    SimulationLP simulation_lp(simulation, options);
+    SystemLP system_lp(system, simulation_lp);
+    auto& lp = system_lp.linear_interface();
+    REQUIRE(lp.resolve().has_value());
+
+    const auto& fr_lp = system_lp.elements<FlowRightLP>().front();
+    const auto& scenario = system_lp.scene().scenarios().front();
+    const auto& stage = system_lp.phase().stages().front();
+    const auto col_sol = lp.get_col_sol();
+    std::size_t blocks = 0;
+    std::size_t deficits = 0;
+    double total = 0.0;
+    for (const auto& block : stage.blocks()) {
+      const auto fs = fr_lp.fail_sol_at(scenario, stage, block, col_sol);
+      ++blocks;
+      deficits += fs > 0.0 ? 1 : 0;
+      total += fs;
+    }
+
+    OutputContext oc(system_lp.system_context(),
+                     lp,
+                     system_lp.scene().uid(),
+                     system_lp.phase().uid(),
+                     system_lp.phase().is_continuous());
+    REQUIRE(fr_lp.add_to_output(oc));
+    const auto entries_of = [&](std::string_view field)
+    {
+      const OutputContext::ClassFieldName key {"FlowRight", field, "sol"};
+      const auto it = oc.fields().find(key);
+      return it == oc.fields().end() || it->second.empty()
+          ? SparseEntries {}
+          : it->second.front().entries;
+    };
+    const auto fail = entries_of("fail");
+    CHECK(fail.size() == (dense ? blocks : deficits));
+    double written = 0.0;
+    for (const auto& [slot, value] : fail) {
+      written += value;
+    }
+    CHECK(written == doctest::Approx(total));
+    CHECK(entries_of("excess").empty());
   }
 }
 

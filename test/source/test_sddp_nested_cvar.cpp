@@ -43,6 +43,7 @@
 #include <gtopt/solver_status_document.hpp>
 #include <gtopt/validate_planning.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -337,7 +338,7 @@ struct ToyRun
                              double weight)
 {
   PlanningLP plp(toy_planning(solver));
-  SDDPOptions o;
+  SDDPOptions o = gtopt::test::engine_sddp_options();
   o.max_iterations = 8;
   o.convergence_tol = -1.0;  // no gap stop
   o.stationary_tol = 0.0;  // no stationary stop
@@ -660,7 +661,7 @@ TEST_CASE("SDDP nested CVaR - alpha limits on the hydro toy")  // NOLINT
 
 TEST_CASE("nested CVaR - convergence check ignores the gap")  // NOLINT
 {
-  SDDPOptions o;
+  SDDPOptions o = gtopt::test::engine_sddp_options();
   o.min_iterations = 1;
   o.stationary_tol = 0.005;
   o.stationary_window = 2;
@@ -757,7 +758,7 @@ TEST_CASE("nested CVaR - convergence check ignores the gap")  // NOLINT
 
 TEST_CASE("nested CVaR - solver_status risk_measure block")  // NOLINT
 {
-  SDDPOptions o;
+  SDDPOptions o = gtopt::test::engine_sddp_options();
   CHECK_FALSE(sddp_status_risk_measure(o).has_value());
   o.risk_measure = RiskMeasure::cvar;
   o.cvar_alpha = 0.9;

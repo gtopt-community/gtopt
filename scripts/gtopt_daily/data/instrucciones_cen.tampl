@@ -1,0 +1,601 @@
+# instrucciones_cen.tampl -- daily operating instructions of the Coordinador
+#
+# Input of `gtopt-daily build --instructions FILE`.  Copy this file, edit it
+# for the day and pass the copy.  The build writes `instrucciones_cen.pampl`
+# in the case: AMPL (PAMPL) with the units and the hours filled in.
+#
+# These are limits of the plants, not of the irrigation agreements.  The same
+# text serves the three kinds of stage, whatever the method that solves them:
+#
+#   cronologica  the real hours one after another, as the PCP week.  Every
+#                limit holds in every hour.
+#   tipica       a typical day or week that repeats: its blocks are in order
+#                and the period is cyclic (the last block is before the first).
+#   bloques      plain load blocks: a block joins hours, in no order.
+#
+# Where a block joins hours a variable is the mean of its block.  A limit is
+# then exact, an approximation (one hour of the block can break it) or not
+# applied (its window is shorter than the blocks, or it depends on something
+# unknown there):
+#
+#                      tipica                       bloques
+#   horas()            mean of every block          the same
+#   horas(a, b)        blocks inside a:00 to b:00   the same
+#   change per hour    between the means of two     not applied
+#                      blocks in a row, times the
+#                      hours between their centres
+#   dias(), a flow     mean of the typical day      mean of the stage
+#   a volume           end of every block           the same
+#   dias('domingo')    stages that end on that day  the same; not a flow
+#   bajo=, sobre=      only the first phase         the same
+#   no reserve         exact                        exact
+#
+# `--instructions-stages week` writes the limits of the first phase alone.
+#
+# Every instruction is one block:
+#
+#   instruccion(id, descripcion, fuente, fecha, desde, hasta, temporada, activa,
+#               bloques, tipica)
+#     id           short name
+#     descripcion  what it asks for, in plain words
+#     fuente       document that orders it
+#     fecha        date of that document (YYYY-MM-DD)
+#     desde        first day in force
+#     hasta        last day in force; leave it out = until further notice
+#     temporada    days of every year, 'MM-DD..MM-DD'; leave it out = all year
+#     activa       False turns the instruction off
+#     bloques      how the plain load blocks have it: 'exacta: ...',
+#                  'aproximada: ...' or 'no aplica: ...' and the reason
+#     tipica       the same for a typical period; leave it out = as `bloques`
+#
+# and inside it the params (its limits) and the constraints.  An instruction
+# that is off, or not in force in the case, is written as a comment.
+#
+# Names that the build fills in (between double braces):
+#   generacion('PLANT')         power of all the units of the plant [MW]
+#   generacion_previa('PLANT')  the same, one hour before [MW]
+#   potencia_disponible('PLANT')  largest power of its units in the hour [MW],
+#                               for example for an order of full load
+#   caudal('PLANT')             water below the plant: turbines and spill [m3/s]
+#   caudal_diario('PLANT')      the same water added over a day [m3/s x h];
+#                               24 x the daily mean; use it with dias()
+#   volumen('LAKE')             volume at the end of the hour [hm3]
+#   duracion_etapa()            hours of the stage
+#   volumen_a_cota('LAKE', m)   volume [hm3] at a level [m a.s.l.], with the
+#                               elevation-volume functions of the Coordinador
+#   reserva('PLANT', 'CPF')     reserve, up and down, of all its units [MW];
+#                               CPF, CSF (AGC), CTF; no service = all of them
+#   horas(a, b)                 for(...) with the hours in force from a:00 to
+#                               b:00; horas() = all, horas(22, 19) = overnight
+#     previa='PLANT'            leave out the first hour of the case when the
+#                               generation of the plant before it is not known
+#     bajo=('LAKE', m)          only when the case starts below that level
+#     sobre=('LAKE', m)         only when the case starts at it or above
+#     disponible='PLANT'        only while some unit of that plant has power
+#                               (its maintenance is in the case)
+#     etapas='cronologica'      only that kind of stage; also a list,
+#                               etapas=('tipica', 'bloques'); leave it out =
+#                               all, each in its form.  Also in dias().  With
+#                               a row for each kind an instruction can ask for
+#                               different limits
+#   dias()                      for(...) with the whole days in force;
+#                               dias('domingo') = the Sundays only
+# PLANT can also be one unit, for example 'RAPEL_U3'.
+#
+# Dates: `fecha` and `desde` are those of the first daily report that shows
+# the instruction, in a sample of two reports per month (January 2022 to
+# December 2026); the document itself can be older.  `hasta` is the last report
+# that shows it, so an instruction can have ended up to 15 days later.
+#
+# Old orders: `instrucciones_cen_historial.tampl` (expired instructions, to
+# copy when a similar order comes out) and `instrucciones_cen_historial.csv`
+# (every order found since 2020).
+#
+# Another limit for one run: --set ampl.instrucciones_cen.antuco_subida=70
+module instrucciones_cen;
+
+{% call instruccion(
+     id='pangue_caudal_min',
+     descripcion='Pangue debe mantener en todo momento un caudal de al menos 40 m3/s aguas abajo de la central, en la junta de los ríos Biobío y Pangue.',
+     fuente='Informe diario del Coordinador, sección 3.4; IL 2026001240',
+     fecha='2026-05-20',
+     desde='2024-01-05',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo. No se aplica en los bloques sin potencia disponible en Ralco: sin esa central solo llega a Pangue el agua de Palmucho (27,1 m3/s) y el afluente propio, y la orden no se puede cumplir.') %}
+param pangue_caudal_min >= 0, default 40;
+
+constraint cen_pangue_caudal_min "Pangue: smallest flow below the plant [m3/s]":
+  {{ caudal('PANGUE') }} >= pangue_caudal_min, {{ horas(etapas='cronologica') }};
+
+constraint cen_pangue_caudal_min_bloques "Pangue: smallest flow below the plant [m3/s]":
+  {{ caudal('PANGUE') }} >= pangue_caudal_min, {{ horas(etapas=('tipica', 'bloques'), disponible='RALCO') }};
+{% endcall %}
+
+{% call instruccion(
+     id='pangue_subida',
+     descripcion='La toma de carga de Pangue no puede superar 180 MW por hora de mayo a diciembre ni 50 MW por hora de enero a abril. Sobre 300 MW la orden permite 100 MW por hora de enero a abril; ese escalón no es convexo y no se incluye, por lo que ahí la regla es más estricta que la orden.',
+     fuente='Orden de operación B-13; informe diario del Coordinador, sección 3.4; IL 2026003179',
+     fecha='2026-11-05',
+     desde='2026-11-05',
+     bloques='no aplica: la toma de carga compara horas seguidas y los bloques simples no tienen orden.',
+     tipica='aproximada: el alza entre los promedios de dos bloques seguidos no supera el límite por hora multiplicado por las horas entre sus centros; el primer bloque del período no se limita.') %}
+param pangue_subida[month] = [50, 50, 50, 50, 180, 180, 180, 180, 180, 180, 180, 180];
+
+constraint cen_pangue_subida "Pangue: largest load pick-up [MW/h]":
+  {{ generacion('PANGUE') }} - ({{ generacion_previa('PANGUE') }}) <= pangue_subida[month], {{ horas(previa='PANGUE') }};
+{% endcall %}
+
+{% call instruccion(
+     id='pangue_subida_2025',
+     descripcion='La toma de carga de Pangue no puede superar 180 MW por hora en todo el rango de 20 a 467 MW.',
+     fuente='Informe diario del Coordinador, sección 3.5; IL 2026000006 (antes IL 2024000840 y 2025002627)',
+     fecha='2026-01-05',
+     desde='2024-07-20',
+     hasta='2026-01-20',
+     bloques='no aplica: la toma de carga compara horas seguidas y los bloques simples no tienen orden.',
+     tipica='aproximada: el alza entre los promedios de dos bloques seguidos no supera el límite por hora multiplicado por las horas entre sus centros; el primer bloque del período no se limita.') %}
+param pangue_subida_2025 >= 0, default 180;
+
+constraint cen_pangue_subida_2025 "Pangue: largest load pick-up [MW/h]":
+  {{ generacion('PANGUE') }} - ({{ generacion_previa('PANGUE') }}) <= pangue_subida_2025, {{ horas(previa='PANGUE') }};
+{% endcall %}
+
+{% call instruccion(
+     id='pangue_subida_verano_2026',
+     descripcion='La toma de carga de Pangue no puede superar 50 MW por hora entre 15 y 300 MW. Sobre 300 MW la orden permite 100 MW por hora; ese escalón no es convexo y no se incluye, por lo que ahí la regla es más estricta que la orden.',
+     fuente='Informe diario del Coordinador, sección 3.5; IL 2026000026',
+     fecha='2026-02-05',
+     desde='2026-02-05',
+     hasta='2026-05-05',
+     bloques='no aplica: la toma de carga compara horas seguidas y los bloques simples no tienen orden.',
+     tipica='aproximada: el alza entre los promedios de dos bloques seguidos no supera el límite por hora multiplicado por las horas entre sus centros; el primer bloque del período no se limita.') %}
+param pangue_subida_verano_2026 >= 0, default 50;
+
+constraint cen_pangue_subida_verano_2026 "Pangue: largest load pick-up [MW/h]":
+  {{ generacion('PANGUE') }} - ({{ generacion_previa('PANGUE') }}) <= pangue_subida_verano_2026, {{ horas(previa='PANGUE') }};
+{% endcall %}
+
+{% call instruccion(
+     id='pangue_caudal_diario',
+     descripcion='Pangue debe entregar aguas abajo un caudal promedio diario de 65 m3/s, por los compromisos del período de riego con la Junta de Vigilancia del Biobío. Se escribe como mínimo.',
+     fuente='Informe diario del Coordinador, sección 3.5; IL 2025000184',
+     fecha='2025-02-05',
+     desde='2025-02-05',
+     hasta='2025-09-05',
+     bloques='aproximada: se cumple el promedio de la etapa completa, no el de cada día.') %}
+param pangue_caudal_diario >= 0, default 65;
+
+constraint cen_pangue_caudal_diario "Pangue: smallest daily mean flow below the plant [m3/s x 24 h]":
+  {{ caudal_diario('PANGUE') }} >= 24 * pangue_caudal_diario, {{ dias() }};
+{% endcall %}
+
+{% call instruccion(
+     id='pangue_cota_max',
+     descripcion='El embalse Pangue no puede superar la cota 509,50 m s.n.m., para tener un volumen de seguridad mientras se trabaja en el lecho del río aguas abajo.',
+     fuente='Informe diario del Coordinador, sección 3.5; IL 2026000668 y 2026001245 (solicitudes de intervención 2026025957 y 2026049958)',
+     fecha='2026-05-20',
+     desde='2026-03-20',
+     hasta='2026-05-20',
+     bloques='aproximada: el volumen se revisa al final de cada bloque del día típico, no en cada hora.') %}
+param pangue_volumen_max >= 0, default {{ volumen_a_cota('PANGUE', 509.50) }};
+
+constraint cen_pangue_cota_max "Pangue: volume at the highest level allowed [hm3]":
+  {{ volumen('PANGUE') }} <= pangue_volumen_max, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='pangue_caudal_max',
+     descripcion='Pangue no puede entregar aguas abajo más de 50 m3/s (turbinado más vertido) entre las 07:00 y las 17:00, por la seguridad del personal que trabaja en el lecho del río.',
+     fuente='Informe diario del Coordinador, sección 3.5; IL 2026001277 (solicitud de intervención 2026049958)',
+     fecha='2026-05-20',
+     desde='2026-05-20',
+     hasta='2026-05-20',
+     bloques='aproximada: el límite se aplica al promedio de los bloques completos entre las 07:00 y las 17:00; si no cabe ninguno, no se aplica.') %}
+param pangue_caudal_max >= 0, default 50;
+
+constraint cen_pangue_caudal_max "Pangue: largest flow below the plant, 07:00 to 17:00 [m3/s]":
+  {{ caudal('PANGUE') }} <= pangue_caudal_max, {{ horas(7, 17) }};
+{% endcall %}
+
+{% call instruccion(
+     id='antuco_subida',
+     descripcion='La toma de carga de Antuco no puede superar 82 MW por hora, o 110 MW por hora entre las 19:00 y las 22:00, para no dañar con golpes de agua los canales de riego que están aguas abajo (Zañartu, Collao, Ríos-Pinochet, Antuco).',
+     fuente='Informe diario del Coordinador, sección 3.4; IL 2026001541 y 2026001542 (antes IL 2026001074 y 2026001075)',
+     fecha='2026-06-20',
+     desde='2026-05-05',
+     bloques='no aplica: la toma de carga compara horas seguidas y los bloques simples no tienen orden.',
+     tipica='aproximada: el alza entre los promedios de dos bloques seguidos no supera el límite por hora multiplicado por las horas entre sus centros; el primer bloque del período no se limita.') %}
+param antuco_subida >= 0, default 82;
+param antuco_subida_tarde >= 0, default 110;
+
+constraint cen_antuco_subida "Antuco: largest load pick-up [MW/h]":
+  {{ generacion('ANTUCO') }} - ({{ generacion_previa('ANTUCO') }}) <= antuco_subida, {{ horas(22, 19, previa='ANTUCO') }};
+
+constraint cen_antuco_subida_tarde "Antuco: largest load pick-up, 19:00 to 22:00 [MW/h]":
+  {{ generacion('ANTUCO') }} - ({{ generacion_previa('ANTUCO') }}) <= antuco_subida_tarde, {{ horas(19, 22, previa='ANTUCO') }};
+{% endcall %}
+
+{% call instruccion(
+     id='antuco_constante',
+     descripcion='En la temporada de riego Antuco debe generar en forma constante el caudal afluente natural más el que la DOH pide turbinar en El Toro. La generación puede cambiar solo a medianoche.',
+     fuente='Informe diario del Coordinador, sección 3.5; IL 2025002753 y 2025002754 (antes IL 2024001880, 2024001968 y 2025000880)',
+     fecha='2025-11-20',
+     desde='2024-12-05',
+     hasta='2026-04-20',
+     bloques='aproximada: la generación de cada bloque es igual al promedio de la etapa.') %}
+constraint cen_antuco_constante "Antuco: no change of the generation inside a day [MW]":
+  {{ generacion('ANTUCO') }} - ({{ generacion_previa('ANTUCO') }}) = 0, {{ horas(1, 24, etapas='cronologica') }};
+
+constraint cen_antuco_constante_bloques "Antuco: no change of the generation inside a day [MW]":
+  {{ duracion_etapa() }} * ({{ generacion('ANTUCO') }}) - (sum{b in stage} dur[b] * ({{ generacion('ANTUCO') }})) = 0, {{ horas(etapas=('tipica', 'bloques')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='antuco_sin_cpf_csf',
+     descripcion='Las dos unidades de Antuco no participan en el control primario ni secundario de frecuencia en todo su rango de generación, por el comportamiento anormal de su controlador.',
+     fuente='Informe diario del Coordinador, sección 3.4; IL 2026001541 y 2026001542 (antes IL 2026001074 y 2026001075)',
+     fecha='2026-06-20',
+     desde='2026-05-05',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint cen_antuco_sin_cpf_csf "Antuco: no primary or secondary reserve [MW]":
+  {{ reserva('ANTUCO', 'CPF', 'CSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+# The rate that the DOH asks for each day is not in the report: write it in
+# `eltoro_tasa_doh` and turn the instruction on.  Without it, the irrigation
+# agreement of the Laja decides the extraction.
+{% call instruccion(
+     id='eltoro_tasa_diaria',
+     descripcion='En la temporada de riego El Toro puede variar su potencia, pero la extracción promedio de cada día debe ser igual a la tasa que pide la DOH.',
+     fuente='Informe diario del Coordinador, sección 3.5; IL 2025002754 (antes IL 2024001967)',
+     fecha='2025-11-20',
+     desde='2024-12-20',
+     hasta='2026-04-20',
+     activa=False,
+     bloques='aproximada: se cumple el promedio de la etapa completa, no el de cada día.') %}
+param eltoro_tasa_doh >= 0, default 0;
+
+constraint cen_eltoro_tasa_diaria "El Toro: daily mean flow asked by the DOH [m3/s x 24 h]":
+  {{ caudal_diario('ELTORO') }} = 24 * eltoro_tasa_doh, {{ dias() }};
+{% endcall %}
+
+{% call instruccion(
+     id='eltoro_sin_csf',
+     descripcion='El Toro no presta control secundario de frecuencia (AGC), por la dificultad de sostener los sistemas hidromecánicos que regulan la generación.',
+     fuente='Informe diario del Coordinador, sección 3.5; IL 2021001180',
+     fecha='2025-07-05',
+     desde='2025-07-05',
+     hasta='2026-04-20',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint cen_eltoro_sin_csf "El Toro: no secondary reserve [MW]":
+  {{ reserva('ELTORO', 'CSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='eltoro_sin_cpf',
+     descripcion='El Toro no presta control primario de frecuencia, por la falla de la fibra óptica del sistema que registra sus datos.',
+     fuente='Informe diario del Coordinador, sección 3.4; IL 2026001626',
+     fecha='2026-06-20',
+     desde='2026-06-20',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint cen_eltoro_sin_cpf "El Toro: no primary reserve [MW]":
+  {{ reserva('ELTORO', 'CPF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{# The report of 2026-12-05 prints the dates of the summer before (1 December
+   2025 to 31 March 2026); the instruction comes back every summer, so its
+   end is taken as 31 March 2027. #}
+{% call instruccion(
+     id='angostura_verano',
+     descripcion='En verano Angostura no puede aumentar el caudal que entrega entre las 09:00 y las 21:00, por la seguridad de las personas que ocupan el lecho del río Biobío. En esas horas tampoco presta reservas (CPF, CSF y CTF).',
+     fuente='Informe diario del Coordinador, sección 3.4; IL 2026003557 (antes IL 2024001875)',
+     fecha='2026-12-05',
+     desde='2024-12-01',
+     hasta='2027-03-31',
+     temporada='12-01..03-31',
+     bloques='aproximada: la reserva es cero solo en los bloques completos entre las 09:00 y las 21:00; si no cabe ninguno, no se aplica; la toma de carga no se aplica, porque compara horas seguidas y los bloques simples no tienen orden.',
+     tipica='aproximada: el alza entre los promedios de dos bloques seguidos no supera el límite por hora multiplicado por las horas entre sus centros; el primer bloque del período no se limita; la reserva es cero solo en los bloques completos entre las 09:00 y las 21:00; si no cabe ninguno, no se aplica.') %}
+param angostura_subida_verano >= 0, default 0;
+
+constraint cen_angostura_verano "Angostura: no increase of the flow, 09:00 to 21:00 [MW/h]":
+  {{ generacion('ANGOSTURA') }} - ({{ generacion_previa('ANGOSTURA') }}) <= angostura_subida_verano, {{ horas(9, 21, previa='ANGOSTURA') }};
+
+constraint cen_angostura_verano_reserva "Angostura: no reserve, 09:00 to 21:00 [MW]":
+  {{ reserva('ANGOSTURA') }} <= 0, {{ horas(9, 21) }};
+{% endcall %}
+
+{% call instruccion(
+     id='angostura_u2_sin_csf',
+     descripcion='La unidad 2 de Angostura no participa en el control secundario de frecuencia (AGC), por problemas de comunicación.',
+     fuente='Informe diario del Coordinador, sección 3.5; IL 2025000675',
+     fecha='2025-05-05',
+     desde='2025-04-05',
+     hasta='2025-06-20',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint cen_angostura_u2_sin_csf "Angostura U2: no secondary reserve [MW]":
+  {{ reserva('ANGOSTURA_U2', 'CSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='angostura_sin_csf',
+     descripcion='El Coordinador no recibe los datos del control secundario de frecuencia (AGC) de las tres unidades de Angostura, por una falla de los servidores de comunicaciones.',
+     fuente='Informe diario del Coordinador, sección 3.4; IL 2026002748 y 2026002750',
+     fecha='2026-09-05',
+     desde='2026-09-05',
+     hasta='2026-09-20',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint cen_angostura_sin_csf "Angostura: no secondary reserve [MW]":
+  {{ reserva('ANGOSTURA', 'CSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='colbun_cota_marzo',
+     descripcion='El embalse Colbún debe quedar sobre la cota 421,00 m s.n.m., para asegurar hasta abril de 2026 el riego del canal Maule Sur y del Taco General. Si la semana parte bajo esa cota, la restricción no se escribe.',
+     fuente='Informe diario del Coordinador, sección 3.5; sin número de instrucción legible en el informe',
+     fecha='2026-03-05',
+     desde='2026-03-05',
+     hasta='2026-03-19',
+     bloques='aproximada: la condición de cota mira el volumen inicial del caso, así que vale solo en la primera fase; en las siguientes no se aplica, porque su cota inicial la decide el modelo; el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param colbun_volumen_marzo >= 0, default {{ volumen_a_cota('COLBUN', 421.00) }};
+
+constraint cen_colbun_cota_marzo "Colbun: volume at the lowest level allowed [hm3]":
+  {{ volumen('COLBUN') }} >= colbun_volumen_marzo, {{ horas(sobre=('COLBUN', 421.00)) }};
+{% endcall %}
+
+{% call instruccion(
+     id='colbun_cota_abril',
+     descripcion='El embalse Colbún debe quedar sobre la cota 420,50 m s.n.m., para asegurar hasta abril de 2026 el riego del canal Maule Sur y del Taco General. Si la semana parte bajo esa cota, la restricción no se escribe.',
+     fuente='Informe diario del Coordinador, sección 3.5; IL 2026000558',
+     fecha='2026-03-20',
+     desde='2026-03-20',
+     hasta='2026-04-30',
+     bloques='aproximada: la condición de cota mira el volumen inicial del caso, así que vale solo en la primera fase; en las siguientes no se aplica, porque su cota inicial la decide el modelo; el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param colbun_volumen_abril >= 0, default {{ volumen_a_cota('COLBUN', 420.50) }};
+
+constraint cen_colbun_cota_abril "Colbun: volume at the lowest level allowed [hm3]":
+  {{ volumen('COLBUN') }} >= colbun_volumen_abril, {{ horas(sobre=('COLBUN', 420.50)) }};
+{% endcall %}
+
+{% call instruccion(
+     id='colbun_cota_418',
+     descripcion='Con el embalse Colbún bajo la cota 418 m s.n.m., sus unidades no prestan control primario ni secundario de frecuencia. Se aplica solo si la semana parte bajo esa cota.',
+     fuente='Informe diario del Coordinador, sección 3.5; IL 2026001054 (antes IL 2025000940 y 2025002012)',
+     fecha='2026-05-05',
+     desde='2025-05-05',
+     hasta='2026-07-20',
+     bloques='aproximada: la condición de cota mira el volumen inicial del caso, así que vale solo en la primera fase; en las siguientes no se aplica, porque su cota inicial la decide el modelo.') %}
+constraint cen_colbun_cota_418 "Colbun: no primary or secondary reserve below 418 m [MW]":
+  {{ reserva('COLBUN', 'CPF', 'CSF') }} <= 0, {{ horas(bajo=('COLBUN', 418)) }};
+{% endcall %}
+
+{% call instruccion(
+     id='colbun_crecida_septiembre',
+     descripcion='Por la crecida, Colbún no presta servicios complementarios. La orden también pide generar a plena carga, lo que no se incluye.',
+     fuente='Informe diario del Coordinador, sección 3.4; IL 2026002717',
+     fecha='2026-09-05',
+     desde='2026-09-05',
+     hasta='2026-09-05',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint cen_colbun_crecida_septiembre "Colbun: no reserve [MW]":
+  {{ reserva('COLBUN') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='colbun_crecida_octubre',
+     descripcion='Por la crecida, Colbún no presta servicios complementarios.',
+     fuente='Informe diario del Coordinador, sección 3.4; IL 2026002850',
+     fecha='2026-10-05',
+     desde='2026-10-05',
+     hasta='2026-10-20',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint cen_colbun_crecida_octubre "Colbun: no reserve [MW]":
+  {{ reserva('COLBUN') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='pehuenche_crecida',
+     descripcion='Por el mal tiempo, Pehuenche no presta servicios complementarios, para bajar el nivel del embalse y recibir la crecida.',
+     fuente='Informe diario del Coordinador, sección 3.4; IL 2026002116',
+     fecha='2026-07-20',
+     desde='2026-07-20',
+     hasta='2026-07-20',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint cen_pehuenche_crecida "Pehuenche: no reserve [MW]":
+  {{ reserva('PEHUENCHE') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='pehuenche_u1_sin_cpf',
+     descripcion='La unidad 1 de Pehuenche no presta control primario de frecuencia, por las vibraciones altas de su turbina. El mínimo técnico de 140 MW de la misma orden no se incluye.',
+     fuente='Informe diario del Coordinador, sección 3.4; IL 2026002755',
+     fecha='2026-09-05',
+     desde='2026-09-05',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint cen_pehuenche_u1_sin_cpf "Pehuenche U1: no primary reserve [MW]":
+  {{ reserva('PEHUENCHE_U1', 'CPF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+# The irrigation agreement of the Maule already has the rule of not storing in
+# La Invernada while the river is in deficit, so this one is off.
+{% call instruccion(
+     id='invernada_cota_lunes',
+     descripcion='Con el río Maule deficitario en Armerillo durante la temporada de riego, La Invernada no debe embalsar (convenio de 1947). La cota objetivo es 1315,21 m s.n.m. cada lunes a las 00:00; se escribe como máximo.',
+     fuente='Informe diario del Coordinador, sección 3.4; IL 2025002923',
+     fecha='2025-12-05',
+     desde='2025-12-05',
+     hasta='2026-11-20',
+     activa=False,
+     bloques='aproximada: el límite se revisa al final de las etapas que terminan en domingo; en las demás no se aplica.') %}
+param invernada_volumen_lunes >= 0, default {{ volumen_a_cota('CIPRESES', 1315.21) }};
+
+constraint cen_invernada_cota_lunes "La Invernada: volume at the target level on Monday 00:00 [hm3]":
+  {{ volumen('CIPRESES') }} <= invernada_volumen_lunes, {{ dias('domingo') }};
+{% endcall %}
+
+{% call instruccion(
+     id='cipreses_u1_sin_csf',
+     descripcion='La unidad 1 de Cipreses no participa en el control secundario de frecuencia (AGC), por una falla de comunicaciones.',
+     fuente='Informe diario del Coordinador, sección 3.4; IL 2026002370',
+     fecha='2026-08-05',
+     desde='2026-08-05',
+     hasta='2026-08-05',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint cen_cipreses_u1_sin_csf "Cipreses U1: no secondary reserve [MW]":
+  {{ reserva('CIPRESES_U1', 'CSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='ralco_u1_sin_csf',
+     descripcion='La unidad 1 de Ralco no opera en control secundario de frecuencia (AGC) hasta revisar su regulador de velocidad.',
+     fuente='Informe diario del Coordinador, sección 3.5; IL 2024000371',
+     fecha='2024-03-05',
+     desde='2024-03-05',
+     hasta='2025-06-20',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint cen_ralco_u1_sin_csf "Ralco U1: no secondary reserve [MW]":
+  {{ reserva('RALCO_U1', 'CSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='rapel_crecida_julio',
+     descripcion='Por la crecida, las unidades de Rapel tienen una generación máxima: 45 MW las unidades 1 y 2, 70 MW las unidades 3 y 4, y 65 MW la unidad 5.',
+     fuente='Informe diario del Coordinador, sección 3.4; IL 2026002186',
+     fecha='2026-07-20',
+     desde='2026-07-20',
+     hasta='2026-07-20',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param rapel_u1_max >= 0, default 45;
+param rapel_u2_max >= 0, default 45;
+param rapel_u3_max >= 0, default 70;
+param rapel_u4_max >= 0, default 70;
+param rapel_u5_max >= 0, default 65;
+
+constraint cen_rapel_u1_max "Rapel U1: largest generation [MW]":
+  {{ generacion('RAPEL_U1') }} <= rapel_u1_max, {{ horas() }};
+
+constraint cen_rapel_u2_max "Rapel U2: largest generation [MW]":
+  {{ generacion('RAPEL_U2') }} <= rapel_u2_max, {{ horas() }};
+
+constraint cen_rapel_u3_max "Rapel U3: largest generation [MW]":
+  {{ generacion('RAPEL_U3') }} <= rapel_u3_max, {{ horas() }};
+
+constraint cen_rapel_u4_max "Rapel U4: largest generation [MW]":
+  {{ generacion('RAPEL_U4') }} <= rapel_u4_max, {{ horas() }};
+
+constraint cen_rapel_u5_max "Rapel U5: largest generation [MW]":
+  {{ generacion('RAPEL_U5') }} <= rapel_u5_max, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='rapel_crecida_agosto',
+     descripcion='Por la crecida, Rapel no presta servicios complementarios. La orden también pide generar al máximo en forma continua, lo que no se incluye.',
+     fuente='Informe diario del Coordinador, sección 3.4; IL 2026002375',
+     fecha='2026-08-05',
+     desde='2026-08-05',
+     hasta='2026-08-05',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint cen_rapel_crecida_agosto "Rapel: no reserve [MW]":
+  {{ reserva('RAPEL') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='canutillar_crecida',
+     descripcion='Por la crecida y los vertimientos, Canutillar no presta servicios complementarios.',
+     fuente='Informe diario del Coordinador, sección 3.4; IL 2026002919',
+     fecha='2026-10-05',
+     desde='2026-10-05',
+     hasta='2026-10-05',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint cen_canutillar_crecida "Canutillar: no reserve [MW]":
+  {{ reserva('CANUTILLAR') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='alfalfal_sin_reserva',
+     descripcion='Alfalfal no presta servicios complementarios, porque los cambios de caudal y los golpes de agua pueden afectar a otros usuarios del río. Tampoco se le puede reducir la generación, lo que no se incluye.',
+     fuente='Informe diario del Coordinador, sección 3.5; IL 2024000725',
+     fecha='2024-05-20',
+     desde='2024-05-20',
+     hasta='2026-05-20',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint cen_alfalfal_sin_reserva "Alfalfal: no reserve [MW]":
+  {{ reserva('ALFALFAL') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='las_lajas_sin_reserva',
+     descripcion='Las Lajas no presta servicios complementarios, porque los cambios de caudal y los golpes de agua pueden afectar a otros usuarios del río. Tampoco se le puede reducir la generación, lo que no se incluye.',
+     fuente='Informe diario del Coordinador, sección 3.4; IL 2026003170 y 2026003173',
+     fecha='2026-11-05',
+     desde='2026-11-05',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint cen_las_lajas_sin_reserva "Las Lajas: no reserve [MW]":
+  {{ reserva('LAS_LAJAS') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='sauzal_sin_ctf',
+     descripcion='Sauzal no presta control terciario de frecuencia, para mantener el agua de los canales Rafaelino, San Joaquín y Lucano (convenio con la Junta de Vigilancia del Cachapoal).',
+     fuente='Informe diario del Coordinador, sección 3.4; IL 2026003131',
+     fecha='2026-11-05',
+     desde='2026-11-05',
+     hasta='2026-11-20',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint cen_sauzal_sin_ctf "Sauzal: no tertiary reserve [MW]":
+  {{ reserva('SAUZAL', 'CTF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='abanico_minimo',
+     descripcion='Abanico no se puede retirar completamente: al menos una unidad queda en servicio para alimentar al cliente externo Frontel (Antuco, Abanico y Lago Laja) y los servicios auxiliares de El Toro y Antuco. El mínimo de 5 MW es el de la orden de 2020; las órdenes siguientes no dan potencia.',
+     fuente='Informe diario del Coordinador, sección 3.4; IL 2025002414 (antes IL 2020002320)',
+     fecha='2026-02-05',
+     desde='2021-03-05',
+     hasta='2026-10-05',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param abanico_minimo >= 0, default 5;
+
+constraint cen_abanico_minimo "Abanico: smallest generation [MW]":
+  {{ generacion('ABANICO') }} >= abanico_minimo, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='rucue_sin_ctf',
+     descripcion='Rucúe debe operar con carga estable y no presta control terciario de frecuencia. La carga estable no se incluye, porque sigue al caudal afluente.',
+     fuente='Informe diario del Coordinador, sección 3.5; IL 2024001857',
+     fecha='2025-01-05',
+     desde='2025-01-05',
+     hasta='2025-06-20',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint cen_rucue_sin_ctf "Rucue: no tertiary reserve [MW]":
+  {{ reserva('RUCUE', 'CTF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+# Hydro instructions of 2025 and 2026 that are not written as constraints:
+#
+# They need `var` or `let` (gtopt 1.6):
+#   Colbun between 420 and 400 m: one unit takes load at a time (IL 2025000840,
+#     2026000615, 2026000901, 2026001054, 2026001888).
+#   Lower minimum of a unit: Pangue U1 20 MW and U2 15 MW (IL 2026001637,
+#     2026001240), Antuco U2 30 MW (IL 2026002053), Rapel U3 and U4 25 MW
+#     (IL 2025002355).
+#   Higher minimum of a unit: Pehuenche U1 140 MW (IL 2026002755), Angostura U3
+#     40 MW when it runs alone (IL 2026003043).
+#   El Toro U1 out at the technical minimum (IL 2026000768, 2026001875).
+#   Sauzal: 45 m3/s while Sauzalito is out (IL 2026003507).
+#   Which unit goes first: Ralco, Pangue, Pehuenche, Rapel U3 (IL 2025002207,
+#     2025002208, 2026002820, 2025002387).
+#
+# They need a part of the river that the model does not have:
+#   Pangue: more than 83.3 m3/s at the Rucalhue station (IL 2026003179).
+#   Antuco: level of the Polcura intake (IL 2025001535, 2025001890) and its
+#     spill <= 45 m3/s (IL 2026003581).
+#   Maule Norte Bajo served from Pehuenche, 6.5 to 7 h ahead (IL 2026000596).
+#
+# The generation cannot be cut (no limit in MW is given): Alfalfal, Las Lajas,
+# Chacayes, Sauzal, La Confluencia, La Higuera.  Not written yet; they can be,
+# with potencia_disponible().
+#
+# In the irrigation agreements: Los Condores and Laguna del Maule follow the
+# DOH (IL 2025000512).
+#
+# Ralco: largest drop of the level per day (order B-06), see --daily-drawdown.

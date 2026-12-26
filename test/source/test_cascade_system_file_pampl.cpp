@@ -37,6 +37,7 @@
 #include <gtopt/system_file_loader.hpp>
 #include <gtopt/user_constraint_lp.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "test_csv_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -174,7 +175,7 @@ double solution_obj(const fs::path& out_dir, int phase_uid)
 
 auto pampl_sysfile_sddp_opts() -> SDDPOptions
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 5;
   opts.convergence_tol = 1e-6;
   opts.apertures = std::vector<Uid> {};

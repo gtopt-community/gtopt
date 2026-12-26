@@ -41,6 +41,7 @@
 #include <gtopt/system_lp.hpp>
 #include <gtopt/validate_planning.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -897,7 +898,7 @@ TEST_CASE(
                          {"uid": 5, "first_stage": 4, "count_stage": 1}],)")));
   CHECK(validate_planning(base).ok());
   PlanningLP planning_lp(std::move(base));
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 30;
   sddp_opts.convergence_tol = 1e-6;
   sddp_opts.enable_api = false;

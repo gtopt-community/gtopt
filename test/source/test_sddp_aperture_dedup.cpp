@@ -29,6 +29,7 @@
 #include <gtopt/solver_registry.hpp>
 
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -144,7 +145,7 @@ struct DedupRun
 {
   PlanningLP planning_lp(dedup_planning(c));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 10;
   sddp_opts.convergence_tol = 1e-9;
   sddp_opts.stationary_tol = 0.0;
@@ -649,7 +650,7 @@ struct HardEfinRun
     };
   }
   PlanningLP planning_lp(std::move(planning));
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = max_iterations;
   sddp_opts.convergence_tol = 1e-9;
   sddp_opts.stationary_tol = 0.0;

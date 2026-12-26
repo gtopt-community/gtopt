@@ -45,6 +45,8 @@
 #include <gtopt/sddp_options.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "sddp_engine_test_options.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -311,7 +313,7 @@ TEST_CASE("GasPipe line pack SDDP state across phases")  // NOLINT
     const double mono = solve_linepack_stages(2, cyclic).obj;
     PlanningLP plp(
         linepack_stages_planning(2, cyclic, /*phase_per_stage=*/true));
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 30;
     opts.convergence_tol = 1.0e-8;
     opts.stationary_tol = 0.0;

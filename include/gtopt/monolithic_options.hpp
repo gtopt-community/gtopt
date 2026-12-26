@@ -11,6 +11,7 @@
 
 #include <string_view>
 
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/monolithic_enums.hpp>
 #include <gtopt/sddp_enums.hpp>
 #include <gtopt/solver_options.hpp>
@@ -255,7 +256,9 @@ struct MipStartDive
    * max(1, max|x|) (relative).  A start needs primal feasibility only; the
    * point's objective is an upper bound of the fixed LP's optimum and no
    * dual of it is published.  Unset = 1e-8; <= 0 = off (the status alone
-   * decides, `verify_unclear_retry`).  Checked before the retry. */
+   * decides, `verify_unclear_retry`).  Checked before the retry.  Also
+   * applied to the elastic repair LPs: a primal feasible point of a barrier
+   * that ended not optimal is used without a re-solve with crossover. */
   OptReal verify_accept_tol {};
   /** @brief Crossover of the elastic repair LP when `elastic_algorithm` is
    * `barrier` (the default; also the `unserved_guard` repair).
@@ -528,9 +531,15 @@ struct MipStartSkipProven
   OptReal gap_factor {};
 
   /// Default of `enabled`.
-  static constexpr bool default_enabled = true;
+  static constexpr DefaultRef<bool> default_enabled {
+      "monolithic.mip-start.skip-proven",
+      "enabled",
+  };
   /// Default of `gap_factor`.
-  static constexpr double default_gap_factor = 0.5;
+  static constexpr DefaultRef<double> default_gap_factor {
+      "monolithic.mip-start.skip-proven",
+      "gap-factor",
+  };
 
   void merge(MipStartSkipProven&& opts)
   {
@@ -674,19 +683,23 @@ struct MipStartOptions
   /// Whether the verify LP's solution may be published as the final one.
   [[nodiscard]] bool reuse_verify_solution_enabled() const noexcept
   {
-    return reuse_verify_solution.value_or(true);
+    return reuse_verify_solution.value_or(
+        DefaultRef<bool> {"monolithic.mip-start", "reuse-verify-solution"});
   }
 
   /// Whether the final fixed-integer LP is warm-started from the verify basis.
   [[nodiscard]] bool reuse_verify_basis_enabled() const noexcept
   {
-    return reuse_verify_basis.value_or(true);
+    return reuse_verify_basis.value_or(
+        DefaultRef<bool> {"monolithic.mip-start", "reuse-verify-basis"});
   }
 
   /// True when the loaded basis is to be solved with the dual simplex.
   [[nodiscard]] bool root_basis_cache_dual() const noexcept
   {
-    return root_basis_cache_algorithm.value_or("primal") == "dual";
+    return root_basis_cache_algorithm.value_or(DefaultRef<std::string> {
+               "monolithic.mip-start", "root-basis-cache-algorithm"})
+        == "dual";
   }
 
   void merge(MipStartOptions&& opts)

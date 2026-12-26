@@ -44,10 +44,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
 #include <gtopt/block.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/scenario.hpp>
 #include <gtopt/sparse_col.hpp>
 #include <gtopt/stage.hpp>
@@ -76,17 +78,19 @@ enum class BatteryFlowMode : std::uint8_t
 }
 
 /// Effective flow mode of one battery: its own `flow_mode`, else the
-/// planning-wide `model_options.battery_flow_mode`, else `split`.  An
+/// planning-wide `model_options.battery_flow_mode`, else the default of
+/// the defaults file (`[model] battery-flow-mode`).  An
 /// unknown name resolves to `split` (validate_planning rejects it).
-[[nodiscard]] constexpr BatteryFlowMode resolve_battery_flow_mode(
+[[nodiscard]] inline BatteryFlowMode resolve_battery_flow_mode(
     const std::optional<std::string_view>& element,
     const std::optional<std::string_view>& global) noexcept
 {
-  const auto pick = element ? element : global;
-  if (!pick) {
-    return BatteryFlowMode::split;
+  if (const auto pick = element ? element : global) {
+    return parse_battery_flow_mode(*pick).value_or(BatteryFlowMode::split);
   }
-  return parse_battery_flow_mode(*pick).value_or(BatteryFlowMode::split);
+  const std::string def =
+      DefaultRef<std::string> {"model", "battery-flow-mode"};
+  return parse_battery_flow_mode(def).value_or(BatteryFlowMode::split);
 }
 
 /// What the post-solve spill check does with a spill above tolerance.

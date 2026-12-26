@@ -30,6 +30,7 @@
 #include <vector>
 
 #include <gtopt/as_label.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/cut_audit_lp.hpp>
 #include <gtopt/cut_dominance_filter.hpp>
 #include <gtopt/logging.hpp>
@@ -398,7 +399,8 @@ auto SDDPMethod::save_cuts(const std::string& filepath) const
   CutParquetWriteOptions extras;
   extras.file_class = fio::FileClass::critical;
   if (integrity.cut_parquet_manifest.value_or(
-          integrity.cut_text_output.value_or(false)))
+          integrity.cut_text_output.value_or(
+              DefaultRef<Bool> {"integrity", "cut-text-output"})))
   {
     extras.manifest_json = cuts::parquet_cut_manifest_json(
         combined, planning_lp(), filepath, "sddp");
@@ -410,7 +412,8 @@ auto SDDPMethod::save_cuts(const std::string& filepath) const
   if (saved
       && planning_lp()
              .planning()
-             .options.integrity_options.cut_text_output.value_or(false))
+             .options.integrity_options.cut_text_output.value_or(
+                 DefaultRef<Bool> {"integrity", "cut-text-output"}))
   {
     auto csv = std::filesystem::path {filepath};
     csv.replace_extension(".csv");

@@ -18,6 +18,7 @@
 #include <gtopt/annual_discount_rate.hpp>
 #include <gtopt/atomic_file.hpp>
 #include <gtopt/build_info.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/case_credential.hpp>
 #include <gtopt/cut_audit_lp.hpp>
 #include <gtopt/future_cost_lp.hpp>
@@ -674,8 +675,8 @@ std::expected<std::string, Error> prepare_boundary_cuts_file(
     const PlanningLP& planning_lp, const std::string& resolved_path)
 {
   const auto& integrity = planning_lp.planning().options.integrity_options;
-  const auto verify_mode =
-      parse_cut_verify_mode(integrity.cut_verify.value_or("warn"));
+  const auto verify_mode = parse_cut_verify_mode(integrity.cut_verify.value_or(
+      DefaultRef<std::string> {"integrity", "cut-verify"}));
   if (!verify_mode) {
     return std::unexpected(input_error(std::format(
         "integrity_options.cut_verify '{}': expected off, warn or strict",
@@ -742,13 +743,15 @@ std::expected<std::string, Error> prepare_boundary_cuts_file(
     ov.state_map = fc->cut_state_map.value_or("");
     ov.source_discount_rate = fc->cut_source_discount_rate;
     ov.pv_offset_hours = fc->cut_pv_offset_hours;
-    const auto ms = fc->cut_missing_state.value_or("drop");
+    const auto ms = fc->cut_missing_state.value_or(
+        DefaultRef<std::string> {"future-cost", "cut-missing-state"});
     if (ms != "drop" && ms != "fail") {
       return fail(std::format(
           "FutureCost.cut_missing_state '{}': expected drop or fail", ms));
     }
     ov.fail_on_missing_state = ms == "fail";
-    const auto td = fc->cut_target_discount.value_or("stage");
+    const auto td = fc->cut_target_discount.value_or(
+        DefaultRef<std::string> {"future-cost", "cut-target-discount"});
     const auto tdm = parse_target_discount_mode(td);
     if (!tdm) {
       return fail(std::format(
@@ -762,8 +765,9 @@ std::expected<std::string, Error> prepare_boundary_cuts_file(
   const bool parquet = is_parquet_file(resolved_path);
   // Feasibility rows (no α) survive the splice only when the loader will
   // install them (`FutureCost.load_feasibility_cuts`).
-  const bool keep_feas =
-      fc != nullptr && fc->load_feasibility_cuts.value_or(false);
+  const bool keep_feas = fc != nullptr
+      && fc->load_feasibility_cuts.value_or(
+          DefaultRef<Bool> {"future-cost", "load-feasibility-cuts"});
   auto contents = read_cut_file(resolved_path, keep_feas);
   if (!contents) {
     if (parquet) {
@@ -1057,7 +1061,8 @@ std::expected<std::string, Error> prepare_hot_start_cuts_file(
   }
 
   const auto verify_mode =
-      parse_cut_verify_mode(integrity.hot_start_cut_verify.value_or("warn"));
+      parse_cut_verify_mode(integrity.hot_start_cut_verify.value_or(
+          DefaultRef<std::string> {"integrity", "hot-start-cut-verify"}));
   if (!verify_mode) {
     return fail(std::format(
         "integrity_options.hot_start_cut_verify '{}': expected off, warn or "
@@ -1065,7 +1070,8 @@ std::expected<std::string, Error> prepare_hot_start_cuts_file(
         integrity.hot_start_cut_verify.value_or("")));
   }
   const auto splice_mode =
-      parse_splice_mode(integrity.hot_start_cut_splice.value_or("auto"));
+      parse_splice_mode(integrity.hot_start_cut_splice.value_or(
+          DefaultRef<std::string> {"integrity", "hot-start-cut-splice"}));
   if (!splice_mode) {
     return fail(std::format(
         "integrity_options.hot_start_cut_splice '{}': expected auto or off",
@@ -1108,7 +1114,8 @@ std::expected<std::string, Error> prepare_hot_start_cuts_file(
   ov.source_discount_rate = integrity.hot_start_cut_source_discount_rate;
   ov.pv_offset_hours = integrity.hot_start_cut_pv_offset_hours;
   {
-    const auto td = integrity.hot_start_cut_target_discount.value_or("stage");
+    const auto td = integrity.hot_start_cut_target_discount.value_or(
+        DefaultRef<std::string> {"integrity", "hot-start-cut-target-discount"});
     const auto tdm = parse_target_discount_mode(td);
     if (!tdm) {
       return fail(std::format(

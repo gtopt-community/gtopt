@@ -31,6 +31,13 @@ inline constexpr std::array k_cascade_default_specs {
     defaults_spec::integer("cascade", "inherit-feasibility-cuts", defaults_range::any, "", "Feasibility cuts a level inherits from the previous one (0 = none)"),
     defaults_spec::enumeration<CutMissingKeyMode>("cascade", "inherit-cuts-missing-key", "Inherited cut with an unresolved state key"),
     defaults_spec::boolean("cascade", "lazy-base-build", "Build the base LP only at the first level that solves the full system"),
+    defaults_spec::enumeration<DemandLossEstimateMode>("cascade", "demand-loss-estimate", "Losses added to the demand of a level without line losses"),
+    defaults_spec::real("cascade", "demand-loss-scale", defaults_range::file_only(defaults_range::non_negative), "p.u.", "Factor on the estimated losses"),
+    defaults_spec::enumeration<CutKeyMatchMode>("cascade", "inherit-cuts-key-match", "How the state keys of inherited cuts are matched"),
+    defaults_spec::enumeration<CutKeyMismatchMode>("cascade", "inherit-cuts-key-mismatch", "What inherited cuts with a wrong state key do"),
+    defaults_spec::enumeration<InheritCutsLbFailedMode>("cascade", "inherit-cuts-lb-failed", "What a level does when the inherited cuts exceed the last lower bound"),
+    defaults_spec::real("cascade", "inherit-cuts-lb-tol", defaults_range::any, "p.u.", "Relative tolerance of the lower-bound check of inherited cuts"),
+    defaults_spec::real("cascade", "inherit-cuts-max-loss", defaults_range::file_only(defaults_range::unit_interval), "p.u.", "Largest fraction of inherited cuts that may be lost"),
 };
 // clang-format on
 

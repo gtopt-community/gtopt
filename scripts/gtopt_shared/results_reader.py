@@ -18,8 +18,9 @@ gtopt writes each stream in one of these layouts, all located by
   ``<field>_s<N>_p<M>.csv...`` (``per_phase``), or a single
   ``<field>.csv[.zst]``,
 
-with the long schema ``scenario, stage, block, uid, value`` (exact zeros of
-``_sol`` / ``_cost`` streams are dropped; ``_dual`` streams keep them) or the
+with the long schema ``scenario, stage, block, uid, value`` (zero rows are
+written, except in the ``_sol`` / ``_cost`` streams of a sparse run,
+``output_dense_continuous = false`` or gtopt before 1.5) or the
 legacy wide ``uid:<N>`` columns.  Scenario, stage and block columns carry
 uids, which are global across scenes and phases, so the shards are simply
 concatenated.  Missing cells read as ``0.0``.

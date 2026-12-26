@@ -43,6 +43,7 @@
 
 #include "cascade_helpers.hpp"
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
@@ -135,7 +136,7 @@ auto make_stop_cascade() -> CascadeOptions
 auto make_stop_base_opts(const std::string& cuts_file,
                          RecoveryMode recovery_mode) -> SDDPOptions
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 10;
   opts.convergence_tol = 0.01;
   opts.apertures = std::vector<Uid> {};

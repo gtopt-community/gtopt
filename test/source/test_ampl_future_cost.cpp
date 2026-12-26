@@ -51,6 +51,7 @@
 #include <gtopt/sddp_enums.hpp>
 #include <gtopt/sddp_method.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -309,7 +310,7 @@ TEST_CASE(  // NOLINT
   }
 
   PlanningLP planning_lp(make_user_alpha_sddp_planning(1000.0, 1.0));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 1;
   opts.enable_api = false;
   opts.boundary_cuts_file = cuts_file;  // BOTH active → error
@@ -332,7 +333,7 @@ TEST_CASE(
 
   PlanningLP planning_lp(
       make_user_alpha_sddp_planning(1000.0, /*alpha_cost=*/0.0));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 1;
   opts.enable_api = false;
 
@@ -374,7 +375,7 @@ TEST_CASE(  // NOLINT
   });
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 1;
   opts.convergence_tol = 1e-6;
   opts.enable_api = false;
@@ -481,7 +482,7 @@ TEST_CASE(  // NOLINT
   });
 
   PlanningLP planning_lp(std::move(planning));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   // gap_only + stationary OFF so the forward policy is driven to the unique
   // deterministic optimum (no early ΔUB stationary stop).  20 iters is ample
   // for this 3-phase fixture (gap closes within ~5).
@@ -587,7 +588,7 @@ struct SddpBounds
   planning.options.sddp_options.alpha_min = OptReal {0.0};
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 8;
   opts.convergence_tol = 1e-6;
   opts.enable_api = false;
@@ -681,7 +682,7 @@ TEST_CASE(  // NOLINT
   // Common SDDP options for both runs (mirror the 2c test exactly).
   const auto make_opts = []
   {
-    SDDPOptions o;
+    SDDPOptions o = gtopt::test::engine_sddp_options();
     o.max_iterations = 20;
     o.convergence_tol = 1e-4;
     o.convergence_mode = ConvergenceMode::gap_only;
@@ -889,7 +890,7 @@ TEST_CASE(  // NOLINT
   });
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 1;
   opts.enable_api = false;
 
@@ -924,7 +925,7 @@ TEST_CASE(  // NOLINT
   });
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 1;
   opts.enable_api = false;
 
@@ -949,7 +950,7 @@ TEST_CASE(  // NOLINT
   using namespace amplfcf_test;
 
   PlanningLP planning_lp(make_user_alpha_sddp_planning(1000.0, 1.0));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 1;
   opts.enable_api = false;
   opts.cut_sharing = CutSharingMode::multicut;  // incompatible with user α
@@ -979,7 +980,7 @@ TEST_CASE(  // NOLINT
   {
     CAPTURE(enum_name(mode));
     PlanningLP planning_lp(make_user_alpha_sddp_planning(1000.0, 1.0));
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 1;
     opts.enable_api = false;
     opts.cut_sharing = mode;
@@ -1046,7 +1047,7 @@ TEST_CASE(  // NOLINT
   });
 
   PlanningLP planning_lp(std::move(planning));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 4;  // ≥ 2 iterations exercises the cut/forward loop
   opts.convergence_tol = 1e-4;
   opts.convergence_mode = ConvergenceMode::gap_only;

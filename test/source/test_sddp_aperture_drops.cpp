@@ -28,6 +28,7 @@
 #include <gtopt/sddp_enums.hpp>
 #include <gtopt/sddp_method.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -217,7 +218,7 @@ auto run_4aperture_fixture(bool soft_efin,
   auto planning = make_4aperture_10phase_two_reservoir_planning(soft_efin);
   planning.options.lp_matrix_options.solver_name = solver;
   PlanningLP plp(std::move(planning));
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = max_iterations;
   // Vertex forward trial states, as these fixtures were designed under
   // (made the training forward interior by default).

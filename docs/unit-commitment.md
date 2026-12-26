@@ -404,6 +404,35 @@ meaningful ramping limitations (large coal, nuclear).  Set `startup_ramp`
 and `shutdown_ramp` when the startup/shutdown trajectory differs from
 normal ramping.  If omitted, the startup/shutdown ramp defaults to $P_\max$.
 
+#### Ramp shared with the reserve (`reserve_ramp_minutes`)
+
+A unit that ramps up at its limit has no ramp left to deliver up reserve.
+The energy-block rows C4 / C5 do not see the reserve: the unit can sell
+the same ramp twice.  `Commitment.reserve_ramp_minutes` (off by default)
+adds one row per ramp row and direction, over the delivery time
+$`\tau`$ of the reserve, with $`\sigma_t = \min(1, \tau / \Delta_t)`$:
+
+```math
+\sigma_t\,(p_{g,t} - p_{g,t-1}) + \sum_i r^{+}_{i,t} \leq \sigma_t\,(RU_g\,(u_{g,t-1} + v_{g,t}) + SU_g\,v_{g,t})
+```
+
+```math
+\sigma_t\,(p_{g,t-1} - p_{g,t}) + \sum_i r^{-}_{i,t} \leq \sigma_t\,(RD_g\,u_{g,t} + SD_g\,w_{g,t})
+```
+
+with $`RU_g`$, $`RD_g`$ in MW per block as in C4 / C5.  Without reserve
+each row is implied by C4 / C5, so an energy-only schedule never changes.
+Ramping one way leaves more reserve the other way.  Cold (`offline`)
+reserve is not counted: a start delivers it.  This is the energy-block
+form of eqs. (44)-(45) of Tejada-Arango et al. (2020,
+[arXiv:1902.07779](https://arxiv.org/abs/1902.07779));
+their energy-based eqs. (26)-(27) are stricter, because they hold the
+change of a whole hour within the ramp of $`\tau`$.  Under `power_based`
+the same option adds the rows from PB5 / PB6 (§4.6), which alone share the
+ramp of the whole block.  Not available with
+`ramp_formula = "central2"`, for configurations (`members`), demands or
+batteries.
+
 #### Relaxed commitments: the $v = w$ ramp bypass
 
 With integral $u$, $v$, $w$ the ramp rows are exact.  In a relaxed run
@@ -1399,6 +1428,7 @@ phases).
 | `commitment_period` | real \| `"auto"` | no | — | hours | Coarser binary variable resolution (`"auto"`: max(smallest cell, ½·min(MUT, MDT))) |
 | `commitment_grid` | string | no | block / overlay / cells | — | `"block"` (one status per block) or `"overlay"` (per `commitment_period`); default overlay iff `commitment_period` is set; on point stages see [typical-week sampling §4c](methods/typical-week-sampling.md) |
 | `ramp_allowance` | string | no | boundary / period | boundary | SU/SD ramp allowance only at commitment-period boundaries (default), or on every block of the commitment period (`period`, older, looser form) |
+| `reserve_ramp_minutes` | real | no | — | min | Delivery time of the scheduled reserve [min]: the hourly ramp used within that time plus the reserve stay within `ramp_up` / `ramp_down`. Unset: no coupling beyond the ramp rows ([§4.3](#43-ramp-constraints-c4c5)) |
 | `uc_formulation` | string | no | global | — | `"energy_block"` or `"power_based"` (§4.6); overrides `model_options.uc_formulation` |
 | `startup_trajectory` | real[] | no | — | MW | Power-based: start-up powers $[P^{SU}_1..P^{SU}_S]$ every `trajectory_step` h before reaching pmin |
 | `shutdown_trajectory` | real[] | no | — | MW | Power-based: shut-down powers $[P^{SD}\_2..P^{SD}\_{S+1}]$ every `trajectory_step` h after leaving pmin |
@@ -1537,6 +1567,7 @@ the `output/Commitment/` directory:
 | `exclusion_dual.{csv,parquet}` | Dual of C3 exclusion constraint |
 | `ramp_up_dual.{csv,parquet}` | Dual of C4 ramp-up constraint |
 | `ramp_down_dual.{csv,parquet}` | Dual of C5 ramp-down constraint |
+| `reserve_ramp_up_dual`, `reserve_ramp_down_dual` | Duals of the shared ramp + reserve rows (`reserve_ramp_minutes`) |
 | `min_up_time_dual.{csv,parquet}` | Dual of C6 min-up-time constraint |
 | `min_down_time_dual.{csv,parquet}` | Dual of C7 min-down-time constraint |
 | `hot_start_sol.{csv,parquet}` | Hot start tier selection |

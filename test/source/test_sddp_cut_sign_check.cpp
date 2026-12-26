@@ -27,6 +27,7 @@
 #include <gtopt/sddp_cut_sign_check.hpp>
 #include <gtopt/sddp_method.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -376,7 +377,7 @@ namespace
 
 [[nodiscard]] SDDPOptions cut_sign_sddp_options(bool check)
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 4;
   opts.convergence_tol = 1e-9;
   opts.stationary_tol = 0.0;

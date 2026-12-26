@@ -30,6 +30,7 @@
 #include <gtopt/lp_fingerprint.hpp>
 #include <parquet/arrow/writer.h>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -212,7 +213,7 @@ TEST_CASE(  // NOLINT
   const auto run = [&](LongIndexBuild build)
   {
     PlanningLP planning_lp(lie_planning(dir, DataFormat::parquet, build));
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 4;
     sddp_opts.convergence_tol = 1e-6;
     sddp_opts.enable_api = false;

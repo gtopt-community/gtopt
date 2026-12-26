@@ -65,6 +65,8 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/validate_planning.hpp>
 
+#include "sddp_engine_test_options.hpp"
+
 using namespace gtopt;
 
 namespace test_generation_prev_initial_ns
@@ -362,7 +364,7 @@ TEST_CASE(  // NOLINT
   SUBCASE("SDDP, two phases: feasible, bound at the same cost")
   {
     PlanningLP plp(parse_planning_json(must_run_case({2, 2})));
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 5;
     opts.convergence_tol = 1e-6;
     opts.enable_api = false;
@@ -724,7 +726,7 @@ TEST_CASE(  // NOLINT
 
   SUBCASE("SDDP solve converges with the chained boundary")
   {
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 5;
     sddp_opts.convergence_tol = 1e-6;
     sddp_opts.enable_api = false;

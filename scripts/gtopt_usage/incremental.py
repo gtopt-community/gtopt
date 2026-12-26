@@ -557,7 +557,7 @@ def unit_periods(
             if not res.empty and n in res.index.get_level_values(0):
                 for (rn, svc, rd, rk), mwh in res.items():
                     alpha = p.alpha(str(svc), str(rd))
-                    if rn == n and rk == k and alpha > 0:
+                    if rn == n and rk == k and alpha > 0 and mwh != 0:
                         if pmax <= 0:
                             raise ValueError(f"{n}: alpha_reserve needs pmax > 0")
                         reserve_eoh += alpha * float(mwh) / pmax

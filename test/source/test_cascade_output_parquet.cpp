@@ -85,6 +85,7 @@
 
 #include "cascade_helpers.hpp"
 #include "output_stream_paths.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "test_csv_helpers.hpp"
 
@@ -293,7 +294,7 @@ auto run_cascade_and_check_outputs(LowMemoryMode memory_mode, int max_iters)
   //   max_iters=5 → enough iters to converge for this small fixture.
   // For every value the served-demand answer must be the same (the
   // network is far from binding).
-  SDDPOptions base_opts;
+  SDDPOptions base_opts = gtopt::test::engine_sddp_options();
   base_opts.max_iterations = max_iters;
   base_opts.min_iterations =
       0;  // allow max_iters=0 to bypass training entirely

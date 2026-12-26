@@ -93,8 +93,8 @@ if [[ ${GTOPT_SMOKE_EXACT_VERSION:-} == 1 && $first_line != "$version" ]]; then
   exit 1
 fi
 # The solver-library block names the HiGHS build:
-#   highs      HiGHS 1.16.1 (gtopt-community/HiGHS-dse gtopt-1.16.1-dse.8,
-#              githash b82917cea, HiPO)
+#   highs      HiGHS 1.16.1 (gtopt-community/HiGHS-dse gtopt-1.16.1-dse.9,
+#              githash 524937470, HiPO)
 highs_line=$(grep -E '^  highs +HiGHS ' <<<"$out" || true)
 [[ -n $highs_line ]] || { echo "FAIL: --version has no HiGHS library line" >&2; exit 1; }
 if [[ ${GTOPT_SMOKE_HIGHS_FORK:-1} == 1 ]]; then

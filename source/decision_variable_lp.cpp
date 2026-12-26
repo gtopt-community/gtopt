@@ -63,6 +63,7 @@
 #include <utility>
 #include <vector>
 
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/cost_helper.hpp>
 #include <gtopt/decision_variable_lp.hpp>
 #include <gtopt/enum_option.hpp>
@@ -556,7 +557,8 @@ bool DecisionVariableLP::build_cell_col(SystemContext& sc,
       sc.system().system().future_cost_array,
       [this](const auto& fc)
       {
-        return fc.use_user_alpha.value_or(false)
+        return fc.use_user_alpha.value_or(
+                   DefaultRef<Bool> {"future-cost", "use-user-alpha"})
             && fc.user_alpha_uid.value_or(unknown_uid) == uid();
       });
   const auto num_phases = sc.simulation().phases().size();

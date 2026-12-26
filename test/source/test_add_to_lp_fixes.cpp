@@ -36,6 +36,7 @@
 #include <gtopt/waterway_lp.hpp>
 
 #include "json_parse_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 
 using namespace gtopt;
 
@@ -766,7 +767,7 @@ double a2lp_commission_mono(std::string_view active, std::string_view eini)
 double a2lp_commission_sddp(std::string_view active, std::string_view eini)
 {
   PlanningLP plp(a2lp_commission_planning(active, eini, a2lp_two_phases));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 10;
   opts.convergence_tol = 1.0e-9;
   opts.stationary_tol = 0.0;

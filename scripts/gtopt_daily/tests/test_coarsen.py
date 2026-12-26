@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from gtopt_daily import coarsen
 from gtopt_daily.coarsen import (
     coarsen_case,
     coarsen_stage_frame,
@@ -743,3 +744,13 @@ def test_workday_holiday_holiday_flags_cli(tmp_path: Path) -> None:
     data = json.loads((out / "w_blocks.json").read_text(encoding="utf-8"))
     st = data["simulation"]["stage_array"]
     assert (st[0]["cycle_weight"], st[1]["cycle_weight"]) == (4.0, 3.0)
+
+
+def test_operation_table_lists_follow_the_joined_stages() -> None:
+    bm = coarsen.BlockMap(joined=[[0, 1, 2], [3]], last_of=[2, 3])
+    tables = [
+        {"name": "a", "per_stage": {"cierra_mes": [0, 1, 0, 0], "w": [1, 2, 3, 4]}},
+        {"name": "b"},
+    ]
+    coarsen._coarsen_tables(tables, bm)  # pylint: disable=protected-access
+    assert tables[0]["per_stage"] == {"cierra_mes": [1, 0], "w": [3, 4]}

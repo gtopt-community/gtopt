@@ -31,6 +31,7 @@
 
 #include "fixture_helpers.hpp"
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 
 using namespace gtopt;
 
@@ -156,7 +157,8 @@ auto run_lb_cascade(std::string_view mode) -> LbRun
       },
   };
   PlanningLP planning_lp(make_short_hydro_planning());
-  CascadePlanningMethod solver(SDDPOptions {}, std::move(cascade));
+  CascadePlanningMethod solver(gtopt::test::engine_sddp_options(),
+                               std::move(cascade));
   const SolverOptions lp_opts;
   auto res = solver.solve(planning_lp, lp_opts);
   return LbRun {
@@ -179,7 +181,8 @@ auto reference_cost() -> double
       },
   };
   PlanningLP planning_lp(make_short_hydro_planning());
-  CascadePlanningMethod solver(SDDPOptions {}, std::move(cascade));
+  CascadePlanningMethod solver(gtopt::test::engine_sddp_options(),
+                               std::move(cascade));
   const SolverOptions lp_opts;
   REQUIRE(solver.solve(planning_lp, lp_opts).has_value());
   REQUIRE(solver.level_stats().size() == 1);

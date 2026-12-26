@@ -31,6 +31,7 @@
 #include <vector>
 
 #include <gtopt/as_label.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/cut_audit_lp.hpp>
 #include <gtopt/decision_variable_lp.hpp>
 #include <gtopt/future_cost_lp.hpp>
@@ -1791,8 +1792,9 @@ auto SDDPMethod::initialize_solver() -> std::expected<void, Error>
   // Here we (1) reject the both-active combination, (2) check the user α exists
   // and is priced, (3) skip the boundary-cut load entirely (the user's
   // UserConstraint cuts already built the recourse during the LP-build pass).
-  if (const auto* fc = active_future_cost(planning_lp());
-      fc != nullptr && fc->use_user_alpha.value_or(false))
+  if (const auto* fc = active_future_cost(planning_lp()); fc != nullptr
+      && fc->use_user_alpha.value_or(
+          DefaultRef<Bool> {"future-cost", "use-user-alpha"}))
   {
     // (1) Mutual exclusion vs the built-in boundary-cut FCF.
     if (!m_options_.boundary_cuts_file.empty()) {

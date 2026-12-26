@@ -222,14 +222,19 @@ void apply_options_to_solver(OsiSolverInterface* solver,
       solver->setHintParam(OsiDoDualInResolve, On, OsiHintDo);
       break;
     case LPAlgo::barrier: {
+      // Not a barrier: the solves go through OSI's initialSolve() /
+      // resolve(), which run the simplex the hints below ask for, the
+      // primal one.  `barrier_eps` must not reach
+      // ClpDualTolerance: that is the simplex tolerance (`optimal_eps`).
+      warn_osi_barrier_unmapped_once(
+          type == OsiSolverBackend::OsiSolverType::cbc ? "cbc" : "clp",
+          opts.algorithm);
       auto* clp = as_clp(solver, type);
       if (clp != nullptr) {
-        auto* clp_model = clp->getModelPtr();
-        if (clp_model != nullptr) {
-          clp_model->setAlgorithm(-1);  // -1 = barrier
-          if (const auto beps = opts.barrier_eps; beps && *beps > 0) {
-            clp_model->setDblParam(ClpDualTolerance, *beps);
-          }
+        if (auto* clp_model = clp->getModelPtr(); clp_model != nullptr) {
+          // CLP's own flag: negative = dual, no value means barrier.  Kept
+          // only so that this path solves exactly as before.
+          clp_model->setAlgorithm(-1);
         }
       }
       solver->setHintParam(OsiDoDualInInitial, Off, OsiHintDo);
@@ -258,10 +263,7 @@ void apply_options_to_solver(OsiSolverInterface* solver,
   //      that the resolve uses a SIMPLEX method, not barrier, and that it
   //      picks primal/dual per `opts.algorithm`.  We therefore force the
   //      `OsiDoDualInResolve` hint here, overriding any barrier selection
-  //      the `algorithm` switch above may have left in place (CLP's
-  //      barrier path sets the algorithm via the ClpSimplex model, but the
-  //      `OsiDoDualInResolve` hint governs the simplex `resolve()` and so
-  //      keeps the warm re-solve on simplex).
+  //      the `algorithm` switch above may have left in place.
   //
   // Mapping: dual simplex -> OsiDoDualInResolve = true; primal -> false.
   // Default per `opts.algorithm`: `dual` -> dual; everything else

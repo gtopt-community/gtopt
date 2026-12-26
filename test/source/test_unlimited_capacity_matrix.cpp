@@ -48,6 +48,7 @@
 #include <gtopt/system_lp.hpp>
 
 #include "json_parse_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 
 using namespace gtopt;
 
@@ -320,7 +321,7 @@ void scan_solution(SystemLP& sys, bool with_duals, Run& r)
     }
   }
   if (c.sddp) {
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 30;
     opts.convergence_tol = 1e-6;
     opts.enable_api = false;

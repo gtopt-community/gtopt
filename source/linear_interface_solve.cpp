@@ -34,6 +34,7 @@
 #include <utility>
 #include <vector>
 
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/confidential_mode.hpp>
 #include <gtopt/enum_option.hpp>
 #include <gtopt/error.hpp>
@@ -280,6 +281,41 @@ void scale_mip_gap_abs_for_objective(SolverOptions& opts,
   return out;
 }
 
+/// Give the solver options that neither the caller nor the backend set
+/// their value of the defaults file (`[solver]`).  The plugins cannot read
+/// that file; their own fallbacks serve only callers that skip this layer.
+void li_solve_fill_solver_defaults(SolverOptions& opts)
+{
+  const auto fill = [](auto& field, const auto& def)
+  {
+    if (!field.has_value()) {
+      field = def.value();
+    }
+  };
+  fill(opts.barrier_solver,
+       DefaultRef<BarrierSolver> {"solver", "barrier-solver"});
+  fill(opts.hipo_engine, DefaultRef<HipoEngine> {"solver", "hipo-engine"});
+  fill(opts.mip_root_diving,
+       DefaultRef<MipRootDiving> {"solver", "mip-root-diving"});
+  fill(opts.basis_lu, DefaultRef<BasisLu> {"solver", "basis-lu"});
+  fill(opts.cold_solve_without_basis,
+       DefaultRef<bool> {"solver", "cold-solve-without-basis"});
+  fill(opts.deterministic_parallel,
+       DefaultRef<bool> {"solver", "deterministic-parallel"});
+  fill(opts.accept_optimal_infeas,
+       DefaultRef<bool> {"solver", "accept-optimal-infeas"});
+  fill(opts.reset_native_params,
+       DefaultRef<bool> {"solver", "reset-native-params"});
+  fill(opts.mip_speed_profile,
+       DefaultRef<bool> {"solver", "mip-speed-profile"});
+}
+
+/// The caller's `scaling`, else the default of the defaults file.
+[[nodiscard]] SolverScaling li_solve_user_scaling(const SolverOptions& opts)
+{
+  return opts.scaling.value_or(DefaultRef<SolverScaling> {"solver", "scaling"});
+}
+
 }  // namespace
 
 bool LinearInterface::has_post_build_rows() const
@@ -294,7 +330,8 @@ bool LinearInterface::resolve_solve_scaling(
     std::optional<SolverScaling> backend_default) const
 {
   if (!is_auto_solver_scaling(user)) {
-    return false;  // explicit value: kept as the overlay left it
+    effective.scaling = user;  // explicit value (or an explicit default)
+    return false;
   }
   const SolverScalingContext ctx {
       .equilibrated =
@@ -361,10 +398,11 @@ std::expected<int, Error> LinearInterface::initial_solve(
     auto effective = m_backend_->optimal_options();
     const auto backend_scaling = effective.scaling;
     effective.overlay(solver_options);
+    li_solve_fill_solver_defaults(effective);
     // Default scaling `auto_equilibrated` (or unset): `none` on a
     // gtopt-equilibrated monolithic LP where the backend gains from it.
     const bool scaling_none_from_auto = resolve_solve_scaling(
-        effective, solver_options.scaling, backend_scaling);
+        effective, li_solve_user_scaling(solver_options), backend_scaling);
     // Resolve the optimality tolerance: user / parameter-file value, else
     // the scale_objective-derived one (EPOPT scale-leak, see helper).
     scale_optimality_tol_for_objective(
@@ -382,7 +420,8 @@ std::expected<int, Error> LinearInterface::initial_solve(
 
     m_backend_->apply_options(effective);
 
-    const auto log_mode = effective.log_mode.value_or(SolverLogMode::nolog);
+    const auto log_mode = effective.log_mode.value_or(
+        DefaultRef<SolverLogMode> {"solver", "log-mode"});
     const auto log_level = log_mode != SolverLogMode::nolog
         ? std::max(effective.log_level, 1)
         : effective.log_level;
@@ -613,10 +652,11 @@ std::expected<int, Error> LinearInterface::resolve(
     auto effective = m_backend_->optimal_options();
     const auto backend_scaling = effective.scaling;
     effective.overlay(solver_options);
+    li_solve_fill_solver_defaults(effective);
     // Default scaling `auto_equilibrated` (or unset): `none` on a
     // gtopt-equilibrated monolithic LP where the backend gains from it.
     const bool scaling_none_from_auto = resolve_solve_scaling(
-        effective, solver_options.scaling, backend_scaling);
+        effective, li_solve_user_scaling(solver_options), backend_scaling);
     // Resolve the optimality tolerance: user / parameter-file value, else
     // the scale_objective-derived one (EPOPT scale-leak, see helper).
     scale_optimality_tol_for_objective(
@@ -634,7 +674,8 @@ std::expected<int, Error> LinearInterface::resolve(
 
     m_backend_->apply_options(effective);
 
-    const auto log_mode = effective.log_mode.value_or(SolverLogMode::nolog);
+    const auto log_mode = effective.log_mode.value_or(
+        DefaultRef<SolverLogMode> {"solver", "log-mode"});
     const auto log_level = log_mode != SolverLogMode::nolog
         ? std::max(effective.log_level, 1)
         : effective.log_level;
@@ -898,11 +939,13 @@ LinearInterface::fix_integers_impl(const SolverOptions& opts,
   auto effective = m_backend_->optimal_options();
   const auto backend_scaling = effective.scaling;
   effective.overlay(opts);
+  li_solve_fill_solver_defaults(effective);
   // The fixed-LP pass has no fallback cycle to recover a failed solve,
   // so the auto scaling keeps the solver's own scaling here (stable
   // first): the backend default, as before the auto mode.
   effective.scaling =
-      resolve_solver_scaling(opts.scaling, backend_scaling, {}).scaling;
+      resolve_solver_scaling(li_solve_user_scaling(opts), backend_scaling, {})
+          .scaling;
   scale_optimality_tol_for_objective(effective, opts, m_scale_objective_);
   scale_mip_gap_abs_for_objective(effective, m_scale_objective_);
   effective.kappa_mode = resolve_kappa_mode(effective.kappa_mode);
@@ -944,7 +987,8 @@ LinearInterface::fix_integers_impl(const SolverOptions& opts,
   // Solver log: the fixed-LP pass writes into the cell's solver log file
   // like `resolve()` does, so its algorithm trace (barrier / warm simplex,
   // iterations, time) sits after the MIP's in `<solver>_sc*_ph*.log`.
-  const auto log_mode = effective.log_mode.value_or(SolverLogMode::nolog);
+  const auto log_mode = effective.log_mode.value_or(
+      DefaultRef<SolverLogMode> {"solver", "log-mode"});
   const auto log_level = log_mode != SolverLogMode::nolog
       ? std::max(effective.log_level, 1)
       : effective.log_level;

@@ -41,6 +41,7 @@
 #include <gtopt/user_constraint.hpp>
 
 #include "fixture_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 
 using namespace gtopt;
 
@@ -179,7 +180,7 @@ constexpr int num_stages = 4;
 
 [[nodiscard]] auto sddp_opts(int max_iters) -> SDDPOptions
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = max_iters;
   opts.convergence_tol = 1.0e-6;
   opts.cut_sharing = CutSharingMode::none;

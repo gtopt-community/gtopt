@@ -27,6 +27,7 @@
 #include <gtopt/validate_planning.hpp>
 #include <gtopt/waterway_lp.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -439,7 +440,7 @@ TEST_CASE(
   };
 
   PlanningLP plp(std::move(planning));
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 20;
   sddp_opts.convergence_tol = 1e-5;
   sddp_opts.enable_api = false;

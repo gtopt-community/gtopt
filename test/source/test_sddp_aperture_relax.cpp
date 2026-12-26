@@ -66,6 +66,7 @@
 #include <gtopt/state_variable.hpp>
 
 #include "fault_injection.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -862,7 +863,7 @@ namespace
 
 [[nodiscard]] SDDPOptions relax_gap_opts(double tolerance)
 {
-  SDDPOptions o;
+  SDDPOptions o = gtopt::test::engine_sddp_options();
   o.min_iterations = 1;
   o.stationary_tol = 0.0;  // stationarity off: the gap test decides
   o.convergence_tol = 1e-4;
@@ -962,7 +963,7 @@ namespace
 [[nodiscard]] SDDPOptions relax_stationary_opts(bool with_fcuts,
                                                 double tolerance = 0.0)
 {
-  SDDPOptions o;
+  SDDPOptions o = gtopt::test::engine_sddp_options();
   o.min_iterations = 1;
   o.aperture_drop_tolerance = tolerance;
   o.stationary_stop_with_fcuts = with_fcuts;
@@ -1441,7 +1442,7 @@ auto run_relax(const std::string& solver,
       /*soft_efin=*/false);
   planning.options.lp_matrix_options.solver_name = solver;
   PlanningLP plp(std::move(planning));
-  SDDPOptions o;
+  SDDPOptions o = gtopt::test::engine_sddp_options();
   o.max_iterations = max_iterations;
   o.convergence_tol = 1e-4;
   o.enable_api = false;

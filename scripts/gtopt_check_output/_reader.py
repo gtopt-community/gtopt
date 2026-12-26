@@ -151,8 +151,8 @@ def streaming_uid_sum(dataset: pads.Dataset | None) -> float:
     (`scenario, stage, block, uid, value` schema) when the dataset was
     written with `output_layout: "long"`.  The wide-form aggregator
     iterates all `uid:N` columns; the long-form aggregator iterates the
-    single `value` column.  Result is identical because dropped zeros
-    are sum-invariant.
+    single `value` column.  Result is identical because the zero rows a
+    sparse stream omits do not change a sum.
     """
     if dataset is None:
         return 0.0
@@ -220,13 +220,11 @@ def streaming_uid_stats(
     every uid:* cell.  Mean is computed from sum / count to avoid
     needing a single-shot pyarrow ``mean`` over the whole table.
 
-    Layout-aware.  Note for long form: `count` measures the number of
-    non-zero rows actually present in the file — dropped zeros are not
-    counted, so the long-form `mean` is the conditional mean given
-    non-zero, not the population mean.  Wide form's `count` already
-    behaves the same way (nulls drop), so both forms report the same
-    statistic for any quantity that is "mostly zero" (which is the
-    target case for the long encoding).
+    Layout-aware.  `count` is the number of rows present in the file:
+    every cell of a dense stream (duals always; `_sol` / `_cost` by
+    default), only the non-zero ones of a sparse stream
+    (`output_dense_continuous = false`), where `mean` is then the mean
+    given non-zero.
     """
     if dataset is None:
         return {}

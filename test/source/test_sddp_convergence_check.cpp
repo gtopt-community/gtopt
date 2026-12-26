@@ -15,6 +15,8 @@
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/sddp_convergence_check.hpp>
 
+#include "sddp_engine_test_options.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -33,7 +35,7 @@ namespace
 
 [[nodiscard]] SDDPOptions stationary_opts()
 {
-  SDDPOptions o;
+  SDDPOptions o = gtopt::test::engine_sddp_options();
   o.min_iterations = 1;
   o.stationary_tol = 0.005;
   o.stationary_window = 2;
@@ -198,7 +200,7 @@ namespace
 /// Default options with a short window, so a trace needs few iterations.
 [[nodiscard]] SDDPOptions default_rule_opts()
 {
-  SDDPOptions o;
+  SDDPOptions o = gtopt::test::engine_sddp_options();
   o.min_iterations = 1;
   o.stationary_window = 3;
   return o;

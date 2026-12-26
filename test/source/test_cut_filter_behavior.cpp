@@ -52,6 +52,7 @@
 
 #include "json_parse_helpers.hpp"
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 
 using namespace gtopt;
 
@@ -173,7 +174,7 @@ struct CutFilterSddpRun
                                       int keep_recent,
                                       int min_cell_cuts)
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 9;
   opts.convergence_tol = 1e-12;  // iterate the full budget
   opts.enable_api = false;
@@ -500,8 +501,10 @@ TEST_CASE(
     };
 
     PlanningLP plp(filter_planning());
-    SDDPOptions base {};  // top-level filter OFF: only the cascade-global
-                          // value can enable the sweeps
+    SDDPOptions base =
+        gtopt::test::engine_sddp_options();  // top-level filter OFF: only the
+                                             // cascade-global value can enable
+                                             // the sweeps
     CascadePlanningMethod solver(base, std::move(cascade));
     const SolverOptions lp_opts;
     gtopt::test::LogCapture logs(1U << 16U);

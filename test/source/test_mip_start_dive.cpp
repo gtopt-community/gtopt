@@ -47,6 +47,8 @@
 #include <gtopt/solver_options.hpp>
 #include <gtopt/solver_registry.hpp>
 
+#include "config_test_helpers.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -315,6 +317,63 @@ struct MinUpLp
     b.row({{r[i], 1.0}, {u[i], -30.0}}, -kInf, 0.0, "reserve_gate");
   }
   b.row({{r[0], 1.0}, {r[1], 1.0}, {r[2], 1.0}}, 36.0, kInf, "requirement");
+  return b.flat();
+}
+
+/// g >= 0.3 needs x; x stops y, which needs z, which stops w, which needs t.
+/// Columns: g, x, y, z, w, t.  The relaxation keeps x = 0.3, y = 0.7, w = 1.
+[[nodiscard]] FlatLinearProblem switching_chain_lp()
+{
+  Builder b;
+  const auto g = b.cont(0.3, 1.0, 0.0);
+  const auto x = b.bin(1.0);
+  const auto y = b.bin(-1.0);
+  const auto z = b.bin(0.1);
+  const auto w = b.bin(-1.0);
+  const auto t = b.bin(0.1);
+  b.row({{g, 1.0}, {x, -1.0}}, -kInf, 0.0, "gate");
+  b.row({{x, 1.0}, {y, 1.0}}, -kInf, 1.0, "exclusion");
+  b.row({{y, 1.0}, {z, 1.0}}, 0.5, kInf, "need_z");
+  b.row({{z, 1.0}, {w, 1.0}}, -kInf, 1.5, "exclusion");
+  b.row({{w, 1.0}, {t, 1.0}}, 0.5, kInf, "need_t");
+  return b.flat();
+}
+
+/// 1.2 from unit a (1.0), its option a2 (2.0) and unit b (0.3).  a2 needs h1
+/// and h2, which exclude each other: a2 = 0.1 holds in an LP only.  b needs
+/// four more cells, so the elastic LP moves a2 first.  The requirement is the
+/// sum of two rows with t1 - t2, both free, so propagation cannot see it.
+[[nodiscard]] FlatLinearProblem split_option_lp()
+{
+  Builder b;
+  const auto g1 = b.cont(0.0, 1.0, 0.0);
+  const auto g2 = b.cont(0.0, 2.0, 0.0);
+  const auto g3 = b.cont(0.0, 0.3, 0.0);
+  const auto t1 = b.cont(-kInf, kInf, 0.0);
+  const auto t2 = b.cont(-kInf, kInf, 0.0);
+  const auto a1 = b.bin(1.0);
+  const auto a2 = b.bin(3.0);
+  const auto h1 = b.bin(0.01);
+  const auto h2 = b.bin(0.01);
+  const auto u = b.bin(20.0);
+  b.row({{g1, 1.0}, {a1, -1.0}}, -kInf, 0.0, "gate");
+  b.row({{g2, 1.0}, {a2, -2.0}}, -kInf, 0.0, "gate");
+  b.row({{g3, 1.0}, {u, -0.3}}, -kInf, 0.0, "gate");
+  b.row({{g1, 1.0}, {g2, 1.0}, {g3, 1.0}, {t1, 1.0}, {t2, -1.0}},
+        1.2,
+        kInf,
+        "requirement");
+  b.row({{g1, 1.0}, {g2, 1.0}, {g3, 1.0}, {t1, -1.0}, {t2, 1.0}},
+        1.2,
+        kInf,
+        "requirement");
+  b.row({{a2, 1.0}, {h1, -1.0}}, -kInf, 0.0, "needs");
+  b.row({{a2, 1.0}, {h2, -1.0}}, -kInf, 0.0, "needs");
+  b.row({{h1, 1.0}, {h2, 1.0}}, -kInf, 1.0, "exclusion");
+  for (int i = 0; i < 4; ++i) {
+    const auto k = b.bin(0.1);
+    b.row({{u, 1.0}, {k, -1.0}}, -kInf, 0.0, "needs");
+  }
   return b.flat();
 }
 
@@ -762,7 +821,7 @@ TEST_CASE(
     "ones never do")  // NOLINT
 {
   // Measured on CEN 168 h weeks (CPLEX barrier without crossover).
-  constexpr double tol = dive_default_verify_accept_tol;
+  const double tol = dive_default_verify_accept_tol;
   const auto point = [](double infeas, double comp, double max_x, double obj)
   {
     return SolutionQuality {
@@ -989,6 +1048,106 @@ TEST_CASE("solve_elastic_lp: a time-out makes exactly one solve")  // NOLINT
     REQUIRE(b.size() == ncols);
     CHECK(st2.solves == 1);
     CHECK_FALSE(st2.timed_out);
+  }
+}
+
+TEST_CASE("solve_elastic_lp: a feasible point needs no crossover re-solve")
+// NOLINT
+{
+  // HiPO on a CEN 24 h unit commitment: primal violations below 2e-6, dual
+  // ones of 0.03, status "Unknown".  The repair reads the column values
+  // only, so the point is used as it is.
+  const auto flat = reserve_lp();
+  const auto ints = int_cols_of(flat);
+  const auto ncols = static_cast<std::size_t>(flat.ncols);
+  const std::vector<double> off(ncols, 0.0);
+  SolverOptions base;
+  base.algorithm = LPAlgo::dual;
+  base.max_fallbacks = 0;
+  const auto no_x = elastic_lp_options(base, MipStartDive {});
+  for (const auto& solver : dive_mip_solvers()) {
+    CAPTURE(solver);
+    LinearInterface li(solver, flat);
+    (void)li.relax_integers();
+    REQUIRE(li.resolve(SolverOptions {}).has_value());
+
+    ElasticLpStats plain;
+    const auto ref = solve_elastic_lp(li, ints, off, 0.0, no_x, &plain);
+    REQUIRE(ref.size() == ncols);
+    CHECK(plain.solves == 1);
+    CHECK_FALSE(plain.accepted_by_quality);
+
+    const gtopt::test::config::ScopedEnv env {
+        "GTOPT_TEST_FORCE_ELASTIC_UNCLEAR",
+        "1",
+    };
+    ElasticLpStats strict;
+    const auto again = solve_elastic_lp(li, ints, off, 0.0, no_x, &strict);
+    CHECK(again.size() == ncols);
+    CHECK_FALSE(strict.accepted_by_quality);
+    if (strict.solves == 1) {
+      MESSAGE("GTOPT_TEST_HOOKS compiled out (Release): hook skipped");
+      continue;
+    }
+    CHECK(strict.solves == 2);  // tolerance off: the crossover re-solve
+
+    ElasticLpStats st;
+    const auto el = solve_elastic_lp(
+        li, ints, off, 0.0, no_x, &st, dive_default_verify_accept_tol);
+    REQUIRE(el.size() == ncols);
+    if (st.accepted_by_quality) {
+      CHECK(st.solves == 1);
+    } else {
+      // Only a backend that cannot measure its solution re-solves.
+      CHECK(st.solves == 2);
+      CHECK(solver != "highs");
+    }
+    for (const int j : ints) {
+      const auto k = static_cast<std::size_t>(j);
+      CHECK(el[k] == doctest::Approx(ref[k]).epsilon(1e-5));
+    }
+  }
+}
+
+TEST_CASE("solve_relaxation_lp: an unclear barrier is re-solved to a vertex")
+// NOLINT
+{
+  // HiPO on a CEN 24 h unit commitment: optimal, but the postsolved duals
+  // missed the tolerance.  The fallback ladder then ran a cold simplex
+  // without presolve; the crossover comes first now, and leaves a basis.
+  const auto flat = reserve_lp();
+  SolverOptions opts;
+  opts.algorithm = LPAlgo::barrier;
+  opts.crossover = CrossoverMode::none;
+  for (const auto& solver : dive_mip_solvers()) {
+    CAPTURE(solver);
+    LinearInterface li(solver, flat);
+    (void)li.relax_integers();
+    REQUIRE(solve_relaxation_lp(li, opts).has_value());
+    REQUIRE(li.is_optimal());
+    const double obj = li.get_obj_value();
+    if (solver == "highs") {
+      CHECK_FALSE(li.get_basis().has_value());  // interior point
+    }
+
+    const gtopt::test::config::ScopedEnv env {
+        "GTOPT_TEST_FORCE_ELASTIC_UNCLEAR",
+        "1",
+    };
+    REQUIRE(solve_relaxation_lp(li, opts).has_value());
+    REQUIRE(li.is_optimal());
+    CHECK(li.get_obj_value() == doctest::Approx(obj).epsilon(1e-6));
+#ifdef GTOPT_TEST_HOOKS
+    if (solver == "highs") {
+      CHECK(li.get_basis().has_value());  // vertex of the re-solve
+    }
+#endif
+
+    // Other methods: one plain solve, whatever the hook says.
+    SolverOptions dual;
+    dual.algorithm = LPAlgo::dual;
+    REQUIRE(solve_relaxation_lp(li, dual).has_value());
+    CHECK(li.get_obj_value() == doctest::Approx(obj).epsilon(1e-6));
   }
 }
 
@@ -1355,6 +1514,66 @@ TEST_CASE("dive MIP start: sub-MIP repair when elastic rounds run out")
       CHECK(rep->start_verified);
       CHECK(rep->repair_rounds == 1);
     }
+  }
+}
+
+TEST_CASE("widen_free_cells: one short row further per call")  // NOLINT
+{
+  const auto flat = switching_chain_lp();
+  const std::vector<char> is_int {0, 1, 1, 1, 1, 1};
+  std::vector<char> free_mask {0, 1, 0, 0, 0, 0};  // x
+  const std::vector<std::vector<char>> steps {
+      {0, 1, 1, 0, 0, 0},
+      {0, 1, 1, 1, 0, 0},
+      {0, 1, 1, 1, 1, 0},
+      {0, 1, 1, 1, 1, 1},
+  };
+  for (const auto& step : steps) {
+    CHECK(widen_free_cells(flat, is_int, free_mask));
+    CHECK(free_mask == step);
+  }
+  CHECK_FALSE(widen_free_cells(flat, is_int, free_mask));  // nothing left
+  CHECK_FALSE(widen_free_cells(FlatLinearProblem {}, is_int, free_mask));
+}
+
+TEST_CASE("dive MIP start: a sub-MIP proven too small is widened")  // NOLINT
+{
+  // The elastic round moves x and y only; z violates a pure-integer row, w is
+  // its neighbour, and t, one row further, stays fixed at 0 in the first
+  // sub-MIP, which is infeasible.  The start needs all five to change.
+  const auto flat = switching_chain_lp();
+  for (const auto& solver : dive_mip_solvers()) {
+    CAPTURE(solver);
+    LinearInterface li(solver, flat);
+    MipStartOptions opts;
+    opts.enabled = true;
+    opts.dive.propagate = false;
+    opts.dive.repair_rounds = 1;
+    const auto rep = apply_mip_start(li, SolverOptions {}, opts, {}, {}, &flat);
+    REQUIRE(rep.has_value());
+    CHECK(rep->start_verified);
+    CHECK(rep->sub_mip_used);
+    CHECK(rep->sub_mip_widenings == 1);
+    CHECK(rep->start_obj.value_or(-1.0) == doctest::Approx(1.2));
+  }
+}
+
+TEST_CASE("dive MIP start: cells proven useless are held")  // NOLINT
+{
+  // Every elastic round moves a2, h1 and h2, which no integer choice can use;
+  // the sub-MIP over them is infeasible.  Held, they leave unit b.
+  const auto flat = split_option_lp();
+  for (const auto& solver : dive_mip_solvers()) {
+    CAPTURE(solver);
+    LinearInterface li(solver, flat);
+    MipStartOptions opts;
+    opts.enabled = true;
+    const auto rep = apply_mip_start(li, SolverOptions {}, opts, {}, {}, &flat);
+    REQUIRE(rep.has_value());
+    CHECK(rep->start_verified);
+    CHECK_FALSE(rep->sub_mip_used);
+    CHECK(rep->held_cells == 3);
+    CHECK(rep->start_obj.value_or(-1.0) == doctest::Approx(21.4));
   }
 }
 

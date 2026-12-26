@@ -28,6 +28,8 @@
 #include <gtopt/sddp_aperture.hpp>
 #include <gtopt/sddp_types.hpp>
 
+#include "sddp_engine_test_options.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -266,7 +268,7 @@ TEST_CASE("apply_aperture_chunk_override - cascade level semantics")  // NOLINT
 {
   SUBCASE("no override keeps the inherited values")
   {
-    SDDPOptions o {};
+    SDDPOptions o = gtopt::test::engine_sddp_options();
     o.aperture_chunk_mode = ApertureChunkMode::chunked;
     o.aperture_chunk_size = 4;
     apply_aperture_chunk_override(o, std::nullopt, std::nullopt);
@@ -275,7 +277,7 @@ TEST_CASE("apply_aperture_chunk_override - cascade level semantics")  // NOLINT
   }
   SUBCASE("non-chunked mode drops an inherited K")
   {
-    SDDPOptions o {};
+    SDDPOptions o = gtopt::test::engine_sddp_options();
     o.aperture_chunk_mode = ApertureChunkMode::chunked;
     o.aperture_chunk_size = 4;
     apply_aperture_chunk_override(o, ApertureChunkMode::per_scene, {});
@@ -286,14 +288,14 @@ TEST_CASE("apply_aperture_chunk_override - cascade level semantics")  // NOLINT
   }
   SUBCASE("chunked mode + K at the level")
   {
-    SDDPOptions o {};
+    SDDPOptions o = gtopt::test::engine_sddp_options();
     apply_aperture_chunk_override(o, ApertureChunkMode::chunked, 8);
     CHECK(o.aperture_chunk_mode == ApertureChunkMode::chunked);
     CHECK(o.aperture_chunk_size == 8);
   }
   SUBCASE("legacy K alone under inherited chunked only changes K")
   {
-    SDDPOptions o {};
+    SDDPOptions o = gtopt::test::engine_sddp_options();
     o.aperture_chunk_mode = ApertureChunkMode::chunked;
     o.aperture_chunk_size = 4;
     apply_aperture_chunk_override(o, std::nullopt, 2);
@@ -302,7 +304,7 @@ TEST_CASE("apply_aperture_chunk_override - cascade level semantics")  // NOLINT
   }
   SUBCASE("legacy -1 alone re-selects the mode")
   {
-    SDDPOptions o {};
+    SDDPOptions o = gtopt::test::engine_sddp_options();
     o.aperture_chunk_mode = ApertureChunkMode::per_aperture;
     apply_aperture_chunk_override(o, std::nullopt, -1);
     CHECK_FALSE(o.aperture_chunk_mode.has_value());

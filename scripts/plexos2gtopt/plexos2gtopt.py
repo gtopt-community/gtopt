@@ -928,6 +928,7 @@ def convert_plexos_bundle(options: dict[str, Any]) -> int:
             zero_values=str(options.get("plexos_zero_values") or "explicit"),
             battery_schedules=str(options.get("battery_schedules") or "free"),
             prohibited_zones=str(options.get("prohibited_zones") or "all"),
+            min_stable_level=str(options.get("min_stable_level") or "csv"),
         )
         # Cross-reference PLP's ``embalses.csv`` to patch any reservoir
         # the PLEXOS XML omits but a water-value slope still references

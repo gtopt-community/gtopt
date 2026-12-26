@@ -24,6 +24,7 @@
 #include <gtopt/sddp_method.hpp>
 
 #include "fault_injection.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -85,7 +86,7 @@ TEST_CASE("cut save: fsync / rename failures keep the previous file")  // NOLINT
 {
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 3;
   sddp_opts.convergence_tol = 1e-6;
   SDDPMethod sddp(planning_lp, sddp_opts);
@@ -146,7 +147,7 @@ TEST_CASE("cut save under a file-size cap (spawned)")  // NOLINT
   const fs::path dir {where};
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 3;
   sddp_opts.convergence_tol = 1e-6;
   SDDPMethod sddp(planning_lp, sddp_opts);
@@ -176,7 +177,7 @@ TEST_CASE("cut save: real EFBIG keeps the previous cut files")  // NOLINT
 {
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 3;
   sddp_opts.convergence_tol = 1e-6;
   SDDPMethod sddp(planning_lp, sddp_opts);

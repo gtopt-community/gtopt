@@ -33,6 +33,7 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/sddp_types.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "xres_sddp_case.hpp"
 
 using namespace gtopt;
@@ -51,7 +52,7 @@ struct SxrRun
 
 [[nodiscard]] SDDPOptions sxr_sddp_options(LowMemoryMode mode)
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 200;
   opts.convergence_tol = 1.0e-8;
   opts.convergence_mode = ConvergenceMode::gap_only;

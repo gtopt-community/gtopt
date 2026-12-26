@@ -76,7 +76,7 @@ PLP uses a monolithic Fortran module with procedural bound setting
 the same calculation as data, in one of two forms
 (`--irrigation-option operation_tables=tables|rules`):
 
-- **Operation table** `laja_eltoro` (default of the `plp` model with SDDP):
+- **Operation table** `laja_eltoro` (default):
   the values PLP computes between stages, as named expressions.  See
   [Operation Table](#operation-table-laja_eltoro).
 - **Bound rules**: `bound_rule` segments and `reset_month` on the

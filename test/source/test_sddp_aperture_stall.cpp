@@ -38,6 +38,7 @@
 #include <gtopt/sddp_method.hpp>
 
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -69,7 +70,7 @@ struct StallForcedTimeouts
 /// Plain drops: no elastic retry, no value for a failed aperture.
 auto stall_options(const std::filesystem::path& log_dir) -> SDDPOptions
 {
-  SDDPOptions o;
+  SDDPOptions o = gtopt::test::engine_sddp_options();
   o.max_iterations = stall_max_iterations;
   o.min_iterations = 1;
   o.stationary_window = stall_window;
@@ -106,7 +107,7 @@ TEST_CASE("stalled_on_aperture_drops counts consecutive iterations")  // NOLINT
 
 TEST_CASE("only dropped apertures make a stationary stop stall")  // NOLINT
 {
-  SDDPOptions o;
+  SDDPOptions o = gtopt::test::engine_sddp_options();
   o.min_iterations = 1;
   const auto check = [&](int dropped, int fcuts)
   {

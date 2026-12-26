@@ -37,6 +37,7 @@
 
 #include <boost/container/small_vector.hpp>
 #include <gtopt/basic_types.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/utils.hpp>
 
 namespace spdlog
@@ -152,54 +153,81 @@ struct LpValidationOptions
   // Inline so `note_*` paths stay in the hot path and the compiler
   // can constant-fold the defaults when the option is unset.
 
+  /// Every unset field filled with its default, so that the accessors
+  /// below do not look at the defaults table once per LP coefficient.
+  [[nodiscard]] LpValidationOptions resolved() const noexcept
+  {
+    return {
+        .enable = effective_enable(),
+        .coeff_warn_max = effective_coeff_warn_max(),
+        .coeff_warn_min = effective_coeff_warn_min(),
+        .bound_warn_max = effective_bound_warn_max(),
+        .rhs_warn_max = effective_rhs_warn_max(),
+        .obj_warn_max = effective_obj_warn_max(),
+        .max_warnings_per_kind = effective_max_warnings_per_kind(),
+        .non_finite_fatal = effective_non_finite_fatal(),
+        .aggregate_warnings = effective_aggregate_warnings(),
+        .warn_structural_free = effective_warn_structural_free(),
+    };
+  }
+
   [[nodiscard]] constexpr bool effective_enable() const noexcept
   {
-    return enable.value_or(true);
+    return enable.value_or(DefaultRef<bool> {"lp-matrix.validation", "enable"});
   }
 
   [[nodiscard]] constexpr double effective_coeff_warn_max() const noexcept
   {
-    return coeff_warn_max.value_or(1e10);
+    return coeff_warn_max.value_or(
+        DefaultRef<double> {"lp-matrix.validation", "coeff-warn-max"});
   }
 
   [[nodiscard]] constexpr double effective_coeff_warn_min() const noexcept
   {
-    return coeff_warn_min.value_or(1e-10);
+    return coeff_warn_min.value_or(
+        DefaultRef<double> {"lp-matrix.validation", "coeff-warn-min"});
   }
 
   [[nodiscard]] constexpr double effective_bound_warn_max() const noexcept
   {
-    return bound_warn_max.value_or(1e12);
+    return bound_warn_max.value_or(
+        DefaultRef<double> {"lp-matrix.validation", "bound-warn-max"});
   }
 
   [[nodiscard]] constexpr double effective_rhs_warn_max() const noexcept
   {
-    return rhs_warn_max.value_or(1e12);
+    return rhs_warn_max.value_or(
+        DefaultRef<double> {"lp-matrix.validation", "rhs-warn-max"});
   }
 
   [[nodiscard]] constexpr double effective_obj_warn_max() const noexcept
   {
-    return obj_warn_max.value_or(1e10);
+    return obj_warn_max.value_or(
+        DefaultRef<double> {"lp-matrix.validation", "obj-warn-max"});
   }
 
   [[nodiscard]] constexpr int effective_max_warnings_per_kind() const noexcept
   {
-    return max_warnings_per_kind.value_or(50);
+    return max_warnings_per_kind.value_or(
+        DefaultRef<int> {"lp-matrix.validation", "max-warnings-per-kind"});
   }
 
   [[nodiscard]] constexpr bool effective_non_finite_fatal() const noexcept
   {
-    return non_finite_fatal.value_or(true);
+    return non_finite_fatal.value_or(
+        DefaultRef<bool> {"lp-matrix.validation", "non-finite-fatal"});
   }
 
   [[nodiscard]] constexpr bool effective_aggregate_warnings() const noexcept
   {
-    return aggregate_warnings.value_or(true);
+    return aggregate_warnings.value_or(
+        DefaultRef<bool> {"lp-matrix.validation", "aggregate-warnings"});
   }
 
   [[nodiscard]] constexpr bool effective_warn_structural_free() const noexcept
   {
-    return warn_structural_free.value_or(false);
+    return warn_structural_free.value_or(
+        DefaultRef<bool> {"lp-matrix.validation", "warn-structural-free"});
   }
 };
 

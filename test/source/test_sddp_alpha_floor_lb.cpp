@@ -48,6 +48,8 @@
 #include <gtopt/sddp_options.hpp>
 #include <gtopt/sddp_types.hpp>
 
+#include "sddp_engine_test_options.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -196,7 +198,7 @@ constexpr double alpha_floor_toy_fail_cost = 1000.0;
 [[nodiscard]] SDDPOptions alpha_floor_toy_sddp_options(int max_iterations,
                                                        LowerBoundMode lb_mode)
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = max_iterations;
   opts.min_iterations = max_iterations;
   opts.convergence_tol = 0.0;  // run every iteration
@@ -448,7 +450,7 @@ struct CaudalSoftFloorRun
   planning.options.sddp_options.alpha_floor_mode = floor_mode;
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = max_iterations;
   opts.min_iterations = max_iterations;
   opts.convergence_tol = 0.0;  // run every iteration

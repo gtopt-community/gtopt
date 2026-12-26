@@ -28,6 +28,7 @@
 #include <gtopt/sddp_options.hpp>
 #include <gtopt/sddp_types.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -41,7 +42,7 @@ namespace
     -> std::pair<double, double>
 {
   PlanningLP plp(make_2scene_3phase_hydro_planning(p1, p2));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 15;
   opts.convergence_tol = 1.0e-9;
   opts.stationary_tol = 0.0;
@@ -134,7 +135,7 @@ TEST_CASE(  // NOLINT
   // scene's optimum alone.
   const auto [ub_none, lb_none] = zpm_bounds(0.0, 1.0, CutSharingMode::none);
   REQUIRE(lb_none > 0.0);
-  CHECK(lb_none <= ub_none * (1.0 + 1.0e-6) + 1.0e-6);
+  CHECK(lb_none <= (ub_none * (1.0 + 1.0e-6)) + 1.0e-6);
 
   const auto [ub, lb] = zpm_bounds(0.0, 1.0, CutSharingMode::multicut);
   CAPTURE(ub);
@@ -142,7 +143,7 @@ TEST_CASE(  // NOLINT
   CAPTURE(lb_none);
   // Before the fix the zero-mass scene's varphi_1 (priced 1/2) carried
   // scene 2's future: LB ≈ lb_none + 0.5·future > UB.
-  CHECK(lb <= ub * (1.0 + 1.0e-6) + 1.0e-6);
+  CHECK(lb <= (ub * (1.0 + 1.0e-6)) + 1.0e-6);
   CHECK(lb == doctest::Approx(lb_none).epsilon(1.0e-6));
   CHECK(ub == doctest::Approx(ub_none).epsilon(1.0e-6));
 }

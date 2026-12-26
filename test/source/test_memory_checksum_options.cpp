@@ -34,6 +34,7 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/sddp_types.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -69,7 +70,7 @@ template<typename During, typename After>
   PlanningLP planning_lp(std::move(planning));
 
   const auto& po = planning_lp.options();
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 5;
   opts.convergence_tol = 1e-9;
   opts.stationary_tol = 0.0;

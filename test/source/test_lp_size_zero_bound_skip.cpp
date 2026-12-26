@@ -782,10 +782,11 @@ TEST_CASE(  // NOLINT
 // Output-file layout reminder (see test_output_context.cpp): each
 // `<Class>/<field>_sol.parquet/` is a Hive-partitioned directory with
 // `scene=<s>/phase=<p>/part.parquet` leaf files.  Each leaf table is
-// long: `scenario, stage, block, uid, value` with one row per non-zero
-// cell.  When a P1 skip elides every block for an element — or the value
-// is identically zero — the writer emits **no rows** for that uid (zeros
-// are dropped).  The tests below pin that contract.
+// long: `scenario, stage, block, uid, value` with one row per cell where
+// the variable exists, 0 values included (`output_dense_continuous`,
+// default true).  When a P1 skip elides every block of an element there is
+// no variable and the writer emits **no rows** for that uid.  The tests
+// below pin both.
 // ---------------------------------------------------------------------------
 
 namespace
@@ -809,8 +810,8 @@ namespace
 }
 
 // Long output reader: return the `value` rows whose `uid` column equals
-// `uid`.  Zeros are dropped at write time, so an all-zero element yields an
-// empty vector (the long-form counterpart of "no `uid:N` column").  Handles
+// `uid`: an elided element yields an empty vector (the long-form
+// counterpart of "no `uid:N` column"), an all-zero one its 0 rows.  Handles
 // the int32 (legacy uint16) uid column and the float32 / float64 value column.
 [[nodiscard]] std::vector<double> long_uid_values(const ArrowTable& table,
                                                   int uid)
@@ -917,8 +918,8 @@ TEST_CASE(  // NOLINT
     popts.model_options.demand_fail_cost = 10000.0;
     popts.output_directory = outdir.string();
     popts.output_format = DataFormat::parquet;
-    // Long output: a skipped element emits no rows (its zeros are dropped),
-    // the long-form counterpart of the wide "no `uid:N` column" contract.
+    // Long output: a skipped element emits no rows, the long-form
+    // counterpart of the wide "no `uid:N` column" contract.
 
     const PlanningOptionsLP options(popts);
     SimulationLP sim_lp(simulation, options);
@@ -945,7 +946,7 @@ TEST_CASE(  // NOLINT
   solve_and_write(/*zero_gen_capacity=*/0.0, zero_dir);
 
   // Baseline: `g_zero` (uid 1) is the cheap unit and covers the full 10 MW;
-  // `g_backup` (uid 2) generates 0, so its zero rows are dropped in long.
+  // `g_backup` (uid 2) exists and generates 0: two 0 rows.
   const auto base_dataset = base_dir / "Generator" / "generation_sol.parquet";
   REQUIRE(std::filesystem::exists(leaf_parquet(base_dataset)));
   const auto base_table = parquet_read_table(leaf_parquet_stem(base_dataset));
@@ -955,9 +956,12 @@ TEST_CASE(  // NOLINT
   const auto base_g_backup = long_uid_values(*base_table, 2);
   // Two blocks, one scenario, one stage → two rows for the active unit.
   CHECK(base_g_zero.size() == 2);
-  CHECK(base_g_backup.empty());  // 0 generation → dropped
+  CHECK(base_g_backup.size() == 2);
   for (const auto v : base_g_zero) {
     CHECK(v == doctest::Approx(10.0));
+  }
+  for (const auto v : base_g_backup) {
+    CHECK(v == doctest::Approx(0.0));
   }
 
   // Zero-cap variant: `g_zero` is elided (capacity 0) → no rows for uid 1;
@@ -1046,11 +1050,12 @@ TEST_CASE(  // NOLINT
     };
 
     PlanningOptions popts;
+    popts.model_options.lp_reduction = true;  // tests the elimination feature
     popts.model_options.demand_fail_cost = 10000.0;
     popts.output_directory = outdir.string();
     popts.output_format = DataFormat::parquet;
-    // Long output: a skipped element emits no rows (its zeros are dropped),
-    // the long-form counterpart of the wide "no `uid:N` column" contract.
+    // Long output: a skipped element emits no rows, the long-form
+    // counterpart of the wide "no `uid:N` column" contract.
 
     const PlanningOptionsLP options(popts);
     SimulationLP sim_lp(simulation, options);
@@ -1076,19 +1081,20 @@ TEST_CASE(  // NOLINT
   solve_and_write(/*waterway_capacity=*/100.0, base_dir);
   solve_and_write(/*waterway_capacity=*/0.0, zero_dir);
 
-  // Baseline: the single waterway carries 0 flow (no upstream source), so in
-  // long output its zero rows are dropped — uid 1 has no flow rows, and the
-  // dataset may not be written at all.
+  // Baseline: the single waterway exists and carries 0 flow (no upstream
+  // source): one 0 row per block.
   const auto base_dataset = base_dir / "Waterway" / "flow_sol.parquet";
-  const auto base_pq = leaf_parquet(base_dataset);
-  if (std::filesystem::exists(base_pq)) {
-    const auto base_table = parquet_read_table(leaf_parquet_stem(base_dataset));
-    REQUIRE(base_table.has_value());
-    CHECK(long_uid_values(*base_table, 1).empty());
+  REQUIRE(std::filesystem::exists(leaf_parquet(base_dataset)));
+  const auto base_table = parquet_read_table(leaf_parquet_stem(base_dataset));
+  REQUIRE(base_table.has_value());
+  const auto base_flow = long_uid_values(*base_table, 1);
+  CHECK(base_flow.size() == 2);
+  for (const auto v : base_flow) {
+    CHECK(v == doctest::Approx(0.0));
   }
 
   // Zero-capacity variant: the P1 waterway zero-flow guard elides every
-  // block, so uid 1 likewise has no rows and the dataset may be absent.
+  // block, so uid 1 has no rows and the dataset may be absent.
   const auto zero_dataset = zero_dir / "Waterway" / "flow_sol.parquet";
   const auto zero_pq = leaf_parquet(zero_dataset);
   if (std::filesystem::exists(zero_pq)) {
@@ -1239,14 +1245,15 @@ TEST_CASE(  // NOLINT
   }
 
   // Waterway/flow_sol parquet: the waterway is not elided (fmax=100), but with
-  // the turbine offline the optimal flow is 0 in every block.  In long output
-  // those zeros are dropped, so uid 1 has no flow rows.
+  // the turbine offline the optimal flow is 0 in every block: 0 rows.
   const auto ww_dataset = outdir / "Waterway" / "flow_sol.parquet";
-  const auto ww_pq = leaf_parquet(ww_dataset);
-  if (std::filesystem::exists(ww_pq)) {
-    const auto ww_table = parquet_read_table(leaf_parquet_stem(ww_dataset));
-    REQUIRE(ww_table.has_value());
-    CHECK(long_uid_values(*ww_table, 1).empty());
+  REQUIRE(std::filesystem::exists(leaf_parquet(ww_dataset)));
+  const auto ww_table = parquet_read_table(leaf_parquet_stem(ww_dataset));
+  REQUIRE(ww_table.has_value());
+  const auto ww_flow = long_uid_values(*ww_table, 1);
+  CHECK(ww_flow.size() == 2);
+  for (const auto v : ww_flow) {
+    CHECK(v == doctest::Approx(0.0));
   }
 
   std::filesystem::remove_all(outdir);

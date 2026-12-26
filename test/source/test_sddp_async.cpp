@@ -21,6 +21,7 @@
 #include <gtopt/sddp_options.hpp>
 #include <gtopt/sddp_scene_tracker.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -236,7 +237,7 @@ TEST_CASE("SDDPMethod async - convergence matches sync")  // NOLINT
 
   // ── Synchronous baseline ──
   PlanningLP plp_sync(std::move(planning_sync));
-  SDDPOptions sync_opts;
+  SDDPOptions sync_opts = gtopt::test::engine_sddp_options();
   sync_opts.max_iterations = 20;
   sync_opts.convergence_tol = 1e-4;
   sync_opts.cut_sharing = CutSharingMode::none;
@@ -250,7 +251,7 @@ TEST_CASE("SDDPMethod async - convergence matches sync")  // NOLINT
 
   // ── Asynchronous ──
   PlanningLP plp_async(std::move(planning_async));
-  SDDPOptions async_opts;
+  SDDPOptions async_opts = gtopt::test::engine_sddp_options();
   async_opts.max_iterations = 20;
   async_opts.convergence_tol = 1e-4;
   async_opts.cut_sharing = CutSharingMode::none;
@@ -286,7 +287,7 @@ TEST_CASE("SDDPMethod async - scene_iterations populated")  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 20;
   opts.convergence_tol = 1e-4;
   opts.cut_sharing = CutSharingMode::none;
@@ -311,7 +312,7 @@ TEST_CASE("SDDPMethod async - spread limited by max_async_spread=1")  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 15;
   opts.convergence_tol = 1e-4;
   opts.cut_sharing = CutSharingMode::none;
@@ -339,7 +340,7 @@ TEST_CASE("SDDPMethod async - cut_sharing != none uses sync path")  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 15;
   opts.convergence_tol = 1e-4;
   opts.cut_sharing = CutSharingMode::multicut;
@@ -384,7 +385,7 @@ TEST_CASE(
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 10;
   opts.convergence_tol = 1e-4;
   opts.cut_sharing = CutSharingMode::none;
@@ -404,7 +405,7 @@ TEST_CASE("SDDPMethod async - iteration callback fires")  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 20;
   opts.convergence_tol = 1e-4;
   opts.cut_sharing = CutSharingMode::none;
@@ -437,7 +438,7 @@ TEST_CASE(
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 3;
   opts.convergence_tol = 1e-20;  // impossible to meet
   opts.cut_sharing = CutSharingMode::none;
@@ -479,7 +480,7 @@ TEST_CASE("SDDPMethod async - per-scene output writing")  // NOLINT
 
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 10;
   opts.convergence_tol = 1e-4;
   opts.cut_sharing = CutSharingMode::none;
@@ -522,7 +523,7 @@ TEST_CASE("SDDPMethod async - callback can request early stop")  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 50;
   opts.convergence_tol = 1e-20;  // won't converge naturally
   opts.cut_sharing = CutSharingMode::none;
@@ -547,7 +548,7 @@ TEST_CASE("SDDPMethod async - single scene falls back to sync")  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 15;
   opts.convergence_tol = 1e-4;
   opts.cut_sharing = CutSharingMode::none;
@@ -586,7 +587,7 @@ TEST_CASE(  // NOLINT
     planning.options.output_directory = out.string();
     PlanningLP planning_lp(std::move(planning));
 
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 4;
     opts.min_iterations = 4;
     opts.convergence_tol = 0.0;
@@ -637,7 +638,7 @@ TEST_CASE("SDDPMethod async - upper_bound_net mirrors the sync path")  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 6;
   opts.convergence_tol = 1e-4;
   opts.cut_sharing = CutSharingMode::none;

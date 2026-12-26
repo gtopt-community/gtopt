@@ -19,6 +19,7 @@
 #include <mutex>
 #include <numeric>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -242,6 +243,31 @@ void clear_mindopt_param_error(MDOenv* env)
   std::ignore = MDOgetintparam(env, MDO_INT_PAR_OUTPUT_FLAG, &flag);
 }
 
+/// `SolutionTarget` of MindOpt 2.3.0 (range 0 to 1): a basic solution
+/// (crossover after the IPM) or the interior one (no crossover).
+inline constexpr int k_mdo_target_basic = 0;
+inline constexpr int k_mdo_target_interior = 1;
+
+/// Set `SolutionTarget`; a refusal keeps the former value, so warn (once).
+void set_solution_target(MDOenv* env, int target)
+{
+  const int rc = MDOsetintparam(env, MDO_INT_PAR_SOLUTION_TARGET, target);
+  if (rc == MDO_OKAY) {
+    return;
+  }
+  clear_mindopt_param_error(env);
+  static std::once_flag warned;
+  std::call_once(warned,
+                 [&]
+                 {
+                   SPDLOG_WARN(
+                       "mindopt: SolutionTarget = {} refused (rc {}): "
+                       "solver_options.crossover has no effect",
+                       target,
+                       rc);
+                 });
+}
+
 /// Reset MindOpt parameter @p name to its default (int, double; a string
 /// parameter has no queried default and is left as is).  Undoes the keys
 /// of the `mindopt_warmstart.prm` sibling before a cold solve on a reused
@@ -339,23 +365,25 @@ void apply_options_to_env(MDOenv* env, const SolverOptions& opts)
       break;
     case LPAlgo::barrier:
       MDOsetintparam(env, MDO_INT_PAR_METHOD, 2);  // barrier/IPM
-      // SolutionTarget 0 = basic (crossover), 2 = interior (no crossover).
-      // MindOpt has no primal/dual selector, so any non-none mode → basic.
-      MDOsetintparam(env,
-                     MDO_INT_PAR_SOLUTION_TARGET,
-                     opts.crossover == CrossoverMode::none ? 2 : 0);
       break;
     case LPAlgo::automatic:
       // Explicit request for MindOpt's own choice (Method -1, which may
       // run the IPM): solution target as for barrier.
       MDOsetintparam(env, MDO_INT_PAR_METHOD, -1);  // auto
-      MDOsetintparam(env,
-                     MDO_INT_PAR_SOLUTION_TARGET,
-                     opts.crossover == CrossoverMode::none ? 2 : 0);
       break;
     case LPAlgo::last_algo:
       break;
   }
+
+  // MindOpt has no primal / dual selector: any mode but `none` crosses
+  // over.  Written for every algorithm, so a `none` solve does not leave a
+  // later one on the same env without crossover.
+  const bool may_use_ipm =
+      opts.algorithm == LPAlgo::barrier || opts.algorithm == LPAlgo::automatic;
+  set_solution_target(env,
+                      may_use_ipm && opts.crossover == CrossoverMode::none
+                          ? k_mdo_target_interior
+                          : k_mdo_target_basic);
 
   MDOsetintparam(env, MDO_INT_PAR_OUTPUT_FLAG, opts.log_level > 0 ? 1 : 0);
 
@@ -1239,6 +1267,32 @@ std::optional<Basis> MindOptSolverBackend::get_basis() const
           != MDO_OKAY)
   {
     return std::nullopt;
+  }
+  // After an IPM solve without crossover MindOpt 2.3.0 returns MDO_OKAY and
+  // the slack basis (every row basic).  That basis puts every column at a
+  // bound: with a column strictly inside, it is not the basis of the
+  // solution, so report "none".
+  if (std::ranges::all_of(row_basis, [](int st) { return st == k_mdo_basic; })
+      && std::ranges::none_of(col_basis,
+                              [](int st) { return st == k_mdo_basic; }))
+  {
+    std::vector<double> x(static_cast<std::size_t>(ncols));
+    if (MDOgetdblattrarray(m_model_, MDO_DBL_ATTR_X, 0, ncols, x.data())
+        == MDO_OKAY)
+    {
+      const std::span lb {col_lower(), x.size()};
+      const std::span ub {col_upper(), x.size()};
+      for (std::size_t i = 0; i < x.size(); ++i) {
+        const double tol = 1e-6 * std::max(1.0, std::abs(x[i]));
+        const bool is_free = lb[i] <= -infinity() && ub[i] >= infinity();
+        const bool at_bound = is_free
+            ? std::abs(x[i]) <= tol
+            : x[i] <= lb[i] + tol || x[i] >= ub[i] - tol;
+        if (!at_bound) {
+          return std::nullopt;
+        }
+      }
+    }
   }
   Basis basis;
   basis.col_status.resize(static_cast<std::size_t>(ncols));

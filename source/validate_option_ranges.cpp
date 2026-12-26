@@ -165,8 +165,8 @@ constexpr double k_max_alpha_bound = 1e15;
   std::vector<std::pair<std::string, OptionRange>> out;
   for (const auto& spec : k_default_specs) {
     if (spec.section != section
-        || (spec.type != DefaultType::integer
-            && spec.type != DefaultType::real))
+        || (spec.type != DefaultType::integer && spec.type != DefaultType::real)
+        || spec.file_only)
     {
       continue;
     }

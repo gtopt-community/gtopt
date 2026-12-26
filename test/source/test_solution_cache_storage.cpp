@@ -52,6 +52,7 @@
 #include <gtopt/temp_registry.hpp>
 #include <parquet/arrow/reader.h>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -225,7 +226,7 @@ struct ScsCase
   {
     PlanningLP planning_lp(std::move(planning));
     run.spill_dir_seen = !scs_spill_dirs(out_dir).empty();
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 4;
     sddp_opts.min_iterations = 4;
     sddp_opts.convergence_tol = 0.0;
@@ -654,7 +655,7 @@ TEST_CASE(  // NOLINT
         // A forced exit (signal / terminate) removes it through the
         // temp registry.
         CHECK(temp_registry::is_tracked(dirs.front()));
-        SDDPOptions sddp_opts;
+        SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
         sddp_opts.max_iterations = 1;
         sddp_opts.enable_api = false;
         sddp_opts.low_memory_mode = LowMemoryMode::compress;

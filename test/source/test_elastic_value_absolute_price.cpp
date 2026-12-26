@@ -45,6 +45,7 @@
 
 #include "log_capture.hpp"
 #include "require_value.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -576,7 +577,7 @@ TEST_CASE(  // NOLINT
     planning.options.model_options.elastic_cost_model = Name {model};
     planning.options.model_options.demand_fail_cost = 3000.0;
     PlanningLP plp(std::move(planning));
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 1;
     opts.enable_api = false;
     SDDPMethod sddp(plp, opts);
@@ -618,7 +619,7 @@ TEST_CASE(  // NOLINT
     rsv.energy_equivalent_factor = 0.0;
   }
   PlanningLP plp(std::move(planning));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 1;
   opts.enable_api = false;
   const test::LogCapture logs;
@@ -660,7 +661,7 @@ TEST_CASE(  // NOLINT
   }
   PlanningLP plp(std::move(planning));
   CHECK(plp.options().elastic_voll() == doctest::Approx(1.0));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 5;
   opts.enable_api = false;
   SDDPMethod sddp(plp, opts);
@@ -718,7 +719,7 @@ TEST_CASE(  // NOLINT
   CHECK(validate_planning(planning).errors.empty());
   PlanningLP plp(std::move(planning));
   CHECK(plp.options().elastic_voll() == doctest::Approx(1.0));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 20;
   opts.convergence_tol = 1e-3;
   opts.enable_api = false;
@@ -753,7 +754,7 @@ struct EvaRun
   planning.options.model_options.scale_objective = scale_objective;
   planning.options.model_options.elastic_cost_model = Name {model};
   PlanningLP plp(std::move(planning));
-  SDDPOptions o;
+  SDDPOptions o = gtopt::test::engine_sddp_options();
   o.max_iterations = max_iterations;
   o.convergence_tol = 1e-4;
   o.enable_api = false;

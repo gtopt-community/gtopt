@@ -58,6 +58,7 @@
 #include <gtopt/sddp_types.hpp>
 
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -295,7 +296,7 @@ auto make_atarjea_planning(std::string_view cost_model = "energy",
 auto make_churn_options(double forward_feas_eps, bool skip_implied)
     -> SDDPOptions
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.fcut_skip_implied = skip_implied;
   opts.max_iterations = 1;
   opts.elastic_filter_mode = ElasticFilterMode::multi_cut;

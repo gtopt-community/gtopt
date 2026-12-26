@@ -36,6 +36,7 @@
 #include <vector>
 
 #include <gtopt/as_label.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/collection.hpp>
 #include <gtopt/flow_lp.hpp>
 #include <gtopt/logging.hpp>
@@ -1684,8 +1685,8 @@ auto solve_apertures_for_phase(
             }
 
             // Configure solver log file for this aperture solve.
-            const auto log_mode =
-                aperture_opts.log_mode.value_or(SolverLogMode::nolog);
+            const auto log_mode = aperture_opts.log_mode.value_or(
+                DefaultRef<SolverLogMode> {"solver", "log-mode"});
             if (log_mode == SolverLogMode::detailed && !log_directory.empty()) {
               clone.set_log_file((std::filesystem::path(log_directory)
                                   / as_label(clone.solver_name(),

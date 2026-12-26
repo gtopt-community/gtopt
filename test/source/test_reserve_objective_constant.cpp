@@ -29,6 +29,7 @@
 #include <gtopt/system_lp.hpp>
 
 #include "fixture_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 
 using namespace gtopt;
 
@@ -354,7 +355,7 @@ namespace
 [[nodiscard]] SDDPIterationResult solve_sddp(double urmax, bool soft)
 {
   PlanningLP plp(make_reserve_sddp_planning(urmax, soft));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 4;
   opts.convergence_tol = 1.0e-6;
   opts.enable_api = false;

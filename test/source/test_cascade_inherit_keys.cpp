@@ -37,6 +37,7 @@
 #include <gtopt/sddp_method.hpp>
 
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -107,7 +108,7 @@ auto inherit_keys_level_method(int max_iters) -> CascadeLevelMethod
 
 auto inherit_keys_base_sddp_opts() -> SDDPOptions
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 60;
   opts.convergence_tol = 1e-6;
   opts.apertures = std::vector<Uid> {};

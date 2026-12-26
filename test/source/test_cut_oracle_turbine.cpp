@@ -27,6 +27,7 @@
 #include <gtopt/sddp_types.hpp>
 
 #include "cut_oracle_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -124,7 +125,7 @@ TEST_SUITE("sddp_validity")
     SUBCASE("plain Benders backward")
     {
       PlanningLP plp(cut_oracle_make_pfac_planning(11.0, 5.0));
-      SDDPOptions opts;
+      SDDPOptions opts = gtopt::test::engine_sddp_options();
       opts.max_iterations = 8;
       opts.convergence_tol = 0.0;
       opts.stationary_tol = 0.0;
@@ -137,7 +138,7 @@ TEST_SUITE("sddp_validity")
     SUBCASE("aperture backward")
     {
       PlanningLP plp(cut_oracle_make_pfac_planning(11.0, 5.0));
-      SDDPOptions opts;
+      SDDPOptions opts = gtopt::test::engine_sddp_options();
       opts.max_iterations = 8;
       opts.convergence_tol = 0.0;
       opts.stationary_tol = 0.0;

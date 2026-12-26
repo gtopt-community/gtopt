@@ -27,6 +27,7 @@
 #include <gtopt/output_plan.hpp>
 #include <gtopt/reservoir_lp.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -202,7 +203,7 @@ TEST_CASE(  // NOLINT
   const auto run = [](OptInt cap)
   {
     PlanningLP planning_lp(opmc_planning(cap), opmc_flat_opts());
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 4;
     sddp_opts.convergence_tol = 1e-6;
     sddp_opts.enable_api = false;

@@ -23,6 +23,7 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/sddp_types.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -49,7 +50,7 @@ struct StopRun
   planning.options.sddp_options.forward_infeas_rollback = true;
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 4;
   opts.min_iterations = 4;  // never converge before the stop
   opts.convergence_tol = 0.0;

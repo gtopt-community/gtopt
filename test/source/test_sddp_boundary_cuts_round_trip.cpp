@@ -39,6 +39,7 @@
 #include <gtopt/sddp_types.hpp>  // register_alpha_variables
 
 #include "require_value.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -120,7 +121,7 @@ void run_boundary_cut_round_trip(double scale_obj, double col_scale)
     ofs << "1,0," << phys_rhs << "," << phys_coeff << "\n";
   }
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.boundary_cuts_mode = BoundaryCutsMode::separated;
   opts.boundary_max_iterations = 0;
   // This test asserts raw RHS byte-identity through the load

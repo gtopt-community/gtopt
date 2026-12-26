@@ -10,6 +10,8 @@ from typing import Any
 
 import pytest
 
+from gtopt_shared.agreement_files import month_ends
+
 from ..laja_agreement import LajaAgreement
 from ..maule_agreement import MauleAgreement
 from ..operation_table import evaluate_tables, maule_plp_tables
@@ -130,10 +132,15 @@ def test_maule_rights_take_every_stage_value_from_the_tables(tmp_path):
     assert "maule_deficit_cubierto_2" not in text
 
 
-def test_maule_reserve_rows_are_stage_rows_as_in_plp(tmp_path):
+@pytest.mark.parametrize(
+    ("rows", "floor"),
+    [("stage_end", "129.0"), ("month_end", "operation_table('maule_regimen').piso")],
+)
+def test_maule_reserve_rows_are_stage_rows_as_in_plp(tmp_path, rows, floor):
     """PLP: one end-of-stage volume and one ledger row per stage."""
-    text = " ".join(_pampl(_maule(), tmp_path).split())
-    assert "reservoir('LMAULE').efin >= " in text
+    maule = _maule(irrigation_options={"maule_reserve_rows": rows})
+    text = " ".join(_pampl(maule, tmp_path).split())
+    assert f"reservoir('LMAULE').efin >= {floor}" in text
     assert "reservoir('LMAULE').energy >= " not in text
     for use in ("elec", "riego"):
         assert (
@@ -141,6 +148,30 @@ def test_maule_reserve_rows_are_stage_rows_as_in_plp(tmp_path):
             f".extraction = sum{{b in stage}} dur[b] *"
             f" flow_right('maule_gasto_ordinario_{use}').flow;"
         ) in text
+
+
+def test_maule_floor_holds_when_the_month_closes():
+    """Weekly stages: the reserve is required in the last week of the month."""
+    assert month_ends([5, 5, 6, 7]) == [0.0, 1.0, 1.0, 1.0]
+    assert not month_ends([])
+    maule = _maule(irrigation_options={"maule_reserve_rows": "month_end"})
+    table = _by_name(maule.operation_tables)["maule_regimen"]
+    assert table["per_stage"]["cierra_mes"] == month_ends(list(_MONTHS))
+    params = table["params"]
+    probe = {
+        "name": "probe",
+        "params": {k: params[k] for k in ("v_util_min", "v_extraord")},
+        "per_stage": {"cierra_mes": [0.0, 1.0]},
+        "inputs": {},
+        "outputs": [next(o for o in table["outputs"] if o["name"] == "piso")],
+    }
+
+    def floor(stage: int) -> float:
+        out = evaluate_tables([probe], stage, {"month": 5.0}, lambda _: 0.0, None)
+        return out["probe.piso"]
+
+    assert floor(0) == pytest.approx(params["v_util_min"])
+    assert floor(1) == pytest.approx(129.0)
 
 
 def test_maule_reserve_rows_per_block(tmp_path):

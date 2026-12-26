@@ -267,13 +267,25 @@ ITEMS: dict[str, IrrigationItem] = {
         ),
         IrrigationItem(
             "laja_district_deficit",
-            agreement="per_block",
+            agreement="stage_average",
             plp="stage_average",
             choices=("per_block", "stage_average"),
             summary=(
                 "Laja district demand and deficit: per_block | "
                 "stage_average (delivery free over the blocks, deficit on "
                 "the average, genpdlajam.f:302)"
+            ),
+        ),
+        IrrigationItem(
+            "laja_delivery_shape",
+            agreement="per_block",
+            plp="per_block",
+            choices=("per_block", "stage_uniform"),
+            summary=(
+                "Laja irrigation deliveries over the blocks of a stage: "
+                "per_block (free, genpdlajam.f:302) | stage_uniform (one "
+                "constant flow per stage, as PLP does in the Maule); the "
+                "Maule twin is res105_shape"
             ),
         ),
         IrrigationItem(
@@ -368,16 +380,21 @@ ITEMS: dict[str, IrrigationItem] = {
         ),
         IrrigationItem(
             "maule_reserve_rows",
-            agreement="per_block",
+            agreement="month_end",
             plp="stage_end",
-            choices=("per_block", "stage_end"),
+            choices=("per_block", "stage_end", "month_end"),
             summary=(
                 "Laguna del Maule extraordinary reserve and ordinary-reserve "
                 "ledgers: per_block (the volume and the balances hold in "
-                "every block, accrual <= the share of the inflow) | "
+                "every block, accrual <= the share of the inflow; on a "
+                "typical day a shortage at its start is repeated every day "
+                "of the month, which multiplies the water value) | "
                 "stage_end (PLP: one row per stage on the final volume, use "
                 "and accrual of the whole stage, accrual = the share of the "
-                "inflow, genpdmaule.f:300-329)"
+                "inflow, genpdmaule.f:300-329) | month_end (stage_end, with "
+                "the lake floor only in the stage that closes a month: the "
+                "same with monthly stages, free inside the month with "
+                "weekly ones)"
             ),
         ),
         IrrigationItem(
@@ -462,7 +479,7 @@ ITEMS: dict[str, IrrigationItem] = {
         ),
         IrrigationItem(
             "operation_tables",
-            agreement="rules",
+            agreement="tables",
             plp="tables",
             choices=("rules", "tables"),
             summary=(
@@ -471,7 +488,9 @@ ITEMS: dict[str, IrrigationItem] = {
                 "tables (operation_table_array, computed from the stage-start "
                 "state and each hydrology's inflow as FijaMaule / FijaLajaM "
                 "do) | rules (stage-start bound rules, calendar resets and "
-                "inflow rules)"
+                "inflow rules; each month's use of a granted right is also "
+                "capped at the rule of the stage-start volume, without the "
+                "inflow share of the month)"
             ),
         ),
         IrrigationItem(
@@ -578,7 +597,8 @@ ITEMS: dict[str, IrrigationItem] = {
             summary=(
                 "Res. 105 delivery over the blocks of a stage: per_block "
                 "(free, stage balance only) | stage_uniform (one constant "
-                "flow per stage, PLP qa105 / qri, genpdmaule.f:476-487)"
+                "flow per stage, PLP qa105 / qri, genpdmaule.f:476-487); "
+                "the Laja twin is laja_delivery_shape"
             ),
         ),
         IrrigationItem(

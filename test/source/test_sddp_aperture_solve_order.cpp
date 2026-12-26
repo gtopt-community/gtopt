@@ -27,6 +27,7 @@
 #include <gtopt/sddp_options.hpp>
 
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -85,7 +86,7 @@ TEST_CASE(  // NOLINT
     auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
     PlanningLP planning_lp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = kIters;
     sddp_opts.convergence_tol = 1e-9;
     sddp_opts.stationary_tol = 0.0;
@@ -145,7 +146,7 @@ TEST_CASE(  // NOLINT
     };
     PlanningLP planning_lp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 8;
     sddp_opts.convergence_tol = 1e-9;
     sddp_opts.stationary_tol = 0.0;
@@ -468,7 +469,7 @@ TEST_CASE(  // NOLINT
   const auto run = [&](std::string_view order)
   {
     PlanningLP plp(make_dry_first_aperture_planning(order));
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 3;
     opts.min_iterations = 3;
     opts.convergence_tol = 0.0;

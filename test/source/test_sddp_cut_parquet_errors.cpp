@@ -40,6 +40,7 @@
 #include <parquet/arrow/reader.h>
 #include <parquet/arrow/writer.h>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -100,7 +101,7 @@ auto cpq_make_saved_cuts(std::string_view tag) -> CpqSavedCuts
 {
   auto plp_ptr = std::make_unique<PlanningLP>(make_3phase_hydro_planning());
   auto& plp = *plp_ptr;
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 3;
   opts.convergence_tol = 1e-6;
   opts.enable_api = false;

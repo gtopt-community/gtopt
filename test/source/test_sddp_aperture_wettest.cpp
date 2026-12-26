@@ -75,6 +75,7 @@
 #include <gtopt/sparse_row.hpp>
 
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -725,7 +726,7 @@ enum class WtfFlood : std::uint8_t
     wtf_add_flood_aperture(planning, wtf_flood_position(flood));
   }
   PlanningLP plp(std::move(planning));
-  SDDPOptions o;
+  SDDPOptions o = gtopt::test::engine_sddp_options();
   o.max_iterations = max_iterations;
   o.forward_crossover_with_simulation = true;
   o.convergence_tol = 1e-4;
@@ -937,7 +938,7 @@ TEST_CASE(  // NOLINT
   planning.options.lp_matrix_options.solver_name = solver;
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions o;
+  SDDPOptions o = gtopt::test::engine_sddp_options();
   o.max_iterations = 1;
   o.convergence_tol = 1e-4;
   o.enable_api = false;
@@ -1035,7 +1036,7 @@ TEST_CASE(  // NOLINT
   planning.options.lp_matrix_options.solver_name = solver;
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions o;
+  SDDPOptions o = gtopt::test::engine_sddp_options();
   o.max_iterations = 1;
   o.convergence_tol = 1e-4;
   o.enable_api = false;

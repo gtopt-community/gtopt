@@ -121,6 +121,8 @@ public:
   static constexpr std::string_view ExclusionName {"exclusion"};
   static constexpr std::string_view RampUpName {"ramp_up"};
   static constexpr std::string_view RampDownName {"ramp_down"};
+  static constexpr std::string_view ReserveRampUpName {"reserve_ramp_up"};
+  static constexpr std::string_view ReserveRampDownName {"reserve_ramp_down"};
   static constexpr std::string_view SegmentName {"segment"};
   static constexpr std::string_view MinUpTimeName {"min_up_time"};
   static constexpr std::string_view MinDownTimeName {"min_down_time"};
@@ -630,6 +632,9 @@ private:
   STBIndexHolder<RowIndex> exclusion_rows_;
   STBIndexHolder<RowIndex> ramp_up_rows_;
   STBIndexHolder<RowIndex> ramp_down_rows_;
+  /// Reserve + ramp rows of `Commitment.reserve_ramp_minutes`.
+  STBIndexHolder<RowIndex> reserve_ramp_up_rows_;
+  STBIndexHolder<RowIndex> reserve_ramp_down_rows_;
 
   // Piecewise-heat-rate cols and linking rows were removed from
   // CommitmentLP on 2026-05-20 — that responsibility lives in
@@ -714,6 +719,24 @@ private:
   [[nodiscard]] bool power_based_applies(const StageLP& stage,
                                          bool point,
                                          bool expandable);
+  /// Ramp rows of one block, as read by `add_reserve_ramp_rows`.
+  struct RampBlock
+  {
+    BlockUid buid {};
+    std::optional<RowIndex> up {};  ///< ramp-up row (C4 / PB5)
+    std::optional<RowIndex> down {};  ///< ramp-down row (C5 / PB6)
+    double step {0.0};  ///< time the ramp row spans [h]
+    /// Start-up column when the row holds a start in this block (C4).
+    std::optional<ColIndex> start_col {};
+  };
+  /// `Commitment.reserve_ramp_minutes`: for every ramp row, the same row
+  /// over tau plus the online reserve of the generator (paper form:
+  /// Morales-España et al. 2016, eqs. 15-16, with the ramp shared).
+  void add_reserve_ramp_rows(const SystemContext& sc,
+                             const ScenarioLP& scenario,
+                             const StageLP& stage,
+                             LinearProblem& lp,
+                             std::span<const RampBlock> ramp_blocks);
   void add_power_based(SystemContext& sc,
                        const ScenarioLP& scenario,
                        const StageLP& stage,

@@ -20,6 +20,7 @@
 #include <vector>
 
 #include <daw/json/daw_json_link.h>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/cascade_model_options.hpp>
 #include <gtopt/enum_option.hpp>
 #include <gtopt/json/json_model_options.hpp>
@@ -285,7 +286,7 @@ bool inherited_lossless_defeats(const ModelOptions& declared,
   const bool asks_losses = declared.use_line_losses.value_or(
       declared.line_losses_mode.value_or("none") != "none");
   return asks_losses && !declared.lossless.has_value()
-      && merged.lossless.value_or(false);
+      && merged.lossless.value_or(DefaultRef<Bool> {"model", "lossless"});
 }
 
 auto resolve_inherited_line_loss_mode(const std::optional<ModelOptions>& level,

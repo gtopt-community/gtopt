@@ -32,6 +32,7 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/sparse_row.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -276,7 +277,7 @@ auto apc_run(ApertureFcutCellCut mode,
     planning.options.sddp_options.aperture_drop_floor_alpha_min = true;
   }
   PlanningLP plp(std::move(planning));
-  SDDPOptions o;
+  SDDPOptions o = gtopt::test::engine_sddp_options();
   o.max_iterations = 6;
   o.convergence_tol = 1e-6;
   o.enable_api = false;

@@ -30,6 +30,7 @@
 #include <gtopt/planning_lp.hpp>
 
 #include "cascade_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 
 using namespace gtopt;
 
@@ -62,7 +63,8 @@ namespace
   };
 
   PlanningLP planning_lp(std::move(planning));
-  CascadePlanningMethod solver(SDDPOptions {}, std::move(cascade));
+  CascadePlanningMethod solver(gtopt::test::engine_sddp_options(),
+                               std::move(cascade));
   const SolverOptions lp_opts;
   REQUIRE(solver.solve(planning_lp, lp_opts).has_value());
   REQUIRE(solver.level_stats().size() == 2);

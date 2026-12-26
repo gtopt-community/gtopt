@@ -49,6 +49,7 @@
 #include <gtopt/validate_planning.hpp>
 
 #include "json_parse_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 
 using namespace gtopt;
 
@@ -189,7 +190,7 @@ struct ApwRun
   REQUIRE(validate_planning(planning).ok());
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 12;
   sddp_opts.convergence_tol = 1e-12;
   sddp_opts.stationary_tol = 0.0;

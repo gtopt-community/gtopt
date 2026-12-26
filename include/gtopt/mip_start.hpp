@@ -34,6 +34,7 @@
 #include <vector>
 
 #include <gtopt/basis.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/domain_rules.hpp>
 #include <gtopt/error.hpp>
 #include <gtopt/mip_start_dive.hpp>
@@ -209,7 +210,10 @@ inline constexpr double mip_start_floor_multiplier_tolerance = 1e-6;
 /// columns of the CEN 168 h week (1e-6 of its ~2.4e7 MWh demand, ~1e4 USD
 /// at the 467 USD/MWh failure cost, 1e-5 of the objective), far below the
 /// MIP gap.
-inline constexpr double mip_start_default_floor_tolerance = 1e-3;
+inline constexpr DefaultRef<double> mip_start_default_floor_tolerance {
+    "monolithic.mip-start.unserved-guard",
+    "tolerance",
+};
 
 struct MipStartReport
 {
@@ -228,6 +232,8 @@ struct MipStartReport
   std::optional<double> start_obj {};
   int repair_rounds {0};  ///< dive elastic-repair rounds run
   bool sub_mip_used {false};  ///< the dive's repair sub-MIP produced the start
+  int sub_mip_widenings {0};  ///< times its free cells were proven too few
+  int held_cells {0};  ///< cells proven useless and held in the last rounds
   /// The verified start is an exact vertex (`dive.polish_vertex`).
   bool start_vertex {false};
   /// Seconds of the vertex polish (unset = it did not run).

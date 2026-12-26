@@ -380,14 +380,20 @@ def test_curtailment_no_profiles(tmp_path: Path) -> None:
 
 
 def test_curtailment_without_generation_stream(tmp_path: Path) -> None:
-    _wide(tmp_path, "GeneratorProfile/spillover_sol", {"block": [1], "uid:1": [0.0]})
+    _wide(tmp_path, "GeneratorProfile/spillover_sol", {"block": [1], "uid:1": [2.0]})
     planning = {
         "system": {"generator_profile_array": [{"uid": 1, "name": "p", "generator": 5}]}
     }
     findings, data = ck.check_renewable_curtailment(tmp_path, planning)
-    assert data == {"p": 0.0}
-    assert "no renewable curtailment" in findings[0].message
+    assert data == {"p": 2.0}
+    assert "renewable curtailment detected" in findings[0].message
     assert "uid:5" in findings[1].message
+    # nothing curtailed: the profile is not listed
+    _wide(tmp_path, "GeneratorProfile/spillover_sol", {"block": [1], "uid:1": [0.0]})
+    findings, data = ck.check_renewable_curtailment(tmp_path, planning)
+    assert data == {"p": 0.0}
+    assert len(findings) == 1
+    assert "no renewable curtailment" in findings[0].message
 
 
 def test_loss_arbitrage_wrapper(

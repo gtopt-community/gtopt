@@ -20,6 +20,7 @@
 #include <tuple>
 #include <utility>
 
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/csv_table_writer.hpp>
 #include <gtopt/reserve_market_book.hpp>
 #include <gtopt/reserve_market_raw.hpp>
@@ -77,15 +78,24 @@ RawOfferOptions RawOfferOptions::from(const ReserveMarketOptions& o,
                                       bool confidential)
 {
   RawOfferOptions r;
-  r.bands_error = o.raw_bands.value_or("first") == "error";
+  r.bands_error = o.raw_bands.value_or(
+                      DefaultRef<std::string> {"reserve-market", "raw-bands"})
+      == "error";
   r.offer_quantity = o.use_offer_quantity();
-  r.drop_zero_price = o.raw_zero_price.value_or("keep") == "drop";
+  r.drop_zero_price = o.raw_zero_price.value_or(DefaultRef<std::string> {
+                          "reserve-market", "raw-zero-price"})
+      == "drop";
   // Default: an error in the clear (fix the mapping), discard under
   // confidential mode (the rows go to the sealed audit only).
   r.discard_invalid =
-      o.raw_invalid_rows.value_or(confidential ? "discard" : "error")
+      o.raw_invalid_rows.value_or(
+          confidential
+              ? DefaultRef<std::string> {"reserve-market",
+                                         "raw-invalid-rows-confidential"}
+              : DefaultRef<std::string> {"reserve-market", "raw-invalid-rows"})
       == "discard";
-  r.hour_base = static_cast<double>(o.raw_hour_base.value_or(0));
+  r.hour_base = static_cast<double>(o.raw_hour_base.value_or(
+      DefaultRef<Int> {"reserve-market", "raw-hour-base"}));
   r.confidential = confidential;
   return r;
 }

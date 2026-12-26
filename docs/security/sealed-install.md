@@ -122,7 +122,7 @@ which a planning solver does not need. Instead,
 from `tools/dep_audit.lock`, tarball SHA-512 pinned; no S3/GCS/OTel/curl)
 and HiGHS into a prefix.  The HiGHS is the gtopt fork every release
 ships, [gtopt-community/HiGHS-dse](https://github.com/gtopt-community/HiGHS-dse)
-tag `gtopt-1.16.1-dse.8` (MIT; upstream ERGO-Code HiGHS 1.16.1 plus DSE
+tag `gtopt-1.16.1-dse.9` (MIT; upstream ERGO-Code HiGHS 1.16.1 plus DSE
 weight carry-over and the MIP user interrupt forwarded to the inner LP
 solves), cloned at the tag and checked against the commit pinned in
 `tools/highs_pin.sh`, built with HiPO:
@@ -287,7 +287,7 @@ least **one LP solver** and the **built-in sparse LU**.
 
 - LP solver: HiGHS is the guaranteed one. Only when the build produced
   no solver plugin at all, the script builds the pinned HiGHS (the
-  fork `gtopt-1.16.1-dse.8` of `tools/highs_pin.sh`, commit-verified, `tools/build_sealed_deps.sh --highs-only`, shared) and
+  fork `gtopt-1.16.1-dse.9` of `tools/highs_pin.sh`, commit-verified, `tools/build_sealed_deps.sh --highs-only`, shared) and
   its plugin: the only extra build it ever does (`--no-fetch-highs`
   turns it off; then no solver = failure; `--highs-src` for an offline
   checkout). The installed `gtopt --solvers` must list at least one

@@ -36,6 +36,7 @@
 #include <variant>
 #include <vector>
 
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/field_sched.hpp>
 #include <gtopt/logging.hpp>
 #include <gtopt/planning_lp.hpp>
@@ -808,7 +809,8 @@ void check_state_bound_rules(ValidationResult& result,
   if (!opts.effective_state_bound_rule_check()) {
     return;
   }
-  const auto method = planning.options.method.value_or(MethodType::monolithic);
+  const auto method = planning.options.method.value_or(
+      DefaultRef<MethodType> {"planning", "method"});
   if (method == MethodType::monolithic) {
     return;
   }

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include <gtopt/active_ref.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/demand_lp.hpp>
 #include <gtopt/expansion_capacity_bound.hpp>
 #include <gtopt/generator_lp.hpp>
@@ -1201,7 +1202,9 @@ bool LineLP::add_to_lp(SystemContext& sc,
   // Base-case hard limits for the contingency check (recorded only when
   // `contingency_mode` is on; the LP is the same either way).
   const bool record_normal_limit =
-      sc.options().model_options().contingency_mode.value_or("off") != "off";
+      sc.options().model_options().contingency_mode.value_or(
+          DefaultRef<std::string> {"model", "contingency-mode"})
+      != "off";
   BIndexHolder<std::pair<double, double>> nlim_b;
   std::vector<bool> span_critical(dlr_on ? m_dlr_->spans().size() : 0, false);
   if (soft_cap_enabled) {
@@ -2190,8 +2193,11 @@ bool LineLP::add_to_lp(SystemContext& sc,
   // change either way).  ac_opf_mode alone used to find no terms and
   // skipped every block as "no AC network".
   if (const auto& mo = sc.options().model_options();
-      mo.ac_check.value_or("off") != "off"
-      || mo.ac_opf_mode.value_or("off") != "off")
+      mo.ac_check.value_or(DefaultRef<std::string> {"model", "ac-check"})
+          != "off"
+      || mo.ac_opf_mode.value_or(
+             DefaultRef<std::string> {"model", "ac-opf-mode"})
+          != "off")
   {
     const auto coef =
         [&](const BIndexHolder<RowIndex>& rows, BlockUid buid, ColIndex col)

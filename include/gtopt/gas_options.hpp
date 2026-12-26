@@ -21,27 +21,11 @@
 #pragma once
 
 #include <gtopt/basic_types.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/utils.hpp>
 
 namespace gtopt
 {
-
-/// Default gas specific gravity (air = 1).
-inline constexpr double kDefaultGasSpecificGravity = 0.6;
-/// Default flowing gas temperature [K].
-inline constexpr double kDefaultGasTemperature = 288.15;
-/// Default gas compressibility factor Z.
-inline constexpr double kDefaultGasCompressibility = 0.9;
-/// Default SLP stopping tolerance on the relative flow change.
-inline constexpr double kDefaultSlpTolerance = 1e-4;
-/// Default SLP damping ω.
-inline constexpr double kDefaultSlpDamping = 0.5;
-/// Default minimum |f₀| as a fraction of fmax.
-inline constexpr double kDefaultSlpMinFlow = 1e-3;
-/// Default first-pass |f₀| as a fraction of fmax.
-inline constexpr double kDefaultSlpInitialFlow = 0.1;
-/// Default SLP proximal cost ρ [$ / flow unit / h] on |f̄ − f₀|.
-inline constexpr double kDefaultSlpProximalCost = 1e-6;
 
 /**
  * @struct GasOptions
@@ -75,45 +59,51 @@ struct GasOptions
 
   [[nodiscard]] constexpr double specific_gravity() const noexcept
   {
-    return gas_specific_gravity.value_or(kDefaultGasSpecificGravity);
+    return gas_specific_gravity.value_or(
+        DefaultRef<double> {"gas", "gas-specific-gravity"});
   }
   [[nodiscard]] constexpr double temperature() const noexcept
   {
-    return gas_temperature.value_or(kDefaultGasTemperature);
+    return gas_temperature.value_or(
+        DefaultRef<double> {"gas", "gas-temperature"});
   }
   [[nodiscard]] constexpr double z() const noexcept
   {
-    return compressibility.value_or(kDefaultGasCompressibility);
+    return compressibility.value_or(
+        DefaultRef<double> {"gas", "compressibility"});
   }
 
   [[nodiscard]] constexpr int slp_max_iterations() const noexcept
   {
-    return slp_iterations.value_or(0);
+    return slp_iterations.value_or(DefaultRef<int> {"gas", "slp-iterations"});
   }
   [[nodiscard]] constexpr double slp_tol() const noexcept
   {
-    return slp_tolerance.value_or(kDefaultSlpTolerance);
+    return slp_tolerance.value_or(DefaultRef<double> {"gas", "slp-tolerance"});
   }
   [[nodiscard]] constexpr double slp_omega() const noexcept
   {
-    return slp_damping.value_or(kDefaultSlpDamping);
+    return slp_damping.value_or(DefaultRef<double> {"gas", "slp-damping"});
   }
   [[nodiscard]] constexpr double slp_min_flow_fraction() const noexcept
   {
-    return slp_min_flow.value_or(kDefaultSlpMinFlow);
+    return slp_min_flow.value_or(DefaultRef<double> {"gas", "slp-min-flow"});
   }
   [[nodiscard]] constexpr double slp_initial_flow_fraction() const noexcept
   {
-    return slp_initial_flow.value_or(kDefaultSlpInitialFlow);
+    return slp_initial_flow.value_or(
+        DefaultRef<double> {"gas", "slp-initial-flow"});
   }
 
   [[nodiscard]] constexpr double slp_proximal_cost_value() const noexcept
   {
-    return slp_proximal_cost.value_or(kDefaultSlpProximalCost);
+    return slp_proximal_cost.value_or(
+        DefaultRef<double> {"gas", "slp-proximal-cost"});
   }
   [[nodiscard]] constexpr bool linepack_is_cyclic() const noexcept
   {
-    return linepack_cyclic.value_or(true);
+    return linepack_cyclic.value_or(
+        DefaultRef<bool> {"gas", "linepack-cyclic"});
   }
 
   void merge(const GasOptions& other)

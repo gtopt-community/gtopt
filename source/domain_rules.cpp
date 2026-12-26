@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <unordered_set>
 
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/domain_rules.hpp>
 #include <gtopt/monolithic_options.hpp>
 
@@ -304,20 +305,26 @@ DomainRulePipeline make_default_domain_rules(const MipStartDomainRules& opts,
   if (!seed.empty()) {
     pipeline.add(std::make_unique<SeedCommitmentRule>(std::move(seed)));
   }
-  if (opts.min_up_down.value_or(true)) {
+  if (opts.min_up_down.value_or(DefaultRef<Bool> {
+          "monolithic.mip-start.domain-rules", "min-up-down"}))
+  {
     pipeline.add(std::make_unique<MinUpDownRule>());
   }
   // Peak-injection bias runs AFTER run-length repair: it only forces u ON at
   // peak (never OFF), so it cannot create a sub-min-up run; a following pass of
   // MinUpDownRule (max_passes > 1) would absorb any min-down it shortens.
-  if (opts.peak_injection.enabled.value_or(true)) {
+  if (opts.peak_injection.enabled.value_or(DefaultRef<Bool> {
+          "monolithic.mip-start.domain-rules.peak-injection", "enabled"}))
+  {
     pipeline.add(std::make_unique<PeakInjectionRule>());
   }
   // Commitment-logic repair runs LAST: it derives the startup/shutdown (v/w)
   // binaries from the FINAL status (u), so it must see every preceding rule's
   // u edits.  Without it the independently-rounded v/w violate the C1 logic
   // equality and CHECKFEAS rejects the whole start.
-  if (opts.commitment_logic.value_or(true)) {
+  if (opts.commitment_logic.value_or(DefaultRef<Bool> {
+          "monolithic.mip-start.domain-rules", "commitment-logic"}))
+  {
     pipeline.add(std::make_unique<CommitmentLogicRule>());
   }
   // Future domain rules register here — each one encodes more

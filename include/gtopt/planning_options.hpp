@@ -125,11 +125,12 @@ struct PlanningOptions
    * (`0` or `-1`) to disable rounding and store the full IEEE-754 binary, e.g.
    * when verifying bit-for-bit reproducibility of dispatch outputs. */
   OptInt output_round_decimals {};
-  /** @brief Sparse result streams (`_sol`, `_cost`; not duals, not dense
-   *  integer streams) drop a row whose STORED value is 0 after rounding /
-   *  narrowing, not only an exact solver 0 (default true).  Solver noise
-   *  below the rounding grid (1e-13 MW of unserved load, 1e-59 costs)
-   *  otherwise becomes explicit 0 rows.  `false` = the former writer. */
+  /** @brief Sparse result streams (`_sol` / `_cost` with
+   *  `output_dense_continuous` / `output_dense_integer` = false; never a
+   *  dense stream or a dual) drop a row whose STORED value is 0 after rounding
+   * / narrowing, not only an exact solver 0 (default true).  Solver noise below
+   * the rounding grid (1e-13 MW of unserved load, 1e-59 costs) otherwise
+   * becomes explicit 0 rows.  `false` = the former writer. */
   OptBool output_drop_rounded_zeros {};
   /** @brief Write a result file for a stream without rows (schema +
    *  footer only; default true, as before).  `false` (opt-in): no file,
@@ -221,15 +222,25 @@ struct PlanningOptions
   /** @brief Write the `_sol` streams of integer / binary LP columns
    *  DENSE, zeros included (default true).
    *
-   *  Primal `_sol` / `_cost` tables omit exact zeros (a missing row means
-   *  zero).  For a binary stream that hides the information: an off unit
-   *  (`Commitment/status`) or an open line (`LineCommitment/status`) has
-   *  no row at all.  With this option on, every `_sol` stream whose LP
-   *  column was declared integer (plus the binary-domain commitment
-   *  streams of a relaxed element / continuous phase) keeps its zero
-   *  rows, like the dual tables.  Continuous streams stay sparse.
-   *  `false` restores the former all-sparse output byte for byte. */
+   *  A sparse table hides an off unit (`Commitment/status`) or an open
+   *  line (`LineCommitment/status`): it has no row at all.  With this
+   *  option on, every `_sol` stream whose LP column was declared integer
+   *  (plus the binary-domain commitment streams of a relaxed element /
+   *  continuous phase) keeps its zero rows, like the dual tables.
+   *  `false` drops them.  Every other `_sol` / `_cost` stream follows
+   *  `output_dense_continuous`. */
   OptBool output_dense_integer {};
+  /** @brief Write the `_sol` streams of continuous LP columns and every
+   *  `_cost` stream DENSE, zeros included (default true).
+   *
+   *  One row per (scenario, stage, block) where the element has the
+   *  variable, so a plain average over the rows is right and "is 0" can
+   *  be told from "does not exist there": a cell without the variable
+   *  (inactive stage, column never built) still has no row.  A dense
+   *  stream keeps the values stored as 0 too, whatever
+   *  `output_drop_rounded_zeros` says.  `false` = the former sparse
+   *  output, byte for byte (a missing row means zero). */
+  OptBool output_dense_continuous {};
   /** @brief Use element UIDs instead of names in output filenames */
   OptBool use_uid_fname {};
 
@@ -549,6 +560,7 @@ struct PlanningOptions
     merge_opt(output_anonymous_staging, opts.output_anonymous_staging);
     merge_opt(output_usage_metrics, opts.output_usage_metrics);
     merge_opt(output_dense_integer, opts.output_dense_integer);
+    merge_opt(output_dense_continuous, opts.output_dense_continuous);
 
     merge_opt(use_uid_fname, opts.use_uid_fname);
     merge_opt(signal_handling, opts.signal_handling);

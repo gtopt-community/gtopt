@@ -19,6 +19,7 @@
 #include <gtopt/planning_options_lp.hpp>
 
 #include "cascade_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -42,7 +43,7 @@ TEST_CASE("Cascade skips level with active=false")  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions base_opts;
+  SDDPOptions base_opts = gtopt::test::engine_sddp_options();
   base_opts.max_iterations = 4;
   base_opts.convergence_tol = 0.01;
   base_opts.apertures = std::vector<Uid> {};
@@ -100,7 +101,7 @@ TEST_CASE("Cascade preserves caller cells when remaining levels are inactive")
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions base_opts;
+  SDDPOptions base_opts = gtopt::test::engine_sddp_options();
   base_opts.max_iterations = 4;
   base_opts.convergence_tol = 0.01;
   base_opts.apertures = std::vector<Uid> {};
@@ -155,7 +156,7 @@ TEST_CASE("Single-level cascade produces same result as direct SDDP")
   auto planning1 = make_3phase_hydro_planning();
   PlanningLP planning_lp1(std::move(planning1));
 
-  SDDPOptions sddp_opts1;
+  SDDPOptions sddp_opts1 = gtopt::test::engine_sddp_options();
   sddp_opts1.max_iterations = 8;
   sddp_opts1.convergence_tol = 0.01;
   sddp_opts1.apertures = std::vector<Uid> {};
@@ -168,7 +169,7 @@ TEST_CASE("Single-level cascade produces same result as direct SDDP")
   auto planning2 = make_3phase_hydro_planning();
   PlanningLP planning_lp2(std::move(planning2));
 
-  SDDPOptions sddp_opts2;
+  SDDPOptions sddp_opts2 = gtopt::test::engine_sddp_options();
   sddp_opts2.max_iterations = 8;
   sddp_opts2.convergence_tol = 0.01;
   sddp_opts2.apertures = std::vector<Uid> {};
@@ -214,7 +215,7 @@ TEST_CASE("Cascade 2-level with multi-bus network and cut inheritance")
   auto planning = make_3phase_2bus_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 20;
   sddp_opts.convergence_tol = 0.01;
   sddp_opts.apertures = std::vector<Uid> {};  // no apertures (Benders)
@@ -312,7 +313,7 @@ TEST_CASE("SDDP baseline (6-phase, no cascade)")  // NOLINT
   auto planning = make_6phase_2bus_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 30;
   sddp_opts.convergence_tol = 0.01;
   // Pin min_iterations=3 explicitly: this test asserts the solver
@@ -363,7 +364,7 @@ TEST_CASE("Cascade 2-level with cut inheritance only (6-phase)")
   auto planning = make_6phase_2bus_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 30;
   sddp_opts.convergence_tol = 0.01;
   // Pin min_iterations=3 explicitly — see comment in the SDDP
@@ -489,7 +490,7 @@ TEST_CASE("Cascade 3-level with network refinement then cuts (6-phase)")
   planning.options.lp_matrix_options.solver_name = pinned_solver;
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 30;
   sddp_opts.convergence_tol = 0.01;
   // Pin min_iterations=3 explicitly — see comment in the SDDP
@@ -606,7 +607,7 @@ TEST_CASE("Cascade 2-level inherit_optimality_cuts=3 (forget after 3 iters)")
   auto planning = make_6phase_2bus_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 30;
   sddp_opts.convergence_tol = 0.01;
   // Pin min_iterations=3 explicitly — see comment in the SDDP
@@ -687,7 +688,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 20;
   sddp_opts.convergence_tol = 0.01;
   sddp_opts.enable_api = false;
@@ -743,7 +744,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 30;
   sddp_opts.convergence_tol = 0.01;
   sddp_opts.enable_api = false;
@@ -795,7 +796,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 30;
   sddp_opts.convergence_tol = 0.01;
   // Do NOT set scale_alpha — let auto-computation happen
@@ -845,7 +846,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 30;
   sddp_opts.convergence_tol = 0.01;
   sddp_opts.enable_api = false;
@@ -911,7 +912,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 20;
   sddp_opts.convergence_tol = 0.01;
   sddp_opts.enable_api = false;
@@ -966,7 +967,7 @@ TEST_CASE(
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 4;
   sddp_opts.convergence_tol = 0.01;
   sddp_opts.apertures = std::vector<Uid> {};
@@ -1041,7 +1042,7 @@ TEST_CASE("Cascade rebuilds level 0 PlanningLP when model overrides are set")
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 3;
   sddp_opts.convergence_tol = 0.01;
   sddp_opts.apertures = std::vector<Uid> {};
@@ -1108,7 +1109,7 @@ TEST_CASE("Cascade level system_file: loader hits the swap path")  // NOLINT
   auto planning = make_3phase_2bus_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 4;
   sddp_opts.convergence_tol = 0.01;
   sddp_opts.apertures = std::vector<Uid> {};
@@ -1175,7 +1176,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_3phase_2bus_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 4;
   sddp_opts.apertures = std::vector<Uid> {};
 
@@ -1239,7 +1240,7 @@ TEST_CASE(  // NOLINT
   PlanningLP planning_lp(make_3phase_2bus_hydro_planning(), parent);
   CHECK(planning_lp.flat_options().eps == doctest::Approx(1.25e-13));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 3;
   sddp_opts.convergence_tol = 0.01;
   sddp_opts.apertures = std::vector<Uid> {};

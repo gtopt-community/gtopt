@@ -20,6 +20,7 @@
 #include <string_view>
 #include <utility>
 
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/confidential_mode.hpp>
 #include <gtopt/domain_rules.hpp>
 #include <gtopt/linear_interface.hpp>
@@ -577,6 +578,44 @@ double repair_cell_target(double cand, double el, double move_tol) noexcept
   return (d > 0.0) ? std::ceil(el - kIntTol) : std::floor(el + kIntTol);
 }
 
+bool widen_free_cells(const FlatLinearProblem& flat,
+                      std::span<const char> is_int,
+                      std::span<char> free_mask)
+{
+  // Longer rows (balances, reserve, inertia) tie the whole system together.
+  constexpr std::size_t kShortRow = 64;
+  if (flat.matbeg.empty()) {
+    return false;
+  }
+  const CsrMatrix csr(flat);
+  // Neighbours of the cells free on entry only: one row further per call.
+  const std::vector<char> seed(free_mask.begin(), free_mask.end());
+  bool grew = false;
+  const auto n = std::min(
+      {static_cast<std::size_t>(flat.ncols), is_int.size(), seed.size()});
+  for (std::size_t j = 0; j < n; ++j) {
+    if (seed[j] == 0) {
+      continue;
+    }
+    const auto kb = static_cast<std::size_t>(flat.matbeg[j]);
+    const auto ke = static_cast<std::size_t>(flat.matbeg[j + 1]);
+    for (std::size_t k = kb; k < ke; ++k) {
+      const auto i = static_cast<std::size_t>(flat.matind[k]);
+      if (csr.length(i) > kShortRow) {
+        continue;
+      }
+      for (std::size_t q = csr.beg[i]; q < csr.beg[i + 1]; ++q) {
+        const auto c = static_cast<std::size_t>(csr.ind[q]);
+        if (c < n && is_int[c] != 0 && free_mask[c] == 0) {
+          free_mask[c] = 1;
+          grew = true;
+        }
+      }
+    }
+  }
+  return grew;
+}
+
 DiveOutput propagation_dive(const DiveInput& in)
 {
   DiveOutput out;
@@ -755,6 +794,19 @@ namespace
       && opts.crossover == CrossoverMode::none && !opts.force_barrier_crossover;
 }
 
+/// TEST-ONLY: `GTOPT_TEST_FORCE_ELASTIC_UNCLEAR=1` makes an elastic LP (and
+/// the LP relaxation) solved by barrier without crossover count as not optimal
+/// (a real one needs numerical trouble).  Read fresh on every call.
+[[nodiscard]] bool test_force_elastic_unclear() noexcept
+{
+#ifdef GTOPT_TEST_HOOKS
+  const char* const v = std::getenv("GTOPT_TEST_FORCE_ELASTIC_UNCLEAR");
+  return v != nullptr && v[0] == '1';
+#else
+  return false;  // test hooks compiled out (GTOPT_TEST_HOOKS, Release)
+#endif
+}
+
 /// Resolve one MIP-start LP; a barrier solve without `advanced_basis` is
 /// COLD: the start resident from the previous solve (the verify's interior
 /// point, a basis) is dropped first.  CPLEX's default ADVIND = 1 otherwise
@@ -783,6 +835,33 @@ namespace
 }
 
 }  // namespace
+
+std::expected<int, Error> solve_relaxation_lp(LinearInterface& li,
+                                              const SolverOptions& opts)
+{
+  if (!retry_with_crossover(opts)) {
+    return li.resolve(opts);
+  }
+  SolverOptions first = opts;
+  first.max_fallbacks = 0;
+  const auto t0 = std::chrono::steady_clock::now();
+  auto rr = li.resolve(first);
+  if (rr.has_value() && li.is_optimal() && !test_force_elastic_unclear()) {
+    return rr;
+  }
+  const std::chrono::duration<double> dt =
+      std::chrono::steady_clock::now() - t0;
+  if (mip_start_stop_requested()
+      || stopped_by_time_limit(dt.count(), opts.time_limit))
+  {
+    return rr;
+  }
+  SPDLOG_INFO(
+      "MIP-start: LP relaxation: barrier without crossover ended not optimal "
+      "({:.1f}s); re-solving with barrier + primal crossover",
+      dt.count());
+  return resolve_mip_start_lp(li, with_forced_crossover(opts));
+}
 
 FixedLpResult solve_fixed_integer_lp(LinearInterface& li,
                                      std::span<const int> int_cols,
@@ -947,7 +1026,9 @@ FixedLpResult solve_fixed_integer_lp(LinearInterface& li,
 SolverOptions elastic_lp_options(SolverOptions lp_opts,
                                  const MipStartDive& dopts)
 {
-  switch (dopts.elastic_algorithm.value_or(LPAlgo::barrier)) {
+  switch (dopts.elastic_algorithm.value_or(
+      DefaultRef<LPAlgo> {"monolithic.mip-start.dive", "elastic-algorithm"}))
+  {
     case LPAlgo::primal:
       lp_opts.algorithm = LPAlgo::primal;
       break;
@@ -975,7 +1056,9 @@ SolverOptions elastic_lp_options(SolverOptions lp_opts,
       // primal crossover (vertex solution), the previous behaviour.
       lp_opts.algorithm = LPAlgo::barrier;
       lp_opts.advanced_basis = false;
-      if (dopts.elastic_crossover.value_or(false)) {
+      if (dopts.elastic_crossover.value_or(DefaultRef<Bool> {
+              "monolithic.mip-start.dive", "elastic-crossover"}))
+      {
         // Forced crossover: an inherited `crossover = none` (the case's
         // relax options) must not switch it off again.
         lp_opts.crossover = CrossoverMode::primal;
@@ -1001,7 +1084,9 @@ SolverOptions make_verify_lp_options(SolverOptions relax_opts,
   opts.max_fallbacks = 0;
   opts.param_file.reset();
   opts.advanced_basis = false;
-  if (dopts.verify_crossover.value_or(false)) {
+  if (dopts.verify_crossover.value_or(
+          DefaultRef<Bool> {"monolithic.mip-start.dive", "verify-crossover"}))
+  {
     // Previous behaviour: dual simplex overridden by the forced barrier +
     // primal crossover (vertex solution).  The crossover is set explicitly:
     // a case whose `mip_start.relax.solver_options.crossover` is `none`
@@ -1046,7 +1131,9 @@ std::vector<double> solve_elastic_lp(LinearInterface& li,
                                      std::span<const double> candidate,
                                      double penalty,
                                      const SolverOptions& opts,
-                                     ElasticLpStats* stats)
+                                     ElasticLpStats* stats,
+                                     double accept_primal_tol,
+                                     std::span<const char> held)
 {
   const auto obj = li.get_obj_coeff();
   const std::vector<double> orig(obj.begin(), obj.end());
@@ -1058,9 +1145,22 @@ std::vector<double> solve_elastic_lp(LinearInterface& li,
   const double w = (penalty > 0.0) ? penalty : 1.0;
   const auto lo = li.get_col_low_raw();
   const auto up = li.get_col_upp_raw();
+  std::vector<ColIndex> hold_idx;
+  std::vector<double> hold_vals;
+  std::vector<ColIndex> free_idx;
+  std::vector<char> free_lu;
+  std::vector<double> free_vals;
   for (const int jj : int_cols) {
     const auto j = static_cast<std::size_t>(jj);
     const double v = candidate[j];
+    if (j < held.size() && held[j] != 0) {
+      hold_idx.emplace_back(jj);
+      hold_vals.push_back(round_clamp(v, lo[j], up[j]));
+      free_idx.insert(free_idx.end(), 2, ColIndex {jj});
+      free_lu.insert(free_lu.end(), {'L', 'U'});
+      free_vals.insert(free_vals.end(), {lo[j], up[j]});
+      continue;
+    }
     // Linear |x − v| for a candidate at a bound: push toward that bound.
     if (v <= lo[j] + 0.5) {
       mod[j] += w;
@@ -1068,9 +1168,20 @@ std::vector<double> solve_elastic_lp(LinearInterface& li,
       mod[j] -= w;
     }
   }
+  if (!hold_idx.empty()) {
+    const std::vector<char> hold_lu(hold_idx.size(), 'B');
+    li.set_col_bounds_raw(hold_idx, hold_lu, hold_vals);
+  }
   li.set_obj_coeffs_raw(mod);
-  // Restore the objective on every exit.
-  const ScopeExit restore_obj {[&] { li.set_obj_coeffs_raw(orig); }};
+  // Restore the objective and the bounds on every exit.
+  const ScopeExit restore_obj {[&]
+                               {
+                                 li.set_obj_coeffs_raw(orig);
+                                 if (!free_idx.empty()) {
+                                   li.set_col_bounds_raw(
+                                       free_idx, free_lu, free_vals);
+                                 }
+                               }};
   // Status: optimal (CPLEX OPTIMAL_INFEAS too, under accept_optimal_infeas)
   // ⇒ use the column values.  Any other result of a barrier solve WITHOUT
   // crossover ⇒ one re-solve with barrier + primal crossover decides (the
@@ -1093,7 +1204,9 @@ std::vector<double> solve_elastic_lp(LinearInterface& li,
     };
     try {
       const auto rr = resolve_mip_start_lp(li, o);
-      if (rr.has_value() && li.is_optimal()) {
+      const bool unclear =
+          retry_with_crossover(o) && test_force_elastic_unclear();
+      if (rr.has_value() && li.is_optimal() && !unclear) {
         const auto s = li.get_col_sol_raw();
         sol.assign(s.begin(), s.end());
         return true;
@@ -1104,9 +1217,38 @@ std::vector<double> solve_elastic_lp(LinearInterface& li,
     st.timed_out = timed_out();
     return false;
   };
+  // The primal of an unclear barrier point, when its measured violation is
+  // within the tolerance: the repair needs nothing else.
+  const auto take_acceptable_point = [&]
+  {
+    if (!(accept_primal_tol > 0.0)) {
+      return false;
+    }
+    const auto q = li.solution_quality();
+    if (!q || !fixed_lp_point_acceptable(*q, accept_primal_tol)) {
+      return false;
+    }
+    const auto s = li.get_col_sol_raw();
+    if (s.size() != orig.size()) {
+      return false;
+    }
+    SPDLOG_INFO(
+        "MIP-start[dive]: elastic LP: barrier without crossover ended not "
+        "optimal, but its point is primal feasible (max infeasibility {:.3g} "
+        "<= {:.3g} x max|x| {:.3g}): used for the repair",
+        q->primal_infeas,
+        accept_primal_tol,
+        q->max_x);
+    sol.assign(s.begin(), s.end());
+    st.accepted_by_quality = true;
+    return true;
+  };
   if (!solve_once(opts) && !mip_start_stop_requested()
       && retry_with_crossover(opts))
   {
+    if (!st.timed_out && take_acceptable_point()) {
+      return sol;
+    }
     if (st.timed_out) {
       SPDLOG_INFO(
           "MIP-start[dive]: elastic LP stopped by its time limit ({:.0f}s); "
@@ -1167,14 +1309,17 @@ void log_families(const LinearInterface& li,
 /// rest at `candidate`, restore integrality, solve with `opts` (time-limited),
 /// read the incumbent back, then re-relax.  @return the incumbent's dense
 /// raw values (may be empty / stale when the sub-MIP found nothing — the
-/// caller verifies with the fixed LP anyway).
+/// caller verifies with the fixed LP anyway).  @p infeasible: the backend
+/// proved that the free cells hold no feasible start.
 [[nodiscard]] std::vector<double> solve_repair_sub_mip(
     LinearInterface& li,
     std::span<const int> int_cols,
     std::span<const double> candidate,
     std::span<const char> free_mask,
-    const SolverOptions& opts)
+    const SolverOptions& opts,
+    bool& infeasible)
 {
+  infeasible = false;
   const auto lo = li.get_col_low_raw();
   const auto up = li.get_col_upp_raw();
   std::vector<ColIndex> idx;
@@ -1211,6 +1356,7 @@ void log_families(const LinearInterface& li,
   try {
     const auto rr = li.resolve(opts);
     (void)rr;  // a time-limited sub-MIP is rarely "optimal"; verify instead
+    infeasible = li.is_prim_infeasible();
     const auto s = li.get_col_sol_raw();
     // An interrupted sub-MIP's incumbent is not read (the caller stops).
     if (!mip_start_stop_requested() && s.size() == candidate.size()) {
@@ -1269,7 +1415,8 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
   const std::vector<double> row_lo(rl_span.begin(), rl_span.end());
   const std::vector<double> row_up(ru_span.begin(), ru_span.end());
   const auto& dopts = ctx.opts.dive;
-  const double threshold = ctx.opts.round.threshold.value_or(0.5);
+  const double threshold = ctx.opts.round.threshold.value_or(
+      DefaultRef<Real> {"monolithic.mip-start.round", "threshold"});
   const double infinity = li.infinity();
 
   // Targets: the threshold-rounded relaxation (+ an external seed overlay);
@@ -1295,7 +1442,9 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
         "domain rules",
         (flat == nullptr) ? "not retained" : "column mismatch");
   }
-  const bool propagate = have_flat && dopts.propagate.value_or(true);
+  const bool propagate = have_flat
+      && dopts.propagate.value_or(
+          DefaultRef<Bool> {"monolithic.mip-start.dive", "propagate"});
   summary.propagated = propagate;
 
   if (have_flat) {
@@ -1361,7 +1510,9 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
   if (stopped("after the dive")) {
     return std::nullopt;
   }
-  if (!dopts.verify.value_or(true)) {
+  if (!dopts.verify.value_or(
+          DefaultRef<Bool> {"monolithic.mip-start.dive", "verify"}))
+  {
     return cand;
   }
 
@@ -1404,8 +1555,10 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
   // warm dual simplex from the relaxation basis; an optimal vertex replaces
   // it.  Without a relaxation basis (backend without basis I/O) the polish
   // is skipped: a cold dual simplex is what the verify avoids.
-  const bool want_polish = dopts.polish_vertex.value_or(false);
-  const auto polish_algo = dopts.polish_algorithm.value_or(LPAlgo::dual);
+  const bool want_polish = dopts.polish_vertex.value_or(
+      DefaultRef<Bool> {"monolithic.mip-start.dive", "polish-vertex"});
+  const auto polish_algo = dopts.polish_algorithm.value_or(
+      DefaultRef<LPAlgo> {"monolithic.mip-start.dive", "polish-algorithm"});
   const auto polish = [&](std::vector<double> verified) -> std::vector<double>
   {
     if (!want_polish) {
@@ -1455,153 +1608,184 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
   };
 
   const int rounds =
-      std::max(0, static_cast<int>(dopts.repair_rounds.value_or(3)));
+      std::max(0,
+               static_cast<int>(dopts.repair_rounds.value_or(DefaultRef<Int> {
+                   "monolithic.mip-start.dive", "repair-rounds"})));
   std::vector<char> trouble(ncols, 0);
   bool any_trouble = false;
-  for (int r = 0;; ++r) {
-    auto fx = solve_fixed_integer_lp(
-        li,
-        ctx.int_cols,
-        cand,
-        lp_opts,
-        ctx.opts.dive.verify_unclear_retry.value_or(false),
-        ctx.opts.dive.verify_accept_tol.value_or(
-            dive_default_verify_accept_tol));
-    if (fx.interrupted || stopped("fixed-integer LP")) {
-      summary.interrupted = true;
-      return std::nullopt;
-    }
-    if (fx.feasible) {
-      summary.verified = true;
-      summary.start_obj = fx.obj;
-      summary.verify_basis = std::move(fx.basis);
-      summary.verify_duals = std::move(fx.duals);
-      SPDLOG_INFO(
-          "MIP-start[dive]: start VERIFIED feasible after {} repair round(s) "
-          "— fixed-integer LP obj={} ({:.1f}s)",
-          r,
-          confidential_value(fx.obj.value_or(0.0), 10),
-          secs());
-      return polish(std::move(fx.solution));
-    }
-    SPDLOG_INFO(
-        "MIP-start[dive]: fixed-integer LP infeasible (round {}, {:.1f}s)",
-        r,
-        secs());
-    flush_log();
-    if (r >= rounds) {
-      break;
-    }
-    ++summary.repair_rounds;
-    summary.elastic_time_limit = elastic_opts.time_limit;
-    reset_basis();
-    const auto el =
-        solve_elastic_lp(li, ctx.int_cols, cand, penalty, elastic_opts);
-    if (stopped("elastic repair LP")) {
-      return std::nullopt;
-    }
-    if (el.size() != ncols) {
-      SPDLOG_WARN(
-          "MIP-start[dive]: elastic LP failed (time_limit {}); stopping "
-          "repair ({:.1f}s)",
-          elastic_time_limit_text(elastic_opts.time_limit),
-          secs());
-      break;
-    }
-    int moved = 0;
-    // Largest shift the elastic LP asked for, BEFORE any rounding: a unit
-    // pulled from 1 to 0.7 rounds back to 1 (`moved` stays 0) although the
-    // candidate is not feasible.
-    double max_shift = 0.0;
-    // `dive.repair_by_unit` (default): commitment units are rounded as a
-    // whole (u rounded, v / w derived), the other cells per cell below.
-    std::vector<char> by_unit(ncols, 0);
-    int units_rounded = 0;
-    if (dopts.repair_by_unit.value_or(true)) {
-      units_rounded = unit_repair_targets(
-          ctx.commitments, cand, el, target, priority, by_unit, move_tol);
-    }
-    for (const int jj : ctx.int_cols) {
-      const auto j = static_cast<std::size_t>(jj);
-      const double d = el[j] - cand[j];
-      max_shift = std::max(max_shift, std::abs(d));
-      if (by_unit[j] != 0) {
-        if (std::abs(target[j] - cand[j]) > kIntTol) {
-          trouble[j] = 1;
-          any_trouble = true;
-          ++moved;
-        }
-        continue;
-      }
-      target[j] = cand[j];
-      if (std::abs(d) <= move_tol) {
-        continue;
-      }
-      target[j] = repair_cell_target(cand[j], el[j], move_tol);
-      priority[j] = 2.0 + std::abs(d);  // decide the repaired cells first
-      trouble[j] = 1;
-      any_trouble = true;
-      ++moved;
-    }
-    SPDLOG_INFO(
-        "MIP-start[dive]: repair round {}: elastic LP moves {} integer cells "
-        "({} commitment units rounded as a whole, largest shift {:.2g}) "
-        "({:.1f}s)",
-        r + 1,
-        moved,
-        units_rounded,
-        max_shift,
-        secs());
-    flush_log();
-    if (moved == 0 && max_shift <= 1e-6) {
-      // The elastic LP (integrality relaxed, a PURE feasibility objective
-      // pulling every integer toward the candidate) kept every integer cell
-      // where the candidate has it: its own point is feasible, so the
-      // candidate IS feasible and the fixed-integer LP that ended unclear
-      // was a numerical non-decision.  Never a sub-MIP over the same
-      // candidate.  Re-verify once with barrier + primal crossover (the
-      // LP is known feasible, so it cannot spend a phase I on an infeasible
-      // LP); if that is unclear too, the proof itself stands.
-      SPDLOG_INFO(
-          "MIP-start[dive]: the elastic LP moves no integer cell: the "
-          "candidate is feasible (proof); re-verifying with crossover "
-          "({:.1f}s)",
-          secs());
-      flush_log();
-      reset_basis();
+  // Integer cells the elastic LP must leave at the candidate (empty = none).
+  std::vector<char> held;
+  /// How the repair rounds ended: `done` = the stage is over with `start`
+  /// (none after a stop request), else no feasible start yet.
+  struct RoundsEnd
+  {
+    bool done {false};
+    std::optional<std::vector<double>> start {};
+  };
+  // Verify `cand`; while it is infeasible, move it by the elastic LP.
+  const auto repair_loop = [&] -> RoundsEnd
+  {
+    for (int r = 0;; ++r) {
       auto fx = solve_fixed_integer_lp(
-          li, ctx.int_cols, cand, lp_opts, /*unclear_retry=*/true);
-      if (fx.interrupted || stopped("proof re-verify LP")) {
+          li,
+          ctx.int_cols,
+          cand,
+          lp_opts,
+          ctx.opts.dive.verify_unclear_retry.value_or(DefaultRef<Bool> {
+              "monolithic.mip-start.dive", "verify-unclear-retry"}),
+          ctx.opts.dive.verify_accept_tol.value_or(
+              dive_default_verify_accept_tol));
+      if (fx.interrupted || stopped("fixed-integer LP")) {
         summary.interrupted = true;
-        return std::nullopt;
+        return RoundsEnd {.done = true};
       }
-      summary.verified = true;
       if (fx.feasible) {
+        summary.verified = true;
         summary.start_obj = fx.obj;
         summary.verify_basis = std::move(fx.basis);
         summary.verify_duals = std::move(fx.duals);
         SPDLOG_INFO(
-            "MIP-start[dive]: start VERIFIED feasible after {} repair "
-            "round(s) (elastic proof, crossover verify) — fixed-integer LP "
-            "obj={} ({:.1f}s)",
-            r + 1,
+            "MIP-start[dive]: start VERIFIED feasible after {} repair round(s) "
+            "— fixed-integer LP obj={} ({:.1f}s)",
+            r,
             confidential_value(fx.obj.value_or(0.0), 10),
             secs());
-        return polish(std::move(fx.solution));
+        return RoundsEnd {.done = true,
+                          .start = polish(std::move(fx.solution))};
       }
-      SPDLOG_WARN(
-          "MIP-start[dive]: start feasible by the elastic proof; its "
-          "fixed-integer LP is unclear even with crossover, so no start "
-          "objective ({:.1f}s)",
+      SPDLOG_INFO(
+          "MIP-start[dive]: fixed-integer LP infeasible (round {}, {:.1f}s)",
+          r,
           secs());
-      return cand;
+      flush_log();
+      if (r >= rounds) {
+        return RoundsEnd {};
+      }
+      ++summary.repair_rounds;
+      summary.elastic_time_limit = elastic_opts.time_limit;
+      reset_basis();
+      const auto el = solve_elastic_lp(li,
+                                       ctx.int_cols,
+                                       cand,
+                                       penalty,
+                                       elastic_opts,
+                                       /*stats=*/nullptr,
+                                       ctx.opts.dive.verify_accept_tol.value_or(
+                                           dive_default_verify_accept_tol),
+                                       held);
+      if (stopped("elastic repair LP")) {
+        return RoundsEnd {.done = true};
+      }
+      if (el.size() != ncols) {
+        SPDLOG_WARN(
+            "MIP-start[dive]: elastic LP failed (time_limit {}); stopping "
+            "repair ({:.1f}s)",
+            elastic_time_limit_text(elastic_opts.time_limit),
+            secs());
+        return RoundsEnd {};
+      }
+      int moved = 0;
+      // Largest shift the elastic LP asked for, BEFORE any rounding: a unit
+      // pulled from 1 to 0.7 rounds back to 1 (`moved` stays 0) although the
+      // candidate is not feasible.
+      double max_shift = 0.0;
+      // `dive.repair_by_unit` (default): commitment units are rounded as a
+      // whole (u rounded, v / w derived), the other cells per cell below.
+      std::vector<char> by_unit(ncols, 0);
+      int units_rounded = 0;
+      if (dopts.repair_by_unit.value_or(
+              DefaultRef<Bool> {"monolithic.mip-start.dive", "repair-by-unit"}))
+      {
+        units_rounded = unit_repair_targets(
+            ctx.commitments, cand, el, target, priority, by_unit, move_tol);
+      }
+      for (const int jj : ctx.int_cols) {
+        const auto j = static_cast<std::size_t>(jj);
+        const double d = el[j] - cand[j];
+        max_shift = std::max(max_shift, std::abs(d));
+        if (by_unit[j] != 0) {
+          if (std::abs(target[j] - cand[j]) > kIntTol) {
+            trouble[j] = 1;
+            any_trouble = true;
+            ++moved;
+          }
+          continue;
+        }
+        target[j] = cand[j];
+        if (std::abs(d) <= move_tol) {
+          continue;
+        }
+        target[j] = repair_cell_target(cand[j], el[j], move_tol);
+        priority[j] = 2.0 + std::abs(d);  // decide the repaired cells first
+        trouble[j] = 1;
+        any_trouble = true;
+        ++moved;
+      }
+      SPDLOG_INFO(
+          "MIP-start[dive]: repair round {}: elastic LP moves {} integer cells "
+          "({} commitment units rounded as a whole, largest shift {:.2g}) "
+          "({:.1f}s)",
+          r + 1,
+          moved,
+          units_rounded,
+          max_shift,
+          secs());
+      flush_log();
+      if (moved == 0 && max_shift <= 1e-6) {
+        // The elastic LP (integrality relaxed, a PURE feasibility objective
+        // pulling every integer toward the candidate) kept every integer cell
+        // where the candidate has it: its own point is feasible, so the
+        // candidate IS feasible and the fixed-integer LP that ended unclear
+        // was a numerical non-decision.  Never a sub-MIP over the same
+        // candidate.  Re-verify once with barrier + primal crossover (the
+        // LP is known feasible, so it cannot spend a phase I on an infeasible
+        // LP); if that is unclear too, the proof itself stands.
+        SPDLOG_INFO(
+            "MIP-start[dive]: the elastic LP moves no integer cell: the "
+            "candidate is feasible (proof); re-verifying with crossover "
+            "({:.1f}s)",
+            secs());
+        flush_log();
+        reset_basis();
+        auto fx = solve_fixed_integer_lp(
+            li, ctx.int_cols, cand, lp_opts, /*unclear_retry=*/true);
+        if (fx.interrupted || stopped("proof re-verify LP")) {
+          summary.interrupted = true;
+          return RoundsEnd {.done = true};
+        }
+        summary.verified = true;
+        if (fx.feasible) {
+          summary.start_obj = fx.obj;
+          summary.verify_basis = std::move(fx.basis);
+          summary.verify_duals = std::move(fx.duals);
+          SPDLOG_INFO(
+              "MIP-start[dive]: start VERIFIED feasible after {} repair "
+              "round(s) (elastic proof, crossover verify) — fixed-integer LP "
+              "obj={} ({:.1f}s)",
+              r + 1,
+              confidential_value(fx.obj.value_or(0.0), 10),
+              secs());
+          return RoundsEnd {.done = true,
+                            .start = polish(std::move(fx.solution))};
+        }
+        SPDLOG_WARN(
+            "MIP-start[dive]: start feasible by the elastic proof; its "
+            "fixed-integer LP is unclear even with crossover, so no start "
+            "objective ({:.1f}s)",
+            secs());
+        return RoundsEnd {.done = true, .start = cand};
+      }
+      if (moved == 0) {
+        // Fractional shifts that all rounded back: another round would solve
+        // the same elastic LP; the repair sub-MIP decides.
+        return RoundsEnd {};
+      }
+      cand = run_dive(target, priority);
     }
-    if (moved == 0) {
-      // Fractional shifts that all rounded back: another round would solve
-      // the same elastic LP; the repair sub-MIP decides.
-      break;
-    }
-    cand = run_dive(target, priority);
+  };
+  const std::vector<double> first_cand = cand;
+  if (auto end = repair_loop(); end.done) {
+    return std::move(end.start);
   }
 
   // Bounded sub-MIP over the cells the elastic LP flagged plus the integer
@@ -1628,32 +1812,16 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
       }
     }
   }
-  if (dopts.sub_mip.value_or(true) && any_trouble) {
+  if (dopts.sub_mip.value_or(
+          DefaultRef<Bool> {"monolithic.mip-start.dive", "sub-mip"})
+      && any_trouble)
+  {
     std::vector<char> free_mask = trouble;
     if (csr.has_value()) {
-      constexpr std::size_t kShortRow = 64;
-      const auto flat_ncols = static_cast<std::size_t>(flat->ncols);
-      for (std::size_t j = 0; j < flat_ncols; ++j) {
-        if (trouble[j] == 0) {
-          continue;
-        }
-        const auto kb = static_cast<std::size_t>(flat->matbeg[j]);
-        const auto ke = static_cast<std::size_t>(flat->matbeg[j + 1]);
-        for (std::size_t k = kb; k < ke; ++k) {
-          const auto i = static_cast<std::size_t>(flat->matind[k]);
-          if (csr->length(i) > kShortRow) {
-            continue;
-          }
-          for (std::size_t q = csr->beg[i]; q < csr->beg[i + 1]; ++q) {
-            const auto c = static_cast<std::size_t>(csr->ind[q]);
-            if (is_int[c] != 0) {
-              free_mask[c] = 1;
-            }
-          }
-        }
-      }
+      (void)widen_free_cells(*flat, is_int, free_mask);
     }
-    const auto nfree = std::ranges::count(free_mask, char {1});
+    const auto count_free = [&]
+    { return std::ranges::count(free_mask, char {1}); };
     SolverOptions sub_opts = ctx.relax_opts;
     sub_opts.max_fallbacks = 0;
     sub_opts.time_limit =
@@ -1662,7 +1830,7 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
     SPDLOG_INFO(
         "MIP-start[dive]: repair sub-MIP over {} free integer cells "
         "(time_limit {:.0f}s{})",
-        nfree,
+        count_free(),
         sub_opts.time_limit.value_or(0.0),
         dopts.sub_mip_time_limit.has_value()
             ? std::string {}
@@ -1670,8 +1838,35 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
                           kSubMipTimeLimitFloor,
                           kSubMipRelaxFactor,
                           ctx.relax_seconds));
-    const auto sub =
-        solve_repair_sub_mip(li, ctx.int_cols, cand, free_mask, sub_opts);
+    // Free cells proven too few: one row further, within the same time
+    // limit.  Starting one configuration of a combined cycle stops another,
+    // whose start-up, shutdown and minimum times are a row further away.
+    const auto sub_t0 = clock::now();
+    const double sub_budget = sub_opts.time_limit.value_or(0.0);
+    bool too_few = false;
+    auto sub = solve_repair_sub_mip(
+        li, ctx.int_cols, cand, free_mask, sub_opts, too_few);
+    while (too_few && csr.has_value() && !mip_start_stop_requested()
+           && widen_free_cells(*flat, is_int, free_mask))
+    {
+      const std::chrono::duration<double> used = clock::now() - sub_t0;
+      if (sub_budget > 0.0) {
+        if (used.count() >= sub_budget) {
+          break;
+        }
+        sub_opts.time_limit = sub_budget - used.count();
+      }
+      ++summary.sub_mip_widenings;
+      SPDLOG_INFO(
+          "MIP-start[dive]: repair sub-MIP proven infeasible; widened to {} "
+          "free integer cells ({:.1f}s)",
+          count_free(),
+          secs());
+      flush_log();
+      reset_basis();
+      sub = solve_repair_sub_mip(
+          li, ctx.int_cols, cand, free_mask, sub_opts, too_few);
+    }
     if (stopped("repair sub-MIP")) {
       return std::nullopt;
     }
@@ -1682,7 +1877,8 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
           ctx.int_cols,
           sub,
           lp_opts,
-          ctx.opts.dive.verify_unclear_retry.value_or(false),
+          ctx.opts.dive.verify_unclear_retry.value_or(DefaultRef<Bool> {
+              "monolithic.mip-start.dive", "verify-unclear-retry"}),
           ctx.opts.dive.verify_accept_tol.value_or(
               dive_default_verify_accept_tol));
       if (fx.interrupted || stopped("sub-MIP fixed-integer LP")) {
@@ -1702,6 +1898,25 @@ std::optional<std::vector<double>> dive_mip_start(MipStartContext& ctx,
             secs());
         return polish(std::move(fx.solution));
       }
+    }
+    if (too_few && rounds > 0) {
+      // Proven: the cells the elastic LP moved, with everything tied to them
+      // by short rows, hold no feasible start.  It had split a unit between
+      // two configurations, say, which no integer choice does.  Put them back
+      // and hold them: the elastic LP has to look at the other units.
+      SPDLOG_INFO(
+          "MIP-start[dive]: no feasible start in these {} integer cells; "
+          "holding them and repairing elsewhere ({:.1f}s)",
+          count_free(),
+          secs());
+      flush_log();
+      const std::vector<double> last_cand = std::exchange(cand, first_cand);
+      summary.held_cells = static_cast<int>(count_free());
+      held = std::move(free_mask);
+      if (auto end = repair_loop(); end.done) {
+        return std::move(end.start);
+      }
+      cand = last_cand;
     }
     SPDLOG_WARN("MIP-start[dive]: repair sub-MIP found no feasible start");
   }

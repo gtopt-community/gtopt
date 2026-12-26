@@ -47,6 +47,7 @@
 #include <gtopt/system_lp.hpp>
 
 #include "lp_file_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -66,7 +67,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_forced_infeasibility_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
   SDDPMethod sddp(planning_lp, sddp_opts);
 
@@ -130,7 +131,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_forced_infeasibility_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
   SDDPMethod sddp(planning_lp, sddp_opts);
   REQUIRE(sddp.ensure_initialized().has_value());
@@ -183,7 +184,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_forced_infeasibility_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
   sddp_opts.convergence_tol = 1e-4;
   // chinneck emits bound multi-cuts in addition to the Benders row.
@@ -256,7 +257,7 @@ TEST_CASE(  // NOLINT
     auto planning = make_forced_infeasibility_planning();
     PlanningLP planning_lp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 1;
     sddp_opts.convergence_tol = 1e-4;
     sddp_opts.elastic_filter_mode = mode;
@@ -300,7 +301,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_forced_infeasibility_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
   sddp_opts.elastic_filter_mode = ElasticFilterMode::single_cut;
 
@@ -355,7 +356,7 @@ TEST_CASE(  // NOLINT
   flat_opts.row_with_name_map = true;
   PlanningLP planning_lp(std::move(planning), flat_opts);
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
   sddp_opts.elastic_filter_mode = ElasticFilterMode::single_cut;
   // Keep simulation-pass fcuts in the store so the post-solve row
@@ -489,7 +490,7 @@ TEST_CASE(  // NOLINT
   flat_opts.row_with_name_map = true;
   PlanningLP planning_lp(std::move(planning), flat_opts);
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 5;  // ≥ 2 iterations to exercise persistence
   sddp_opts.convergence_tol = 1e-6;  // tight so we actually run the budget
   sddp_opts.elastic_filter_mode = ElasticFilterMode::single_cut;
@@ -661,7 +662,7 @@ TEST_CASE(  // NOLINT
   flat_opts.row_with_name_map = true;
   PlanningLP planning_lp(std::move(planning), flat_opts);
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 2;
   sddp_opts.elastic_filter_mode = ElasticFilterMode::multi_cut;
   sddp_opts.multi_cut_threshold = 0;  // emit bound cuts immediately

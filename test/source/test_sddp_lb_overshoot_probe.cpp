@@ -30,6 +30,7 @@
 #include <doctest/doctest.h>
 #include <gtopt/sddp_method.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"  // IWYU pragma: keep — fixture helpers used in build_nphase_mscenario_planning
 
 using namespace gtopt;
@@ -281,7 +282,7 @@ double run_probe(const ProbeConfig& cfg)
                                                   cfg.unequal_probabilities);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = cfg.max_iterations;
   sddp_opts.convergence_tol = 1e-3;
   sddp_opts.enable_api = false;

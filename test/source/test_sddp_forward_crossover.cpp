@@ -15,6 +15,7 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/solver_registry.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -225,7 +226,7 @@ TEST_CASE(  // NOLINT
   // 3-phase hydro, pure Benders (the cut IS the forward dual).  Without
   // the guard an explicit crossover = none overshot LB − UB ≈ +2e-6
   // (6e-12 relative) on the cascade version of this case.
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.max_iterations = 30;
   base.convergence_tol = 1e-4;
   base.apertures = std::vector<Uid> {};
@@ -253,7 +254,7 @@ TEST_CASE(  // NOLINT
   // clones), basis reuse off, no simulation pass (a cascade
   // intermediate level) ⇒ the forward pass resolves to crossover none;
   // same bounds as with an explicit vertex forward pass.
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.max_iterations = 15;
   base.convergence_tol = 1e-3;
   base.apertures = std::vector<Uid> {Uid {1}, Uid {2}};  // synthetic
@@ -320,7 +321,7 @@ TEST_CASE(  // NOLINT
     planning.options.lp_matrix_options.solver_name = "highs";
     return planning;
   };
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.max_iterations = 30;
   base.convergence_tol = 1e-4;
   base.apertures = std::vector<Uid> {};

@@ -544,6 +544,17 @@ struct Commitment
   /// identical.
   OptName ramp_allowance {};
 
+  /// Delivery time of the unit's scheduled reserve [min].  Set (> 0): the
+  /// reserve and the hourly ramp share the same ramp capability.  Each ramp
+  /// row gets a companion row over tau = min(reserve_ramp_minutes, step):
+  /// `(tau/step)·(p_b - p_{b-1}) + sum r_up <= RU·tau` for an online unit,
+  /// and its down analogue with RD.  Without reserve the companion is the
+  /// ramp row scaled, so it never cuts an energy-only schedule.  Unset
+  /// (default): the reserve does not see the ramp (energy-block rows), or
+  /// sees it over the whole block (power-based PB5 / PB6).  Single-generator
+  /// commitments with `ramp_up` / `ramp_down`; needs chronological stages.
+  OptReal reserve_ramp_minutes {};
+
   /// Daily commitment grid: cell boundaries in hours of the day
   /// (clock time, [0, 24), strictly increasing, at least one), e.g.
   /// `[3.5, 7.5, 10.5, 14.5, 17.5, 23.5]` = the cells 23:30–03:30,

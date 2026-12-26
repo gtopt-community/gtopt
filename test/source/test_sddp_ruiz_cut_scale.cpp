@@ -36,6 +36,8 @@
 #include <gtopt/sddp_types.hpp>
 #include <gtopt/solver_options.hpp>
 
+#include "sddp_engine_test_options.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -267,7 +269,7 @@ struct SddpOutcome
           kNumStages, equilibration, extra_options, scale_objective)),
       matrix_options(equilibration));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 30;
   opts.convergence_tol = 1.0e-9;
   // Strict gap test only.  The default `gap_stationary` mode stops (and

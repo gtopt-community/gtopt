@@ -406,12 +406,19 @@ TEST_CASE(
   gtopt::test::remove_test_path(tmpdir);
 }
 
-TEST_CASE("output long-form: exact-zero rows are dropped")  // NOLINT
+TEST_CASE(  // NOLINT
+    "output long-form: exact-zero rows follow output_dense_continuous")
 {
   // g1 (cheap, capacity=300) carries the full 100 MW demand for both
-  // blocks; g2 (expensive) stays at exactly 0 and should be absent
-  // from the long-form output.
+  // blocks; g2 (expensive) stays at exactly 0: 0 rows by default, absent
+  // with `output_dense_continuous = false`.
   auto [system, simulation] = make_tiny_system();
+  OptBool dense;
+  SUBCASE("default: dense") {}
+  SUBCASE("false: sparse")
+  {
+    dense = false;
+  }
   const auto tmpdir = gtopt::test::unique_test_path("gtopt_lf_drop");
   gtopt::test::remove_test_path(tmpdir);
   std::filesystem::create_directories(tmpdir);
@@ -421,6 +428,7 @@ TEST_CASE("output long-form: exact-zero rows are dropped")  // NOLINT
   opts.output_directory = tmpdir.string();
   opts.output_format = DataFormat::parquet;
   opts.output_round_decimals = 5;
+  opts.output_dense_continuous = dense;
 
   const PlanningOptionsLP options(opts);
   SimulationLP simulation_lp(simulation, options);
@@ -432,8 +440,7 @@ TEST_CASE("output long-form: exact-zero rows are dropped")  // NOLINT
       read_long_leaf(tmpdir / "Generator" / "generation_sol.parquet");
   REQUIRE(table != nullptr);
 
-  // Walk every row, collect distinct uids actually present.  g2 (uid=2)
-  // should NOT be there because its dispatch is exactly zero.
+  // Walk every row, collect the distinct uids present.
   std::set<int32_t> uids_present;
   const auto uid_col =
       std::static_pointer_cast<arrow::Int32Array>(table->column(3)->chunk(0));
@@ -442,7 +449,7 @@ TEST_CASE("output long-form: exact-zero rows are dropped")  // NOLINT
     uids_present.insert(uid_col->Value(i));
   }
   CHECK(uids_present.contains(int32_t {1}));
-  CHECK_FALSE(uids_present.contains(int32_t {2}));
+  CHECK(uids_present.contains(int32_t {2}) == dense.value_or(true));
 
   gtopt::test::remove_test_path(tmpdir);
 }
@@ -543,6 +550,7 @@ TEST_CASE("output long-form: dual files keep zero cells")  // NOLINT
   opts.output_directory = tmpdir.string();
   opts.output_format = DataFormat::parquet;
   opts.output_round_decimals = 10;  // float64 value column
+  opts.output_dense_continuous = false;
 
   const PlanningOptionsLP options(opts);
   SimulationLP simulation_lp(simulation, options);
@@ -584,8 +592,8 @@ TEST_CASE("output long-form: dual files keep zero cells")  // NOLINT
     CHECK(rg->ColumnChunk(c)->compression() == parquet::Compression::ZSTD);
   }
 
-  // The free generator's zero-cost column stays sparse in `_cost` /
-  // `_sol` files: g2 (uid 2, never dispatched) is still absent.
+  // Duals are dense whatever `output_dense_continuous` says; the `_sol`
+  // files are sparse here: g2 (uid 2, never dispatched) is absent.
   const auto gen =
       read_long_leaf(tmpdir / "Generator" / "generation_sol.parquet");
   REQUIRE(gen != nullptr);

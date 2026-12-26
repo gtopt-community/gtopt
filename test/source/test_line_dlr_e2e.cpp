@@ -31,6 +31,7 @@
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/sddp_method.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "test_paths.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -283,7 +284,7 @@ TEST_CASE("DLR e2e ieee_14b: 2-phase SDDP")  // NOLINT
   auto sddp_planning = make();
   sddp_planning.options.method = MethodType::sddp;
   PlanningLP planning_lp(std::move(sddp_planning));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 5;
   opts.convergence_tol = 1e-6;
   opts.enable_api = false;

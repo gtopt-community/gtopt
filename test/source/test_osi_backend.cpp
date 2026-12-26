@@ -47,9 +47,11 @@
 #include <doctest/doctest.h>
 #include <gtopt/plugin_integrity.hpp>
 #include <gtopt/solver_backend.hpp>
+#include <gtopt/solver_cfg.hpp>
 #include <gtopt/solver_options.hpp>
 #include <gtopt/solver_registry.hpp>
 
+#include "native_option_test_helpers.hpp"
 #include "require_value.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -735,5 +737,51 @@ TEST_CASE(  // NOLINT
     REQUIRE(backend != nullptr);
     CAPTURE(prefix);
     CHECK(backend->solver_version().starts_with(prefix));
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "OSI algorithm barrier: primal simplex, barrier_eps not a tolerance")
+{
+  // The plugin wrote barrier_eps to ClpDualTolerance, the tolerance of the
+  // simplex that really runs.
+  CHECK(osi_barrier_unmapped_note("clp", LPAlgo::barrier)
+            .value_or("")
+            .contains("primal simplex"));
+  CHECK_FALSE(osi_barrier_unmapped_note("clp", LPAlgo::dual).has_value());
+  CHECK_FALSE(
+      osi_barrier_unmapped_note("clp", LPAlgo::default_algo).has_value());
+
+  auto& reg = SolverRegistry::instance();
+  reg.load_all_plugins();
+  for (const std::string_view name : {"clp", "cbc"}) {
+    if (!reg.has_solver(name)) {
+      continue;
+    }
+    CAPTURE(name);
+    auto be = reg.create(name);
+    REQUIRE(be != nullptr);
+    const OsiTrivialLP2 lp {be->infinity()};
+    lp.load_into(*be);
+    const auto dual_tol = [&]
+    {
+      return solver_test::native_num(be->get_native_option("OsiDualTolerance"));
+    };
+    const double before = dual_tol();
+
+    SolverOptions opts;
+    opts.algorithm = LPAlgo::barrier;
+    opts.barrier_eps = 1e-3;
+    be->apply_options(opts);
+    CHECK(dual_tol() == doctest::Approx(before).epsilon(1e-12));
+
+    // optimal_eps is the option of this tolerance, and keeps its value.
+    opts.optimal_eps = 1e-8;
+    be->apply_options(opts);
+    CHECK(dual_tol() == doctest::Approx(1e-8).epsilon(1e-9));
+
+    be->initial_solve();
+    REQUIRE(be->is_proven_optimal());
+    CHECK(be->obj_value() == doctest::Approx(2.0));
   }
 }

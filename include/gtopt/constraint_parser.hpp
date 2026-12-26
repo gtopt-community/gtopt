@@ -228,12 +228,12 @@ public:
   /// signs, `abs(`/`min(`/`max(`/`if`/`sum` bodies).  Deeper input is
   /// rejected with a parse error instead of exhausting the stack
   /// (configurable: PamplLimits::max_nesting_depth).
-  static constexpr int max_nesting_depth =
+  static constexpr auto max_nesting_depth =
       PamplLimits::default_max_nesting_depth;
 
   /// Default maximum number of indices an index set (`{a..b, ...}` or
   /// `a..b`) may expand to (PamplLimits::max_expansion_size).
-  static constexpr std::size_t max_index_set_size =
+  static constexpr auto max_index_set_size =
       PamplLimits::default_max_expansion_size;
 
 private:
@@ -421,7 +421,9 @@ private:
     std::string_view m_raw_source_;  // original expression for diagnostics
     int m_depth_ {0};  // current recursion depth (see DepthGuard)
     int m_max_depth_ {max_nesting_depth};
-    std::size_t m_max_expansion_ {max_index_set_size};
+    std::size_t m_max_expansion_ {
+        static_cast<std::size_t>(max_index_set_size.value()),
+    };
     std::size_t m_max_tokens_ {std::numeric_limits<std::size_t>::max()};
     std::size_t m_token_count_ {0};
     double m_max_abs_value_ {std::numeric_limits<double>::infinity()};

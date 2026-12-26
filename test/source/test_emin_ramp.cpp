@@ -34,6 +34,7 @@
 #include <gtopt/validate_planning.hpp>
 
 #include "json_parse_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 
 using namespace gtopt;
 
@@ -428,7 +429,7 @@ TEST_CASE("emin ramp under SDDP: same floor in every scene")  // NOLINT
       CHECK(sched.active);
     }
 
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 20;
     opts.convergence_tol = 1.0e-8;
     opts.stationary_tol = 0.0;

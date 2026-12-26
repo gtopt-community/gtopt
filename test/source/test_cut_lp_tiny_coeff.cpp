@@ -115,7 +115,7 @@ TEST_CASE("rel() accepts an exact zero and rejects a tiny nonzero")  // NOLINT
 
 TEST_CASE("drop_tiny_cut_coeffs defaults on")  // NOLINT
 {
-  static_assert(LpMatrixOptions::default_drop_tiny_cut_coeffs);
+  CHECK(LpMatrixOptions::default_drop_tiny_cut_coeffs.value());
   CHECK(LinearInterface {}.drop_tiny_cut_coeffs());
 
   SUBCASE("JSON: unset by default, parsed, round-tripped, merged")

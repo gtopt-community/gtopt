@@ -35,6 +35,7 @@
 #include <gtopt/solver_registry.hpp>
 
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -242,7 +243,7 @@ struct FwdSeedRun
   }
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 3;
   opts.min_iterations = 3;
   opts.convergence_tol = 0.0;

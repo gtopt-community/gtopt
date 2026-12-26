@@ -33,6 +33,7 @@
 #include <gtopt/sddp_types.hpp>
 #include <gtopt/solver_options.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -632,7 +633,7 @@ TEST_CASE("FutureCost mode=average / cut_filter JSON and layout check")
         == BoundaryCutFilter::dominated);
 
   // `average` defaults to the shared (single α) layout, like `combined`.
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   apply_future_cost_config(fc, opts);
   CHECK(opts.boundary_cuts_mode == BoundaryCutsMode::average);
   CHECK(opts.boundary_cut_sharing == BoundaryCutSharingMode::shared);
@@ -689,7 +690,7 @@ TEST_CASE("boundary_cuts_mode=average — loader installs p_s-weighted averages"
                                CutSharingMode::none,
                                BoundaryCutSharingMode::shared);
     }
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.boundary_cuts_mode = mode;
     opts.boundary_cut_sharing = BoundaryCutSharingMode::shared;
     opts.boundary_cuts_mean_shift = false;
@@ -828,7 +829,7 @@ TEST_CASE(
         fc,
     };
     PlanningLP planning_lp(std::move(planning));
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 1;
     sddp_opts.enable_api = false;
     SDDPMethod sddp(planning_lp, sddp_opts);

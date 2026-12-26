@@ -54,6 +54,7 @@ constexpr std::array k_top_level = std::to_array<TopLevelClass>({
     {.key = "output_anonymous_staging", .cls = OptionClass::cosmetic},
     {.key = "output_usage_metrics", .cls = OptionClass::cosmetic},
     {.key = "output_dense_integer", .cls = OptionClass::cosmetic},
+    {.key = "output_dense_continuous", .cls = OptionClass::cosmetic},
     {.key = "use_uid_fname", .cls = OptionClass::cosmetic},
     {.key = "signal_handling", .cls = OptionClass::cosmetic},
     {.key = "time_limits_count_suspended", .cls = OptionClass::cosmetic},

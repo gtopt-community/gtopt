@@ -38,6 +38,7 @@
 
 #include "config_test_helpers.hpp"
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -233,7 +234,7 @@ TEST_CASE(  // NOLINT
       planning.options.solver_options.kappa_mode = KappaMode::off;
       planning.options.output_directory = out_dir.string();
       PlanningLP plp(std::move(planning));
-      SDDPOptions sddp_opts;
+      SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
       sddp_opts.max_iterations = 2;
       sddp_opts.enable_api = false;
       SDDPMethod sddp(plp, sddp_opts);

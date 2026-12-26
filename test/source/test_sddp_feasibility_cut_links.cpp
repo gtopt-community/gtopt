@@ -58,6 +58,7 @@
 #include <gtopt/state_variable.hpp>
 
 #include "require_value.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -632,7 +633,7 @@ struct FclRun
 [[nodiscard]] FclRun fcl_run_sddp(Planning planning, FeasibilityCutLinks rule)
 {
   PlanningLP plp(std::move(planning));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 30;
   opts.convergence_tol = 1e-4;
   opts.min_iterations = 3;

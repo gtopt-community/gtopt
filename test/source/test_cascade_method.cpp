@@ -18,6 +18,7 @@
 #include <gtopt/gtopt_json_io.hpp>
 #include <gtopt/planning_options_lp.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -270,7 +271,7 @@ TEST_CASE("CascadePlanningMethod basic 3-phase hydro")  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 20;
   sddp_opts.convergence_tol = 0.01;
   sddp_opts.apertures = std::vector<Uid> {};  // no apertures
@@ -359,7 +360,7 @@ TEST_CASE("CascadePlanningMethod with empty options = single level")  // NOLINT
   auto planning1 = make_3phase_hydro_planning();
   PlanningLP planning_lp1(std::move(planning1));
 
-  SDDPOptions sddp_opts1;
+  SDDPOptions sddp_opts1 = gtopt::test::engine_sddp_options();
   sddp_opts1.max_iterations = 10;
   sddp_opts1.convergence_tol = 0.01;
   sddp_opts1.apertures = std::vector<Uid> {};
@@ -373,7 +374,7 @@ TEST_CASE("CascadePlanningMethod with empty options = single level")  // NOLINT
   auto planning2 = make_3phase_hydro_planning();
   PlanningLP planning_lp2(std::move(planning2));
 
-  SDDPOptions sddp_opts2;
+  SDDPOptions sddp_opts2 = gtopt::test::engine_sddp_options();
   sddp_opts2.max_iterations = 10;
   sddp_opts2.convergence_tol = 0.01;
   sddp_opts2.apertures = std::vector<Uid> {};
@@ -394,7 +395,7 @@ TEST_CASE("CascadePlanningMethod 5-phase reservoir")  // NOLINT
   auto planning = make_5phase_reservoir_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 25;
   sddp_opts.convergence_tol = 0.01;
   sddp_opts.apertures = std::vector<Uid> {};  // no apertures
@@ -468,7 +469,7 @@ TEST_CASE("CascadePlanningMethod SDDP option priority chain")  // NOLINT
 
   SUBCASE("cascade global overrides base max_iterations")
   {
-    SDDPOptions base;
+    SDDPOptions base = gtopt::test::engine_sddp_options();
     base.max_iterations = 100;
     base.convergence_tol = 0.01;
     base.apertures = std::vector<Uid> {};
@@ -499,7 +500,7 @@ TEST_CASE("CascadePlanningMethod SDDP option priority chain")  // NOLINT
 
   SUBCASE("per-level overrides cascade global max_iterations")
   {
-    SDDPOptions base;
+    SDDPOptions base = gtopt::test::engine_sddp_options();
     base.max_iterations = 100;
     base.convergence_tol = 0.01;
     base.apertures = std::vector<Uid> {};
@@ -531,7 +532,7 @@ TEST_CASE("CascadePlanningMethod SDDP option priority chain")  // NOLINT
 
   SUBCASE("base convergence_tol used when no overrides")
   {
-    SDDPOptions base;
+    SDDPOptions base = gtopt::test::engine_sddp_options();
     base.max_iterations = 20;
     base.convergence_tol = 0.5;  // very loose → should converge quickly
     base.apertures = std::vector<Uid> {};
@@ -573,7 +574,7 @@ TEST_CASE("CascadePlanningMethod empty CascadeOptions = single level")
   auto planning1 = make_3phase_hydro_planning();
   PlanningLP planning_lp1(std::move(planning1));
 
-  SDDPOptions sddp_opts1;
+  SDDPOptions sddp_opts1 = gtopt::test::engine_sddp_options();
   sddp_opts1.max_iterations = 5;
   sddp_opts1.convergence_tol = 0.01;
   sddp_opts1.apertures = std::vector<Uid> {};
@@ -585,7 +586,7 @@ TEST_CASE("CascadePlanningMethod empty CascadeOptions = single level")
   auto planning2 = make_3phase_hydro_planning();
   PlanningLP planning_lp2(std::move(planning2));
 
-  SDDPOptions sddp_opts2;
+  SDDPOptions sddp_opts2 = gtopt::test::engine_sddp_options();
   sddp_opts2.max_iterations = 5;
   sddp_opts2.convergence_tol = 0.01;
   sddp_opts2.apertures = std::vector<Uid> {};
@@ -630,7 +631,7 @@ TEST_CASE(  // NOLINT
   {
     // Base: all defaults (stationary_tol=0.005, stationary_window=4,
     // elastic_filter_mode=single_cut, elastic_penalty=1000).
-    SDDPOptions base;
+    SDDPOptions base = gtopt::test::engine_sddp_options();
     CascadeOptions cascade;
 
     TestableCascade solver(std::move(base), std::move(cascade));
@@ -661,7 +662,7 @@ TEST_CASE(  // NOLINT
     const auto level_rule =
         [](std::optional<bool> base, OptBool global, OptBool level_value)
     {
-      SDDPOptions b;
+      SDDPOptions b = gtopt::test::engine_sddp_options();
       if (base.has_value()) {
         b.stationary_stop_with_fcuts = *base;
       }
@@ -683,7 +684,7 @@ TEST_CASE(  // NOLINT
 
   SUBCASE("cascade-global wins when per-level stationary_tol is absent")
   {
-    SDDPOptions base;
+    SDDPOptions base = gtopt::test::engine_sddp_options();
     base.stationary_tol = 0.005;  // base default
 
     CascadeOptions cascade;
@@ -702,7 +703,7 @@ TEST_CASE(  // NOLINT
 
   SUBCASE("base wins when per-level and cascade-global stationary_tol absent")
   {
-    SDDPOptions base;
+    SDDPOptions base = gtopt::test::engine_sddp_options();
     base.stationary_tol = 0.005;  // base is the only source
 
     CascadeOptions cascade;
@@ -718,7 +719,7 @@ TEST_CASE(  // NOLINT
 
   SUBCASE("remaining_budget caps max_iterations")
   {
-    SDDPOptions base;
+    SDDPOptions base = gtopt::test::engine_sddp_options();
     base.max_iterations = 100;
 
     CascadeOptions cascade;
@@ -734,7 +735,7 @@ TEST_CASE(  // NOLINT
 
   SUBCASE("remaining_budget = -1 does not clamp")
   {
-    SDDPOptions base;
+    SDDPOptions base = gtopt::test::engine_sddp_options();
     base.max_iterations = 100;
 
     CascadeOptions cascade;
@@ -758,7 +759,7 @@ TEST_CASE(  // NOLINT
 
   SUBCASE("level 0 without any cap gets the level-0 default")
   {
-    SDDPOptions base;
+    SDDPOptions base = gtopt::test::engine_sddp_options();
     base.max_iterations = 100;
 
     CascadeOptions cascade;
@@ -771,7 +772,7 @@ TEST_CASE(  // NOLINT
 
   SUBCASE("level 1 keeps the base default")
   {
-    SDDPOptions base;
+    SDDPOptions base = gtopt::test::engine_sddp_options();
     base.max_iterations = 100;
 
     CascadeOptions cascade;
@@ -784,7 +785,7 @@ TEST_CASE(  // NOLINT
 
   SUBCASE("explicit per-level cap wins at level 0")
   {
-    SDDPOptions base;
+    SDDPOptions base = gtopt::test::engine_sddp_options();
     base.max_iterations = 100;
 
     CascadeOptions cascade;
@@ -802,7 +803,7 @@ TEST_CASE(  // NOLINT
     // The global max_iterations is a budget, not a per-level default:
     // when it is set, level 0 inherits the plain base default like
     // every other level and the budget caps the total.
-    SDDPOptions base;
+    SDDPOptions base = gtopt::test::engine_sddp_options();
     base.max_iterations = 100;
 
     CascadeOptions cascade;
@@ -816,7 +817,7 @@ TEST_CASE(  // NOLINT
 
   SUBCASE("no level_solver keeps the base default")
   {
-    SDDPOptions base;
+    SDDPOptions base = gtopt::test::engine_sddp_options();
     base.max_iterations = 100;
 
     CascadeOptions cascade;
@@ -828,7 +829,7 @@ TEST_CASE(  // NOLINT
 
   SUBCASE("remaining budget still caps the level-0 default")
   {
-    SDDPOptions base;
+    SDDPOptions base = gtopt::test::engine_sddp_options();
     base.max_iterations = 100;
 
     CascadeOptions cascade;
@@ -843,7 +844,7 @@ TEST_CASE(  // NOLINT
 TEST_CASE(  // NOLINT
     "CascadePlanningMethod build_level_sddp_opts per-level solver options")
 {
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.forward_solver_options = SolverOptions {
       .algorithm = LPAlgo::dual,
       .barrier_eps = 1e-8,
@@ -889,7 +890,7 @@ TEST_CASE(  // NOLINT
 {
   SUBCASE("per-level chunked + K replaces the inherited per_scene")
   {
-    SDDPOptions base;
+    SDDPOptions base = gtopt::test::engine_sddp_options();
     base.aperture_chunk_mode = ApertureChunkMode::per_scene;
     TestableCascade solver(std::move(base), CascadeOptions {});
 
@@ -905,7 +906,7 @@ TEST_CASE(  // NOLINT
 
   SUBCASE("per-level per_aperture drops an inherited K")
   {
-    SDDPOptions base;
+    SDDPOptions base = gtopt::test::engine_sddp_options();
     base.aperture_chunk_mode = ApertureChunkMode::chunked;
     base.aperture_chunk_size = 8;
     TestableCascade solver(std::move(base), CascadeOptions {});
@@ -921,7 +922,8 @@ TEST_CASE(  // NOLINT
 
   SUBCASE("an unknown mode name is rejected")
   {
-    const TestableCascade solver(SDDPOptions {}, CascadeOptions {});
+    const TestableCascade solver(gtopt::test::engine_sddp_options(),
+                                 CascadeOptions {});
     CascadeLevelMethod level;
     level.aperture_chunk_mode = OptName {"per_planet"};
     CHECK_THROWS_AS((void)solver.test_build_level_sddp_opts(level),
@@ -1054,7 +1056,7 @@ TEST_CASE(  // NOLINT
 
   SUBCASE("the cascade-wide rule reaches a level without its own")
   {
-    SDDPOptions base;  // strata
+    SDDPOptions base = gtopt::test::engine_sddp_options();  // strata
     base.num_apertures = 2;
     CascadeOptions cascade;
     // A cascade-wide rule (make_planning_method installs `strata` there
@@ -1078,7 +1080,7 @@ TEST_CASE(  // NOLINT
 
   SUBCASE("no cascade-wide rule: the base (global) rule stays")
   {
-    SDDPOptions base;
+    SDDPOptions base = gtopt::test::engine_sddp_options();
     base.aperture_selection_mode = ApertureSelectionMode::tail;
     const TestableCascade solver(std::move(base), CascadeOptions {});
     CHECK(

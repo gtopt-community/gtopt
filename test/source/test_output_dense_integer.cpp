@@ -2,17 +2,18 @@
 //
 // `options.output_dense_integer` (default true): the `_sol` streams of
 // integer / binary LP columns are written DENSE (explicit 0 rows), like the
-// dual tables, while continuous primal streams keep dropping exact zeros.
+// dual tables.  The continuous streams have their own option,
+// `output_dense_continuous` (test_output_dense_continuous.cpp).
 //
 //   1) LinearInterface records the declared integer columns; the record
 //      survives `relax_integers` / `set_continuous` (the post-MIP
 //      dual-recovery relaxation) and `clone`, and `load_flat` resets it.
-//   2) OutputContext marks integer `_sol` streams dense, continuous ones
-//      not, and nothing with the option off.
+//   2) OutputContext marks integer `_sol` streams dense by
+//      `output_dense_integer` and the others by `output_dense_continuous`,
+//      independently.
 //   3) End to end (PSPS feeder: the LineCommitment opens the line in block
 //      1, the Commitment unit is off there): status streams carry the 0
-//      rows in Parquet and CSV, `per_phase` and `per_scene`; the
-//      continuous `Generator/generation_sol` stays sparse.
+//      rows in Parquet and CSV, `per_phase` and `per_scene`.
 //   4) `output_dense_integer = false` writes the former sparse files: the
 //      status file is the dense one minus its 0 rows, every other file is
 //      byte-identical.
@@ -344,12 +345,21 @@ TEST_CASE("OutputContext marks integer _sol streams dense")  // NOLINT
   // One bus, a 40-100 MW unit with a Commitment, 30 MW load.  The
   // Commitment is relaxed (no MIP solver needed): its status stream is
   // still the binary-domain stream and is written dense.
-  for (const bool option : {true, false}) {
+  for (const auto& [option, continuous] :
+       {
+           std::pair {true, true},
+           std::pair {true, false},
+           std::pair {false, true},
+           std::pair {false, false},
+       })
+  {
     CAPTURE(option);
+    CAPTURE(continuous);
     PlanningOptions popts;
     popts.model_options.demand_fail_cost = 1000.0;
     popts.model_options.use_single_bus = OptBool {true};
     popts.output_dense_integer = option;
+    popts.output_dense_continuous = continuous;
     const PlanningOptionsLP options(popts);
     const Simulation simulation {
         .block_array = {{.uid = Uid {1}, .duration = 1.0}},
@@ -413,7 +423,7 @@ TEST_CASE("OutputContext marks integer _sol streams dense")  // NOLINT
       return it->second.front().dense;
     };
     CHECK(dense_of("Commitment", "status") == option);
-    CHECK_FALSE(dense_of("Generator", "generation"));
+    CHECK(dense_of("Generator", "generation") == continuous);
 
     // add_col_sol_integer on an element with nothing to write must not
     // touch the previous element's entry under the same key: the relaxed
@@ -449,7 +459,7 @@ TEST_CASE("OutputContext marks integer _sol streams dense")  // NOLINT
 
 TEST_CASE(  // NOLINT
     "output_dense_integer: status streams keep their 0 rows, continuous "
-    "streams stay sparse")
+    "streams follow their own option")
 {
   if (!tdi_mip_available()) {
     MESSAGE("no MIP solver: skipped");
@@ -480,10 +490,12 @@ TEST_CASE(  // NOLINT
       CHECK(tdi_read(out, format, "Commitment", "startup_sol").size() == 2);
       CHECK(tdi_read(out, format, "Commitment", "shutdown_sol").size() == 2);
 
-      // Continuous generation: g1 is idle in block 1 → no row there.
+      // Continuous generation: g1 is idle in block 1 → a 0 row there
+      // (output_dense_continuous, default true).
       const auto gen = tdi_read(out, format, "Generator", "generation_sol");
-      REQUIRE(gen.size() == 1);
-      CHECK(gen.count(1) == 0);
+      REQUIRE(gen.size() == 2);
+      REQUIRE(gen.count(1) == 1);
+      CHECK(gen.find(1)->second == doctest::Approx(0.0));
       CHECK(gen.find(2)->second == doctest::Approx(100.0));
 
       std::filesystem::remove_all(out);

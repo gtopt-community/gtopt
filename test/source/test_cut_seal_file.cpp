@@ -43,6 +43,7 @@
 
 #include "json_parse_helpers.hpp"
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -136,7 +137,7 @@ struct FsealCase
 {
   fs::path dir;
   std::unique_ptr<PlanningLP> planning_lp;
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   std::vector<StoredCut> cuts;
   Planning planning;
 
@@ -756,7 +757,7 @@ TEST_CASE("cut seal file: cascade hand-off under each digest kind")  // NOLINT
       planning.options.integrity_options.cascade_cut_seal_digest = *v.digest;
     }
     PlanningLP planning_lp(std::move(planning));
-    SDDPOptions base;
+    SDDPOptions base = gtopt::test::engine_sddp_options();
     base.max_iterations = 20;
     base.convergence_tol = 1e-4;
     base.apertures = std::vector<Uid> {};
@@ -806,7 +807,8 @@ TEST_CASE(
     PlanningLP planning_lp(std::move(planning));
     CascadeOptions cascade;
     cascade.level_array = {CascadeLevel {.name = OptName {"only"}}};
-    CascadePlanningMethod solver(SDDPOptions {}, std::move(cascade));
+    CascadePlanningMethod solver(gtopt::test::engine_sddp_options(),
+                                 std::move(cascade));
     CHECK_THROWS_WITH_AS(
         std::ignore = solver.solve(planning_lp, SolverOptions {}),
         doctest::Contains("cascade_cut_seal_digest"),

@@ -5,13 +5,15 @@
 the value of every built-in option default.  This module fails when:
 
 * the copy bundled in ``gtopt_shared/data`` differs from it
-  (refresh: ``python -m gtopt_shared.builtin_defaults --update``);
+  (refresh: ``python tools/defaults_tree.py``);
 * an entry has no spec in the C++ schema (``include/gtopt/*_defaults.hpp``)
   or a spec has no entry, or a value does not have the spec's type;
 * an entry does not map to a real option (a field of the JSON contract
   in ``json_contracts.json`` / of the C++ options struct);
-* an option field of a migrated group has no entry and is not listed
-  below as having no built-in default;
+* an option has neither an entry nor an ``unset`` / ``structured`` /
+  ``fixed`` comment line in the file;
+* the C++ code holds a default of its own (``value_or(<literal>)``, a
+  ``default_*`` constant, a member initializer of ``SDDPOptions``);
 * ``options_meta.OPTIONS_FIELDS`` or the default column of
   ``docs/planning-options.md`` disagrees with the file.
 """
@@ -41,12 +43,39 @@ SECTION_CONTRACTS: dict[str, tuple[str, ...]] = {
     "cascade": ("CascadeOptions", "CascadeLevel", "CascadeTransition"),
     "solver": ("SolverOptions",),
     "monolithic": ("MonolithicOptions",),
+    "monolithic.mip-start": ("MipStartOptions",),
+    "monolithic.mip-start.relax": ("MipStartRelax",),
+    "monolithic.mip-start.round": ("MipStartRound",),
+    "monolithic.mip-start.domain-rules": ("MipStartDomainRules",),
+    "monolithic.mip-start.domain-rules.peak-injection": ("MipStartPeakInjection",),
+    "monolithic.mip-start.domain-rules.peak-injection.peak-window": ("MipStartWindow",),
+    "monolithic.mip-start.domain-rules.peak-injection.solar-window": (
+        "MipStartWindow",
+    ),
+    "monolithic.mip-start.dive": ("MipStartDive",),
+    "monolithic.mip-start.scip-repair": ("MipStartScipRepair",),
+    "monolithic.mip-start.unserved-guard": ("MipStartUnservedGuard",),
+    "monolithic.mip-start.unserved-check": ("MipUnservedCheck",),
+    "monolithic.mip-start.inject": ("MipStartInject",),
+    "monolithic.mip-start.skip-proven": ("MipStartSkipProven",),
     "lp-matrix": ("LpMatrixOptions",),
+    "lp-matrix.validation": ("LpValidationOptions",),
     "sanity": ("SanityOptions",),
+    "sanity.pampl-limits": ("PamplLimits",),
+    "input": ("InputOptions",),
+    "integrity": ("IntegrityOptions",),
+    "gas": ("GasOptions",),
+    "reserve-market": ("ReserveMarketOptions",),
+    "future-cost": ("FutureCost",),
+    "simulation": ("Simulation",),
 }
 
-#: Entries that are not a JSON field of their group but still a real option:
-#: ``{(section, key): option they are the default of}``.
+#: Sections of elements, not of an option group: their other fields are
+#: case data (uid, name, files), so the file need not name every field.
+ELEMENT_SECTIONS = frozenset({"future-cost", "simulation"})
+
+#: Entries that are not a JSON field of their group but still the default of
+#: a real option: ``{(section, key): option they are the default of}``.
 NON_CONTRACT_ENTRIES: dict[tuple[str, str], str] = {
     # C++ SddpOptions fields set from the CLI (--cpu-factor /
     # --memory-limit), not part of the JSON contract.
@@ -57,217 +86,118 @@ NON_CONTRACT_ENTRIES: dict[tuple[str, str], str] = {
     # Default of max_iterations for cascade level 0 only, when neither the
     # level nor the global cascade budget sets a cap.
     ("sddp", "max-iterations-level0"): "SddpOptions::max_iterations",
-}
-
-#: Option fields of a migrated group with NO built-in default: unset has
-#: its own meaning (feature off / all / per-case data / derived value) or
-#: the field is structured (array / sub-object).
-NO_BUILTIN_DEFAULT: dict[str, frozenset[str]] = {
-    "model": frozenset(
-        {
-            "commitment_breaks",  # array; unset = no breaks
-            "seepage_mode_reservoirs",  # array; unset = every reservoir
-            "contingency_min_kv",  # unset = every voltage
-            "contingency_penalty",  # unset = hard N-1 rows
-            "continuous_phases",  # unset = no phase relaxed
-            "skip_commitment",  # unset = commitment active (SDDP+UC as before)
-            "demand_fail_segments",  # array; unset = demand_fail_cost
-            "dlr_limit_mode",  # unset = per-line rule
-            "emission_slack_zone",  # unset = automatic (the only zone)
-            "hydro_spill_cost",  # unset = element fail_cost / 0
-            "hydro_use_value",  # unset = element use_value / 0
-            "ldf_boundary_pf_cap",  # unset = ldf_boundary_pf
-            "ldf_boundary_pf_ind",  # unset = ldf_boundary_pf
-            "ldf_voltage_max",  # unset = no mixed LinDistFlow zone
-            "line_impedance_units",  # unset = no declared unit (per line)
-            "lossless",  # unset = follows the forced line-loss switch
-            "ac_check_emit_operating_points",  # unset = off (opt-in output)
-            "long_transition",  # unset = none
-            "loss_allocation_mode",  # unset = follows the losses mode
-            "loss_flow_abs_cost",  # unset = no |f| proxy (opt-in)
-            "loss_overflow_cost",  # unset = demand_fail_cost
-            "naming_dialect",  # unset = no dialect enforced
-            "f_base",  # unset = not fixed (stability keeps its default)
-            "objective_mode",  # unset = cost objective
-            "operating_map_mode",  # unset = each map's own formulation
-            "price_convention",  # unset = no market preset
-            "reserve_shortage_cost",  # unset = per-zone cost
-        }
-    ),
-    "sddp": frozenset(
-        {
-            "alpha_min",  # unset = no bound
-            "aperture_directory",  # unset = none
-            "aperture_drop_fcuts",  # deprecated, ignored
-            "aperture_system_file",  # unset = none
-            "apertures",  # array; unset = Phase.apertures
-            "backward_solver_options",  # sub-object
-            "cuts_input_file",  # unset = none
-            "elastic_base_cost",  # unset = per-phase mean energy weight
-            "forward_max_fallbacks",  # unset = solver_options.max_fallbacks
-            "forward_solver_options",  # sub-object
-            "lp_debug_passes",  # unset = none
-            "markov_states",  # array
-            "markov_transition",  # array
-            "num_apertures",  # unset = all apertures of the phase
-            "aperture_quantile",  # unset = aperture_selection_mode decides
-            "sentinel_file",  # unset = none
-        }
-    ),
-    "cascade": frozenset(
-        {
-            # transition state map: unset = none
-            "inherit_cuts_state_map_file",
-            # sub-objects / arrays of CascadeOptions
-            "model_options",
-            "sddp_options",
-            "level_array",
-            # per-level data without a built-in default
-            "uid",
-            "name",
-            "active",
-            "system_file",
-            "aperture_system_file",
-            "exclude_files",  # array; unset = no file filter
-            "only_files",  # array; unset = no file filter
-            "ampl",  # map; unset = the global PAMPL option values
-            "transition",
-        }
+    # solver_options fields in the SDDP passes, when nothing sets them.
+    ("sddp", "pass-algorithm"): "SolverOptions::algorithm",
+    ("sddp", "pass-threads"): "SolverOptions::threads",
+    ("sddp", "pass-scaling"): "SolverOptions::scaling",
+    # solver_options.barrier_solver = auto in a monolithic solve.
+    ("monolithic", "barrier-solver"): "SolverOptions::barrier_solver",
+    # raw_invalid_rows in confidential mode.
+    ("reserve-market", "raw-invalid-rows-confidential"): (
+        "ReserveMarketOptions::raw_invalid_rows"
     ),
 }
 
-#: Option fields WITH a built-in default that still lives in the code (not
-#: migrated yet).  An entry here must not have a file entry.
-NOT_YET_MIGRATED: dict[str, frozenset[str]] = {
-    # AC feasibility check / LinDistFlow AC options (AC-OPF merge, landed
-    # while the migration was in review): defaults still in the code.
-    "model": frozenset(
-        {
-            # N-1 contingency options (defaults in ContingencyConfig)
-            "contingency_mode",
-            "contingency_auto",
-            "contingency_phases",
-            "contingency_screening",
-            "contingency_rating",
-            "contingency_tolerance",
-            "contingency_max_rows_per_round",
-            "contingency_max_rounds",
-            "contingency_lodf_threshold",
-            "contingency_islanding",
-            "contingency_corrective_minutes",
-            "contingency_post_rating",
-            "contingency_copy",
-            # battery simultaneity options (defaults in the code)
-            "battery_energy_envelope",
-            "battery_simultaneity_check",
-            "battery_simultaneity_tol",
-            "battery_mode_binary",
-            # battery single-flow options (defaults in the code)
-            "battery_flow_mode",
-            "battery_spill_check",
-            "battery_spill_tol",
-            # demand emin formulation (default in the code)
-            "demand_emin_mode",
-            # AC check options of the ac-transmission stack (defaults in the code)
-            "ac_check_max_mip_resolves",
-            "ac_check_reactive_candidate_cost",
-            "ac_check_reactive_candidate_model",
-            "ac_check_reactive_candidates_pv",
-            "ac_check_reactive_invest",
-            "ac_check_reoptimize_investment",
-            "ac_check_shunt_dispatch",
-            "ac_check_vmin_floor",
-            "ac_check_voltage_trust_region",
-            # candidate KVL build indicator (default fraction, in the code)
-            "candidate_line_kvl_indicator",
-            "ac_check",
-            "ac_check_base_mva",
-            "ac_check_block_hours",
-            "ac_check_block_selectors",
-            "ac_check_block_uids",
-            "ac_check_blocks",
-            "ac_check_blocks_per_selector",
-            "ac_check_calibrate",
-            "ac_check_calibrate_margin",
-            "ac_check_calibrate_slack_q",
-            "ac_check_calibrate_zones",
-            "ac_check_chunk_mode",
-            "ac_check_chunk_size",
-            "ac_check_cold_start",
-            "ac_check_derate_damping",
-            "ac_check_derate_freeze_after",
-            "ac_check_derate_strategy",
-            "ac_check_derate_tolerance",
-            "ac_check_iterations",
-            "ac_check_linear_solver",
-            "ac_check_loss_update",
-            "ac_check_lu_growth_limit",
-            "ac_check_lu_pivot_mode",
-            "ac_check_lu_threshold_fallback",
-            "ac_check_mva_update",
-            "ac_check_q_limits",
-            "ac_check_reactive_candidates",
-            "ac_check_reactive_step",
-            "ac_check_selection_scope",
-            "ac_check_shunt_control",
-            "ac_check_slack",
-            "ac_check_subset_apply",
-            "ac_check_threads",
-            "ac_check_tie_mode",
-            "ac_check_lindistflow",
-            "ac_check_slack_buses",
-            "ac_check_voltage_control",
-            "ac_check_pv_dispatched",
-            "ac_check_q_limits_retry",
-            "ac_check_tolerance",
-            "ac_check_validator",
-            "ac_check_voltage_row_cost",
-            "ac_check_voltage_rows",
-            "ac_check_warm_max_iterations",
-            "ac_check_warm_start",
-            "ldf_ac_block_stride",
-            "ldf_ac_check",
-            "ldf_ac_fractional",
-            "ldf_ac_method",
-            "ldf_ac_slack",
-            "ldf_ac_threads",
-            "ldf_ac_tolerance",
-            "ldf_calibrate",
-            "ldf_slp_damping",
-            "ldf_slp_fix_integers",
-            "ldf_slp_iterations",
-            "ldf_slp_obj_tolerance",
-            "ldf_slp_tolerance",
-            "ldf_slp_trust_region",
-            "ldf_use_smax",
-            "ldf_use_vset",
-        }
+#: Reads of an option with a literal that is not its default: they ask
+#: whether the user gave a value, or print it.  ``(file, field)``.
+PRESENCE_READS = frozenset(
+    {
+        # 0 = "not given"; PlanningLP::write_out then takes the default
+        ("include/gtopt/planning_options_lp.hpp", "output_buffer_cells"),
+        # warns when the user asks for a mean shift that is ignored
+        ("source/sddp_method.cpp", "mean_shift"),
+        # the log line shows "(default)"
+        ("source/gtopt_lp_runner.cpp", "input_directory"),
+        ("source/gtopt_lp_runner.cpp", "output_directory"),
+    }
+)
+
+#: SolverOptions fallbacks compiled into the solver plugins, which cannot
+#: read the defaults file.  LinearInterface fills the unset options from the
+#: file before it calls a plugin; both must agree:
+#: ``{(file, C++ text): (solver key, value)}``.
+PLUGIN_FALLBACKS: dict[tuple[str, str], tuple[str, str]] = {
+    ("include/gtopt/solver_options.hpp", "deterministic_parallel.value_or(false)"): (
+        "deterministic-parallel",
+        "false",
     ),
-    # inherited-cut transfer checks (defaults in the code)
-    "cascade": frozenset(
-        {
-            "demand_loss_estimate",
-            "demand_loss_scale",
-            "inherit_cuts_key_match",
-            "inherit_cuts_key_mismatch",
-            "inherit_cuts_lb_failed",
-            "inherit_cuts_lb_tol",
-            "inherit_cuts_max_loss",
-        }
+    ("include/gtopt/solver_options.hpp", "accept_optimal_infeas.value_or(true)"): (
+        "accept-optimal-infeas",
+        "true",
     ),
+    ("include/gtopt/solver_options.hpp", "reset_native_params.value_or(true)"): (
+        "reset-native-params",
+        "true",
+    ),
+    ("include/gtopt/solver_options.hpp", "mip_polish.value_or(true)"): (
+        "mip-polish",
+        "true",
+    ),
+    (
+        "plugins/highs/highs_solver_backend.cpp",
+        "cold_solve_without_basis.value_or(true)",
+    ): ("cold-solve-without-basis", "true"),
+    ("plugins/highs/highs_solver_backend.cpp", "mip_speed_profile.value_or(false)"): (
+        "mip-speed-profile",
+        "false",
+    ),
+    (
+        "plugins/highs/highs_solver_backend.cpp",
+        "basis_lu.value_or(BasisLu::automatic)",
+    ): ("basis-lu", "auto"),
+    (
+        "plugins/highs/highs_solver_backend.cpp",
+        "hipo_engine.value_or(HipoEngine::automatic)",
+    ): ("hipo-engine", "auto"),
+    (
+        "plugins/highs/highs_solver_backend.cpp",
+        "mip_root_diving.value_or(MipRootDiving::automatic)",
+    ): ("mip-root-diving", "auto"),
+    ("include/gtopt/solver_enums.hpp", "bs.value_or(BarrierSolver::automatic)"): (
+        "barrier-solver",
+        "auto",
+    ),
+}
+
+#: ``fixed`` lines of [solver] -> C++ member initializer of SolverOptions.
+FIXED_SOLVER_VALUES: dict[str, str] = {
+    "algorithm": "LPAlgo algorithm {LPAlgo::default_algo};",
+    "threads": "int threads {0};",
+    "presolve": "bool presolve {true};",
+    "log-level": "int log_level {0};",
+    "crossover": "CrossoverMode crossover {CrossoverMode::automatic};",
+    "advanced-basis": "bool advanced_basis {false};",
+    "max-fallbacks": "int max_fallbacks {2};",
+}
+
+#: SDDPOptions member -> key of the file when the names differ.
+SDDP_MEMBER_KEYS: dict[str, tuple[str, str]] = {
+    "cut_sharing": ("sddp", "cut-sharing-mode"),
+    "integer_cuts": ("sddp", "integer-cuts-mode"),
+    "forward_sampling": ("sddp", "forward-sampling-mode"),
+    "elastic_filter_mode": ("sddp", "elastic-mode"),
+    "enable_api": ("sddp", "api-enabled"),
+    "boundary_cut_sharing": ("future-cost", "sharing"),
+    "boundary_cuts_mode": ("future-cost", "mode"),
+    "boundary_max_iterations": ("future-cost", "iteration-limit"),
+    "boundary_cut_filter": ("future-cost", "cut-filter"),
+    "missing_cut_var_mode": ("future-cost", "missing-cut-var-mode"),
+    "boundary_cuts_valuation": ("future-cost", "valuation"),
+    "boundary_cuts_mean_shift": ("future-cost", "mean-shift"),
 }
 
 #: options-sheet rows whose template value is an example, not the default.
 TEMPLATE_EXAMPLE_VALUES = frozenset(
     {
         "annual_discount_rate",  # template shows a typical 10 % rate
+        "output_compression",  # the template writes gzip; gtopt's own is zstd
         "scale_theta",  # template shows 1000 (milliradians); unset = auto
     }
 )
 
 _SPEC_RE = re.compile(
-    r"defaults_spec::(boolean|integer|real|string|enumeration<[\w:]+>)\(\s*"
-    r'"([a-z-]+)",\s*"([a-z0-9-]+)"'
+    r"defaults_spec::(boolean|integer|real|string|choice|enumeration<[\w:]+>)\(\s*"
+    r'"([a-z.-]+)",\s*"([a-z0-9-]+)"'
 )
 
 
@@ -298,7 +228,7 @@ def test_bundled_copy_is_byte_identical() -> None:
     source = _repo() / "share" / "gtopt" / bd.DEFAULTS_FILE_NAME
     assert bd.bundled_defaults_path().read_bytes() == source.read_bytes(), (
         "gtopt_shared/data/gtopt-defaults.conf is stale: run "
-        "`python -m gtopt_shared.builtin_defaults --update`"
+        "`python tools/defaults_tree.py`"
     )
 
 
@@ -319,7 +249,7 @@ def test_file_and_cpp_schema_agree() -> None:
         elif kind == "real":
             assert isinstance(value, (int, float)), where
             assert not isinstance(value, bool), where
-        else:  # string / enumeration
+        else:  # string / choice / enumeration
             assert isinstance(value, str), where
 
 
@@ -339,34 +269,170 @@ def test_every_entry_maps_to_a_real_option() -> None:
 
 
 @needs_checkout
-@pytest.mark.parametrize("section", sorted(NO_BUILTIN_DEFAULT))
-def test_every_option_field_has_an_entry(section: str) -> None:
+@pytest.mark.parametrize("section", sorted(set(SECTION_CONTRACTS) - ELEMENT_SECTIONS))
+def test_every_option_field_is_in_the_file(section: str) -> None:
+    """Each option has an entry or an ``unset`` / ``structured`` / ``fixed``
+    comment line; there is no list of exceptions."""
     types = _types()
-    keys = {bd.snake(k) for k in _source_defaults().section(section)}
-    pending = NOT_YET_MIGRATED.get(section, frozenset())
-    missing = []
+    d = _source_defaults()
+    entries = {bd.snake(k) for k in d.section(section)}
+    notes = {bd.snake(k) for k in d.notes.get(section, {})}
+    fields: set[str] = set()
     for contract in SECTION_CONTRACTS[section]:
         skip = set(jc.DEPRECATED_KEYS.get(contract, {}))
         skip |= set(jc.REMOVED_KEYS.get(contract, {}))
-        for f in types[contract]["fields"]:
-            if f in keys or f in skip or f in NO_BUILTIN_DEFAULT[section]:
-                continue
-            if f in pending:
-                continue
-            missing.append(f"{contract}.{f}")
-    assert not missing, (
-        f"[{section}] option fields without a defaults entry (add one to "
-        f"share/gtopt/gtopt-defaults.conf + the C++ schema, or list them in "
-        f"NO_BUILTIN_DEFAULT): {missing}"
-    )
-    # The waiver list must not go stale either.
-    stale = [
+        fields |= set(types[contract]["fields"]) - skip
+    # A nested object with a section of its own needs no comment here.
+    known = {c for cs in SECTION_CONTRACTS.values() for c in cs}
+    nested = {
         f
-        for f in NO_BUILTIN_DEFAULT[section] | pending
-        if f in keys
-        or not any(f in types[c]["fields"] for c in SECTION_CONTRACTS[section])
+        for contract in SECTION_CONTRACTS[section]
+        for f, typ in types[contract].get("nested", {}).items()
+        if typ in known
+    }
+    missing = sorted(fields - entries - notes - nested)
+    assert not missing, (
+        f"[{section}] options that share/gtopt/gtopt-defaults.conf does not "
+        f"name: {missing}.  Add an entry + its C++ spec, or a comment "
+        "'# <key>: unset = <what gtopt does>'"
+    )
+    assert not entries & notes, "both an entry and a comment"
+    assert not notes - fields, f"[{section}] comments of unknown options"
+
+
+@needs_checkout
+def test_every_option_group_has_a_section() -> None:
+    """A new ``*_options`` object needs a section of its own."""
+    known = {c for cs in SECTION_CONTRACTS.values() for c in cs}
+    notes = _source_defaults().notes["planning"]
+    nested = _types()["PlanningOptions"]["nested"]
+    missing = [
+        f for f, typ in nested.items() if typ not in known and bd.kebab(f) not in notes
     ]
-    assert not stale, f"stale NO_BUILTIN_DEFAULT[{section!r}] entries: {stale}"
+    assert not missing, missing
+
+
+_VALUE_OR_RE = re.compile(
+    r"\b(\w+)\s*\.value_or\(\s*"
+    r"(true|false|[+-]?[\d.][\w.'+-]*|\"[^\"]+\"|std::string\s*\{\"[^\"]+\"\}"
+    r"|\w+::\w+)\s*\)"
+)
+_LITERAL_CONSTANT_RE = re.compile(
+    r"constexpr\s+[\w:]+\s+default_(\w+)\s*(?:=|\{)\s*([^;{}]+)"
+)
+
+
+def _cpp_files() -> list[Path]:
+    repo = _repo()
+    return sorted(
+        [
+            *(repo / "source").glob("*.cpp"),
+            *(repo / "standalone").rglob("*.cpp"),
+            *(repo / "include" / "gtopt").glob("*.hpp"),
+        ]
+    )
+
+
+def _option_only_fields() -> set[str]:
+    """Fields with an entry whose name no other JSON type uses."""
+    group_types = {c for cs in SECTION_CONTRACTS.values() for c in cs}
+    other = {
+        f
+        for name, t in _types().items()
+        if name not in group_types
+        for f in t["fields"]
+    }
+    # `enabled`, `tolerance`: too general to tell from the name alone
+    names = [bd.snake(k) for _s, k, _v in _source_defaults().entries()]
+    return {n for n in names if names.count(n) == 1} - other
+
+
+@needs_checkout
+def test_no_default_value_in_the_code() -> None:
+    """``option.value_or(<literal>)`` and ``default_<option> = <literal>``
+    are second sources of a default."""
+    fields = _option_only_fields()
+    repo = _repo()
+    bad = []
+    seen = set()
+    for path in _cpp_files():
+        rel = path.relative_to(repo).as_posix()
+        text = path.read_text(encoding="utf-8")
+        for m in _VALUE_OR_RE.finditer(text):
+            name, literal = m.groups()
+            if name not in fields or "::default_" in literal:
+                continue
+            line = text.count("\n", 0, m.start()) + 1
+            if (rel, name) in PRESENCE_READS:
+                seen.add((rel, name))
+                continue
+            fallback = f"{name}.value_or({literal})"
+            if (rel, fallback) in PLUGIN_FALLBACKS:
+                continue
+            bad.append(f"{rel}:{line}: {fallback}")
+        for m in _LITERAL_CONSTANT_RE.finditer(text):
+            name = m.group(1).removeprefix("sddp_").removeprefix("cascade_")
+            if name not in fields or m.group(2).lstrip().startswith("DefaultRef"):
+                continue
+            before = text[: m.start()].rstrip().removesuffix("static").rstrip()
+            if before.endswith("#else"):
+                continue  # the build without Arrow writes CSV
+            line = text.count("\n", 0, m.start()) + 1
+            bad.append(f"{rel}:{line}: default_{m.group(1)} = {m.group(2).strip()}")
+    assert not bad, (
+        "option defaults written in the code; use "
+        'DefaultRef<T> {"section", "key"}:\n' + "\n".join(bad)
+    )
+    assert seen == PRESENCE_READS, "stale PRESENCE_READS"
+
+
+@needs_checkout
+def test_sddp_options_members_read_the_file() -> None:
+    """The engine struct ``SDDPOptions`` is no second source either."""
+    text = (_repo() / "include/gtopt/sddp_types.hpp").read_text(encoding="utf-8")
+    body = text[text.index("struct SDDPOptions  //") :]
+    body = body[: body.index("\n};")]
+    keys = {(s, k) for s, k, _v in _source_defaults().entries()}
+    bad = []
+    checked = 0
+    for m in re.finditer(
+        r"(?m)^  ([\w:<>]+) (\w+) \{([^{}]*(?:\{[^{}]*\}[^{}]*)?)\};", body
+    ):
+        ctype, name, init = m.groups()
+        key = SDDP_MEMBER_KEYS.get(name, ("sddp", bd.kebab(name)))
+        if key not in keys or ctype.startswith(("std::optional", "Opt")):
+            continue
+        checked += 1
+        if not re.search(rf'DefaultRef<[\w:]+> \{{\s*"{key[0]}",\s*"{key[1]}"', init):
+            bad.append(f"{name} {{{init.strip()}}}")
+    assert checked > 100, "SDDPOptions members not found / not parsed"
+    assert not bad, bad
+
+
+@needs_checkout
+def test_solver_values_of_the_plugins_match_the_file() -> None:
+    repo = _repo()
+    d = _source_defaults()
+    for (rel, cpp), (key, value) in PLUGIN_FALLBACKS.items():
+        assert cpp in (repo / rel).read_text(encoding="utf-8"), f"{rel}: {cpp}"
+        assert d.texts["solver"][key] == value, key
+    fixed = {k: n.text for k, n in d.notes["solver"].items() if n.kind == "fixed"}
+    assert set(fixed) == set(FIXED_SOLVER_VALUES)
+    header = (repo / "include/gtopt/solver_options.hpp").read_text(encoding="utf-8")
+    spelling = {"default": "default_algo", "auto": "automatic"}
+    for key, member in FIXED_SOLVER_VALUES.items():
+        assert f"  {member}" in header, member
+        value = fixed[key].split(" ", 1)[0]
+        cpp_value = member.split("{")[1].split("}")[0].split("::")[-1]
+        assert spelling.get(value, value) == cpp_value, key
+    # `fixed` is for the plugin ABI only.
+    others = [
+        (sec, k)
+        for sec, items in d.notes.items()
+        for k, n in items.items()
+        if n.kind == "fixed" and sec != "solver"
+    ]
+    assert not others, others
 
 
 def _sheet_section(key: str) -> tuple[str, str]:

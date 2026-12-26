@@ -34,6 +34,7 @@
 #include <gtopt/sddp_types.hpp>
 
 #include "cut_oracle_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -53,6 +54,7 @@ namespace
        {std::pair {11.0, later_wet}, std::pair {5.0, later_dry}})
   {
     std::vector<std::vector<double>> per_stage;
+    per_stage.reserve(phases);
     for (std::size_t st = 0; st < phases; ++st) {
       per_stage.emplace_back(blocks, st == 0 ? first : later);
     }
@@ -94,7 +96,7 @@ TEST_SUITE("sddp_validity")
               || sharing == CutSharingMode::one_phi;
           PlanningLP plp(shared_future ? cofs_planning(8.0, 8.0)
                                        : cofs_planning(11.0, 5.0));
-          SDDPOptions opts;
+          SDDPOptions opts = gtopt::test::engine_sddp_options();
           opts.max_iterations = 8;
           opts.convergence_tol = 1.0e-9;
           opts.stationary_tol = 0.0;

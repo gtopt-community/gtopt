@@ -29,6 +29,7 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -79,7 +80,7 @@ TEST_CASE(
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.enable_api = false;
   SDDPMethod sddp(planning_lp, sddp_opts);
   run_fixed_iterations(sddp, 4);
@@ -172,7 +173,7 @@ TEST_CASE(
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.enable_api = false;
   SDDPMethod sddp(planning_lp, sddp_opts);
   run_fixed_iterations(sddp, 3);
@@ -203,7 +204,7 @@ TEST_CASE("SDDPCutManager::cap_stored_cuts drops the oldest stored cuts")
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.enable_api = false;
   SDDPMethod sddp(planning_lp, sddp_opts);
   run_fixed_iterations(sddp, 4);
@@ -249,7 +250,7 @@ TEST_CASE("SDDP forward pass installs PLP-family feasibility cuts end-to-end")
     auto planning = make_forced_infeasibility_planning();
     PlanningLP planning_lp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 10;
     sddp_opts.convergence_tol = 1e-4;
     sddp_opts.elastic_filter_mode = mode;

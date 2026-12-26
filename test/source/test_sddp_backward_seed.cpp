@@ -49,6 +49,7 @@
 
 #include "json_parse_helpers.hpp"
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -593,7 +594,7 @@ constexpr double bs_fixture_optimum = 18220.0;
   planning.options.lp_matrix_options.solver_name = cfg.solver;
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   if (cfg.converge) {
     opts.max_iterations = 200;
     opts.convergence_tol = 1e-4;

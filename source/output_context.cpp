@@ -171,8 +171,9 @@ template<typename CType>
 
 // The (only) solution-table writer.  Produces a 5-column long table:
 //   `(scenario, stage, block, uid, value)`
-// with one row per *non-zero* holder sample across every element field
-// under the (class, field, suffix) key.  POC measurements on the
+// with one row per holder sample (non-zero ones only in a sparse stream,
+// see "Zeros" below) across every element field under the (class, field,
+// suffix) key.  POC measurements on the
 // `plp_2y` case (gtopt-cases) showed 5-7× smaller per-partition
 // files on the heavy Generator streams (0.1 % cell density) and 2-3×
 // on the LMP / line-flow streams.
@@ -185,16 +186,15 @@ template<typename CType>
 // scenarios × blocks slots per element-field stream, i.e.
 // O(cells × whole grid) per write-out flush).
 //
-// Sign convention: for primal (`_sol`) and cost (`_cost`) files an exact
-// zero is dropped.  Absence of a row means "no contribution from this uid
-// in this cell", which is the natural reader semantic (sums and min/max
-// aggregations are invariant under dropped zeros).  Dual (`_dual`) files
-// keep their zeros (`keep_zeros`): a zero marginal price is information
-// (an uncongested bus, a slack constraint), and readers that average or
-// count prices per (scenario, stage, block) must see every cell.  So do
-// the `_sol` streams of integer / binary columns (`FieldEntry::dense`,
-// `options.output_dense_integer`, default true): a 0 status is an off
-// unit or an open line, and a missing row would hide it.
+// Zeros: by default every stream is dense, one row per cell where the
+// element has the variable, so averages and counts over the rows are
+// right and a missing row means "no such variable in this cell".  Dual
+// (`_dual`) files always keep their zeros (`keep_zeros`).  The `_sol` /
+// `_cost` streams keep them when `FieldEntry::dense` is set: by
+// `options.output_dense_integer` for the `_sol` of integer / binary
+// columns, by `options.output_dense_continuous` for the rest.  With the
+// option false the stream is sparse (the former format): zero rows are
+// dropped and a missing row reads as zero.
 //
 // Identifier columns use `int32_t`, the underlying type of `Uid`
 // (`uid_t`), so every element / scenario / stage / block uid
@@ -281,8 +281,8 @@ auto make_field_arrays_long(const FieldVector& field_vector,
       // Slot beyond the prelude's row span — mirrors the historical
       // `min(values.size(), prelude rows)` truncation of the dense
       // writer.  Exact zeros (and, with `output_drop_rounded_zeros`,
-      // values stored as 0) are dropped unless the stream keeps them
-      // (duals, dense integer `_sol`); see the function docstring.
+      // values stored as 0) are dropped only from a sparse stream; a
+      // dense one (see the function docstring) writes them as 0.
       if (slot >= n_rows
           || (!keep_all && !output_keeps_sparse_row(sample, rule)))
       {
@@ -402,7 +402,7 @@ auto make_table(const FieldVector& field_vector,
 #endif
 {
   // Output is long-only: one row per (scenario, stage, block, uid) cell —
-  // non-zero cells only unless `keep_zeros` (dual files).  Wide output is no
+  // zero cells too unless the stream is sparse.  Wide output is no
   // longer supported — convert long files externally if a wide shape is
   // needed.  `phase_uid` (per_scene): explicit int32 `phase` column, last
   // in the file.  A hive-dataset read of either layout yields the same
@@ -799,8 +799,9 @@ auto create_tables(std::string_view fmt,
     const auto& cname = class_fname[0];
     const auto fname_stem =
         std::format("{}_{}", class_fname[1], class_fname[2]);
-    // Dual files are dense: every (scenario, stage, block, uid) cell of
-    // a row that exists in the LP is written, zeros included.
+    // Dual files are always dense: every (scenario, stage, block, uid)
+    // cell of a row that exists in the LP is written, zeros included.
+    // The other streams follow `FieldEntry::dense`.
     const bool keep_zeros = class_fname[2] == "dual";
     auto mtable = make_table(
         vfields,
@@ -1557,7 +1558,6 @@ void OutputContext::replay(const OutputPlan& plan, std::size_t type_index)
 {
   const auto& seg = plan.types[type_index];
   const auto& helper = sc.get();
-  const bool dense_option = options().output_dense_integer();
   for (auto si = seg.stream_begin; si < seg.stream_end; ++si) {
     const auto& st = plan.streams[si];
     const ScaledView* span = nullptr;
@@ -1660,9 +1660,8 @@ void OutputContext::replay(const OutputPlan& plan, std::size_t type_index)
     if (entries.empty()) {
       continue;
     }
-    const bool dense = st.force_dense
+    const bool integer = st.binary_domain
         || (st.dense_ref >= 0 && !m_declared_integer_cols_.empty()
-            && dense_option
             && std::ranges::binary_search(m_declared_integer_cols_,
                                           Index {st.dense_ref}));
     const auto& key = plan.keys[st.key];
@@ -1671,7 +1670,7 @@ void OutputContext::replay(const OutputPlan& plan, std::size_t type_index)
             .uid = st.uid,
             .entries = std::move(entries),
             .prelude = prelude_of(st.prelude),
-            .dense = dense,
+            .dense = stream_dense(integer),
             .name =
                 st.name == OutputPlan::kNoName ? Name {} : plan.names[st.name],
         });

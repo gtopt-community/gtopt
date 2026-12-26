@@ -210,8 +210,9 @@ def test_unknown_reference_fails(tmp_path: Path) -> None:
 #: sorted keys + every written file, the PAMPL without comments and blank
 #: lines.  The ``physical`` topology must not change it.  2026-12-24: updated
 #: for the agreement rules of 1.5.0 (2025 level-volume curve, ledgers, deficit
-#: cap, savings account, stage rows).  Only update with an intended change.
-_PLEXOS_MODE_SHA = "0b2e9b17f063920085246b3e8c01fe414aa92f730aa35cbda7b9915096849bdf"
+#: cap, savings account, stage rows).  2026-12-26: the Laja district deficit is
+#: measured on the stage average, as PLP.  Only update with an intended change.
+_PLEXOS_MODE_SHA = "010637d9700ea968e83d44e7ef9853fa0d38cb3fbf974369fc9e7cd5d20b288f"
 
 
 def _digest(p: dict[str, Any], out: Path) -> str:

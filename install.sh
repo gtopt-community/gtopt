@@ -812,9 +812,9 @@ find_cmake() {
 # A COPY of tools/highs_pin.sh (this script runs before any checkout,
 # curl | bash): tools/test_highs_pin.py fails when the two differ.
 HIGHS_PIN_VERSION=1.16.1
-HIGHS_FORK=dse.8
-HIGHS_FORK_TAG=gtopt-1.16.1-dse.8
-HIGHS_FORK_COMMIT=b82917cea8ae81c47f1021ddfbe10edb08ad670c
+HIGHS_FORK=dse.9
+HIGHS_FORK_TAG=gtopt-1.16.1-dse.9
+HIGHS_FORK_COMMIT=524937470e126d407b8931796990d31327837864
 HIGHS_FORK_URL=https://github.com/gtopt-community/HiGHS-dse.git
 # The gtopt-lu both HiGHS and gtopt compile in (the pin of CMakeLists.txt;
 # tools/test_highs_pin.py compares them).
@@ -875,7 +875,7 @@ install_highs() {
       die "HiGHS $tag is commit $got, expected $commit (tag moved?)"
     fi
     # HConfig.h / libhighs get `git describe --always`: without the
-    # annotated tag and with abbrev 9 that is the commit (b82917cea), as
+    # annotated tag and with abbrev 9 that is the commit (524937470), as
     # in every gtopt HiGHS build (tools/build_highs_hipo.sh).
     git -C "$tmp/HiGHS" tag -d "$tag" >/dev/null 2>&1 || true
     git -C "$tmp/HiGHS" config core.abbrev 9

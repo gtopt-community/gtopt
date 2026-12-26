@@ -75,8 +75,8 @@ inline auto chunk_value_at(const ArrowArray& chunk, int64_t i) -> double
 
 /// Read per-uid values for uid 1..count from a LONG-layout output table
 /// (columns `scenario, stage, block, uid, value`).  The first row seen for
-/// each uid wins, and uids with no row resolve to 0 — long output drops exact
-/// zeros, so an all-zero field is a header-only (or unwritten) table that
+/// each uid wins, and uids with no row resolve to 0 (no such variable, or a
+/// sparse stream without its zero rows); a header-only or unwritten table
 /// reads back as every uid == 0.  Intended for single-period OPF cases.
 ///
 /// Output tables are read with the general `read_csv_output_table` (not

@@ -1045,6 +1045,12 @@ foreach(_hfr ramp_none ramp_hard ramp_off ramp_soft ramp_initial band_hard)
   add_expected_values_case(flow_ramp_${_hfr} ${_hfr}.json
     CASE_DIR hydro_flow_ramp LABELS "hydro")
 endforeach()
+# Commitment.reserve_ramp_minutes (cases/uc_reserve_ramp/README.md): the
+# hourly ramp and the reserve share the ramp of the delivery time.
+foreach(_urr reserve_ramp_off reserve_ramp_tau5)
+  add_expected_values_case(uc_${_urr} ${_urr}.json
+    CASE_DIR uc_reserve_ramp LABELS "uc;reserves")
+endforeach()
 # Literature: Orero & Irving (1998) 4-reservoir cascade with 2/3/4 h
 # delays (cases/water_travel_orero/README.md); objective vs an independent
 # LP of the paper's lagged balance (tools/water_travel_orero.py).

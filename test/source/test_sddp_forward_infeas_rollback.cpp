@@ -29,6 +29,7 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/sddp_types.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -94,7 +95,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning(0.6, 0.4);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 0;
   sddp_opts.enable_api = false;
   SDDPMethod sddp(plp, sddp_opts);
@@ -155,7 +156,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 0;
   sddp_opts.enable_api = false;
   SDDPMethod sddp(plp, sddp_opts);
@@ -239,7 +240,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 0;
   sddp_opts.enable_api = false;
   SDDPMethod sddp(plp, sddp_opts);
@@ -310,7 +311,7 @@ TEST_CASE(  // NOLINT
   planning.options.sddp_options.low_memory_mode = LowMemoryMode::compress;
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 0;
   sddp_opts.enable_api = false;
   sddp_opts.low_memory_mode = LowMemoryMode::compress;
@@ -375,7 +376,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning(0.7, 0.3);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 0;
   sddp_opts.enable_api = false;
   SDDPMethod sddp(plp, sddp_opts);
@@ -417,7 +418,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 0;
   sddp_opts.enable_api = false;
   SDDPMethod sddp(plp, sddp_opts);
@@ -513,7 +514,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning(0.6, 0.4);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 0;
   sddp_opts.enable_api = false;
   sddp_opts.forward_infeas_rollback = true;
@@ -561,7 +562,7 @@ TEST_CASE(  // NOLINT
   planning.options.sddp_options.forward_infeas_rollback = true;
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
   sddp_opts.enable_api = false;
   sddp_opts.forward_infeas_rollback = true;
@@ -603,7 +604,7 @@ TEST_CASE(  // NOLINT
   planning.options.sddp_options.cut_sharing_mode = CutSharingMode::multicut;
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
   sddp_opts.enable_api = false;
   sddp_opts.forward_infeas_rollback = true;
@@ -650,7 +651,7 @@ TEST_CASE(  // NOLINT
   planning.options.sddp_options.cut_sharing_mode = CutSharingMode::none;
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
   sddp_opts.enable_api = false;
   sddp_opts.forward_infeas_rollback = true;
@@ -707,7 +708,7 @@ TEST_CASE(  // NOLINT
   // Flag deliberately omitted — defaults to false.
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
   sddp_opts.enable_api = false;
   // sddp_opts.forward_infeas_rollback intentionally left at default false.
@@ -759,7 +760,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 0;
   sddp_opts.enable_api = false;
   SDDPMethod sddp(plp, sddp_opts);
@@ -793,7 +794,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
   sddp_opts.min_iterations = 1;
   sddp_opts.enable_api = false;
@@ -844,7 +845,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
   sddp_opts.min_iterations = 1;
   sddp_opts.enable_api = false;

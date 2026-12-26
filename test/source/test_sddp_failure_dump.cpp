@@ -34,6 +34,7 @@
 #include <gtopt/sddp_options.hpp>
 
 #include "fault_injection.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -411,7 +412,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_4aperture_10phase_two_reservoir_planning(
       /*soft_efin=*/false);
   PlanningLP plp(std::move(planning));
-  SDDPOptions o;
+  SDDPOptions o = gtopt::test::engine_sddp_options();
   o.max_iterations = 4;
   o.convergence_tol = 1e-4;
   o.enable_api = false;

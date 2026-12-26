@@ -118,3 +118,14 @@ def exclude_from_uninodal(
             ", ".join(names),
         )
     return stamped
+
+
+#: ``per_stage`` list of an operation table: 1 in the stages that close a
+#: calendar month.  What an agreement asks of a month holds there.
+MONTH_END_LIST = "cierra_mes"
+
+
+def month_ends(months: Sequence[Any]) -> list[float]:
+    """1 where the next stage has another month, and in the last stage."""
+    following = [*months[1:], None]
+    return [float(m != n) for m, n in zip(months, following)]

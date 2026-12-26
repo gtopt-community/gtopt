@@ -38,6 +38,8 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/sddp_types.hpp>
 
+#include "sddp_engine_test_options.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -221,7 +223,7 @@ namespace
                                            bool with_apertures,
                                            SharedRootPhase root)
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 12;
   opts.convergence_tol = 1.0e-7;
   opts.stationary_tol = 0.0;
@@ -606,7 +608,7 @@ TEST_SUITE("sddp_shared_root")
     }
     SUBCASE("cascade level: inherit, cascade-global, level override")
     {
-      SDDPOptions base;
+      SDDPOptions base = gtopt::test::engine_sddp_options();
       REQUIRE(base.shared_root_phase == SharedRootPhase::off);
       const SharedRootCascade inherit(base, CascadeOptions {});
       CHECK(inherit.level_opts(std::nullopt).shared_root_phase

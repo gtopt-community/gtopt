@@ -16,6 +16,8 @@ import logging
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from gtopt_shared.agreement_files import MONTH_END_LIST
+
 from .operation_table import laja_plp_tables, maule_plp_tables
 
 _logger = logging.getLogger(__name__)
@@ -198,7 +200,7 @@ def apply_maule_tables(
             "invernada_inflow_sol": f"flow('{cfg['inflow_ref_invernada']}').flow",
             "invernada_seepage_sol": f"seepage('{cfg.get('seepage_ref_invernada')}')"
             ".flow",
-            **per_stage,
+            **{k: v for k, v in per_stage.items() if k != MONTH_END_LIST},
         }
     )
     by_table = {table["name"]: table for table in tables}
@@ -206,8 +208,13 @@ def apply_maule_tables(
     # Caps of the rights in each regime (FijaMaule leaves them at DINFTY).
     regimen = by_table["maule_regimen"]
     regimen["params"]["tope"] = flow_cap
-    regimen["per_stage"] = {"en_temporada": [float(f > 0) for f in per_stage["friego"]]}
+    regimen["per_stage"] = {
+        "en_temporada": [float(f > 0) for f in per_stage["friego"]],
+        MONTH_END_LIST: list(per_stage[MONTH_END_LIST]),
+    }
     regimen["outputs"] += [
+        # Lake floor in the stage that closes a month (month_end rows).
+        {"name": "piso", "expr": f"v_util_min + if({MONTH_END_LIST}, v_extraord, 0)"},
         {"name": "max_normal", "expr": "if(normal, tope, 0)"},
         {"name": "max_ordinario", "expr": "if(normal, 0, tope)"},
         {"name": "max_normal_riego", "expr": "max_normal * en_temporada"},

@@ -26,6 +26,7 @@
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/sddp_method.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -392,7 +393,7 @@ TEST_CASE(  // NOLINT
     {
       p.options.method = MethodType::sddp;
       PlanningLP planning_lp(std::move(p));
-      SDDPOptions opts;
+      SDDPOptions opts = gtopt::test::engine_sddp_options();
       opts.max_iterations = 20;
       opts.convergence_tol = 1e-10;
       opts.enable_api = false;

@@ -279,7 +279,7 @@ TEST_CASE("PlanningOptionsLP - Default construction")
 
   // Check default values
   CHECK(options_lp.input_directory()
-        == PlanningOptionsLP::default_input_directory);
+        == PlanningOptionsLP::default_input_directory.value());
   CHECK(options_lp.input_format_enum()
         == PlanningOptionsLP::default_input_format);
   CHECK(options_lp.demand_fail_cost()
@@ -296,7 +296,7 @@ TEST_CASE("PlanningOptionsLP - Default construction")
         == doctest::Approx(PlanningOptionsLP::default_scale_objective));
   CHECK(options_lp.scale_theta() == doctest::Approx(1.0));
   CHECK(options_lp.output_directory()
-        == PlanningOptionsLP::default_output_directory);
+        == PlanningOptionsLP::default_output_directory.value());
   CHECK(options_lp.output_format_enum()
         == PlanningOptionsLP::default_output_format);
   CHECK(options_lp.output_compression_enum()
@@ -316,7 +316,7 @@ TEST_CASE("PlanningOptionsLP - Default construction 2")
 
   // Check default values
   CHECK(options_lp.input_directory()
-        == PlanningOptionsLP::default_input_directory);
+        == PlanningOptionsLP::default_input_directory.value());
   CHECK(options_lp.input_format_enum()
         == PlanningOptionsLP::default_input_format);
   CHECK(options_lp.demand_fail_cost()
@@ -333,7 +333,7 @@ TEST_CASE("PlanningOptionsLP - Default construction 2")
         == doctest::Approx(PlanningOptionsLP::default_scale_objective));
   CHECK(options_lp.scale_theta() == doctest::Approx(1.0));
   CHECK(options_lp.output_directory()
-        == PlanningOptionsLP::default_output_directory);
+        == PlanningOptionsLP::default_output_directory.value());
   CHECK(options_lp.output_format_enum()
         == PlanningOptionsLP::default_output_format);
   CHECK(options_lp.output_compression_enum()
@@ -352,7 +352,7 @@ TEST_CASE("PlanningOptionsLP - Default construction 3")
 
   // Check default values
   CHECK(options_lp.input_directory()
-        == PlanningOptionsLP::default_input_directory);
+        == PlanningOptionsLP::default_input_directory.value());
   CHECK(options_lp.input_format_enum()
         == PlanningOptionsLP::default_input_format);
   CHECK(options_lp.demand_fail_cost()
@@ -369,7 +369,7 @@ TEST_CASE("PlanningOptionsLP - Default construction 3")
         == doctest::Approx(PlanningOptionsLP::default_scale_objective));
   CHECK(options_lp.scale_theta() == doctest::Approx(1.0));
   CHECK(options_lp.output_directory()
-        == PlanningOptionsLP::default_output_directory);
+        == PlanningOptionsLP::default_output_directory.value());
   CHECK(options_lp.output_format_enum()
         == PlanningOptionsLP::default_output_format);
   CHECK(options_lp.output_compression_enum()

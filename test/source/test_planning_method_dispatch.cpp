@@ -51,6 +51,7 @@
 #include <gtopt/sddp_types.hpp>
 
 #include "require_value.hpp"
+#include "sddp_engine_test_options.hpp"
 
 using namespace gtopt;
 
@@ -64,7 +65,7 @@ namespace
 /// replace the body of this helper with a direct call.
 auto build_expected_sddp_opts(const PlanningOptionsLP& options) -> SDDPOptions
 {
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
 
   // Iteration control
   sddp_opts.max_iterations = options.sddp_max_iterations();

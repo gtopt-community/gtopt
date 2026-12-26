@@ -18,6 +18,7 @@
 #include <gtopt/enum_option.hpp>
 
 #include "cascade_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -37,7 +38,7 @@ TEST_CASE("Cascade 3-level uninodal-transport-full on 2-bus hydro")  // NOLINT
   constexpr int l1_iter = total_iterations / 4;  // 7
   constexpr int l2_iter = total_iterations - l0_iter - l1_iter;  // 8
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = total_iterations;
   sddp_opts.convergence_tol = 0.01;
   sddp_opts.apertures = std::vector<Uid> {};
@@ -158,7 +159,7 @@ TEST_CASE("Cascade 3-level on 6-phase 2-bus hydro system")  // NOLINT
   auto planning = make_6phase_2bus_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 40;
   sddp_opts.convergence_tol = 0.01;
   sddp_opts.apertures = std::vector<Uid> {};
@@ -351,7 +352,7 @@ TEST_CASE(  // NOLINT
     planning.options.lp_matrix_options.solver_name = pinned_solver;
     PlanningLP plp(std::move(planning));
 
-    SDDPOptions base;
+    SDDPOptions base = gtopt::test::engine_sddp_options();
     base.max_iterations = 30;
     base.convergence_tol = 1e-3;
     base.elastic_filter_mode = ElasticFilterMode::single_cut;

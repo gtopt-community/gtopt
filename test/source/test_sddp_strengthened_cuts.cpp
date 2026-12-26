@@ -68,6 +68,7 @@
 #include <gtopt/utils.hpp>
 
 #include "require_value.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "solver_test_helpers.hpp"
 
@@ -370,7 +371,7 @@ void set_scenario_inflows(Planning& planning, double q0, double q1)
                                     int max_iterations,
                                     double convergence_tol = 1.0e-9)
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = max_iterations;
   opts.convergence_tol = convergence_tol;
   opts.stationary_tol = 0.0;  // no early stationary exit — audit more cuts

@@ -585,6 +585,7 @@ input reference: [input data §3.9](../input-data.md#39-reservoir).
 | `use_state_variable` | boolean (true/false) | — | — | Link reservoir volume across planning stages/phases (true/false) |
 | `daily_cycle` | boolean (true/false) | — | — | Reset reservoir to eini at the start of each day |
 | `cycle_close` | string \| array | — | — | Per-stage close without a state variable: equal (default), le or none; one name or one per active stage |
+| `periodic_bounds` | string \| array | — | — | Cycles of a periodic stage that hold the volume limits: first_last, last or none; one name or one per active stage |
 | `storage_integration` | string | — | lg4_pos | Point-stage storage integration (default lg4_pos) |
 | `seepage` | JSON array | — | — | Inline list of ReservoirSeepage rows scoped to this reservoir (folded into the top-level `reservoir_seepage_array` at parse time). |
 | `discharge_limit` | JSON array | — | — | Inline list of ReservoirDischargeLimit rows scoped to this reservoir (folded into the top-level `reservoir_discharge_limit_array` at parse time). |

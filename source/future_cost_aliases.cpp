@@ -18,6 +18,7 @@
 #include <utility>
 #include <variant>
 
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/enum_option.hpp>
 #include <gtopt/future_cost_aliases.hpp>
 #include <gtopt/logging.hpp>
@@ -172,7 +173,8 @@ std::expected<void, Error> resolve_future_cost_aliases(Planning& planning)
   auto& mono = planning.options.monolithic_options;
   auto& sim = planning.simulation;
 
-  const auto method = planning.options.method.value_or(MethodType::monolithic);
+  const auto method = planning.options.method.value_or(
+      DefaultRef<MethodType> {"planning", "method"});
   const bool is_sddp =
       method == MethodType::sddp || method == MethodType::cascade;
   const auto method_name = enum_name(method);

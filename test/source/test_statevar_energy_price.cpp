@@ -54,6 +54,7 @@
 #include <gtopt/volume_right.hpp>
 
 #include "require_value.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -346,7 +347,7 @@ TEST_CASE(  // NOLINT
             .energy_equivalent_factor.value_or(-1.0)
         == doctest::Approx(5.0));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 1;
   opts.apertures = std::vector<Uid> {};
   opts.cut_sharing = CutSharingMode::none;
@@ -382,7 +383,7 @@ TEST_CASE(  // NOLINT
             .energy_equivalent_factor.value_or(-1.0)
         == doctest::Approx(2.0));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 1;
   opts.enable_api = false;
   SDDPMethod sddp(plp, opts);
@@ -423,7 +424,7 @@ namespace
       .flow_conversion_rate = 0.5,
   });
   PlanningLP plp(std::move(planning));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 1;
   opts.enable_api = false;
   SDDPMethod sddp(plp, opts);
@@ -561,7 +562,7 @@ void svep_check_capainst_cost(Planning planning,
         == doctest::Approx(capacost_obj * annual_capcost / hours_per_year));
 
   // The outgoing SDDP link: a direct money price, not VOLL × factor.
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 1;
   opts.enable_api = false;
   SDDPMethod sddp(plp, opts);

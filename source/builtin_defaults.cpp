@@ -84,6 +84,24 @@ template<typename T>
   return s.max_open ? v < s.max : v <= s.max;
 }
 
+/// True when @p name is one of the ", "-separated @p choices.
+[[nodiscard]] bool is_default_choice(std::string_view choices,
+                                     std::string_view name) noexcept
+{
+  constexpr std::string_view sep {", "};
+  while (!choices.empty()) {
+    const auto cut = choices.find(sep);
+    if (choices.substr(0, cut) == name) {
+      return true;
+    }
+    if (cut == std::string_view::npos) {
+      return false;
+    }
+    choices.remove_prefix(cut + sep.size());
+  }
+  return false;
+}
+
 /// Parse @p text as the value of @p spec; error text on failure.
 [[nodiscard]] std::expected<DefaultValue, std::string> parse_value(
     const DefaultSpec& spec, const std::string& text)
@@ -127,6 +145,10 @@ template<typename T>
     case DefaultType::string:
       if (text.empty() && !spec.allow_empty) {
         return std::unexpected(std::string {"empty value"});
+      }
+      if (!spec.choices.empty() && !is_default_choice(spec.choices, text)) {
+        return std::unexpected(
+            std::format("'{}' is not one of: {}", text, spec.choices));
       }
       return DefaultValue {text};
 

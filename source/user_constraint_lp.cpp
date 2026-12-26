@@ -24,6 +24,7 @@
 #include <vector>
 
 #include <gtopt/battery_lp.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/constraint_expr.hpp>
 #include <gtopt/constraint_parser.hpp>
 #include <gtopt/cost_helper.hpp>
@@ -2171,7 +2172,8 @@ UserConstraintLP::UserConstraintLP(const UserConstraint& uc, InputContext& ic)
 bool UserConstraintLP::skipped_by_level(const SystemContext& sc) const
 {
   if (!m_references_commitment_
-      || !sc.options().model_options().skip_commitment.value_or(false))
+      || !sc.options().model_options().skip_commitment.value_or(
+          DefaultRef<Bool> {"model", "skip-commitment"}))
   {
     return false;
   }

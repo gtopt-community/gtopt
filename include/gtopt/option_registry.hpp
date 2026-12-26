@@ -49,25 +49,55 @@
 namespace gtopt
 {
 
+/// One defaults-file section and its JSON object.
+struct OptionSectionGroup
+{
+  std::string_view section {};
+  std::string_view group {};
+};
+
+// clang-format off
+inline constexpr auto k_option_section_groups = std::to_array<OptionSectionGroup>({
+    {.section = "gas", .group = "gas_options"},
+    {.section = "input", .group = "input_options"},
+    {.section = "integrity", .group = "integrity_options"},
+    {.section = "reserve-market", .group = "reserve_market_options"},
+    {.section = "sanity", .group = "sanity_options"},
+    {.section = "sanity.pampl-limits", .group = "sanity_options.pampl_limits"},
+    {.section = "lp-matrix", .group = "lp_matrix_options"},
+    {.section = "lp-matrix.validation", .group = "lp_matrix_options.validation"},
+    {.section = "monolithic", .group = "monolithic_options"},
+    {.section = "monolithic.mip-start", .group = "monolithic_options.mip_start"},
+    {.section = "monolithic.mip-start.relax", .group = "monolithic_options.mip_start.relax"},
+    {.section = "monolithic.mip-start.round", .group = "monolithic_options.mip_start.round"},
+    {.section = "monolithic.mip-start.domain-rules", .group = "monolithic_options.mip_start.domain_rules"},
+    {.section = "monolithic.mip-start.domain-rules.peak-injection", .group = "monolithic_options.mip_start.domain_rules.peak_injection"},
+    {.section = "monolithic.mip-start.domain-rules.peak-injection.peak-window", .group = "monolithic_options.mip_start.domain_rules.peak_injection.peak_window"},
+    {.section = "monolithic.mip-start.domain-rules.peak-injection.solar-window", .group = "monolithic_options.mip_start.domain_rules.peak_injection.solar_window"},
+    {.section = "monolithic.mip-start.dive", .group = "monolithic_options.mip_start.dive"},
+    {.section = "monolithic.mip-start.scip-repair", .group = "monolithic_options.mip_start.scip_repair"},
+    {.section = "monolithic.mip-start.unserved-guard", .group = "monolithic_options.mip_start.unserved_guard"},
+    {.section = "monolithic.mip-start.unserved-check", .group = "monolithic_options.mip_start.unserved_check"},
+    {.section = "monolithic.mip-start.inject", .group = "monolithic_options.mip_start.inject"},
+    {.section = "monolithic.mip-start.skip-proven", .group = "monolithic_options.mip_start.skip_proven"},
+    {.section = "cascade", .group = "cascade_options"},
+    {.section = "sddp", .group = "sddp_options"},
+    {.section = "solver", .group = "solver_options"},
+    {.section = "model", .group = "model_options"},
+});
+// clang-format on
+
 /// JSON object of a defaults-file section in the planning `options`
-/// (empty for `[planning]`: the top-level PlanningOptions fields).
+/// (dotted for a nested object).  Empty for `[planning]` (the top-level
+/// PlanningOptions fields) and for the two sections that are not in
+/// `options`: `[future-cost]` (FutureCost elements) and `[simulation]`.
 [[nodiscard]] constexpr std::string_view option_section_json_group(
     std::string_view section) noexcept
 {
-  if (section == "model") {
-    return "model_options";
-  }
-  if (section == "sddp") {
-    return "sddp_options";
-  }
-  if (section == "cascade") {
-    return "cascade_options";
-  }
-  if (section == "solver") {
-    return "solver_options";
-  }
-  if (section == "sanity") {
-    return "sanity_options";
+  for (const auto& g : k_option_section_groups) {
+    if (g.section == section) {
+      return g.group;
+    }
   }
   return {};
 }
@@ -76,13 +106,18 @@ namespace gtopt
 [[nodiscard]] constexpr OptionClass option_section_class(
     std::string_view section) noexcept
 {
-  if (section == "model" || section == "cascade" || section == "planning") {
-    return OptionClass::model;
-  }
-  if (section == "sddp" || section == "solver") {
+  if (section == "sddp" || section == "solver" || section == "lp-matrix") {
     return OptionClass::numerical;
   }
-  return OptionClass::cosmetic;  // sanity
+  if (section == "integrity") {
+    return OptionClass::security;
+  }
+  if (section.starts_with("sanity") || section == "lp-matrix.validation"
+      || section == "simulation")  // checks and warnings only
+  {
+    return OptionClass::cosmetic;
+  }
+  return OptionClass::model;
 }
 
 /// One per-option exception to `option_section_class`.
@@ -148,6 +183,53 @@ inline constexpr auto k_option_class_overrides = std::to_array<OptionDefaultClas
     {.section = "sddp", .key = "api-status-mode", .cls = OptionClass::security},
     // [cascade]
     {.section = "cascade", .key = "write-level-outputs", .cls = OptionClass::cosmetic},
+    // [planning]: files, output and logs
+    {.section = "planning", .key = "input-directory", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "input-format", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "output-directory", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "output-format", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "output-compression", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "output-compression-level", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "use-uid-fname", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "output-round-decimals", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "output-drop-rounded-zeros", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "output-write-empty", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "output-mantissa-bits", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "output-partition", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "output-buffer-cells", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "output-row-group-rows", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "output-key-encoding", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "output-value-encoding", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "output-probe-overlap", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "output-flush-parallel", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "output-fsync", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "output-preflight", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "output-min-free-mb", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "keep-partial-outputs", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "output-anonymous-staging", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "output-usage-metrics", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "output-dense-integer", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "output-dense-continuous", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "signal-handling", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "time-limits-count-suspended", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "lp-debug", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "lp-error", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "lp-only", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "lp-fingerprint", .cls = OptionClass::cosmetic},
+    {.section = "planning", .key = "lp-scales", .cls = OptionClass::numerical},
+    // threads, memory and file layout
+    {.section = "model", .key = "uc-nonchronological-data", .cls = OptionClass::cosmetic},
+    {.section = "model", .key = "ac-check-threads", .cls = OptionClass::cosmetic},
+    {.section = "model", .key = "ldf-ac-threads", .cls = OptionClass::cosmetic},
+    {.section = "input", .key = "long-index-build", .cls = OptionClass::cosmetic},
+    {.section = "lp-matrix", .key = "compute-stats", .cls = OptionClass::cosmetic},
+    {.section = "lp-matrix", .key = "label-meta-without-names", .cls = OptionClass::cosmetic},
+    {.section = "lp-matrix", .key = "share-label-meta", .cls = OptionClass::cosmetic},
+    {.section = "lp-matrix", .key = "deferred-label-check", .cls = OptionClass::cosmetic},
+    {.section = "lp-matrix", .key = "drop-element-collections", .cls = OptionClass::cosmetic},
+    {.section = "lp-matrix", .key = "output-plan-max-cells", .cls = OptionClass::cosmetic},
+    {.section = "lp-matrix", .key = "output-plan-storage", .cls = OptionClass::cosmetic},
+    {.section = "lp-matrix", .key = "aperture-resident-collections", .cls = OptionClass::cosmetic},
 });
 // clang-format on
 
@@ -211,6 +293,35 @@ inline constexpr auto k_option_no_json_path = std::to_array<OptionNoJsonPath>({
     {.section = "cascade", .key = "inherit-optimality-cuts"},
     {.section = "cascade", .key = "inherit-feasibility-cuts"},
     {.section = "cascade", .key = "inherit-cuts-missing-key"},
+    {.section = "cascade", .key = "demand-loss-estimate"},
+    {.section = "cascade", .key = "demand-loss-scale"},
+    {.section = "cascade", .key = "inherit-cuts-key-match"},
+    {.section = "cascade", .key = "inherit-cuts-key-mismatch"},
+    {.section = "cascade", .key = "inherit-cuts-lb-failed"},
+    {.section = "cascade", .key = "inherit-cuts-lb-tol"},
+    {.section = "cascade", .key = "inherit-cuts-max-loss"},
+    // Code rules with a value of their own (no field of the same name).
+    {.section = "sddp", .key = "pass-algorithm"},
+    {.section = "sddp", .key = "pass-threads"},
+    {.section = "sddp", .key = "pass-scaling"},
+    {.section = "reserve-market", .key = "raw-invalid-rows-confidential"},
+    {.section = "monolithic", .key = "barrier-solver"},
+    // Not in `options`: FutureCost elements and `simulation`.
+    {.section = "future-cost", .key = "mode"},
+    {.section = "future-cost", .key = "sharing"},
+    {.section = "future-cost", .key = "iteration-limit"},
+    {.section = "future-cost", .key = "cut-filter"},
+    {.section = "future-cost", .key = "missing-cut-var-mode"},
+    {.section = "future-cost", .key = "valuation"},
+    {.section = "future-cost", .key = "mean-shift"},
+    {.section = "future-cost", .key = "single-cut-equality"},
+    {.section = "future-cost", .key = "use-user-alpha"},
+    {.section = "future-cost", .key = "cut-splice"},
+    {.section = "future-cost", .key = "cut-missing-state"},
+    {.section = "future-cost", .key = "cut-target-discount"},
+    {.section = "future-cost", .key = "load-feasibility-cuts"},
+    {.section = "simulation", .key = "kappa-warning"},
+    {.section = "simulation", .key = "kappa-threshold"},
 });
 // clang-format on
 

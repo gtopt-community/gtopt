@@ -42,6 +42,7 @@
 #include <gtopt/variable_scale.hpp>
 
 #include "json_parse_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -1314,7 +1315,7 @@ struct StorageAutoScaleSddpRun
     const std::string& cuts_in = {})
 {
   PlanningLP planning_lp(std::move(planning));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = cuts_in.empty() ? 30 : 1;
   opts.convergence_tol = 1e-6;
   opts.enable_api = false;

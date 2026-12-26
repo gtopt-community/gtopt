@@ -148,11 +148,11 @@ HiPO solve of the smoke test (a package from a HiGHS without HiPO).
 Releases ship the gtopt HiGHS fork pinned in `tools/highs_pin.sh`
 (gtopt-community/HiGHS-dse, built with HiPO; #1118, #1120).
 Check these seven points in the dry run, with the tag and commit of the
-current pin (below: `gtopt-1.16.1-dse.8`, `b82917cea8ae`):
+current pin (below: `gtopt-1.16.1-dse.9`, `524937470e12`):
 
 1. The "build HiGHS" step clones the fork tag at the pinned commit (a
    cache miss after a pin change), and "check HiGHS" prints
-   `DSE fork with HiPO ... (githash b82917cea)`.
+   `DSE fork with HiPO ... (githash 524937470)`.
 2. `configure.log` has both `HiGHS enabled (1.16.1) with HiPO` and
    `Solver plugin: HiGHS DSE fork`.
 3. Both smoke tests pass, on the build runner and in the `smoke-clean`
@@ -164,7 +164,7 @@ current pin (below: `gtopt-1.16.1-dse.8`, `b82917cea8ae`):
    `share/doc/gtopt/third_party/` has the HiGHS LICENSE (from the fork
    clone) and the OpenBLAS licence.
 5. `dist/gtopt.cdx.json` has a `HiGHS-dse` component, version
-   `gtopt-1.16.1-dse.8`, `gtopt:git_commit` the full pinned commit, MIT,
+   `gtopt-1.16.1-dse.9`, `gtopt:git_commit` the full pinned commit, MIT,
    with the ERGO-Code v1.16.1 ancestor as pedigree, and no top-level
    upstream `HiGHS` component.
 6. The sealed variant is relinked against the same fork HiGHS.

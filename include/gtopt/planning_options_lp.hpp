@@ -69,9 +69,15 @@ class PlanningOptionsLP
 public:
   // Default values for input settings
   /** @brief Default input directory path */
-  static constexpr auto default_input_directory = "input";
+  static constexpr DefaultRef<std::string> default_input_directory {
+      "planning",
+      "input-directory",
+  };
   /** @brief Default input file format */
-  static constexpr DataFormat default_input_format = DataFormat::parquet;
+  static constexpr DefaultRef<DataFormat> default_input_format {
+      "planning",
+      "input-format",
+  };
 
   // Default values for optimization parameters
   /** @brief Default setting for line loss modeling (deprecated) */
@@ -427,12 +433,18 @@ public:
 
   // Default values for output settings
   /** @brief Default output directory path */
-  static constexpr auto default_output_directory = "output";
+  static constexpr DefaultRef<std::string> default_output_directory {
+      "planning",
+      "output-directory",
+  };
   /** @brief Default output file format: Parquet, or CSV in a build
    * without Arrow (`GTOPT_USE_ARROW=OFF`), which cannot write Parquet.
    * An explicit `parquet` there stays an error. */
 #if GTOPT_USE_ARROW
-  static constexpr DataFormat default_output_format = DataFormat::parquet;
+  static constexpr DefaultRef<DataFormat> default_output_format {
+      "planning",
+      "output-format",
+  };
 #else
   static constexpr DataFormat default_output_format = DataFormat::csv;
 #endif
@@ -460,12 +472,20 @@ public:
    *  unset writes the `.lp` / `.mps` files uncompressed; a codec is
    *  applied only when `lp_compression` (`--lp-compression`) names one.
    */
-  static constexpr CompressionCodec default_output_compression =
-      CompressionCodec::zstd;
+  static constexpr DefaultRef<CompressionCodec> default_output_compression {
+      "planning",
+      "output-compression",
+  };
   /** @brief Default setting for using UIDs in filenames */
-  static constexpr Bool default_use_uid_fname = true;
+  static constexpr DefaultRef<Bool> default_use_uid_fname {
+      "planning",
+      "use-uid-fname",
+  };
   /** @brief Default annual discount rate for multi-year planning */
-  static constexpr Real default_annual_discount_rate = 0.0;
+  static constexpr DefaultRef<Real> default_annual_discount_rate {
+      "planning",
+      "annual-discount-rate",
+  };
   /**
    * @brief Default penalty for unserved demand [$/MWh] (value of lost load)
    *
@@ -668,8 +688,8 @@ public:
       "reservoir-spill-profile",
   };
   /** @brief Default `model_options.reservoir_periodic_bounds`
-   *  ("first_last" = the volume limits hold on the first and on the last
-   *  cycle of a periodic stage). */
+   *  ("last" = the volume limits hold on the last cycle of a periodic
+   *  stage and on the stage end). */
   static constexpr DefaultRef<Name> default_reservoir_periodic_bounds {
       "model",
       "reservoir-periodic-bounds",
@@ -1120,7 +1140,7 @@ public:
   [[nodiscard]] static constexpr LineLossesMode line_losses_mode_of(
       const ModelOptions& mo)
   {
-    if (mo.lossless.value_or(false)) {
+    if (mo.lossless.value_or(DefaultRef<Bool> {"model", "lossless"})) {
       return LineLossesMode::none;
     }
     if (!mo.use_line_losses.value_or(default_use_line_losses)) {
@@ -1144,7 +1164,7 @@ public:
   [[nodiscard]] constexpr bool line_losses_override() const
   {
     const auto& mo = m_options_.model_options;
-    return mo.lossless.value_or(false)
+    return mo.lossless.value_or(DefaultRef<Bool> {"model", "lossless"})
         || mo.line_losses_override.value_or(default_line_losses_override);
   }
 
@@ -1763,14 +1783,14 @@ public:
   }
 
   /// @brief `model_options.reservoir_periodic_bounds` → built-in default
-  /// (`first_last`).  An unknown name (rejected by validate_planning)
-  /// falls back to `first_last`.
+  /// (`last`).  An unknown name (rejected by validate_planning) falls
+  /// back to `last`.
   [[nodiscard]] PeriodicBounds reservoir_periodic_bounds() const
   {
     const auto& mo = m_options_.model_options.reservoir_periodic_bounds;
     return enum_from_name<PeriodicBounds>(
                mo ? *mo : Name {default_reservoir_periodic_bounds.value()})
-        .value_or(PeriodicBounds::first_last);
+        .value_or(PeriodicBounds::last);
   }
 
   /// @brief Planning default of `Commitment.commitment_breaks` (the
@@ -2031,17 +2051,22 @@ public:
   /// `ModelOptions::battery_energy_envelope`.
   [[nodiscard]] constexpr bool battery_energy_envelope() const
   {
-    return m_options_.model_options.battery_energy_envelope.value_or(false);
+    return m_options_.model_options.battery_energy_envelope.value_or(
+        DefaultRef<Bool> {"model", "battery-energy-envelope"});
   }
 
   /// Default tolerance [MW] of the battery simultaneity check.
-  static constexpr double default_battery_simultaneity_tol = 1e-4;
+  static constexpr DefaultRef<double> default_battery_simultaneity_tol {
+      "model",
+      "battery-simultaneity-tol",
+  };
 
   /// Whether the post-solve battery simultaneity check runs.  Default
   /// `true`.  See `ModelOptions::battery_simultaneity_check`.
   [[nodiscard]] constexpr bool battery_simultaneity_check() const
   {
-    return m_options_.model_options.battery_simultaneity_check.value_or(true);
+    return m_options_.model_options.battery_simultaneity_check.value_or(
+        DefaultRef<Bool> {"model", "battery-simultaneity-check"});
   }
 
   /// Whether battery converters without their own `mode_binary` get the
@@ -2049,7 +2074,8 @@ public:
   /// `ModelOptions::battery_mode_binary`.
   [[nodiscard]] constexpr bool battery_mode_binary() const
   {
-    return m_options_.model_options.battery_mode_binary.value_or(false);
+    return m_options_.model_options.battery_mode_binary.value_or(
+        DefaultRef<Bool> {"model", "battery-mode-binary"});
   }
 
   /// Tolerance [MW] of the simultaneity check (default 1e-4).
@@ -2060,7 +2086,10 @@ public:
   }
 
   /// Default relative tolerance of the battery spill check.
-  static constexpr double default_battery_spill_tol = 1e-6;
+  static constexpr DefaultRef<double> default_battery_spill_tol {
+      "model",
+      "battery-spill-tol",
+  };
 
   /// Effective flow formulation of a battery with element value
   /// @p element (`Battery.flow_mode`): element → `battery_flow_mode` →
@@ -2093,8 +2122,10 @@ public:
   [[nodiscard]] constexpr BatterySpillCheck battery_spill_check() const noexcept
   {
     const auto& m = m_options_.model_options.battery_spill_check;
-    return m ? parse_battery_spill_check(*m).value_or(BatterySpillCheck::warn)
-             : BatterySpillCheck::warn;
+    const std::string name = m
+        ? *m
+        : DefaultRef<std::string> {"model", "battery-spill-check"}.value();
+    return parse_battery_spill_check(name).value_or(BatterySpillCheck::warn);
   }
 
   /// Relative tolerance of the spill check (default 1e-6).
@@ -2269,7 +2300,9 @@ public:
   [[nodiscard]] double kvl_row_factor(double x_tau) const
   {
     const auto& lm = m_options_.lp_matrix_options;
-    if (!(lm.kvl_row_scale.value_or(false) || lm.kvl_x_ref.has_value())
+    if (!(lm.kvl_row_scale.value_or(
+              DefaultRef<Bool> {"lp-matrix", "kvl-row-scale"})
+          || lm.kvl_x_ref.has_value())
         || !lm.kvl_x_ref || !(x_tau > 0.0))
     {
       return 1.0;
@@ -2489,9 +2522,11 @@ public:
   {
     if (const auto& m = m_options_.model_options.candidate_line_kvl_indicator) {
       return enum_from_name<CandidateKvlIndicator>(*m).value_or(
-          CandidateKvlIndicator::fraction);
+          DefaultRef<CandidateKvlIndicator> {"model",
+                                             "candidate-line-kvl-indicator"});
     }
-    return CandidateKvlIndicator::fraction;
+    return DefaultRef<CandidateKvlIndicator> {"model",
+                                              "candidate-line-kvl-indicator"};
   }
 
   /// ``model_options.expansion_capacity_bound_mode`` (default
@@ -2660,7 +2695,8 @@ public:
   /// The DC LP and the AC check read per-unit R / X on the same base.
   [[nodiscard]] constexpr double pu_base_mva() const
   {
-    const double v = m_options_.model_options.ac_check_base_mva.value_or(100.0);
+    const double v = m_options_.model_options.ac_check_base_mva.value_or(
+        DefaultRef<Real> {"model", "ac-check-base-mva"});
     return v > 0.0 ? v : 100.0;
   }
 
@@ -2758,7 +2794,10 @@ public:
   ///
   /// Bound to JSON `output_round_decimals` and CLI
   /// `--output-round-decimals`.
-  static constexpr int default_output_round_decimals = 7;
+  static constexpr DefaultRef<int> default_output_round_decimals {
+      "planning",
+      "output-round-decimals",
+  };
 
   /// ``options.output_usage_metrics`` (default false): emit the per-block
   /// usage-accounting streams (``Generator/usage_on``,
@@ -2766,19 +2805,36 @@ public:
   /// ``Commitment/usage_at_pmin``).  Output only; the LP is unchanged.
   [[nodiscard]] constexpr auto output_usage_metrics() const noexcept -> bool
   {
-    return m_options_.output_usage_metrics.value_or(false);
+    return m_options_.output_usage_metrics.value_or(
+        DefaultRef<Bool> {"planning", "output-usage-metrics"});
   }
 
   /// Default of ``options.output_dense_integer``.
-  static constexpr bool default_output_dense_integer = true;
+  static constexpr DefaultRef<bool> default_output_dense_integer {
+      "planning",
+      "output-dense-integer",
+  };
 
   /// ``options.output_dense_integer`` (default true): write the ``_sol``
   /// streams of integer / binary columns dense (explicit 0 rows) instead
-  /// of dropping exact zeros.  Continuous streams stay sparse.
+  /// of dropping exact zeros.
   [[nodiscard]] constexpr auto output_dense_integer() const noexcept -> bool
   {
     return m_options_.output_dense_integer.value_or(
         default_output_dense_integer);
+  }
+
+  /// Default of ``options.output_dense_continuous``.
+  static constexpr DefaultRef<bool> default_output_dense_continuous {
+      "planning", "output-dense-continuous"};
+
+  /// ``options.output_dense_continuous`` (default true): write the
+  /// ``_sol`` streams of continuous columns and every ``_cost`` stream
+  /// dense (explicit 0 rows).  ``false`` = the former sparse output.
+  [[nodiscard]] constexpr auto output_dense_continuous() const noexcept -> bool
+  {
+    return m_options_.output_dense_continuous.value_or(
+        default_output_dense_continuous);
   }
   [[nodiscard]] constexpr auto output_round_decimals() const noexcept -> int
   {
@@ -2792,7 +2848,10 @@ public:
   /// range, so `bits` at the default is float32 without the underflow /
   /// overflow and a drop-in for it.  20 bits (9.5e-7) is the smallest
   /// still inside the solver tolerance.
-  static constexpr int default_output_mantissa_bits = 24;
+  static constexpr DefaultRef<int> default_output_mantissa_bits {
+      "planning",
+      "output-mantissa-bits",
+  };
 
   /// `options.output_mantissa_bits`, clamped to [1, 53].
   [[nodiscard]] constexpr auto output_mantissa_bits() const noexcept -> int
@@ -2805,7 +2864,10 @@ public:
 
   /// Default of `options.output_write_empty`: true, every stream gets
   /// its file (downstream tools expect it, even without rows).
-  static constexpr bool default_output_write_empty = true;
+  static constexpr DefaultRef<bool> default_output_write_empty {
+      "planning",
+      "output-write-empty",
+  };
 
   /// `options.output_write_empty` (default true; false = no footer-only
   /// files, opt-in).
@@ -2815,7 +2877,10 @@ public:
   }
 
   /// Default of `options.output_drop_rounded_zeros`.
-  static constexpr bool default_output_drop_rounded_zeros = true;
+  static constexpr DefaultRef<bool> default_output_drop_rounded_zeros {
+      "planning",
+      "output-drop-rounded-zeros",
+  };
 
   /// `options.output_drop_rounded_zeros` (default true): a sparse stream
   /// drops a row whose stored value is 0 after rounding / narrowing.
@@ -2846,8 +2911,10 @@ public:
   /// Default on-disk layout of the result streams: `per_scene` (one file
   /// per stream and scene) since 2026-12; `per_phase` was the default
   /// before (`--set output_partition=per_phase` keeps it).
-  static constexpr OutputPartition default_output_partition =
-      OutputPartition::per_scene;
+  static constexpr DefaultRef<OutputPartition> default_output_partition {
+      "planning",
+      "output-partition",
+  };
 
   /// On-disk layout of the result streams (JSON `output_partition`).
   [[nodiscard]] constexpr auto output_partition() const noexcept
@@ -2860,7 +2927,10 @@ public:
   /// former default, `2 x` physical cores (at least 4), made the
   /// dispatcher wait at the cap on a 2-year national case; set it explicitly to
   /// restore.
-  static constexpr int default_output_buffer_cells = 512;
+  static constexpr DefaultRef<int> default_output_buffer_cells {
+      "planning",
+      "output-buffer-cells",
+  };
 
   /// `options.output_buffer_cells`: most (scene, phase) cells pending at
   /// once in a `per_scene` write-out; 0 = auto (unset or `<= 0`; resolved
@@ -2877,7 +2947,10 @@ public:
   /// entries than on the values; merging whole phases up to 64k rows
   /// halved the files (docs/usage.md, "Output file layout and
   /// precision").
-  static constexpr int default_output_row_group_rows = 65'536;
+  static constexpr DefaultRef<int> default_output_row_group_rows {
+      "planning",
+      "output-row-group-rows",
+  };
 
   /// `options.output_row_group_rows`: rows of a `per_scene` row group
   /// (whole phases, closed once this many rows are in it); 0 = one row
@@ -2891,8 +2964,10 @@ public:
   }
 
   /// Default `output_key_encoding`: `delta` (DELTA_BINARY_PACKED).
-  static constexpr OutputKeyEncoding default_output_key_encoding =
-      OutputKeyEncoding::delta;
+  static constexpr DefaultRef<OutputKeyEncoding> default_output_key_encoding {
+      "planning",
+      "output-key-encoding",
+  };
 
   /// `options.output_key_encoding`: Parquet encoding of the key columns.
   [[nodiscard]] constexpr auto output_key_encoding() const noexcept
@@ -2903,8 +2978,11 @@ public:
 
   /// Default `output_value_encoding`: `auto` (plain for float32,
   /// byte_stream_split for float64).
-  static constexpr OutputValueEncoding default_output_value_encoding =
-      OutputValueEncoding::auto_select;
+  static constexpr DefaultRef<OutputValueEncoding>
+      default_output_value_encoding {
+          "planning",
+          "output-value-encoding",
+      };
 
   /// `options.output_value_encoding`: Parquet encoding of `value`.
   [[nodiscard]] constexpr auto output_value_encoding() const noexcept
@@ -2917,7 +2995,10 @@ public:
   /// Default `output_compression_level` with zstd: 3 (Arrow's zstd
   /// default is 1).  On a 2-year national case level 3 was 5 % smaller at the
   /// same write time; level 19 12 % smaller at 2.6x the time.
-  static constexpr int default_output_zstd_level = 3;
+  static constexpr DefaultRef<int> default_output_zstd_level {
+      "planning",
+      "output-compression-level",
+  };
 
   /// `options.output_compression_level`: the explicit value, else
   /// `default_output_zstd_level` for zstd and 0 (= the codec's default)
@@ -2952,18 +3033,23 @@ public:
   /// write-out dispatches its first cells together with the probe cells.
   [[nodiscard]] constexpr auto output_probe_overlap() const noexcept -> bool
   {
-    return m_options_.output_probe_overlap.value_or(true);
+    return m_options_.output_probe_overlap.value_or(
+        DefaultRef<Bool> {"planning", "output-probe-overlap"});
   }
 
   /// `options.output_flush_parallel` (default false): a `per_scene`
   /// write-out writes its ready files as parallel pool tasks.
   [[nodiscard]] constexpr auto output_flush_parallel() const noexcept -> bool
   {
-    return m_options_.output_flush_parallel.value_or(false);
+    return m_options_.output_flush_parallel.value_or(
+        DefaultRef<Bool> {"planning", "output-flush-parallel"});
   }
 
   /// Default fsync policy of the output files (`critical`).
-  static constexpr OutputFsync default_output_fsync = OutputFsync::critical;
+  static constexpr DefaultRef<OutputFsync> default_output_fsync {
+      "planning",
+      "output-fsync",
+  };
 
   /// `options.output_fsync` (default `critical`).
   [[nodiscard]] constexpr auto output_fsync() const noexcept -> OutputFsync
@@ -2974,11 +3060,15 @@ public:
   /// `options.output_preflight` (default true).
   [[nodiscard]] constexpr auto output_preflight() const noexcept -> bool
   {
-    return m_options_.output_preflight.value_or(true);
+    return m_options_.output_preflight.value_or(
+        DefaultRef<Bool> {"planning", "output-preflight"});
   }
 
   /// Default free-space warning threshold of the pre-flight (MiB).
-  static constexpr int default_output_min_free_mb = 1024;
+  static constexpr DefaultRef<int> default_output_min_free_mb {
+      "planning",
+      "output-min-free-mb",
+  };
 
   /// `options.output_min_free_mb` (default 1024; `<= 0` = no warning).
   [[nodiscard]] constexpr auto output_min_free_mb() const noexcept -> int
@@ -2989,19 +3079,23 @@ public:
   /// `options.keep_partial_outputs` (default false).
   [[nodiscard]] constexpr auto keep_partial_outputs() const noexcept -> bool
   {
-    return m_options_.keep_partial_outputs.value_or(false);
+    return m_options_.keep_partial_outputs.value_or(
+        DefaultRef<Bool> {"planning", "keep-partial-outputs"});
   }
 
   /// `options.output_anonymous_staging` (default false; confidential mode
   /// forces it on).
   [[nodiscard]] constexpr auto output_anonymous_staging() const noexcept -> bool
   {
-    return m_options_.output_anonymous_staging.value_or(false);
+    return m_options_.output_anonymous_staging.value_or(
+        DefaultRef<Bool> {"planning", "output-anonymous-staging"});
   }
 
   /// Default signal handling of the standalone binary (`graceful`).
-  static constexpr SignalHandling default_signal_handling =
-      SignalHandling::graceful;
+  static constexpr DefaultRef<SignalHandling> default_signal_handling {
+      "planning",
+      "signal-handling",
+  };
 
   /// Signal handling (JSON `signal_handling`).
   [[nodiscard]] constexpr auto signal_handling() const noexcept
@@ -3011,7 +3105,10 @@ public:
   }
 
   /// Default: gtopt's own time-limit budgets exclude suspended time.
-  static constexpr bool default_time_limits_count_suspended = false;
+  static constexpr DefaultRef<bool> default_time_limits_count_suspended {
+      "planning",
+      "time-limits-count-suspended",
+  };
 
   /// JSON `time_limits_count_suspended`.
   [[nodiscard]] constexpr auto time_limits_count_suspended() const noexcept
@@ -3069,14 +3166,16 @@ public:
    */
   [[nodiscard]] constexpr auto lp_debug() const
   {
-    return m_options_.lp_debug.value_or(false);
+    return m_options_.lp_debug.value_or(
+        DefaultRef<Bool> {"planning", "lp-debug"});
   }
 
   /// When true, write an error LP file on cell infeasibility and keep the
   /// name metadata needed for it (independent of `lp_debug`).
   [[nodiscard]] constexpr auto lp_error() const
   {
-    return m_options_.lp_error.value_or(false);
+    return m_options_.lp_error.value_or(
+        DefaultRef<Bool> {"planning", "lp-error"});
   }
 
   /// Minimum scene UID for selective LP debug saving (nullopt = no filter).
@@ -3140,7 +3239,8 @@ public:
    */
   [[nodiscard]] constexpr auto lp_only() const
   {
-    return m_options_.lp_only.value_or(false);
+    return m_options_.lp_only.value_or(
+        DefaultRef<Bool> {"planning", "lp-only"});
   }
 
   /**
@@ -3162,7 +3262,8 @@ public:
   /// `options.lp_fingerprint` is on.
   [[nodiscard]] constexpr Int fingerprint_level() const
   {
-    const bool legacy = m_options_.lp_fingerprint.value_or(false);
+    const bool legacy = m_options_.lp_fingerprint.value_or(
+        DefaultRef<Bool> {"planning", "lp-fingerprint"});
     const Int level =
         m_options_.integrity_options.effective_fingerprint_level(legacy);
     return legacy ? std::max<Int>(level, 1) : level;
@@ -3198,7 +3299,8 @@ public:
    */
   [[nodiscard]] constexpr auto lp_scales() const
   {
-    return m_options_.lp_scales.value_or(LpScalesLevel::none);
+    return m_options_.lp_scales.value_or(
+        DefaultRef<LpScalesLevel> {"planning", "lp-scales"});
   }
 
   /// Network-level gas properties (``options.gas_options``).
@@ -3247,7 +3349,10 @@ public:
    */
   [[nodiscard]] constexpr auto lp_coeff_ratio_threshold() const
   {
-    static constexpr double default_lp_coeff_ratio_threshold = 1e7;
+    static constexpr DefaultRef<double> default_lp_coeff_ratio_threshold {
+        "lp-matrix",
+        "lp-coeff-ratio-threshold",
+    };
     return m_options_.lp_matrix_options.lp_coeff_ratio_threshold.value_or(
         default_lp_coeff_ratio_threshold);
   }
@@ -3317,7 +3422,8 @@ public:
   /// collections after the build and rebuild them for `write_out`.
   [[nodiscard]] constexpr bool drop_element_collections() const noexcept
   {
-    return m_options_.lp_matrix_options.drop_element_collections.value_or(true);
+    return m_options_.lp_matrix_options.drop_element_collections.value_or(
+        DefaultRef<Bool> {"lp-matrix", "drop-element-collections"});
   }
 
   /// `lp_matrix_options.output_plan` (default `capture`): how write-out
@@ -3356,7 +3462,10 @@ public:
   }
 
   /// Default of `lp_matrix_options.output_plan_max_cells`.
-  static constexpr int default_output_plan_max_cells = 1024;
+  static constexpr DefaultRef<int> default_output_plan_max_cells {
+      "lp-matrix",
+      "output-plan-max-cells",
+  };
 
   /// `lp_matrix_options.output_plan_max_cells` (default 1024; 0 = no
   /// cap): `output_plan = capture` applies only to runs with at most this
@@ -3367,13 +3476,18 @@ public:
         default_output_plan_max_cells);
   }
 
-  /// Defaults of the resident storages (see `ResidentStorage`).
-  /// `default_aperture_resident_storage` / `default_solution_cache_storage`
-  /// are the defaults under `low_memory = off`; under `low_memory =
-  /// compress` both follow `default_compress_resident_storage`
+  /// Defaults of the resident storages the mode does not decide are in the
+  /// defaults file (`[lp-matrix]`); the other three depend on
+  /// `low_memory`, so the file documents them as unset. (see
+  /// `ResidentStorage`). `default_aperture_resident_storage` /
+  /// `default_solution_cache_storage` are the defaults under `low_memory =
+  /// off`; under `low_memory = compress` both follow
+  /// `default_compress_resident_storage`
   /// (`resident_storage_default`).
-  static constexpr ResidentStorage default_output_plan_storage =
-      ResidentStorage::compressed;
+  static constexpr DefaultRef<ResidentStorage> default_output_plan_storage {
+      "lp-matrix",
+      "output-plan-storage",
+  };
   static constexpr ResidentStorage default_aperture_resident_storage =
       ResidentStorage::memory;
   static constexpr ResidentStorage default_solution_cache_storage =
@@ -3467,14 +3581,15 @@ public:
   [[nodiscard]] constexpr bool aperture_resident_collections() const noexcept
   {
     return m_options_.lp_matrix_options.aperture_resident_collections.value_or(
-        true);
+        DefaultRef<Bool> {"lp-matrix", "aperture-resident-collections"});
   }
 
   /// Controls error handling for user constraint resolution.
   /// Default is `strict` — fail on any unresolved reference.
   [[nodiscard]] constexpr auto constraint_mode() const noexcept
   {
-    return m_options_.constraint_mode.value_or(ConstraintMode::strict);
+    return m_options_.constraint_mode.value_or(
+        DefaultRef<ConstraintMode> {"planning", "constraint-mode"});
   }
 
   /// Which output fields `OutputContext` should emit.  Default is
@@ -3611,10 +3726,10 @@ private:
   static constexpr void apply_sddp_pass_defaults(SolverOptions& opts) noexcept
   {
     if (opts.algorithm == LPAlgo::default_algo) {
-      opts.algorithm = LPAlgo::barrier;
+      opts.algorithm = DefaultRef<LPAlgo> {"sddp", "pass-algorithm"};
     }
     if (opts.threads == 0) {
-      opts.threads = 1;
+      opts.threads = DefaultRef<int> {"sddp", "pass-threads"};
     }
     // Pin scaling=automatic explicitly (instead of relying on
     // CPLEX's own automatic default).  Functionally identical
@@ -3632,7 +3747,7 @@ private:
     // where the solver's own scaling still pays (HiGHS 15 % slower and
     // CPLEX kappa 1e8 -> 1e13 with it off; solver_scaling_policy.hpp).
     if (is_auto_solver_scaling(opts.scaling)) {
-      opts.scaling = SolverScaling::automatic;
+      opts.scaling = DefaultRef<SolverScaling> {"sddp", "pass-scaling"}.value();
     }
   }
 
@@ -4195,7 +4310,8 @@ public:
     if (m_options_.monolithic_options.solver_options.has_value()) {
       opts.merge_pass(*m_options_.monolithic_options.solver_options);
     }
-    if (opts.barrier_solver.value_or(BarrierSolver::automatic)
+    if (opts.barrier_solver.value_or(
+            DefaultRef<BarrierSolver> {"solver", "barrier-solver"})
         == BarrierSolver::automatic)
     {
       opts.barrier_solver = default_monolithic_barrier_solver;
@@ -4217,12 +4333,17 @@ public:
   }
 
   /** @brief IPM of a monolithic solve when `barrier_solver` is `auto` */
-  static constexpr BarrierSolver default_monolithic_barrier_solver =
-      BarrierSolver::hipo;
+  static constexpr DefaultRef<BarrierSolver> default_monolithic_barrier_solver {
+      "monolithic",
+      "barrier-solver",
+  };
 
   // Default values for SDDP solver settings
   /** @brief Default solver type */
-  static constexpr MethodType default_method_type = MethodType::monolithic;
+  static constexpr DefaultRef<MethodType> default_method_type {
+      "planning",
+      "method",
+  };
   /** @brief Default cut sharing mode for SDDP */
   static constexpr DefaultRef<CutSharingMode> default_sddp_cut_sharing_mode {
       "sddp",
@@ -6222,7 +6343,8 @@ public:
   /// concurrency, or `serial` for a genuine in-thread baseline.
   [[nodiscard]] constexpr auto build_mode_enum() const -> BuildMode
   {
-    return m_options_.build_mode.value_or(BuildMode::scene_parallel);
+    return m_options_.build_mode.value_or(
+        DefaultRef<BuildMode> {"planning", "build-mode"});
   }
 
   /// SDDP cut recovery mode as an enum.
@@ -6244,7 +6366,7 @@ public:
   [[nodiscard]] constexpr auto monolithic_solve_mode_enum() const -> SolveMode
   {
     return m_options_.monolithic_options.solve_mode.value_or(
-        SolveMode::monolithic);
+        DefaultRef<SolveMode> {"monolithic", "solve-mode"});
   }
 
   /// Validate all enum-typed option fields and return a list of warnings.
@@ -6314,7 +6436,8 @@ private:
     // Post-§11 (2026-05-17): single source is
     // `opts.model_options.scale_theta`.
     if (!has_entry(Bus::class_name, "theta")) {
-      const auto st = opts.model_options.scale_theta.value_or(1.0);
+      const auto st = opts.model_options.scale_theta.value_or(
+          DefaultRef<Real> {"model", "scale-theta"});
       opts.variable_scales.push_back(VariableScale {
           .class_name {Bus::class_name.full_name()},
           .variable {"theta"},

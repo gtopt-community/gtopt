@@ -214,8 +214,9 @@ struct SolverOptions
    *    `BarCrossAlg` = auto(0)/primal(1)/dual(2).  (`BarCrossAlg=-1` is
    *    deprecated/rejected — `none` uses SolutionType, not BarCrossAlg.)
    *  - HiGHS: none → `run_crossover="off"`, else `"on"`
-   *  - MindOpt: none → `SolutionTarget=2`, else `SolutionTarget=0`
-   *  - CLP: ignored (CLP barrier always does crossover)
+   *  - MindOpt: none → `SolutionTarget=1`, else `SolutionTarget=0`
+   *  - CLP / CBC: ignored (they never run a barrier here:
+   *    `algorithm = barrier` runs the primal simplex, with a warning)
    *
    *  Applied per solve: every solve (re-)sets the backend's crossover
    *  switch from the options it is given, so a forward solve with `none`

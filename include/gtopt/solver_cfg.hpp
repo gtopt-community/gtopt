@@ -1012,6 +1012,47 @@ inline void note_automatic_algo_unmapped_once(std::string_view solver,
 }
 
 /**
+ * @brief The warning for `algorithm = barrier` on CLP / CBC: OSI solves
+ *        and re-solves with the simplex, so the plugin runs the primal
+ *        simplex, and `barrier_eps` has nothing to apply to.  `nullopt`
+ *        for any other algorithm.
+ */
+[[nodiscard]] inline std::optional<std::string> osi_barrier_unmapped_note(
+    std::string_view solver, LPAlgo algorithm)
+{
+  if (algorithm != LPAlgo::barrier) {
+    return std::nullopt;
+  }
+  return std::format(
+      "{}: solver_options.algorithm = barrier: gtopt cannot run the barrier "
+      "of this solver, it runs the primal simplex; barrier_eps is ignored "
+      "(set algorithm = dual or primal, or use HiGHS or CPLEX for a barrier)",
+      solver);
+}
+
+/**
+ * @brief Log @ref osi_barrier_unmapped_note once per process and solver
+ *        (WARN).  No-op for any algorithm other than `barrier`.
+ */
+inline void warn_osi_barrier_unmapped_once(std::string_view solver,
+                                           LPAlgo algorithm)
+{
+  const auto note = osi_barrier_unmapped_note(solver, algorithm);
+  if (!note.has_value()) {
+    return;
+  }
+  static std::mutex mutex;
+  static std::set<std::string, std::less<>> seen;
+  {
+    const std::scoped_lock lock {mutex};
+    if (!seen.emplace(solver).second) {
+      return;
+    }
+  }
+  SPDLOG_WARN("{}", *note);
+}
+
+/**
  * @brief Warn once per process and solver that the typed `dual_pricing`
  *        option is ignored by @p solver (only CPLEX and HiGHS map it).
  *        No-op when @p dual_pricing is unset.

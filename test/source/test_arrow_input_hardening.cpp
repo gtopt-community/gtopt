@@ -53,6 +53,7 @@
 #include <parquet/properties.h>
 
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -274,7 +275,7 @@ TEST_CASE(  // NOLINT
       auto planning = make_2phase_2scenario_planning();
       planning.options.sddp_options.aperture_directory = dir.string();
       PlanningLP plp(std::move(planning));
-      SDDPOptions opts;
+      SDDPOptions opts = gtopt::test::engine_sddp_options();
       opts.max_iterations = 1;
       opts.enable_api = false;
       SDDPMethod sddp(plp, opts);

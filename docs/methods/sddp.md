@@ -1709,7 +1709,7 @@ bound stationarity is enabled:
 
 | Stationarity | Condition | Stop criterion |
 |--------------|-----------|----------------|
-| enabled (default) | `convergence_mode` ≠ `gap_only` **and** `stationary_tol > 0` **and** `stationary_window > 0` **and** `stationary_bound` ≠ `off` | bound stationarity (best UB by default, per `stationary_bound`) only; `convergence_tol` does **not** stop the run |
+| enabled (default) | `convergence_mode` ≠ `gap_only` **and** `stationary_tol > 0` **and** `stationary_window > 0` **and** `stationary_bound` ≠ `off` | bound stationarity (the bounds named by `stationary_bound`, default `ub_lb`) only; `convergence_tol` does **not** stop the run |
 | disabled | `stationary_tol <= 0` **or** `stationary_window <= 0` **or** `convergence_mode = gap_only` **or** `stationary_bound = off` | gap test with `convergence_tol` |
 
 Both require `iter >= min_iterations`.  `convergence_mode = statistical`

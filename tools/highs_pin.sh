@@ -26,9 +26,9 @@
 HIGHS_PIN_VERSION=1.16.1
 
 # The fork gtopt ships.
-HIGHS_FORK=dse.8
-HIGHS_FORK_TAG=gtopt-1.16.1-dse.8
-HIGHS_FORK_COMMIT=b82917cea8ae81c47f1021ddfbe10edb08ad670c
+HIGHS_FORK=dse.9
+HIGHS_FORK_TAG=gtopt-1.16.1-dse.9
+HIGHS_FORK_COMMIT=524937470e126d407b8931796990d31327837864
 HIGHS_FORK_URL=https://github.com/gtopt-community/HiGHS-dse.git
 
 # Build-recipe revision of the pinned fork: the default prefix is

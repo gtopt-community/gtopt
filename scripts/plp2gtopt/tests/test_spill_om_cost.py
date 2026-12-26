@@ -5,10 +5,20 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from gtopt_shared.cyclic_reservoirs import (
+    day_volume_is_small,
+    parse_reservoir_bounds,
+    refresh_auto_bounds,
+    resolve_auto_bounds,
+    stage_bounds,
+    reservoir_key,
+)
 from plp2gtopt._parsers import PLP_LEGACY_PROFILES
+from plp2gtopt.junction_writer import JunctionWriter
 from plp2gtopt.main import build_options, make_parser
 from plp2gtopt.plp2gtopt import convert_plp_case
 
@@ -85,10 +95,10 @@ def test_typical_day_volume(tmp_path: Path) -> None:
     parser = make_parser()
     keys = ("periodic_storage", "reservoir_periodic_bounds")
     default = build_options(parser.parse_args(["x"]))["model_options"]
-    assert [default[k] for k in keys] == [True, "last"]
+    assert [default.get(k) for k in keys] == [True, None]
     cen = {t.dest: t.value for t in PLP_LEGACY_PROFILES["cen"]}
     assert cen["typical_day_volume"] == "off"
-    for given, period in (("last", 24.0), ("off", None)):
+    for given, period in (("auto", 24.0), ("last", 24.0), ("off", None)):
         out = tmp_path / given
         out.mkdir()
         args = parser.parse_args(["x", "--typical-day-volume", given])
@@ -102,13 +112,96 @@ def test_typical_day_volume(tmp_path: Path) -> None:
         case = json.loads((out / "c.json").read_text())
         model = case["options"]["model_options"]
         assert model.get(keys[0]) == (True if period else None)
-        assert model.get(keys[1]) == (given if period else None)
+        assert model.get(keys[1]) == ("last" if given == "last" else None)
+        for rsv in case["system"].get("reservoir_array", []):
+            assert rsv.get("periodic_bounds") != "auto"
         blocks = case["simulation"]["block_array"]
         for stage in case["simulation"]["stage_array"]:
             first = stage["first_block"]
             hours = [b["duration"] for b in blocks[first:][: stage["count_block"]]]
             monthly = len(hours) > 1 and sum(hours) > 24.0
             assert stage.get("period_hours") == (period if monthly else None)
+
+
+def test_reservoir_periodic_bounds() -> None:
+    """``none`` where a day at full output moves < 1 % of the useful volume;
+    ``--typical-day-reservoir`` wins."""
+    toro = {"pmax": 437.3, "efficiency": 4.8, "emin": 0.0, "emax": 5585.9}
+    rapel = {"pmax": 362.0, "efficiency": 0.64, "emin": 130.2, "emax": 563.2}
+    assert day_volume_is_small(toro)
+    assert not day_volume_is_small(rapel)
+    assert not day_volume_is_small({"emax": 100.0})
+    parser = make_parser()
+    args = parser.parse_args(["x", "--typical-day-reservoir", "rapel=First_Last"])
+    given = build_options(args)["typical_day_reservoir"]
+    assert given == {reservoir_key("RAPEL"): "first_last"}
+    for bad in ("RAPEL", "RAPEL=both", "=last"):
+        with pytest.raises(ValueError, match="typical-day-reservoir"):
+            parse_reservoir_bounds([bad])
+
+    def bounds(central: dict[str, Any], name: str, **reservoir: Any) -> Any:
+        writer = JunctionWriter.__new__(JunctionWriter)
+        writer.options = {"typical_day_volume": "auto", "typical_day_reservoir": given}
+        writer._apply_periodic_bounds(reservoir, central | {"name": name})
+        return reservoir.get("periodic_bounds")
+
+    assert bounds(toro, "ELTORO") == "none"
+    assert bounds(toro, "ELTORO", daily_cycle=True) is None
+    assert bounds(rapel, "COLBUN") == "auto"
+    assert bounds(rapel, "RAPEL") == "first_last"
+
+
+def test_auto_bounds_one_name_per_stage() -> None:
+    """``auto`` is written as one name per stage; a tool that changes the
+    stages applies the rule again and keeps the single names."""
+
+    def simulation(*days: float) -> dict[str, Any]:
+        return {
+            "block_array": [{"duration": 24.0 * d} for d in days],
+            "stage_array": [
+                {"first_block": k, "count_block": 1, "period_hours": 24.0}
+                for k in range(len(days))
+            ],
+        }
+
+    sim = simulation(7, 10, 31)
+    sim["stage_array"].append({"first_block": 0, "count_block": 3})
+    sim["stage_array"].append({"active": 0})
+    names = ["first_last", "first_last", "last", ""]
+    assert stage_bounds(sim) == names
+    system: dict[str, Any] = {
+        "reservoir_array": [
+            {"name": "COLBUN", "periodic_bounds": "auto"},
+            {"name": "ELTORO", "periodic_bounds": "none"},
+            {"name": "PANGUE", "daily_cycle": True},
+            {"name": "RALCO"},
+        ]
+    }
+    assert resolve_auto_bounds(system, sim) == ["COLBUN"]
+    colbun, toro, pangue, ralco = system["reservoir_array"]
+    assert colbun["periodic_bounds"] == names
+    assert toro["periodic_bounds"] == "none"
+    assert "periodic_bounds" not in ralco
+
+    model: dict[str, Any] = {"periodic_storage": True}
+    planning = {
+        "options": {"model_options": model},
+        "simulation": simulation(28),
+        "system": system,
+    }
+    assert refresh_auto_bounds(planning) == ["COLBUN", "RALCO"]
+    assert colbun["periodic_bounds"] == ralco["periodic_bounds"] == ["last"]
+    assert toro["periodic_bounds"] == "none"
+    assert "periodic_bounds" not in pangue
+    # a model option is a choice: the reservoirs with no value follow it
+    del ralco["periodic_bounds"]
+    model["reservoir_periodic_bounds"] = "first_last"
+    assert refresh_auto_bounds(planning) == ["COLBUN"]
+    # no periodic stage, or no periodic storage: nothing to write
+    planning["simulation"]["stage_array"][0]["periodic"] = False
+    refresh_auto_bounds(planning)
+    assert "periodic_bounds" not in colbun
+    assert refresh_auto_bounds({"system": system}) == []
 
 
 def test_storage_cap_margin_written_only_when_given() -> None:

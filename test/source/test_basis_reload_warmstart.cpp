@@ -34,6 +34,7 @@
 #include <gtopt/solver_backend.hpp>
 #include <gtopt/solver_options.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -186,7 +187,7 @@ TEST_CASE(  // NOLINT
     planning.options.sddp_options.low_memory_mode = LowMemoryMode::compress;
     PlanningLP planning_lp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 6;
     sddp_opts.convergence_tol = 1e-9;
     sddp_opts.stationary_tol = 0.0;

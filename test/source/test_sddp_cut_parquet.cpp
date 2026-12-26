@@ -37,6 +37,7 @@
 #include <parquet/arrow/reader.h>
 #include <parquet/arrow/writer.h>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -199,7 +200,7 @@ TEST_CASE("load_cuts_parquet reads a file with many row groups")  // NOLINT
   // column is read with its own (common) batch boundaries.
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 3;
   sddp_opts.convergence_tol = 1e-6;
   SDDPMethod sddp(planning_lp, sddp_opts);
@@ -245,7 +246,7 @@ TEST_CASE("save_cuts_parquet writes a valid Parquet file")  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 3;
   sddp_opts.convergence_tol = 1e-6;
 
@@ -359,7 +360,7 @@ TEST_CASE("save_cuts_parquet / load_cuts_parquet round-trip")  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 3;
   sddp_opts.convergence_tol = 1e-6;
 
@@ -399,7 +400,7 @@ TEST_CASE(
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 3;
   sddp_opts.convergence_tol = 1e-6;
 

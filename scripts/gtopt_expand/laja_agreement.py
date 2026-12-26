@@ -1567,7 +1567,12 @@ class LajaAgreement(_RightsAgreementBase):
                     "target": target_sched,
                     "fcost": fail_cost,
                 }
-                if self._variant["laja_district_deficit"] == "stage_average":
+                uniform = self._variant["laja_delivery_shape"] == "stage_uniform"
+                if uniform:
+                    # One delivery flow for the whole stage; its deficit is
+                    # the same in every block and on the average.
+                    fr_district["flow_mode"] = "stage_uniform"
+                elif self._variant["laja_district_deficit"] == "stage_average":
                     # PLP books one deficit per retiro on the stage
                     # average (genpdlajam.f:302-303, cost :356): the
                     # average is capped by the target, the blocks are

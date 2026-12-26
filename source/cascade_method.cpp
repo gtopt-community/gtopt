@@ -35,6 +35,7 @@
 #include <gtopt/arrow_index_cache.hpp>
 #include <gtopt/as_label.hpp>
 #include <gtopt/atomic_file.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/cascade_method.hpp>
 #include <gtopt/cascade_model_options.hpp>
 #include <gtopt/cascade_progress.hpp>
@@ -383,7 +384,8 @@ namespace
     const std::optional<CascadeLevelMethod>& level_solver)
 {
   return (level_solver ? level_solver->simulation_mode : OptBool {})
-      .value_or(cascade_sddp.simulation_mode.value_or(false));
+      .value_or(cascade_sddp.simulation_mode.value_or(
+          DefaultRef<Bool> {"sddp", "simulation-mode"}));
 }
 
 /// `transition.inherit_cuts_lb_failed` of a level;
@@ -393,7 +395,8 @@ namespace
     -> InheritCutsLbFailedMode
 {
   if (!transition) {
-    return InheritCutsLbFailedMode::warn;
+    return DefaultRef<InheritCutsLbFailedMode> {"cascade",
+                                                "inherit-cuts-lb-failed"};
   }
   return transition->inherit_cuts_lb_failed
       .transform(
@@ -402,7 +405,8 @@ namespace
             return gtopt::require_enum<InheritCutsLbFailedMode>(
                 "inherit_cuts_lb_failed", name);
           })
-      .value_or(InheritCutsLbFailedMode::warn);
+      .value_or(DefaultRef<InheritCutsLbFailedMode> {"cascade",
+                                                     "inherit-cuts-lb-failed"});
 }
 
 /// What the cascade does after a failed inherited-bound check.
@@ -478,7 +482,10 @@ struct InheritedLbPlan
 {
   InheritedLbPlan plan {
       .mode = cascade_lb_failed_mode(transition),
-      .tol = transition ? transition->inherit_cuts_lb_tol.value_or(1e-4) : 1e-4,
+      .tol = transition
+          ? transition->inherit_cuts_lb_tol.value_or(
+                DefaultRef<double> {"cascade", "inherit-cuts-lb-tol"})
+          : DefaultRef<double> {"cascade", "inherit-cuts-lb-tol"}.value(),
   };
   const bool lb_probe = plan.mode != InheritCutsLbFailedMode::warn
       && inherited_cut_count > 0 && plan.tol >= 0.0;
@@ -1403,19 +1410,18 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
   // Per-run ephemeral HMAC key + run id for the level-to-level cut files:
   // in memory only, wiped when solve() returns.
   const auto& integrity = planning_lp.planning().options.integrity_options;
-  if (integrity.cascade_cut_seal.value_or(true)) {
+  if (integrity.cascade_cut_seal.value_or(
+          DefaultRef<Bool> {"integrity", "cascade-cut-seal"}))
+  {
     // digest kind (`cascade_cut_seal_digest`): `file` (default, keyed
     // BLAKE2b of the bytes in a 0600 sidecar) or `rows` (row digest +
     // HMAC in the Parquet metadata); an unknown name is an error.
-    const auto digest =
-        integrity.cascade_cut_seal_digest
-            .transform(
-                [](const std::string& name)
-                {
-                  return gtopt::require_enum<CutSealDigest>(
-                      "integrity_options.cascade_cut_seal_digest", name);
-                })
-            .value_or(CutSealDigest::file);
+    const auto digest = gtopt::require_enum<CutSealDigest>(
+        "integrity_options.cascade_cut_seal_digest",
+        integrity.cascade_cut_seal_digest.value_or(DefaultRef<std::string> {
+            "integrity",
+            "cascade-cut-seal-digest",
+        }));
     m_seal_key_ = CutSealKey::generate(digest);
   } else {
     m_seal_key_.reset();
@@ -2028,7 +2034,8 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
       // level starts again from the caller's planning, so it never gets
       // them.
       if (wants_demand_loss_estimate(level)) {
-        const double scale = level.transition->demand_loss_scale.value_or(1.0);
+        const double scale = level.transition->demand_loss_scale.value_or(
+            DefaultRef<Real> {"cascade", "demand-loss-scale"});
         // The level that produced the losses was done in a previous run.
         if (!prev_line_losses && level_idx == resume_idx
             && std::ranges::any_of(
@@ -2486,7 +2493,8 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
                                  return gtopt::require_enum<CutKeyMatchMode>(
                                      "inherit_cuts_key_match", name);
                                })
-                           .value_or(CutKeyMatchMode::uid_or_name),
+                           .value_or(DefaultRef<CutKeyMatchMode> {
+                               "cascade", "inherit-cuts-key-match"}),
           .key_mismatch =
               tr.inherit_cuts_key_mismatch
                   .transform(
@@ -2495,9 +2503,11 @@ auto CascadePlanningMethod::solve(PlanningLP& planning_lp,
                         return gtopt::require_enum<CutKeyMismatchMode>(
                             "inherit_cuts_key_mismatch", name);
                       })
-                  .value_or(CutKeyMismatchMode::error),
+                  .value_or(DefaultRef<CutKeyMismatchMode> {
+                      "cascade", "inherit-cuts-key-mismatch"}),
           .state_map = state_map ? &*state_map : nullptr,
-          .max_lost_fraction = tr.inherit_cuts_max_loss.value_or(0.10),
+          .max_lost_fraction = tr.inherit_cuts_max_loss.value_or(
+              DefaultRef<Real> {"cascade", "inherit-cuts-max-loss"}),
           .skip_keys = hot_start_keys.empty() ? nullptr : &hot_start_keys,
           // The previous active level ran ONE representative scene: its
           // cuts go to every scene of this level.
@@ -3800,7 +3810,9 @@ std::optional<std::size_t> cascade_forward_scene_position(
 std::optional<std::string> cascade_deferred_base_reason(
     const PlanningOptions& options, std::size_t num_phases)
 {
-  if (options.method.value_or(MethodType::monolithic) != MethodType::cascade) {
+  if (options.method.value_or(DefaultRef<MethodType> {"planning", "method"})
+      != MethodType::cascade)
+  {
     return std::nullopt;
   }
   // A cascade with fewer than 2 phases runs as the monolithic solver

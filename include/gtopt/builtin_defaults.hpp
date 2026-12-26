@@ -59,10 +59,18 @@
 
 #include <gtopt/cascade_options_defaults.hpp>
 #include <gtopt/defaults_schema.hpp>
+#include <gtopt/future_cost_defaults.hpp>
+#include <gtopt/gas_options_defaults.hpp>
+#include <gtopt/input_options_defaults.hpp>
+#include <gtopt/integrity_options_defaults.hpp>
+#include <gtopt/lp_matrix_options_defaults.hpp>
 #include <gtopt/model_options_defaults.hpp>
+#include <gtopt/monolithic_options_defaults.hpp>
 #include <gtopt/planning_options_defaults.hpp>
+#include <gtopt/reserve_market_options_defaults.hpp>
 #include <gtopt/sanity_options_defaults.hpp>
 #include <gtopt/sddp_options_defaults.hpp>
+#include <gtopt/simulation_defaults.hpp>
 #include <gtopt/solver_options_defaults.hpp>
 
 namespace gtopt
@@ -95,7 +103,15 @@ inline constexpr auto k_default_specs =
                                k_sddp_default_specs,
                                k_cascade_default_specs,
                                k_solver_default_specs,
-                               k_sanity_default_specs);
+                               k_monolithic_default_specs,
+                               k_lp_matrix_default_specs,
+                               k_sanity_default_specs,
+                               k_input_default_specs,
+                               k_integrity_default_specs,
+                               k_gas_default_specs,
+                               k_reserve_market_default_specs,
+                               k_future_cost_default_specs,
+                               k_simulation_default_specs);
 
 /// Where a loaded defaults file came from.
 enum class DefaultsSource : std::uint8_t

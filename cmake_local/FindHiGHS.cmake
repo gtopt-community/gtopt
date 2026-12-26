@@ -60,7 +60,8 @@ Cache variables
     bounds; HiPO claims infeasibility only with a proof;
   - ``gtopt-<pin>-dse.8``: gtopt-lu 0.4.0 and the fix of a wrong MIP optimum
     with ``simplex_lu_backend = gtlu_basis``; the LU can be switched between
-    solves; fixes of upstream HiGHS after 1.16.1.
+    solves; fixes of upstream HiGHS after 1.16.1;
+  - ``gtopt-<pin>-dse.9``: no crash when a thread that ran HiGHS ends.
 
   Default ON.  When ON and ``HIGHS_ROOT_DIR`` is not given, the default
   prefix is the NEWEST ``$HOME/opt/highs-<GTOPT_HIGHS_PIN_VERSION>-dse.<N>``

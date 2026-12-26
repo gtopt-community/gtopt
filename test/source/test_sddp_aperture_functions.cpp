@@ -21,6 +21,7 @@
 #include <gtopt/scenario_lp.hpp>
 #include <gtopt/sddp_aperture.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -670,7 +671,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_2phase_2scenario_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 15;
   sddp_opts.convergence_tol = 1e-3;
   sddp_opts.apertures = std::vector<Uid> {};  // empty = no apertures
@@ -696,7 +697,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_2phase_2scenario_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 15;
   sddp_opts.convergence_tol = 1e-3;
   sddp_opts.apertures = std::nullopt;  // use per-phase / synthetic
@@ -722,7 +723,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_2phase_2scenario_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 15;
   sddp_opts.convergence_tol = 1e-3;
   sddp_opts.apertures = std::nullopt;
@@ -744,7 +745,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 10;
   sddp_opts.convergence_tol = 1e-3;
   // Request apertures on a 1-scenario problem — should gracefully

@@ -35,6 +35,7 @@
 #include <variant>
 #include <vector>
 
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/cell_partition.hpp>
 #include <gtopt/commitment_lp.hpp>
 #include <gtopt/commitment_power_based.hpp>
@@ -934,8 +935,8 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
       return leave_off();
     }
   }
-  const bool skip_all =
-      sc.options().model_options().skip_commitment.value_or(false);
+  const bool skip_all = sc.options().model_options().skip_commitment.value_or(
+      DefaultRef<Bool> {"model", "skip-commitment"});
   BIndexHolder<ColIndex> aggregate_cols;
   if (is_configuration_ && !skip_all) {
     aggregate_cols = add_aggregate_cols(sc, scenario, stage, lp);
@@ -2244,6 +2245,31 @@ bool CommitmentLP::add_to_lp(SystemContext& sc,
     }
   }
 
+  // ── Reserve + ramp over the delivery time (reserve_ramp_minutes) ──
+  // (power_based: from PB5 / PB6, in add_power_based; central2 rows have
+  // no single step and are rejected by validate_planning)
+  if (commitment().reserve_ramp_minutes && !power_based && !ramp_central2) {
+    std::vector<RampBlock> ramp_blocks;
+    ramp_blocks.reserve(blocks.size());
+    for (size_t i = 0; i < blocks.size(); ++i) {
+      const auto buid = blocks[i].uid();
+      const auto up = rurows.find(buid);
+      const auto down = rdrows.find(buid);
+      const auto pidx = block_period[i];
+      ramp_blocks.push_back({
+          .buid = buid,
+          .up = up != rurows.end() ? std::optional {up->second} : std::nullopt,
+          .down = down != rdrows.end() ? std::optional {down->second}
+                                       : std::nullopt,
+          .step = back_step[i],
+          .start_col = i == period_starts[pidx]
+              ? std::optional {period_vcol[pidx]}
+              : std::nullopt,
+      });
+    }
+    add_reserve_ramp_rows(sc, scenario, stage, lp, ramp_blocks);
+  }
+
   // ── u-gate piecewise heat-rate kink rows ──
   //
   // ``GeneratorLP::add_to_lp`` emits the per-segment piecewise kink
@@ -3357,6 +3383,99 @@ bool CommitmentLP::power_based_applies(const StageLP& stage,
   return false;
 }
 
+void CommitmentLP::add_reserve_ramp_rows(const SystemContext& sc,
+                                         const ScenarioLP& scenario,
+                                         const StageLP& stage,
+                                         LinearProblem& lp,
+                                         std::span<const RampBlock> ramp_blocks)
+{
+  static constexpr double minutes_per_hour = 60.0;
+  static constexpr std::string_view cname = Element::class_name.full_name();
+  const double tau =
+      commitment().reserve_ramp_minutes.value_or(0.0) / minutes_per_hour;
+  if (tau <= 0.0) {
+    return;
+  }
+
+  // Cold reserve is offered while OFF: a start delivers it, not this ramp.
+  std::vector<const ReserveProvisionLP*> provisions;
+  for (const auto& rprov : sc.elements<ReserveProvisionLP>()) {
+    if (rprov.has_generator() && !rprov.offline()
+        && sc.element_index(rprov.generator_sid()) == generator_index_)
+    {
+      provisions.push_back(&rprov);
+    }
+  }
+  if (provisions.empty()) {
+    return;
+  }
+
+  BIndexHolder<RowIndex> up_rows;
+  BIndexHolder<RowIndex> down_rows;
+  for (const auto& rb : ramp_blocks) {
+    if (rb.step <= 0.0) {
+      continue;
+    }
+    // A block shorter than tau: the ramp row itself, plus the reserve.
+    const double share = std::min(1.0, tau / rb.step);
+    const auto add_direction = [&](bool up)
+    {
+      const auto base = up ? rb.up : rb.down;
+      // No rate in this block (only a start / stop allowance): no limit.
+      const auto rate =
+          (up ? ramp_up_ : ramp_down_).optval(stage.uid(), rb.buid);
+      if (!base || !rate) {
+        return;
+      }
+      std::vector<ColIndex> reserves;
+      for (const auto* rprov : provisions) {
+        if (const auto col = up
+                ? rprov->lookup_up_provision_col(scenario, stage, rb.buid)
+                : rprov->lookup_dn_provision_col(scenario, stage, rb.buid))
+        {
+          reserves.push_back(*col);
+        }
+      }
+      if (reserves.empty()) {
+        return;
+      }
+      const auto& src = lp.row_at(*base);
+      auto row =
+          SparseRow {
+              .class_name = cname,
+              .constraint_name = up ? ReserveRampUpName : ReserveRampDownName,
+              .variable_uid = uid(),
+              .context =
+                  make_block_context(scenario.uid(), stage.uid(), rb.buid),
+          }
+              .less_equal(src.uppb * share);
+      for (const auto& [col, coef] : src.cmap) {
+        row[col] = coef * share;
+      }
+      // PB5 / PB6 already carry the reserve: its coefficient stays 1.
+      for (const auto col : reserves) {
+        row[col] = 1.0;
+      }
+      // The C4 row gives a starting unit SU only; once on, it also has its
+      // ramp for the reserve.
+      if (up && rb.start_col) {
+        row[*rb.start_col] -= *rate * rb.step * share;
+      }
+      (up ? up_rows : down_rows)[rb.buid] = lp.add_row(std::move(row));
+    };
+    add_direction(true);
+    add_direction(false);
+  }
+
+  const auto st_key = std::tuple {scenario.uid(), stage.uid()};
+  if (!up_rows.empty()) {
+    reserve_ramp_up_rows_[st_key] = std::move(up_rows);
+  }
+  if (!down_rows.empty()) {
+    reserve_ramp_down_rows_[st_key] = std::move(down_rows);
+  }
+}
+
 void CommitmentLP::add_power_based(
     SystemContext& sc,
     const ScenarioLP& scenario,
@@ -3507,6 +3626,21 @@ void CommitmentLP::add_power_based(
   }
 
   auto res = add_power_based_rows(unit, lp);
+  if (commitment().reserve_ramp_minutes) {
+    std::vector<RampBlock> ramp_blocks;
+    ramp_blocks.reserve(nblocks);
+    for (std::size_t i = 0; i < nblocks; ++i) {
+      ramp_blocks.push_back({
+          .buid = blocks[i].uid(),
+          .up =
+              i < res.ramp_up_rows.size() ? res.ramp_up_rows[i] : std::nullopt,
+          .down = i < res.ramp_down_rows.size() ? res.ramp_down_rows[i]
+                                                : std::nullopt,
+          .step = unit.dt[i],
+      });
+    }
+    add_reserve_ramp_rows(sc, scenario, stage, lp, ramp_blocks);
+  }
   BIndexHolder<ColIndex> pcols;
   map_reserve(pcols, nblocks);
   for (std::size_t i = 0; i < res.power.size(); ++i) {
@@ -3692,6 +3826,8 @@ bool CommitmentLP::add_to_output(OutputContext& out) const
   out.add_row_dual(cname, ExclusionName, pid, exclusion_rows_);
   out.add_row_dual(cname, RampUpName, pid, ramp_up_rows_);
   out.add_row_dual(cname, RampDownName, pid, ramp_down_rows_);
+  out.add_row_dual(cname, ReserveRampUpName, pid, reserve_ramp_up_rows_);
+  out.add_row_dual(cname, ReserveRampDownName, pid, reserve_ramp_down_rows_);
 
   // Segment col/row outputs moved to GeneratorLP::add_to_output —
   // piecewise heat-rate slacks now live there alongside the gen

@@ -15,6 +15,7 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/validate_planning.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -135,7 +136,7 @@ TEST_CASE("Reservoir retired at an SDDP phase boundary")  // NOLINT
   CHECK_FALSE(retire_has_state_error(validate_planning(planning)));
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 20;
   sddp_opts.convergence_tol = 1e-6;
   sddp_opts.enable_api = false;

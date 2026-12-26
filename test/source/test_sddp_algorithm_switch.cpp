@@ -40,6 +40,7 @@
 #include <gtopt/solver_registry.hpp>
 
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -89,7 +90,7 @@ struct AlgoSwitchRun
   }
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 30;
   opts.convergence_tol = 1e-5;
   opts.forward_solver_options = barrier_options();
@@ -292,7 +293,7 @@ TEST_CASE(  // NOLINT
   }
   SUBCASE("cascade per-level override and cascade-wide value")
   {
-    SDDPOptions base;
+    SDDPOptions base = gtopt::test::engine_sddp_options();
     base.algorithm_switch_iteration = 4;
     {
       const AlgoSwitchTestableCascade cascade(SDDPOptions {base},
@@ -382,7 +383,7 @@ TEST_CASE(  // NOLINT
   }
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.max_iterations = 20;
   base.min_iterations = 1;
   base.convergence_tol = 1e-5;

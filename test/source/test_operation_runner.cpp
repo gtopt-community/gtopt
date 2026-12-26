@@ -27,6 +27,7 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/volume_right_lp.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -215,7 +216,7 @@ TEST_CASE("OperationRunner sets bounds and ledger starts")  // NOLINT
 TEST_CASE("OperationRunner follows the forward state in SDDP")  // NOLINT
 {
   PlanningLP plp(or_planning());
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 4;
   opts.cut_sharing = CutSharingMode::none;
   opts.apertures = std::vector<Uid> {Uid {1}, Uid {2}};
@@ -316,7 +317,7 @@ TEST_CASE("OperationRunner reads the solution of the previous stage")  // NOLINT
   planning.system.flow_right_array[0].fmin_table = "rule.floor";
 
   PlanningLP plp(planning);
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 2;
   opts.cut_sharing = CutSharingMode::none;
   opts.enable_api = false;
@@ -383,7 +384,7 @@ TEST_CASE("OperationRunner reads a renewed right before its reset")  // NOLINT
   table.outputs.push_back({.name = "seen", .expr = "unused"});
 
   PlanningLP plp(planning);
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 2;
   opts.cut_sharing = CutSharingMode::none;
   opts.enable_api = false;

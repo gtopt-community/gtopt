@@ -31,6 +31,7 @@
 #include <gtopt/sddp_types.hpp>  // register_alpha_variables
 
 #include "require_value.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -92,7 +93,7 @@ TEST_CASE(  // NOLINT
 
   SUBCASE("skip_cut — pre-fix drops the row entirely")
   {
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.boundary_cuts_mode = BoundaryCutsMode::separated;
     opts.missing_cut_var_mode = MissingCutVarMode::skip_cut;
 
@@ -124,7 +125,7 @@ TEST_CASE(  // NOLINT
 
   SUBCASE("skip_coeff — pre-fix loads the row but silently zeros the coeff")
   {
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.boundary_cuts_mode = BoundaryCutsMode::separated;
     opts.missing_cut_var_mode = MissingCutVarMode::skip_coeff;  // default
 
@@ -197,7 +198,7 @@ TEST_CASE(  // NOLINT
     ofs << "1,0,42.0,5.0\n";
   }
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.boundary_cuts_mode = BoundaryCutsMode::separated;
   // skip_cut surfaces the class-mismatch as count == 0 because the
   // Junction:j_up state-var lookup misses → has_missing == true →

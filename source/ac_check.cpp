@@ -45,6 +45,7 @@
 #include <gtopt/ac_network.hpp>
 #include <gtopt/ac_opf_system.hpp>
 #include <gtopt/ac_power_flow.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/bus_lp.hpp>
 #include <gtopt/capacitor_lp.hpp>
 #include <gtopt/commitment_lp.hpp>
@@ -161,7 +162,8 @@ namespace
 AcCheckConfig AcCheckConfig::from(const ModelOptions& mo)
 {
   AcCheckConfig c;
-  const auto mode = mo.ac_check.value_or("off");
+  const auto mode =
+      mo.ac_check.value_or(DefaultRef<std::string> {"model", "ac-check"});
   if (mode == "off") {
     c.mode = AcCheckMode::off;
   } else if (mode == "report") {
@@ -172,7 +174,8 @@ AcCheckConfig AcCheckConfig::from(const ModelOptions& mo)
     throw std::invalid_argument(
         std::format("ac_check must be off, report or derate (got '{}')", mode));
   }
-  const auto strategy = mo.ac_check_derate_strategy.value_or("monotone");
+  const auto strategy = mo.ac_check_derate_strategy.value_or(
+      DefaultRef<std::string> {"model", "ac-check-derate-strategy"});
   if (strategy == "free") {
     c.strategy = AcDerateStrategy::free;
   } else if (strategy == "freeze") {
@@ -187,11 +190,13 @@ AcCheckConfig AcCheckConfig::from(const ModelOptions& mo)
         "capacity_cuts (got '{}')",
         strategy));
   }
-  c.freeze_after = mo.ac_check_derate_freeze_after.value_or(c.freeze_after);
+  c.freeze_after = mo.ac_check_derate_freeze_after.value_or(
+      DefaultRef<int> {"model", "ac-check-derate-freeze-after"});
   if (c.freeze_after < 0) {
     throw std::invalid_argument("ac_check_derate_freeze_after must be >= 0");
   }
-  const auto lu = mo.ac_check_loss_update.value_or("constant");
+  const auto lu = mo.ac_check_loss_update.value_or(
+      DefaultRef<std::string> {"model", "ac-check-loss-update"});
   if (lu == "constant") {
     c.loss_update = AcLossUpdate::constant;
   } else if (lu == "tangent") {
@@ -204,7 +209,8 @@ AcCheckConfig AcCheckConfig::from(const ModelOptions& mo)
         "(got '{}')",
         lu));
   }
-  if (const auto mu = mo.ac_check_mva_update.value_or("constant");
+  if (const auto mu = mo.ac_check_mva_update.value_or(
+          DefaultRef<std::string> {"model", "ac-check-mva-update"});
       mu == "constant")
   {
     c.mva_update = AcMvaUpdate::constant;
@@ -214,38 +220,41 @@ AcCheckConfig AcCheckConfig::from(const ModelOptions& mo)
     throw std::invalid_argument(std::format(
         "ac_check_mva_update must be constant or tangent (got '{}')", mu));
   }
-  c.voltage_rows = mo.ac_check_voltage_rows.value_or(c.voltage_rows);
-  c.voltage_row_cost =
-      mo.ac_check_voltage_row_cost.value_or(c.voltage_row_cost);
+  c.voltage_rows = mo.ac_check_voltage_rows.value_or(
+      DefaultRef<bool> {"model", "ac-check-voltage-rows"});
+  c.voltage_row_cost = mo.ac_check_voltage_row_cost.value_or(
+      DefaultRef<double> {"model", "ac-check-voltage-row-cost"});
   if (!(c.voltage_row_cost >= 0.0) || !std::isfinite(c.voltage_row_cost)) {
     throw std::invalid_argument(
         "ac_check_voltage_row_cost must be finite and >= 0");
   }
-  c.voltage_trust_region =
-      mo.ac_check_voltage_trust_region.value_or(c.voltage_trust_region);
+  c.voltage_trust_region = mo.ac_check_voltage_trust_region.value_or(
+      DefaultRef<double> {"model", "ac-check-voltage-trust-region"});
   if (!(c.voltage_trust_region >= 0.0)
       || !std::isfinite(c.voltage_trust_region))
   {
     throw std::invalid_argument(
         "ac_check_voltage_trust_region must be finite and >= 0");
   }
-  c.reoptimize_investment =
-      mo.ac_check_reoptimize_investment.value_or(c.reoptimize_investment);
+  c.reoptimize_investment = mo.ac_check_reoptimize_investment.value_or(
+      DefaultRef<bool> {"model", "ac-check-reoptimize-investment"});
   c.reactive_invest =
       mo.ac_check_reactive_invest.value_or(c.reoptimize_investment);
-  c.max_mip_resolves =
-      mo.ac_check_max_mip_resolves.value_or(c.max_mip_resolves);
+  c.max_mip_resolves = mo.ac_check_max_mip_resolves.value_or(
+      DefaultRef<int> {"model", "ac-check-max-mip-resolves"});
   if (c.max_mip_resolves < 0) {
     throw std::invalid_argument("ac_check_max_mip_resolves must be >= 0");
   }
-  c.reactive_candidates =
-      mo.ac_check_reactive_candidates.value_or(c.reactive_candidates);
-  c.reactive_step = mo.ac_check_reactive_step.value_or(c.reactive_step);
+  c.reactive_candidates = mo.ac_check_reactive_candidates.value_or(
+      DefaultRef<bool> {"model", "ac-check-reactive-candidates"});
+  c.reactive_step = mo.ac_check_reactive_step.value_or(
+      DefaultRef<double> {"model", "ac-check-reactive-step"});
   if (c.reactive_step <= 0.0 || std::isnan(c.reactive_step)) {
     throw std::invalid_argument("ac_check_reactive_step must be > 0");
   }
-  if (const auto m =
-          lower(mo.ac_check_reactive_candidate_model.value_or("switched"));
+  if (const auto m = lower(mo.ac_check_reactive_candidate_model.value_or(
+          DefaultRef<std::string> {"model",
+                                   "ac-check-reactive-candidate-model"}));
       m == "switched")
   {
     c.candidate_model = AcCandidateModel::switched;
@@ -259,15 +268,16 @@ AcCheckConfig AcCheckConfig::from(const ModelOptions& mo)
         "(got '{}')",
         m));
   }
-  c.candidates_pv =
-      mo.ac_check_reactive_candidates_pv.value_or(c.candidates_pv);
-  c.candidate_cost =
-      mo.ac_check_reactive_candidate_cost.value_or(c.candidate_cost);
+  c.candidates_pv = mo.ac_check_reactive_candidates_pv.value_or(
+      DefaultRef<bool> {"model", "ac-check-reactive-candidates-pv"});
+  c.candidate_cost = mo.ac_check_reactive_candidate_cost.value_or(
+      DefaultRef<double> {"model", "ac-check-reactive-candidate-cost"});
   if (!(c.candidate_cost >= 0.0) || !std::isfinite(c.candidate_cost)) {
     throw std::invalid_argument(
         "ac_check_reactive_candidate_cost must be finite and >= 0");
   }
-  const auto cal = lower(mo.ac_check_calibrate.value_or("off"));
+  const auto cal = lower(mo.ac_check_calibrate.value_or(
+      DefaultRef<std::string> {"model", "ac-check-calibrate"}));
   if (cal != "off" && cal != "voltage" && cal != "strength" && cal != "both") {
     throw std::invalid_argument(std::format(
         "ac_check_calibrate must be off, voltage, strength or both (got "
@@ -276,21 +286,23 @@ AcCheckConfig AcCheckConfig::from(const ModelOptions& mo)
   }
   c.calibrate_voltage = cal == "voltage" || cal == "both";
   c.calibrate_strength = cal == "strength" || cal == "both";
-  const auto czones = lower(mo.ac_check_calibrate_zones.value_or("reserve"));
+  const auto czones = lower(mo.ac_check_calibrate_zones.value_or(
+      DefaultRef<std::string> {"model", "ac-check-calibrate-zones"}));
   if (czones != "reserve" && czones != "system" && czones != "explicit") {
     throw std::invalid_argument(std::format(
         "ac_check_calibrate_zones must be reserve, system or explicit (got "
         "'{}')",
         czones));
   }
-  c.calibrate_margin =
-      mo.ac_check_calibrate_margin.value_or(c.calibrate_margin);
-  c.calibrate_slack_q =
-      mo.ac_check_calibrate_slack_q.value_or(c.calibrate_slack_q);
+  c.calibrate_margin = mo.ac_check_calibrate_margin.value_or(
+      DefaultRef<double> {"model", "ac-check-calibrate-margin"});
+  c.calibrate_slack_q = mo.ac_check_calibrate_slack_q.value_or(
+      DefaultRef<bool> {"model", "ac-check-calibrate-slack-q"});
   if (!(c.calibrate_margin >= 0.0)) {
     throw std::invalid_argument("ac_check_calibrate_margin must be >= 0");
   }
-  const auto slack = mo.ac_check_slack.value_or("headroom");
+  const auto slack = mo.ac_check_slack.value_or(
+      DefaultRef<std::string> {"model", "ac-check-slack"});
   if (slack == "single") {
     c.slack = AcCheckSlack::single;
   } else if (slack == "headroom") {
@@ -301,10 +313,14 @@ AcCheckConfig AcCheckConfig::from(const ModelOptions& mo)
     throw std::invalid_argument(std::format(
         "ac_check_slack must be single, headroom or pmax (got '{}')", slack));
   }
-  c.q_limits = mo.ac_check_q_limits.value_or(c.q_limits);
-  c.emit_operating_points = mo.ac_check_emit_operating_points.value_or(false);
-  c.shunt_control = mo.ac_check_shunt_control.value_or(c.shunt_control);
-  if (const auto d = lower(mo.ac_check_shunt_dispatch.value_or("auto"));
+  c.q_limits = mo.ac_check_q_limits.value_or(
+      DefaultRef<bool> {"model", "ac-check-q-limits"});
+  c.emit_operating_points = mo.ac_check_emit_operating_points.value_or(
+      DefaultRef<Bool> {"model", "ac-check-emit-operating-points"});
+  c.shunt_control = mo.ac_check_shunt_control.value_or(
+      DefaultRef<bool> {"model", "ac-check-shunt-control"});
+  if (const auto d = lower(mo.ac_check_shunt_dispatch.value_or(
+          DefaultRef<std::string> {"model", "ac-check-shunt-dispatch"}));
       d == "auto")
   {
     c.shunt_dispatch = AcShuntDispatch::automatic;
@@ -314,9 +330,12 @@ AcCheckConfig AcCheckConfig::from(const ModelOptions& mo)
     throw std::invalid_argument(std::format(
         "ac_check_shunt_dispatch must be auto or steps (got '{}')", d));
   }
-  c.tolerance = mo.ac_check_tolerance.value_or(c.tolerance);
-  c.threads = mo.ac_check_threads.value_or(c.threads);
-  const auto chunk = mo.ac_check_chunk_mode.value_or("chunked");
+  c.tolerance = mo.ac_check_tolerance.value_or(
+      DefaultRef<double> {"model", "ac-check-tolerance"});
+  c.threads = mo.ac_check_threads.value_or(
+      DefaultRef<int> {"model", "ac-check-threads"});
+  const auto chunk = mo.ac_check_chunk_mode.value_or(
+      DefaultRef<std::string> {"model", "ac-check-chunk-mode"});
   if (chunk == "per_scene") {
     c.chunk_mode = AcChunkMode::per_scene;
   } else if (chunk == "per_block") {
@@ -329,11 +348,13 @@ AcCheckConfig AcCheckConfig::from(const ModelOptions& mo)
         "'{}')",
         chunk));
   }
-  c.chunk_size = mo.ac_check_chunk_size.value_or(c.chunk_size);
+  c.chunk_size = mo.ac_check_chunk_size.value_or(
+      DefaultRef<int> {"model", "ac-check-chunk-size"});
   if (c.chunk_size < 0) {
     throw std::invalid_argument("ac_check_chunk_size must be >= 0");
   }
-  const auto warm = mo.ac_check_warm_start.value_or("none");
+  const auto warm = mo.ac_check_warm_start.value_or(
+      DefaultRef<std::string> {"model", "ac-check-warm-start"});
   if (warm == "none") {
     c.warm_start = AcWarmStart::none;
   } else if (warm == "previous_iteration") {
@@ -350,17 +371,19 @@ AcCheckConfig AcCheckConfig::from(const ModelOptions& mo)
         "neighbor_block or auto (got '{}')",
         warm));
   }
-  c.warm_max_iterations =
-      mo.ac_check_warm_max_iterations.value_or(c.warm_max_iterations);
+  c.warm_max_iterations = mo.ac_check_warm_max_iterations.value_or(
+      DefaultRef<int> {"model", "ac-check-warm-max-iterations"});
   if (c.warm_max_iterations < 1) {
     throw std::invalid_argument("ac_check_warm_max_iterations must be >= 1");
   }
-  c.vmin_floor = mo.ac_check_vmin_floor.value_or(c.vmin_floor);
+  c.vmin_floor = mo.ac_check_vmin_floor.value_or(
+      DefaultRef<double> {"model", "ac-check-vmin-floor"});
   if (c.vmin_floor < 0.0 || !(c.vmin_floor < 1.0)) {
     throw std::invalid_argument(std::format(
         "ac_check_vmin_floor must be in [0, 1) (got {})", c.vmin_floor));
   }
-  if (const auto lm = lower(mo.ac_check_lindistflow.value_or("skip"));
+  if (const auto lm = lower(mo.ac_check_lindistflow.value_or(
+          DefaultRef<std::string> {"model", "ac-check-lindistflow"}));
       lm == "skip")
   {
     c.lindistflow = AcCheckLindistflow::skip;
@@ -389,11 +412,14 @@ AcCheckConfig AcCheckConfig::from(const ModelOptions& mo)
   if (mo.ac_check_slack_buses) {
     c.slack_buses = split_list(*mo.ac_check_slack_buses);
   }
-  c.voltage_control = mo.ac_check_voltage_control.value_or(c.voltage_control);
-  c.pv_dispatched = mo.ac_check_pv_dispatched.value_or(c.pv_dispatched);
+  c.voltage_control = mo.ac_check_voltage_control.value_or(
+      DefaultRef<bool> {"model", "ac-check-voltage-control"});
+  c.pv_dispatched = mo.ac_check_pv_dispatched.value_or(
+      DefaultRef<bool> {"model", "ac-check-pv-dispatched"});
   c.q_limits_retry = mo.ac_check_q_limits_retry.value_or(
       c.lindistflow == AcCheckLindistflow::system);
-  if (const auto va = lower(mo.ac_check_validator.value_or("power_flow"));
+  if (const auto va = lower(mo.ac_check_validator.value_or(
+          DefaultRef<std::string> {"model", "ac-check-validator"}));
       va == "power_flow")
   {
     c.validator = AcValidator::power_flow;
@@ -412,7 +438,8 @@ AcCheckConfig AcCheckConfig::from(const ModelOptions& mo)
     throw std::invalid_argument(std::format(
         "ac_check_validator must be power_flow or opf (got '{}')", va));
   }
-  const auto lin = lower(mo.ac_check_linear_solver.value_or("auto"));
+  const auto lin = lower(mo.ac_check_linear_solver.value_or(
+      DefaultRef<std::string> {"model", "ac-check-linear-solver"}));
   c.linear_auto = lin == "auto";
   if (!c.linear_auto) {
     const auto parsed = sparse_lu::parse_backend(lin);
@@ -429,14 +456,16 @@ AcCheckConfig AcCheckConfig::from(const ModelOptions& mo)
           "ac_check_linear_solver = {}: not available ({})", lin, info.note));
     }
   }
-  const auto pm = mo.ac_check_lu_pivot_mode.value_or("relative");
+  const auto pm = mo.ac_check_lu_pivot_mode.value_or(
+      DefaultRef<std::string> {"model", "ac-check-lu-pivot-mode"});
   if (const auto mode = sparse_lu::parse_pivot_mode(pm)) {
     c.lu_pivot_mode = *mode;
   } else {
     throw std::invalid_argument(std::format(
         "ac_check_lu_pivot_mode must be relative or absolute (got '{}')", pm));
   }
-  const auto tm = mo.ac_check_tie_mode.value_or("merge");
+  const auto tm = mo.ac_check_tie_mode.value_or(
+      DefaultRef<std::string> {"model", "ac-check-tie-mode"});
   if (const auto mode = acpf::parse_zero_impedance_mode(tm);
       mode && *mode != acpf::ZeroImpedanceMode::open)
   {
@@ -445,9 +474,10 @@ AcCheckConfig AcCheckConfig::from(const ModelOptions& mo)
     throw std::invalid_argument(
         std::format("ac_check_tie_mode must be merge or floor (got '{}')", tm));
   }
-  c.lu_growth_limit = mo.ac_check_lu_growth_limit.value_or(c.lu_growth_limit);
-  c.lu_threshold_fallback =
-      mo.ac_check_lu_threshold_fallback.value_or(c.lu_threshold_fallback);
+  c.lu_growth_limit = mo.ac_check_lu_growth_limit.value_or(
+      DefaultRef<double> {"model", "ac-check-lu-growth-limit"});
+  c.lu_threshold_fallback = mo.ac_check_lu_threshold_fallback.value_or(
+      DefaultRef<bool> {"model", "ac-check-lu-threshold-fallback"});
   if (!std::isfinite(c.lu_growth_limit)
       || (c.lu_growth_limit != 0.0 && c.lu_growth_limit < 1.0))
   {
@@ -456,7 +486,8 @@ AcCheckConfig AcCheckConfig::from(const ModelOptions& mo)
                     "value >= 1 (got {})",
                     c.lu_growth_limit));
   }
-  const auto blocks = mo.ac_check_blocks.value_or("selected");
+  const auto blocks = mo.ac_check_blocks.value_or(
+      DefaultRef<std::string> {"model", "ac-check-blocks"});
   if (blocks == "all") {
     c.blocks = AcCheckBlocks::all;
   } else if (blocks == "selected") {
@@ -465,10 +496,10 @@ AcCheckConfig AcCheckConfig::from(const ModelOptions& mo)
     throw std::invalid_argument(std::format(
         "ac_check_blocks must be all or selected (got '{}')", blocks));
   }
-  if (mo.ac_check_block_selectors) {
-    c.selectors.clear();
-    c.selector_names.clear();
-    for (const auto& name : split_list(*mo.ac_check_block_selectors)) {
+  {
+    const std::string names = mo.ac_check_block_selectors.value_or(
+        DefaultRef<std::string> {"model", "ac-check-block-selectors"});
+    for (const auto& name : split_list(names)) {
       const auto sel = parse_selector(name);
       if (!sel) {
         throw std::invalid_argument(std::format(
@@ -486,12 +517,13 @@ AcCheckConfig AcCheckConfig::from(const ModelOptions& mo)
       throw std::invalid_argument("ac_check_block_selectors is empty");
     }
   }
-  c.blocks_per_selector =
-      mo.ac_check_blocks_per_selector.value_or(c.blocks_per_selector);
+  c.blocks_per_selector = mo.ac_check_blocks_per_selector.value_or(
+      DefaultRef<int> {"model", "ac-check-blocks-per-selector"});
   if (c.blocks_per_selector < 1) {
     throw std::invalid_argument("ac_check_blocks_per_selector must be >= 1");
   }
-  const auto scope = mo.ac_check_selection_scope.value_or("stage");
+  const auto scope = mo.ac_check_selection_scope.value_or(
+      DefaultRef<std::string> {"model", "ac-check-selection-scope"});
   if (scope == "stage") {
     c.scope = AcSelectionScope::stage;
   } else if (scope == "global") {
@@ -500,7 +532,8 @@ AcCheckConfig AcCheckConfig::from(const ModelOptions& mo)
     throw std::invalid_argument(std::format(
         "ac_check_selection_scope must be stage or global (got '{}')", scope));
   }
-  const auto apply = mo.ac_check_subset_apply.value_or("checked");
+  const auto apply = mo.ac_check_subset_apply.value_or(
+      DefaultRef<std::string> {"model", "ac-check-subset-apply"});
   if (apply == "checked") {
     c.subset_apply = AcSubsetApply::checked;
   } else if (apply == "stage") {
@@ -535,15 +568,18 @@ AcCheckConfig AcCheckConfig::from(const ModelOptions& mo)
     throw std::invalid_argument(
         "ac_check_block_selectors 'uids' needs ac_check_block_uids");
   }
-  c.base_mva = mo.ac_check_base_mva.value_or(c.base_mva);
+  c.base_mva = mo.ac_check_base_mva.value_or(
+      DefaultRef<double> {"model", "ac-check-base-mva"});
   c.f_base = mo.f_base.value_or(c.f_base);
   if (c.f_base < 0.0) {
     throw std::invalid_argument("f_base must be >= 0 (0 = not fixed)");
   }
-  c.iterations = mo.ac_check_iterations.value_or(c.iterations);
-  c.derate_tolerance =
-      mo.ac_check_derate_tolerance.value_or(c.derate_tolerance);
-  c.derate_damping = mo.ac_check_derate_damping.value_or(c.derate_damping);
+  c.iterations = mo.ac_check_iterations.value_or(
+      DefaultRef<int> {"model", "ac-check-iterations"});
+  c.derate_tolerance = mo.ac_check_derate_tolerance.value_or(
+      DefaultRef<double> {"model", "ac-check-derate-tolerance"});
+  c.derate_damping = mo.ac_check_derate_damping.value_or(
+      DefaultRef<double> {"model", "ac-check-derate-damping"});
   if (!(c.tolerance > 0.0) || !(c.base_mva > 0.0) || c.threads < 0
       || c.iterations < 0 || !(c.derate_tolerance >= 0.0)
       || c.derate_damping <= 0.0 || c.derate_damping > 1.0
@@ -7070,7 +7106,10 @@ std::expected<AcCheckStats, Error> ac_check_refine(
       cfg.calibrate_voltage = false;
       cfg.calibrate_strength = false;
     }
-    if (lower(opts.model_options().ldf_ac_check.value_or("off")) == "slp") {
+    if (lower(opts.model_options().ldf_ac_check.value_or(
+            DefaultRef<std::string> {"model", "ldf-ac-check"}))
+        == "slp")
+    {
       SPDLOG_WARN(
           "AC check: ldf_ac_check = slp books its AC loss corrections in the "
           "balance rows; the whole-system check reads them as bus loads "

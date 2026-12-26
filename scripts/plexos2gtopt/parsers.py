@@ -63,6 +63,7 @@ from .entities import (
 )
 from ._aux_use import plan_generation_aux
 from ._numfmt import fmt_exact
+from ._min_stable_level import MIN_STABLE_LEVEL_MODES, apply_min_stable_level_mode
 from ._prohibited_zones import PROHIBITED_ZONE_MODES, extract_prohibited_zones
 from . import _uc_policy
 from ._hydro_bess import (
@@ -6787,6 +6788,7 @@ def extract_commitments(
     generators: tuple[GeneratorSpec, ...],
     fuels: tuple[FuelSpec, ...] = (),
     prohibited_zones: str = PROHIBITED_ZONE_MODES[0],
+    min_stable_level: str = MIN_STABLE_LEVEL_MODES[0],
 ) -> tuple[CommitmentSpec, ...]:
     """One :class:`CommitmentSpec` per thermal unit with any UC parameter set.
 
@@ -6872,6 +6874,7 @@ def extract_commitments(
         if bundle.has("Gen_MinStableLevel.csv")
         else {}
     )
+    msl_csv = apply_min_stable_level_mode(msl_csv, min_stable_level)
     ini_units = (
         read_long(bundle.csv("Gen_IniUnits.csv"), start=bundle_start(bundle))
         if bundle.has("Gen_IniUnits.csv")
@@ -9903,6 +9906,8 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
         # provenance and the constraint can be re-activated in a
         # follow-up run where the contingency / gens come online.
         silent_zero_drops = 0
+        # Terms of units offline in the whole horizon, kept in the row.
+        offline_terms = 0
         # Batteries whose reserve-provision term in THIS constraint was
         # dropped by Fix 7 (no membership in the targeted reserve).
         zero_provision_bats: set[str] = set()
@@ -10785,27 +10790,13 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
                         )
                     )
                     continue
-                # Fix 5 (fully-offline generator → zero dispatch /
-                # zero reserve provision): when a UC term references
-                # ``generator("<X>").generation`` or
-                # ``reserve_provision("provision_<X>").{up,dn}`` for a
-                # gen whose ``pmax == 0`` AND whose ``pmax_profile`` is
-                # absent or all-zero (PANGUE_U1 on this PCP day,
-                # ANTUCO_U2, COLBUN_U1, NEHUENCO_1-FA_GN_A, …), PLEXOS
-                # resolves the dispatch / provision to 0 in its LP —
-                # the term contributes ``coeff × 0 = 0`` to the LHS.
-                #
-                # gtopt's per-block resolver throws on such a
-                # reference because the LP column / attribute was
-                # never materialised for the zero-pmax gen (see
-                # ``element_column_resolver.cpp`` — strict on missing
-                # ``.generation``; ``reserve_provision_lp.cpp:383-392``
-                # — doesn't register ``.up`` / ``.dn`` when bounds are
-                # ``[0, 0]``).  Mirror PLEXOS by simply dropping the
-                # term (no RHS shift; ``coeff × 0 = 0`` is the same
-                # arithmetic).  Symmetric with the always-on renewable
-                # shift on the ``commitment.status`` side, and with the
-                # fuel-offtake skip below.
+                # Fix 5 (fully-offline generator): a unit with ``pmax == 0``
+                # and no / an all-zero profile (maintenance: PANGUE_U1,
+                # RALCO_U2, ...) stays in the row, so the row names every unit
+                # of its plant whatever their state, and holds for all of them
+                # when a later run or stage brings the unit back.  gtopt reads
+                # a unit without a column as 0.  Only a row whose units are
+                # ALL offline is a no-op (see ``offline_terms`` below).
                 offline_attr = parent_class == "Generator" and (
                     (gtopt_class == "generator" and accessor == "generation")
                     or (gtopt_class == "reserve_provision" and accessor in ("up", "dn"))
@@ -10821,17 +10812,7 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
                         p > 0.0 for p in profile
                     )
                     if pmax == 0.0 and profile_all_zero:
-                        silent_zero_drops += 1
-                        logger.debug(
-                            "constraint %s: dropping term for fully-"
-                            "offline generator '%s' (pmax=0, no/all-zero "
-                            "profile; %s.%s contributes 0)",
-                            constr.name,
-                            parent_name,
-                            gtopt_class,
-                            accessor,
-                        )
-                        continue
+                        offline_terms += 1
                 # Fix 6 (zone-less provision → .up/.dn not materialised):
                 # provisions emitted with an empty ``reserve_zones`` tuple
                 # (the ``extra_provision_gens`` path for UC-referenced-
@@ -11322,6 +11303,11 @@ def extract_user_constraints(  # pylint: disable=too-many-arguments
         # trigger ONE hard-fail error after the build loop (see below).
         # Continue assembling this constraint normally so the error path
         # can still surface its surviving terms in context if needed.
+        if offline_terms and offline_terms == len(terms):
+            # Every unit is offline: ``0 <op> rhs``, which a minimum of the
+            # plant could never meet.
+            terms.clear()
+            silent_zero_drops += offline_terms
         if not terms:
             # Fix 6: no-op-constraint rescue.  When every LHS term was
             # silently dropped because its physical contribution is
@@ -13640,6 +13626,7 @@ def extract_case(  # pylint: disable=too-many-arguments
     zero_values: str = "explicit",
     battery_schedules: str = "free",
     prohibited_zones: str = PROHIBITED_ZONE_MODES[0],
+    min_stable_level: str = MIN_STABLE_LEVEL_MODES[0],
 ) -> PlexosCase:
     """Run every extractor and return the assembled :class:`PlexosCase`.
 
@@ -14221,7 +14208,7 @@ def extract_case(  # pylint: disable=too-many-arguments
             committed_gens=frozenset(
                 c.generator_name
                 for c in extract_commitments(
-                    db, bundle, generators, fuels, prohibited_zones
+                    db, bundle, generators, fuels, prohibited_zones, min_stable_level
                 )
             ),
             extra_provision_gens=_uc_reserve_provision_gens(db)
@@ -14230,7 +14217,7 @@ def extract_case(  # pylint: disable=too-many-arguments
         )
         + extract_sscc_bess_provisions(db, bundle, battery_specs),
         commitments=extract_commitments(
-            db, bundle, generators, fuels, prohibited_zones
+            db, bundle, generators, fuels, prohibited_zones, min_stable_level
         ),
         flow_rights=_synthesise_pinned_flow_rights(
             forced_waterway_targets, known_junction_names

@@ -26,6 +26,7 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/sddp_types.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -44,7 +45,7 @@ namespace
   {
     auto planning = make_3phase_hydro_planning();
     PlanningLP plp(std::move(planning));
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 3;
     opts.convergence_tol = 1e-9;
     opts.enable_api = false;
@@ -71,7 +72,7 @@ namespace
 {
   auto planning = make_3phase_hydro_planning();
   PlanningLP plp(std::move(planning));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 1;
   opts.enable_api = false;
   opts.cuts_input_file = file.string();

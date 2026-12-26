@@ -29,6 +29,8 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "sddp_engine_test_options.hpp"
+
 namespace typical_period_test
 {
 
@@ -61,7 +63,7 @@ namespace typical_period_test
 [[nodiscard]] inline auto solve_sddp_bounds(gtopt::PlanningLP& planning_lp)
     -> std::pair<double, double>
 {
-  gtopt::SDDPOptions opts;
+  gtopt::SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 20;
   opts.convergence_tol = 1.0e-6;
   opts.cut_sharing = gtopt::CutSharingMode::none;

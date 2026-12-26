@@ -29,6 +29,7 @@
 #include <gtopt/sddp_method.hpp>
 
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -66,7 +67,7 @@ void csv_seal_spit(const fs::path& p, const std::string& text)
     planning.options.integrity_options.cascade_cut_seal_digest = digest;
   }
   PlanningLP planning_lp(std::move(planning));
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.max_iterations = 10;
   base.convergence_tol = 1e-4;
   base.apertures = std::vector<Uid> {};
@@ -123,7 +124,7 @@ TEST_CASE("cut seal csv: a sealed cut file loads, an edited one not")  // NOLINT
   planning.options.output_directory = (dir / "out").string();
   planning.options.method = MethodType::sddp;
   PlanningLP planning_lp {Planning {planning}};
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 6;
   opts.convergence_tol = 1e-9;
   opts.enable_api = false;

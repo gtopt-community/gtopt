@@ -1215,6 +1215,7 @@ bool FlowRightLP::add_to_output(OutputContext& out) const
   // cost was a duplicate of `−flow_cost` in the substituted form
   // and has no downstream consumer.
   if (!block_target_values_.empty()) {
+    const bool keep_zeros = out.options().output_dense_continuous();
     STBIndexHolder<double> fail_recon;
     STBIndexHolder<double> excess_recon;
     for (const auto& [st_key, target_block] : block_target_values_) {
@@ -1230,6 +1231,21 @@ bool FlowRightLP::add_to_output(OutputContext& out) const
           continue;
         }
         const double flow_v = out.primal(fl_b_it->second);
+        // Dense output: the side folded into this flow column gets its
+        // 0 row too; the other side has no slack here, so no row.
+        const auto side_kept = [&](SlackSide side)
+        {
+          if (!keep_zeros) {
+            return false;
+          }
+          const auto fc_it = block_fcost_only_.find(st_key);
+          if (fc_it == block_fcost_only_.end()) {
+            return false;
+          }
+          const auto fc_b_it = fc_it->second.find(buid);
+          return fc_b_it != fc_it->second.end()
+              && (fc_b_it->second != 0) == (side == SlackSide::Fail);
+        };
         // Try both sides — the helper returns 0 for the side that
         // doesn't match the cached `fcost_only` flag, so exactly one
         // call produces a non-zero contribution per (s, t, b).
@@ -1240,7 +1256,7 @@ bool FlowRightLP::add_to_output(OutputContext& out) const
                                                        flow_v,
                                                        block_target_values_,
                                                        block_fcost_only_);
-            fv > 0.0)
+            fv > 0.0 || side_kept(SlackSide::Fail))
         {
           fail_block[buid] = fv;
         }
@@ -1251,7 +1267,7 @@ bool FlowRightLP::add_to_output(OutputContext& out) const
                                                        flow_v,
                                                        block_target_values_,
                                                        block_fcost_only_);
-            ev > 0.0)
+            ev > 0.0 || side_kept(SlackSide::Excess))
         {
           excess_block[buid] = ev;
         }

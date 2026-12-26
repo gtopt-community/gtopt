@@ -84,6 +84,7 @@
 #include <gtopt/utils.hpp>
 
 #include "require_value.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -363,7 +364,7 @@ void oracle_set_scenario_inflows(Planning& planning, double q0, double q1)
                                            int max_iterations,
                                            double convergence_tol = 1.0e-9)
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = max_iterations;
   opts.convergence_tol = convergence_tol;
   opts.stationary_tol = 0.0;  // no early stationary exit — audit more cuts
@@ -1521,7 +1522,7 @@ TEST_CASE(  // NOLINT
     auto planning = make_2scene_10phase_two_reservoir_planning();
     PlanningLP plp(std::move(planning));
 
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 30;
     opts.convergence_tol = 1.0e-4;
     opts.stationary_tol = 0.0;  // no early stationary exit — compare iters

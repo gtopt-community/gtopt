@@ -38,6 +38,8 @@
 #include <gtopt/sddp_backward_seed.hpp>
 #include <gtopt/sddp_types.hpp>
 
+#include "sddp_engine_test_options.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -335,7 +337,7 @@ TEST_CASE(  // NOLINT
 
 TEST_CASE("basis slot - SDDPOptions::basis_pack_options")  // NOLINT
 {
-  SDDPOptions o;
+  SDDPOptions o = gtopt::test::engine_sddp_options();
   // Defaults: low_memory off, basis_storage unset -> memory.
   CHECK_FALSE(o.basis_pack_options().pack);
   o.low_memory_mode = LowMemoryMode::compress;

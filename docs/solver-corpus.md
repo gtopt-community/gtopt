@@ -23,7 +23,7 @@ gtopt_check_solvers --corpus --solver highs --solver cplex \
 # Also solve the MPS cases with the solvers' own CLIs
 export GTOPT_CASES_DIR=...           # eval "$(bash tools/get_cases.sh)"
 gtopt_check_solvers --corpus --solver all --native \
-  --native-cli highs=$HOME/opt/highs-1.16.1-dse.8-b2/bin/highs
+  --native-cli highs=$HOME/opt/highs-1.16.1-dse.9-b2/bin/highs
 ```
 
 Prefix runs with `ulimit -c unlimited` (CLAUDE.md), so a solver crash

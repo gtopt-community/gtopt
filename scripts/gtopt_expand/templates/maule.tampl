@@ -79,6 +79,25 @@
 # (`param <p> default <v>;`, set by options.ampl, --set or a cascade
 # level; docs/irrigation-agreements.md).  Every param below is stored
 # as conv_maule.<param>.  balance_cost only: legacy stays byte-identical.
+#
+# How each averaging period of the agreement holds in each kind of stage
+# (docs/irrigation-agreements.md, section 10.7):
+#
+#   period      chronological        typical_period       load_blocks
+#               (real hours)         (day that repeats)   (plain blocks)
+#   daily       each day: row        mean of the stage    mean of the stage:
+#   (30 m3/s)   maule_tope_elec_     = mean of the day    one day can pass it
+#               diario of the case
+#   weekly      mean of the stage    mean of the stage: one week of a longer
+#   (Invernada  (one week)           stage can be below its inflow
+#   inflow)
+#   monthly     volume account: every stage of the month draws on it, a week
+#   (25 m3/s)   too; it opens again in the first stage of the next month
+#   season,     the same account, opened again in its own month
+#   year
+#
+# The floor of the extraordinary reserve and the closing of a month are
+# checked only in the stage that ends a month (month_end).
 module conv_maule;
 {% endif %}
 
@@ -91,7 +110,8 @@ module conv_maule;
     the spill arc is charged to the partition as well. -#}
 {% set _anchor_spill = (irrigation_variant | default({})).get('anchor_spill', 'generation') == 'generation_spill' %}
 {#- Run-time options of the PLP form: they need the module line. -#}
-{% set _stage_rows = (irrigation_variant | default({})).get('maule_reserve_rows') == 'stage_end' and (use_operation_tables | default(false)) %}
+{% set _stage_rows = (irrigation_variant | default({})).get('maule_reserve_rows') in ['stage_end', 'month_end'] and (use_operation_tables | default(false)) %}
+{% set _month_floor = _stage_rows and irrigation_variant.maule_reserve_rows == 'month_end' %}
 {% set _options = (use_operation_tables | default(false)) and irrigation_sign_form_resolved | default('legacy') == 'balance_cost' %}
 {% set _drain_maule = _options and anchor_spill_ref_maule is not defined and drain_ref_maule is defined %}
 {% set _drain_invernada = _options and anchor_spill_ref_invernada is not defined and drain_ref_invernada is defined %}
@@ -349,7 +369,9 @@ constraint invernada_anclaje "Anchor: Invernada releases = physical turbined flo
 # ordinary rights below 129 hm3 — the volume floor is what keeps the
 # lake out of the extraordinary zone.  gtopt applies it to every
 # block volume, or as PLP, whose stage has a single end-of-stage
-# volume, to that one (maule_reserve_rows = stage_end).
+# volume, to that one (maule_reserve_rows = stage_end), or only to the
+# stage that closes a month (month_end): the agreement sets the reserve
+# for the month, not for each week of it.
 {% if _stage_rows and _options %}
 #
 # In the ordinary zone the water above the floor equals the unused
@@ -360,7 +382,7 @@ constraint invernada_anclaje "Anchor: Invernada releases = physical turbined flo
 {% endif %}
 # ---------------------------------------------------------------------------
 {% if _stage_rows %}constraint maule_reserva_extraordinaria "IVMUTIL: Maule volume at the end of the stage >= VEmbalseUtilMin + VReservaExtraord" scope stage:
-  reservoir('{{ central_maule }}').efin >= {{ v_util_min | default(0.0) + v_reserva_extraord }}{% if _options %} + margen_piso{% endif %};
+  reservoir('{{ central_maule }}').efin >= {% if _month_floor %}operation_table('maule_regimen').piso{% else %}{{ v_util_min | default(0.0) + v_reserva_extraord }}{% endif %}{% if _options %} + margen_piso{% endif %};
 {% else %}constraint maule_reserva_extraordinaria "IVMUTIL: Maule volume >= VEmbalseUtilMin + VReservaExtraord":
   reservoir('{{ central_maule }}').energy >= {{ v_util_min | default(0.0) + v_reserva_extraord }};
 {% endif %}
@@ -455,8 +477,11 @@ constraint maule_ledger_reserva_riego_derechos "IVMDORF: ordinary irrigation rig
   volume_right('maule_vol_reserva_ord_riego').saving {{ '=' if _stage_rows else '<=' }} {{ pct_riego_reserva / 100.0 }} * {{ _aporte }}.flow;
 {% endif %}
 {% if invernada_economy | default(false) %}
-constraint invernada_ledger_econ "IVMDEIF: Invernada economias deplete with qmei":
+{% if _stage_rows %}constraint invernada_ledger_econ "IVMDEIF: Invernada economias deplete with qmei, whole stage" scope stage:
+  {{ S("volume_right('invernada_vol_econ').extraction") }} = {{ S("flow_right('maule_econ_invernada').flow") }};
+{% else %}constraint invernada_ledger_econ "IVMDEIF: Invernada economias deplete with qmei":
   volume_right('invernada_vol_econ').extraction = flow_right('maule_econ_invernada').flow;
+{% endif %}
 {% if invernada_level_rule | default(false) %}
 {% set _edom = (", for(stage in {" ~ (invernada_deficit_stages | join(', ')) ~ "})") if invernada_deficit_stages is defined else "" %}
 constraint invernada_ahorro_econ "IVMDEIN: Invernada release above the natural inflow becomes ENDESA's economia (1947 art. 8)":

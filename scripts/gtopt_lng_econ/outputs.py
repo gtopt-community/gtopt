@@ -22,8 +22,8 @@ Units: ``Bus/balance_dual`` [USD/MWh], ``LngTerminal/energy_dual``
 [USD/m³], ``room_dual`` raw (≤ 0) [USD/m³], ``GasNode/balance_dual``
 [USD/km³].  ``LngTerminal/flare_sol`` is the gas-side flare [km³ gas/h];
 it is read as m³ LNG/h (÷ the terminal's ``regas_factor``), the
-reference's unit.  gtopt writes primal ``*_sol`` streams sparse (zero values
-dropped), so a missing (uid, block) row of a ``_sol`` stream is 0, while
+reference's unit.  A missing (uid, block) row of a ``_sol`` stream reads as
+0 (no such variable, or a sparse run without its zero rows), while
 a dual stream must hold every block of the horizon (1-based block uids)
 for every element; stage-keyed quantities (``spot_sol``,
 ``diversion_sol``) are 0 in a stage without a row; ``room_dual`` is
@@ -129,7 +129,7 @@ def _series(
         vals = {}
     if key == "room":
         return [vals.get(k + 1) for k in range(n)]
-    if key != "dual":  # sparse primal: zero rows are not written
+    if key != "dual":  # a primal row may be missing: 0
         return [vals.get(k + 1, 0.0) for k in range(n)]
     missing = [k + 1 for k in range(n) if k + 1 not in vals]
     if missing:

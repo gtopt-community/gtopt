@@ -54,6 +54,7 @@
 #include <gtopt/std_compat.hpp>
 
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -121,7 +122,7 @@ namespace
                                         RecoveryMode recovery,
                                         HotStartMode hot) -> SDDPOptions
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 10;
   opts.min_iterations = 1;
   opts.convergence_tol = 1e-6;

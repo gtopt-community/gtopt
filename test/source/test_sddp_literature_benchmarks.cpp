@@ -72,6 +72,7 @@
 #include <gtopt/sddp_types.hpp>
 #include <gtopt/utils.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "solver_test_helpers.hpp"
 
@@ -334,7 +335,7 @@ constexpr std::array<double, 3> kA1Inflows = {0.0, 50.0, 100.0};
 [[nodiscard]] auto a1_sddp_opts(ApertureSolveMode mode, int iterations)
     -> SDDPOptions
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = iterations;
   opts.min_iterations = iterations;
   opts.convergence_tol = 0.0;
@@ -548,7 +549,7 @@ namespace
 
 [[nodiscard]] auto a5_sddp_opts(int iterations) -> SDDPOptions
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = iterations;
   opts.convergence_tol = 1.0e-6;
   opts.stationary_tol = 0.0;

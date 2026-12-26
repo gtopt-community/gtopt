@@ -6,12 +6,12 @@
  * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
  *            see LICENSING.md
  *
- * One case per kind of difference the input check must see: a scenario-indexed value of phase >= 1 that no aperture
- * overwrites (inline and file-backed), a phase without effective
- * apertures (list / weights), a dependent-hydrology (deshielo) stage,
- * in-scene probabilities, per-scene boundary cuts, a user-constraint
- * scenario domain, a declared group the data contradict, and identical
- * scenes (one group).  Then the SDDP side: the groups written to
+ * One case per kind of difference the input check must see: a scenario-indexed
+ * value of phase >= 1 that no aperture overwrites (inline and file-backed), a
+ * phase without effective apertures (list / weights), a dependent-hydrology
+ * (deshielo) stage, in-scene probabilities, per-scene boundary cuts, a
+ * user-constraint scenario domain, a declared group the data contradict, and
+ * identical scenes (one group).  Then the SDDP side: the groups written to
  * `Scene.exchange_group` drive one_phi / exchangeable.
  */
 
@@ -32,6 +32,7 @@
 
 #include "cut_oracle_helpers.hpp"
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
@@ -727,7 +728,7 @@ TEST_SUITE("sddp_validity")
       planning.simulation.scene_array[1].exchange_group = 0;
       planning.simulation.scene_array[2].exchange_group = 1;
       PlanningLP plp(std::move(planning));
-      SDDPOptions opts;
+      SDDPOptions opts = gtopt::test::engine_sddp_options();
       opts.max_iterations = 3;
       opts.enable_api = false;
       opts.cut_sharing = CutSharingMode::one_phi;
@@ -769,7 +770,7 @@ TEST_SUITE("sddp_validity")
           CutSharingMode::exchangeable;
       REQUIRE(check_scene_exchangeability_input(result, planning) == 2);
       PlanningLP plp(std::move(planning));
-      SDDPOptions opts;
+      SDDPOptions opts = gtopt::test::engine_sddp_options();
       opts.max_iterations = 8;
       opts.convergence_tol = 1.0e-7;
       opts.stationary_tol = 0.0;

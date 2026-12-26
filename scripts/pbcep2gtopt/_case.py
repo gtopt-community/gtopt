@@ -79,6 +79,8 @@ class CaseOptions:
     noload_co2: bool = False
     #: Delivery time of the reserve [min] (tau of the paper); 0 = no limit.
     reserve_minutes: float = 5.0
+    #: Reserve and hourly ramp share the ramp of ``reserve_minutes``.
+    reserve_ramp_coupling: bool = False
 
 
 def _aggregate(values: list[float], subperiods: int) -> list[float]:
@@ -372,6 +374,8 @@ def build_case(data: PbData, opts: CaseOptions) -> dict[str, Any]:  # pylint: di
             c["name"] = f"uc_{unit.name}"
             c["generator"] = unit.name
             c["initial_status"] = 1 if unit.existing else 0
+            if opts.reserve_ramp_coupling and tau > 0:
+                c["reserve_ramp_minutes"] = tau
             commitments.append(c)
             offer = u.pmax - u.pmin
             if offer <= 0:

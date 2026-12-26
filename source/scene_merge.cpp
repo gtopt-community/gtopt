@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/enum_option.hpp>
 #include <gtopt/logging.hpp>
 #include <gtopt/planning.hpp>
@@ -87,7 +88,9 @@ std::optional<SceneMerge> plan_nonanticipative_scene_merge(
 
   // A shared α would be one cost-to-go for every scene — wrong.
   for (const auto& fc : planning.system.future_cost_array) {
-    if (!fc.use_user_alpha.value_or(false)) {
+    if (!fc.use_user_alpha.value_or(
+            DefaultRef<Bool> {"future-cost", "use-user-alpha"}))
+    {
       continue;
     }
     const auto alpha_uid = fc.user_alpha_uid.value_or(unknown_uid);

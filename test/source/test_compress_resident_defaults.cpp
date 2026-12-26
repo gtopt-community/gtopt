@@ -34,6 +34,7 @@
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/sddp_method.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -103,7 +104,7 @@ struct CrdRun
                             bool aperture_seed_basis = false) -> CrdRun
 {
   PlanningLP planning_lp(crd_planning(low_memory, aperture, cache, out_dir));
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 4;
   sddp_opts.min_iterations = 4;
   sddp_opts.convergence_tol = 0.0;
@@ -443,7 +444,7 @@ TEST_CASE(  // NOLINT
       // Aperture state packed by default under compress.
       CHECK(b0.cells_aperture_packed > 0);
 
-      SDDPOptions sddp_opts;
+      SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
       sddp_opts.max_iterations = 2;
       sddp_opts.min_iterations = 2;
       sddp_opts.convergence_tol = 0.0;

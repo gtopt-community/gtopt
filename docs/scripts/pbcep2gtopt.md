@@ -46,6 +46,7 @@ credential sidecar.
 | `--demand-fail-cost COST` | workbook `pENSCost` (10 000) | unserved-load penalty [$/MWh] |
 | `--reserve-shortage-cost COST` | `pENSCost` | reserve-shortage penalty [$/MW] |
 | `--reserve-minutes MIN` | `5` | reserve of each unit limited to its ramp in `MIN` minutes (τ of the paper); `0` = no ramp limit |
+| `--reserve-ramp-coupling` | off | the hourly ramp and the reserve of a unit share its ramp in `--reserve-minutes` (`Commitment.reserve_ramp_minutes`) |
 | `--noload-co2` | off | also price the CO₂ of the no-load heat; the paper charges CO₂ on the energy only (eq. 1) |
 | `--scale-objective N` | `1000` | objective scaling |
 | `--no-case-credential` | off | do not write `gtopt_case.cred.json` |
@@ -96,7 +97,10 @@ credential sidecar.
 - **Ramps**: `RampUp` / `RampDw` bound the hourly change of output, and
   the reserve is bounded by the ramp in `--reserve-minutes`.  The paper's
   energy-based model also holds the hourly change plus the reserve within
-  the 5-min ramp (eqs. 26-29); that coupling is not modelled.
+  the 5-min ramp (eqs. 26-29); that is not modelled.
+  `--reserve-ramp-coupling` adds the form of its power-based model
+  (eqs. 44-45): only the part of the hourly change that falls in those 5
+  minutes counts.
 - **Solver**: the joint expansion + UC + DC-Kirchhoff problem is a MIP.
   Both cases solve to a 1 % gap with the supported MIP solvers; the 64-unit
   IEEE-118 MIP is the harder of the two for open-source HiGHS.

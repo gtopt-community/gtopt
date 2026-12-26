@@ -67,7 +67,8 @@ def test_entry_schema(catalog: dict) -> None:
         "id", "surface", "tool", "name", "set_key", "type", "enum", "values",
         "default", "default_source", "range", "unit", "source", "help",
         "documented", "doc_default", "default_conflict", "effect",
-        "effect_evidence", "secure_mode", "class",
+        "effect_evidence", "secure_mode", "class", "group", "moments",
+        "scope", "element_fields",
     }  # fmt: skip
     for e in catalog["options"]:
         assert keys <= set(e), e["id"]

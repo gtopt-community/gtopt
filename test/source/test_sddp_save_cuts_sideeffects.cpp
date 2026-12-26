@@ -25,6 +25,7 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/sddp_types.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -64,7 +65,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 2;
   sddp_opts.min_iterations = 2;  // force two iters
   sddp_opts.convergence_tol = 1e-12;  // unreachable, force max_iterations
@@ -121,7 +122,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_3phase_hydro_planning();  // 1 scene
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
   sddp_opts.convergence_tol = 1e-6;
   sddp_opts.cuts_output_file = cuts_file;
@@ -177,7 +178,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
   sddp_opts.convergence_tol = 1e-6;
   sddp_opts.cuts_output_file = cuts_file;

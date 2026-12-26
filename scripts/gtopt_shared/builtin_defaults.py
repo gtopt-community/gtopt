@@ -45,25 +45,29 @@ PACKAGE_RELPATH = ("data", DEFAULTS_FILE_NAME)
 META_SECTION = "defaults"
 META_SCHEMA_KEY = "schema-version"
 
-#: JSON option sub-object -> defaults-file section.
-SECTION_OF_GROUP: dict[str, str] = {
-    "": "planning",
-    "model_options": "model",
-    "sddp_options": "sddp",
-    "cascade_options": "cascade",
-    "solver_options": "solver",
-    "monolithic_options": "monolithic",
-    "lp_matrix_options": "lp-matrix",
-    "sanity_options": "sanity",
-}
-
 Value = bool | int | float | str
 
 _INT_RE = re.compile(r"[+-]?\d+")
 
+#: Comment line of an option without an entry (see the head of the file).
+_NOTE_RE = re.compile(r"# ([a-z0-9-]+): (unset|structured|fixed) = (\S.*)")
+
 
 class DefaultsFileError(ValueError):
     """The defaults file is missing or not valid INI."""
+
+
+@dataclass(frozen=True)
+class OptionNote:
+    """An option the file documents without an entry.
+
+    ``kind``: ``unset`` (no built-in value; ``text`` says what gtopt does),
+    ``structured`` (a list or sub-object) or ``fixed`` (``text`` starts with
+    a value that is part of the code).
+    """
+
+    kind: str
+    text: str
 
 
 @dataclass(frozen=True)
@@ -75,6 +79,7 @@ class BuiltinDefaults:
     schema_version: int
     values: dict[str, dict[str, Value]] = field(default_factory=dict)
     texts: dict[str, dict[str, str]] = field(default_factory=dict)
+    notes: dict[str, dict[str, OptionNote]] = field(default_factory=dict)
 
     def get(self, section: str, key: str) -> Value:
         """Value of ``[section] key``; ``KeyError`` names both when absent."""
@@ -116,6 +121,52 @@ def snake(conf_key: str) -> str:
     return conf_key.replace("-", "_")
 
 
+#: Sections of ``options`` sub-objects.  ``[future-cost]`` (``FutureCost``
+#: elements) and ``[simulation]`` are not in ``options``: read them with
+#: :meth:`BuiltinDefaults.get`.
+_SECTIONS: tuple[str, ...] = (
+    "gas",
+    "input",
+    "integrity",
+    "reserve-market",
+    "sanity",
+    "sanity.pampl-limits",
+    "lp-matrix",
+    "lp-matrix.validation",
+    "monolithic",
+    "monolithic.mip-start",
+    "monolithic.mip-start.relax",
+    "monolithic.mip-start.round",
+    "monolithic.mip-start.domain-rules",
+    "monolithic.mip-start.domain-rules.peak-injection",
+    "monolithic.mip-start.domain-rules.peak-injection.peak-window",
+    "monolithic.mip-start.domain-rules.peak-injection.solar-window",
+    "monolithic.mip-start.dive",
+    "monolithic.mip-start.scip-repair",
+    "monolithic.mip-start.unserved-guard",
+    "monolithic.mip-start.unserved-check",
+    "monolithic.mip-start.inject",
+    "monolithic.mip-start.skip-proven",
+    "cascade",
+    "sddp",
+    "solver",
+    "model",
+)
+
+
+def _group_of_section(section: str) -> str:
+    """``"lp-matrix.validation"`` -> ``"lp_matrix_options.validation"``."""
+    first, *nested = snake(section).split(".")
+    return ".".join([f"{first}_options", *nested])
+
+
+#: JSON option sub-object -> defaults-file section.
+SECTION_OF_GROUP: dict[str, str] = {
+    "": "planning",
+    **{_group_of_section(section): section for section in _SECTIONS},
+}
+
+
 def parse_value(text: str) -> Value:
     """Type a value from its spelling."""
     if text in ("true", "false"):
@@ -132,12 +183,21 @@ def parse_defaults_text(text: str, path: Path) -> BuiltinDefaults:
     """Parse the content of a defaults file (strict INI)."""
     values: dict[str, dict[str, Value]] = {}
     texts: dict[str, dict[str, str]] = {}
+    notes: dict[str, dict[str, OptionNote]] = {}
     section: str | None = None
     schema: int | None = None
     for lineno, raw in enumerate(text.splitlines(), start=1):
         line = raw.strip()
         where = f"{path}:{lineno}"
         if not line or line[0] in "#;":
+            note = _NOTE_RE.fullmatch(line)
+            if note and section is not None:
+                items = notes.setdefault(section, {})
+                if note[1] in items:
+                    raise DefaultsFileError(
+                        f"{where}: duplicate comment of {note[1]!r} in [{section}]"
+                    )
+                items[note[1]] = OptionNote(note[2], note[3])
             continue
         if line.startswith("["):
             if not line.endswith("]"):
@@ -175,6 +235,7 @@ def parse_defaults_text(text: str, path: Path) -> BuiltinDefaults:
         schema_version=schema,
         values=values,
         texts=texts,
+        notes=notes,
     )
 
 
@@ -193,6 +254,7 @@ def load_defaults(path: Path | str | None = None) -> BuiltinDefaults:
         schema_version=result.schema_version,
         values=result.values,
         texts=result.texts,
+        notes=result.notes,
     )
 
 

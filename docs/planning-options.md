@@ -73,9 +73,21 @@ CLI flag > --set > planning JSON (last -s wins) > .gtopt.conf > defaults file
 
 `.gtopt.conf` stays the user override layer; it never replaces the
 defaults file.  To change a default for your runs, use `.gtopt.conf` or
-the planning JSON.  To change gtopt's built-in default, edit the defaults
-file (a reviewed change: CHANGELOG entry, docs tables), rebuild and
-reinstall; no code edit is needed.
+the planning JSON.  To change gtopt's built-in default, edit its line under
+`share/gtopt/defaults/` (a reviewed change: CHANGELOG entry, docs tables),
+run `python tools/defaults_tree.py`, rebuild and reinstall; no code edit is
+needed.
+
+**Groups.**  In the source tree the defaults are ordered by what they
+control: `share/gtopt/defaults/<group>/<subgroup>.conf`, for example
+`model/losses.conf` or `sddp/apertures.conf`.  `tools/defaults_tree.py`
+assembles these files into `gtopt-defaults.conf`, the only file that gtopt
+reads and that is installed.  Above each option the line
+`# at: forward, simulation` says when a run uses it.
+[Options by group](reference/options/README.md) lists every option with its
+group, its moments and its name in the JSON, `--set`, the command line,
+igtopt and PAMPL.  A test fails when an option has no group or no moments,
+or when the assembled file or these pages are stale.
 
 **Format.**  The INI dialect of `.gtopt.conf`: one `[section]` per option
 group, keys are the JSON field names in kebab-case, full-line `#` / `;`
@@ -86,12 +98,39 @@ comments only.
 | `[defaults]` | -- | `schema-version = 1` | -- |
 | `[model]` | `model_options` | `demand-fail-cost = 1000.0` | `model_options.demand_fail_cost` |
 | `[sddp]` | `sddp_options` | `max-iterations = 100` | `sddp_options.max_iterations`, `--sddp-max-iterations` |
-| `[sddp]` | `sddp_options` | `max-iterations-level0 = 500` | `--sddp-max-iterations-level0` (cascade level 0 only, when no other cap is set) |
+| `[sddp]` | -- | `max-iterations-level0 = 500` | none: the cap of cascade level 0 when `max_iterations` is not given |
 | `[cascade]` | `cascade_options` (incl. `level_array[].transition`) | `inherit-cuts-missing-key = drop` | `cascade_options.level_array.N.transition.inherit_cuts_missing_key` |
-| `[sanity]` | `sanity_options` (bound check only) | `bound-check = strict` | `sanity_options.bound_check` |
+| `[planning]` | -- (top level of `options`) | `output-format = parquet` | `output_format`, `--output-format` |
+| `[solver]` | `solver_options` | `mip-polish = true` | `solver_options.mip_polish` |
+| `[monolithic]`, `[monolithic.mip-start]`, `[monolithic.mip-start.dive]`, ... | `monolithic_options` and its nested objects | `[monolithic.mip-start.unserved-guard] tolerance = 1e-3` | `monolithic_options.mip_start.unserved_guard.tolerance` |
+| `[lp-matrix]`, `[lp-matrix.validation]` | `lp_matrix_options` | `ruiz-max-iterations = 5` | `lp_matrix_options.ruiz_max_iterations` |
+| `[sanity]`, `[sanity.pampl-limits]` | `sanity_options` | `bound-check = strict` | `sanity_options.bound_check` |
+| `[input]` | `input_options` | `missing-rows = warn` | `input_options.missing_rows` |
+| `[integrity]` | `integrity_options` | `confidential-audit = sealed` | `integrity_options.confidential_audit` |
+| `[gas]` | `gas_options` | see the file | `gas_options.*` |
+| `[reserve-market]` | `reserve_market_options` | see the file | `reserve_market_options.*` |
+| `[future-cost]` | `FutureCost` elements of the system | `mean-shift = true` | field of the element |
+| `[simulation]` | `simulation` | see the file | `simulation.*` |
 
 Booleans are `true` / `false`, real values carry a decimal point or an
 exponent, enum values use the canonical name (no aliases).
+
+**The file is the complete catalogue.**  An option without a built-in
+value has a comment line instead of an entry, after the entries of its
+section:
+
+```text
+# <key>: unset = <what gtopt does when the option is not given>
+# <key>: structured = <list or sub-object: its section or its empty value>
+# <key>: fixed = <value that is part of the code>
+```
+
+`unset` matters: the option has no value to write (for example, an unset
+`num_apertures` means every aperture), and writing one would change the
+result.  `fixed` is used only by seven `[solver]` options (`algorithm`,
+`threads`, `presolve`, `log-level`, `crossover`, `advanced-basis`,
+`max-fallbacks`): their value in the C++ struct means "not given" for the
+solver plugins, which do not read this file.
 
 **Schema and validation.**  INI cannot say what a value may be, so every
 entry has a C++ descriptor next to its option group
@@ -156,17 +195,15 @@ copy; `gtopt_shared/tests/test_builtin_defaults_sync.py` fails when the
 copy, the C++ schema, the JSON contract, the options sheet or the default
 column of this page disagree with the file.
 
-**Migrated groups.**  `[model]`, `[sddp]` and `[cascade]`, plus the
-bound-consistency check of `sanity_options` (`[sanity] bound-check`,
-`bound-check-max-lines`).  Fields of
-these groups without a built-in default (unset has its own meaning, e.g.
-`num_apertures` = every aperture) are listed in the sync test.
-The AC feasibility-check and LinDistFlow AC options of `model_options`
-(`ac_check*`, `ldf_ac_*`, `ldf_slp_*`, ...) still carry their defaults in
-the code.  Other
-groups (top-level `PlanningOptions`, `solver_options`,
-`monolithic_options`, `lp_matrix_options`, the other sanity options,
-integrity / gas options) still carry their defaults in the code.
+**No second source.**  `test_builtin_defaults_sync.py` fails when an
+option of the JSON contract is not in the file (as an entry or as one of
+the comment lines above), and when the C++ code holds a default of its
+own: `option.value_or(<literal>)`, a `default_*` constant with a literal,
+or a literal member initializer of `SDDPOptions`.  Fields of elements
+(`Line`, `Generator`, `Battery`, ...) are data, not options, and are not
+in the file.  Two things depend on the build or on another option and stay
+in the code: a build without Arrow writes CSV by default, and the storage
+of the resident LP parts follows `low_memory`.
 
 ## PlanningOptions Fields
 
@@ -186,7 +223,7 @@ All fields are `std::optional` -- absent fields inherit built-in defaults
 | `use_uid_fname` | bool | `true` | Use UIDs instead of names in filenames |
 | `output_compression_level` | int | `3` with zstd | Level of the output codec, for the Parquet result streams and the compressed CSV files.  Unset = 3 for zstd (Arrow's own default is 1; on CEN 2y level 3 was 5 % smaller at the same write time, level 19 12 % smaller at 2.6x the time) and the codec's default for any other codec; `0` = the codec's default (the former writer); other values are clamped to the codec's range.  Ignored by codecs without levels (snappy, lz4). CLI: `--set output_compression_level=9` |
 | `output_round_decimals` | int | `7` | Round the written value columns to N decimals (better zstd ratio); `0` or a negative value writes full precision. CLI: `--set output_round_decimals=N` |
-| `output_drop_rounded_zeros` | bool | `true` | Sparse result streams (`_sol`, `_cost`; not duals, not dense integer streams) drop a row whose stored value is 0 after rounding / narrowing, not only an exact solver 0.  Solver noise below the rounding grid (CEN 2y: 24.7k `_sol` and 18.1k `_cost` rows, e.g. `Demand/fail_sol` at 1e-13 MW) otherwise became explicit 0 rows.  `false` = the former writer. CLI: `--set output_drop_rounded_zeros=false` |
+| `output_drop_rounded_zeros` | bool | `true` | Acts on sparse result streams only (`_sol` / `_cost` with `output_dense_continuous = false` or `output_dense_integer = false`): drop a row whose stored value is 0 after rounding / narrowing, not only an exact solver 0.  A dense stream, the default, keeps the row with value 0.  Solver noise below the rounding grid (CEN 2y: 24.7k `_sol` and 18.1k `_cost` rows, e.g. `Demand/fail_sol` at 1e-13 MW) otherwise became explicit 0 rows.  `false` = the former writer. CLI: `--set output_drop_rounded_zeros=false` |
 | `output_precision` | string | unset (= `float32`) | How result values are stored. `float32`: round to `output_round_decimals` decimals, store float32 (24 significant bits, relative error <= 6e-8; today's behaviour). `bits`: float64 with the mantissa rounded (to nearest, ties to even) to `output_mantissa_bits` significant bits; `output_round_decimals` is then only an absolute zero floor (\|x\| < 0.5·10^-d stored as 0). `full`: float64, unrounded. Unset = the former rule of `output_round_decimals` alone (1..7 float32, >= 8 rounded float64, <= 0 full). See [Output file layout and precision](usage.md#output-file-layout-and-precision). CLI: `--set output_precision=bits` |
 | `output_mantissa_bits` | int | `24` | Significant mantissa bits kept with `output_precision = bits`, counting the implicit 1, clamped to [1, 53].  24 = the float32 precision (relative error <= 2^-24 ~ 6e-8) with the float64 range (no underflow / overflow); 20 = 9.5e-7, the smallest still inside the solver's 1e-6 tolerances (CEN 2y, new layout: 5 % smaller than the float32 default). CLI: `--set output_mantissa_bits=20` |
 | `output_write_empty` | bool | `true` | Write a result file for a stream without rows (a Parquet file of a schema and a footer only, ~440 B; CEN 2y with the new defaults: 392 of its 4,578 per_phase files, 6 of 98 per_scene files), as the former writer did; downstream tools expect every stream's file.  `false` (opt-in): such a stream gets no file, and a file an earlier run left for the same leaf is removed; `gtopt_shared.output_reader`, `gtopt_compare_runs`, `gtopt_check_output` and the GUI read a missing stream as all zeros. CLI: `--set output_write_empty=false` |
@@ -205,7 +242,8 @@ All fields are `std::optional` -- absent fields inherit built-in defaults
 | `signal_handling` | string | `"graceful"` | Signal handling of the standalone binary: `graceful` (SIGTERM / SIGINT / SIGHUP save cuts, outputs and status, then stop; SIGUSR1 checkpoint; SIGUSR2 status line; Ctrl-Z suspends) or `os` (operating-system defaults).  See [Signals and graceful stop](usage.md#signals-and-graceful-stop). CLI: `--signal-handling os` (also `$GTOPT_SIGNAL_HANDLING`) |
 | `time_limits_count_suspended` | bool | `false` | Whether the time-limit budgets gtopt measures itself (MIP-start stages, algorithm fallbacks) count time spent suspended (Ctrl-Z / SIGSTOP).  CLI: `--set time_limits_count_suspended=true` |
 | `output_usage_metrics` | bool | `false` | Write the per-block usage-accounting streams (`Generator/usage_on`, `Generator/usage_ramp`, `Commitment/usage_pmin`, `Commitment/usage_at_pmin`) read by `gtopt_usage`; output only, the LP is unchanged. See [usage.md](usage.md#usage-accounting-output-output_usage_metrics). CLI: `--set output_usage_metrics=true` |
-| `output_dense_integer` | bool | `true` | Write the `_sol` streams of integer / binary LP columns (`Commitment/status`, `startup`, `shutdown`, `LineCommitment/status`, battery mode binaries, any column declared integer) dense, with explicit `0` rows; continuous streams keep omitting exact zeros. `false` restores the former all-sparse output. See [usage.md](usage.md#output-in-parquet-format). CLI: `--set output_dense_integer=false` |
+| `output_dense_integer` | bool | `true` | Write the `_sol` streams of integer / binary LP columns (`Commitment/status`, `startup`, `shutdown`, `LineCommitment/status`, battery mode binaries, any column declared integer) dense, with explicit `0` rows; the other streams follow `output_dense_continuous`. `false` writes them sparse (zero rows omitted). See [usage.md](usage.md#output-in-parquet-format). CLI: `--set output_dense_integer=false` |
+| `output_dense_continuous` | bool | `true` | Write every other `_sol` stream (continuous columns, derived quantities) and every `_cost` stream dense: one row per (scenario, stage, block) cell where the variable exists, `0` values included, also when the value only rounds to 0.  A cell without the variable (inactive element, column elided by `lp_reduction`) has no row.  `false` restores the former sparse streams byte for byte (zero rows omitted; a missing row reads as 0). See [usage.md](usage.md#output-in-parquet-format). CLI: `--set output_dense_continuous=false` |
 | `write_out` | string | `sol,dual,rc:Generator,Line` | Which result kinds to write: comma list of `solution` (`sol`), `dual`, `reduced_cost` (`rc`, `rcost`, `cost`), `extras` (`extra`: Generator `capacity_dual`, heat-rate slacks, VOM / fuel cost split; Line segment flows, `loss_sol`, overload slacks), `all` (the four) or `none`, each optionally restricted to element classes, e.g. `"sol,dual,rc:Generator,Line"`.  Unset: every primal solution and dual, reduced costs of Generator and Line only, no extras. CLI: `--write-out` |
 
 ### Model parameters (moved to `model_options`)
@@ -544,7 +582,7 @@ solver configurations.
 | `reservoir_storage_integration` | string | `"lg4_pos"` | Point-stage rule of reservoirs (see `storage_integration`) |
 | `reservoir_spill_mode` | string | `"free"` | Default `Reservoir.spill_mode`: `free` (spill at any level), `overflow` (uncontrolled overflow spillway at `spill_crest`: LP hull, no cost) or `overflow_mip` (exact, binaries; monolithic only) |
 | `reservoir_spill_profile` | string | `"auto"` | Default `Reservoir.spill_profile`: `auto` (one spill flow per non-chronological stage, as PLP; free by block on chronological stages, with `daily_cycle` or `cycle_window`, in regulation ponds, and when the usable volume cannot absorb the inflow changes between blocks), `uniform` or `free`. One flow per stage only applies to a reservoir with a state variable; without one the spill is always free by block. The overflow spill modes keep the drain per block |
-| `reservoir_periodic_bounds` | string | `"first_last"` | Cycles of a periodic stage that hold the volume limits of a reservoir with a state variable (needs `periodic_storage`): `first_last` or `last` (the last cycle only; the stage end always keeps its limits). With `last` a reservoir that starts the stage full does not have to repeat on every day the release that makes room on the first one, which gives its water a negative value; the first cycle may leave the limits by its own swing inside the cycle. An overflow `spill_mode` reads the level of the same cycle |
+| `reservoir_periodic_bounds` | string | `"last"` | Cycles of a periodic stage that hold the volume limits of a reservoir with a state variable (needs `periodic_storage`): `last` (the last cycle only), `first_last` or `none` (no cycle, as for blocks that are not chronological). The stage start and end always keep their limits. With `last` a reservoir that starts the stage full does not have to repeat on every day the release that makes room on the first one, which gives its water a negative value; the first cycle may leave the limits by its own swing inside the cycle. `first_last` has that effect, larger the longer the stage. `Reservoir.periodic_bounds` sets it per reservoir and per stage; gtopt has no rule by the length of the stage or the size of the reservoir, the converters write it (`plp2gtopt --typical-day-volume auto`). An overflow `spill_mode` reads the level of the same cycle (`none`: the stage end) |
 | `storage_cap_margin` | float | `0` | Margin [hm³] over the volume cap of reservoirs and water rights inside a stage (at most 0.1 % of the cap; the stage-end cap of a reservoir stays exact), so that a full storage has one water value. With `0.01` the cuts of a full reservoir or right do not carry the value of overfilling it; `0` is off |
 | `battery_storage_integration` | string | `"block"` | Point-stage rule of batteries and the hydrogen / thermal / ammonia storages (see `storage_integration`) |
 
@@ -954,14 +992,14 @@ Every field is optional; the defaults below apply at the point of use.
 | `dive.propagate` | bool | `true` | Bound propagation over every LP row during the dive |
 | `dive.verify` | bool | `true` | Solve the fixed-integer LP of the candidate (verification, continuous dispatch) |
 | `dive.repair_rounds` | int | `3` | Elastic repair rounds when the fixed-integer LP is infeasible (`0` off) |
-| `dive.sub_mip` | bool | `true` | Bounded sub-MIP over the still-violating integers when the repair rounds fail |
+| `dive.sub_mip` | bool | `true` | Bounded sub-MIP over the still-violating integers when the repair rounds fail; while it is proven infeasible, the integers one row further are freed too; when none is left, they are held and the repair rounds run once more on the others |
 | `dive.sub_mip_time_limit` | float [s] | unset | Wall-clock limit of that sub-MIP; unset = max(120 s, 4 × the LP relaxation solve time), since the sub-MIP's root LP costs about one relaxation solve |
 | `dive.penalty` | float | unset | Elastic deviation penalty in raw objective units added to the original objective; unset = pure feasibility elastic LP |
 | `dive.elastic_algorithm` | string | `"barrier"` | LP algorithm of the elastic repair LP (also the `unserved_guard` repair): `barrier` = cold barrier, crossover per `dive.elastic_crossover`; `primal` / `dual` = that simplex warm from the relaxation basis (`primal` was the behaviour before 2026-12-18; it ran > 30 min per round on the CEN PCP week); `default` = the backend's choice |
 | `dive.verify_crossover` | bool | `false` | Crossover of the fixed-integer verify LP (also the `unserved_guard` verify and the sub-MIP's fixed-LP check): `false` = cold barrier without crossover, the verify needs no basis (a result neither optimal nor proven infeasible is re-solved once with crossover); `true` = cold barrier + primal crossover on every verify (behaviour before 2026-12-19: > 50 min of crossover cleanup on the daily weekly UC) |
 | `dive.repair_by_unit` | bool | `true` | Elastic repair moves rounded per commitment unit: the status u rounded (raised cells up, lowered cells down), startup / shutdown derived from it, all the unit's cells decided first by the dive; `false` = each moved cell rounded on its own (behaviour before 2026-12-21; on the CEN PCP week it set a status and a shutdown of the same hour to 1, the dive undid three of 25 moves and a second repair round was needed) |
 | `dive.repair_move_tol` | float | `1e-4` | Smallest elastic-LP move of an integer cell that is rounded to a new integer (absolute). The elastic LP is solved by barrier without crossover, so cells it keeps at their candidate come back a few 1e-6 off; with the old 1e-6 threshold those were rounded too (CEN PCP week, cuOpt: 3075 cells rounded where 18 really moved, and no feasible start). Values <= 0 = the default; `1e-6` = behaviour before 2026-12-21 |
-| `dive.verify_accept_tol` | float | `1e-8` | Verify LP neither optimal nor proven infeasible, but the interior point it returned has a measured primal infeasibility (max violation of every row and bound) at or below this times max(1, max abs value, the latter capped at 1e7) and, when the solver reports it, a complementarity <= 1e-6 x max(1, abs objective) (CEN week: feasible 3e-11, diverged infeasible 3e-2): a feasible start (the objective is an upper bound; no dual of the point is published); `<= 0` = off |
+| `dive.verify_accept_tol` | float | `1e-8` | Verify LP neither optimal nor proven infeasible, but the interior point it returned has a measured primal infeasibility (max violation of every row and bound) at or below this times max(1, max abs value, the latter capped at 1e7) and, when the solver reports it, a complementarity <= 1e-6 x max(1, abs objective) (CEN week: feasible 3e-11, diverged infeasible 3e-2): a feasible start (the objective is an upper bound; no dual of the point is published); `<= 0` = off. The same test, before its re-solve with crossover, lets an elastic repair LP use the point of a barrier that ended not optimal |
 | `dive.verify_unclear_retry` | bool | `false` | Fixed-integer verify LP (no crossover) that ends neither optimal nor proven infeasible: `false` = not feasible, the candidate goes to the next elastic repair round (the daily weekly UC spent > 95 min in a primal phase I after a diverged barrier); `true` = one re-solve with barrier + primal crossover decides (behaviour before 2026-12-20) |
 | `dive.elastic_crossover` | bool | `false` | Crossover of the elastic repair LP under `dive.elastic_algorithm = barrier` (also the `unserved_guard` repair): `false` = cold barrier without crossover, the repair reads only the column values (a non-optimal result is re-solved once with crossover); `true` = cold barrier + primal crossover every round (behaviour before 2026-12-19). Warm `primal` / `dual` unaffected |
 | `dive.polish_vertex` | bool | `false` | Vertex polish of a VERIFIED start: `true` = once, after the verdict, re-solve its fixed-integer LP by a warm dual simplex from the relaxation basis; an optimal vertex replaces the barrier start and is injected complete with `check_feasibility` (the backend runs no fixed-integer LP of its own; with `solve_fixed` CPLEX re-solves the fixed LP single-threaded, hours on a national weekly UC, and may then discard the start).  Any other result keeps the barrier start and `solve_fixed`; an explicit `inject.effort` wins |
@@ -1436,7 +1474,7 @@ See [SDDP Method](methods/sddp.md) for full documentation with examples.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `convergence_mode` | string | `"gap_stationary"` | Criterion mode: `"gap_only"`, `"gap_stationary"`, `"statistical"` (opt-in; needs `convergence_confidence > 0`) |
-| `stationary_tol` | float | `0.005` | ΔUB stationarity tolerance (0 = disabled) |
+| `stationary_tol` | float | `0.005` | Relative move of the upper bound over `stationary_window` iterations below which it has stalled (0 = stationary stop off) |
 | `stationary_window` | int | `4` | Look-back window (iterations) for the stationarity check |
 | `stationary_lb_tol` | float | `0.02` | LB tolerance of the default `ub_lb` stationary stop: the LB need only be moderately stationary, `lb_change < max(stationary_tol, stationary_lb_tol)`. The UB-LB gap (either sign) is not a stop criterion |
 | `stationary_stop_with_fcuts` | bool | `true` | Accept a stationary stop on an iteration whose backward pass built aperture feasibility cuts: with UB and LB stationary, the cuts are no reason to iterate on. The stop logs their count (WARNING above 5 % of the aperture solves). Dropped apertures beyond `aperture_drop_tolerance` still refuse it. `false` = the rule before 2026-12-21: a cut aperture blocks the stop like a dropped one. The gap test, the statistical CI test and the stateless `LB = UB` stop always count the cuts |
@@ -1895,7 +1933,7 @@ The more explicit, the closer to the run, wins:
 3. **JSON files** (last file that sets a field wins, see above)
 4. **Config file** (`.gtopt.conf` `[gtopt]` section; only fills fields the
    layers above left unset)
-5. **Built-in defaults** (`PlanningOptionsLP` compile-time defaults)
+5. **Built-in defaults** ([the defaults file](#built-in-defaults-file))
 
 ## MainOptions (CLI-only)
 

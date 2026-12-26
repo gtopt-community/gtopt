@@ -52,6 +52,7 @@
 #include "dump_room_guard.hpp"
 #include "log_capture.hpp"
 #include "require_value.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -1093,7 +1094,7 @@ TEST_CASE(  // NOLINT
   auto run = [](bool strip, ElasticFilterMode mode)
   {
     PlanningLP plp(make_edge_planning());
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 1;
     opts.elastic_filter_mode = mode;
     opts.multi_cut_threshold = -1;

@@ -15,6 +15,7 @@
 #include <vector>
 
 #include <gtopt/ampl_options.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/model_options.hpp>
 #include <gtopt/sddp_enums.hpp>
 #include <gtopt/sddp_options.hpp>
@@ -612,9 +613,14 @@ struct CascadeOptions
 /// not one (the cascade and the validation reject it).
 [[nodiscard]] inline bool wants_demand_loss_estimate(const CascadeLevel& level)
 {
-  return level.transition && level.transition->demand_loss_estimate
-      && enum_from_name<DemandLossEstimateMode>(
-             *level.transition->demand_loss_estimate)
+  if (!level.transition) {
+    return false;
+  }
+  const auto& mode = level.transition->demand_loss_estimate;
+  return (mode ? enum_from_name<DemandLossEstimateMode>(*mode)
+               : DefaultRef<DemandLossEstimateMode> {"cascade",
+                                                     "demand-loss-estimate"}
+                     .value())
       == DemandLossEstimateMode::previous_level;
 }
 

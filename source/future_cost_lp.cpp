@@ -28,6 +28,7 @@
 #include <variant>
 #include <vector>
 
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/csv_table_writer.hpp>
 #include <gtopt/decision_variable_lp.hpp>
 #include <gtopt/future_cost_lp.hpp>
@@ -98,7 +99,9 @@ bool FutureCostLP::add_to_output(OutputContext& out) const
   // single layout → 1 entry; multicut → N varphi_s.  Empty when α was never
   // registered (e.g. last phase pinned, or no SDDP α at all) → nothing to do.
   std::vector<std::pair<ColIndex, Uid>> acols;
-  if (future_cost().use_user_alpha.value_or(false)) {
+  if (future_cost().use_user_alpha.value_or(
+          DefaultRef<Bool> {"future-cost", "use-user-alpha"}))
+  {
     // User-overridable FCF (piece 5 step 2a): the built-in α is inert (not a
     // state var), so locate the user-authored α DecisionVariable (a `global`
     // `state`/`link` column under the dedicated `UserStateVar` class) by uid on
@@ -294,13 +297,17 @@ const FutureCost* active_future_cost(const PlanningLP& planning_lp)
 bool has_active_use_user_alpha(const PlanningLP& planning_lp)
 {
   const auto* fc = active_future_cost(planning_lp);
-  return fc != nullptr && fc->use_user_alpha.value_or(false);
+  return fc != nullptr
+      && fc->use_user_alpha.value_or(
+          DefaultRef<Bool> {"future-cost", "use-user-alpha"});
 }
 
 std::optional<Uid> active_user_alpha_uid(const PlanningLP& planning_lp) noexcept
 {
   const auto* fc = active_future_cost(planning_lp);
-  if (fc != nullptr && fc->use_user_alpha.value_or(false)
+  if (fc != nullptr
+      && fc->use_user_alpha.value_or(
+          DefaultRef<Bool> {"future-cost", "use-user-alpha"})
       && fc->user_alpha_uid.has_value())
   {
     // Return the optional directly (already engaged here) rather than

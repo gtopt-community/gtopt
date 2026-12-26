@@ -76,6 +76,7 @@
 
 #include <gtopt/ac_opf.hpp>
 #include <gtopt/block.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/error.hpp>
 #include <gtopt/model_options.hpp>
 #include <gtopt/scenario.hpp>
@@ -208,7 +209,7 @@ enum class AcCheckLindistflow : std::uint8_t
   /// one AC power flow of the whole network per checked block: the DC
   /// zone at its LP dispatch, the LinDistFlow zone at the LP's active
   /// and reactive bus balances, the solved taps of the optimised
-  /// transformers 
+  /// transformers
   system = 1,
 };
 
@@ -229,80 +230,93 @@ enum class AcWarmStart : std::uint8_t
   automatic = 4,  ///< the first of the above that exists
 };
 
-/// The `ac_check_*` model options, parsed with their defaults.
+/// The `ac_check_*` model options, parsed with their defaults (`from`
+/// sets every member; the default values are in the defaults file).
 struct AcCheckConfig
 {
-  AcCheckMode mode {AcCheckMode::off};
-  AcCheckSlack slack {AcCheckSlack::headroom};
-  bool q_limits {true};
+  AcCheckMode mode {};
+  AcCheckSlack slack {};
+  bool q_limits {DefaultRef<bool> {"model", "ac-check-q-limits"}};
   /// `ac_check_emit_operating_points`: write the operating point of
   /// every checked block (gtopt-stability hand-off)
-  bool emit_operating_points {false};
-  bool shunt_control {true};
-  AcShuntDispatch shunt_dispatch {AcShuntDispatch::automatic};
-  double tolerance {1e-8};  ///< [MVA]
+  bool emit_operating_points {};
+  bool shunt_control {DefaultRef<bool> {"model", "ac-check-shunt-control"}};
+  AcShuntDispatch shunt_dispatch {};
+  double tolerance {
+      DefaultRef<double> {"model", "ac-check-tolerance"}};  ///< [MVA]
   /// Pool threads: 0 = the LP solver pool (cpu_factor 2, memory limit),
   /// 1 = sequential, N = N threads.
-  int threads {0};
-  double base_mva {100.0};
+  int threads {DefaultRef<int> {"model", "ac-check-threads"}};
+  double base_mva {DefaultRef<double> {"model", "ac-check-base-mva"}};
   /// `model_options.f_base` [Hz]: the system nominal frequency carried
   /// into the operating-point hand-off (gtopt-stability); 0 = not fixed
   double f_base {0.0};
-  int iterations {5};
-  double derate_tolerance {0.1};  ///< [MW]
+  int iterations {DefaultRef<int> {"model", "ac-check-iterations"}};
+  double derate_tolerance {
+      DefaultRef<double> {"model", "ac-check-derate-tolerance"}};  ///< [MW]
   /// Max step of the derate iterations after the first (0, 1]; halved
   /// while the change grows.
-  double derate_damping {0.5};
-  AcDerateStrategy strategy {AcDerateStrategy::monotone};
-  int freeze_after {2};
-  AcLossUpdate loss_update {AcLossUpdate::constant};
-  AcMvaUpdate mva_update {AcMvaUpdate::constant};
+  double derate_damping {
+      DefaultRef<double> {"model", "ac-check-derate-damping"}};
+  AcDerateStrategy strategy {};
+  int freeze_after {DefaultRef<int> {"model", "ac-check-derate-freeze-after"}};
+  AcLossUpdate loss_update {};
+  AcMvaUpdate mva_update {};
   /// `derate`: lazy linear voltage rows (`ac_check_voltage_rows`)
-  bool voltage_rows {false};
-  double voltage_row_cost {0.0};  ///< [$/p.u.·h]; 0 = hard rows
+  bool voltage_rows {DefaultRef<bool> {"model", "ac-check-voltage-rows"}};
+  double voltage_row_cost {DefaultRef<double> {
+      "model", "ac-check-voltage-row-cost"}};  ///< [$/p.u.·h]; 0 = hard rows
   /// max |ΔV| [p.u.] a voltage row asks for per iteration; 0 = no limit
-  double voltage_trust_region {0.0};
+  double voltage_trust_region {
+      DefaultRef<double> {"model", "ac-check-voltage-trust-region"}};
   /// MIP: unfix the polished plan and re-solve the MIP each iteration
-  bool reoptimize_investment {false};
-  int max_mip_resolves {40};
+  bool reoptimize_investment {
+      DefaultRef<bool> {"model", "ac-check-reoptimize-investment"}};
+  int max_mip_resolves {DefaultRef<int> {"model", "ac-check-max-mip-resolves"}};
   /// Size shunt support at the AC-infeasible blocks and write it as
   /// Capacitor elements (`ac_check_capacitors_s*_p*.json`).
-  bool reactive_candidates {false};
-  double reactive_step {10.0};  ///< [MVAr]
-  AcCandidateModel candidate_model {AcCandidateModel::switched};
+  bool reactive_candidates {
+      DefaultRef<bool> {"model", "ac-check-reactive-candidates"}};
+  double reactive_step {
+      DefaultRef<double> {"model", "ac-check-reactive-step"}};  ///< [MVAr]
+  AcCandidateModel candidate_model {};
   /// a PV bus at a Q limit is a candidate site
-  bool candidates_pv {true};
+  bool candidates_pv {
+      DefaultRef<bool> {"model", "ac-check-reactive-candidates-pv"}};
   /// voltage rows with a deficit invest in reactive support
   /// (`ac_check_reactive_invest`)
   bool reactive_invest {false};
-  double candidate_cost {0.0};  ///< [$/MVAr-year]; 0 = installed banks
-  AcChunkMode chunk_mode {AcChunkMode::chunked};
+  double candidate_cost {DefaultRef<double> {
+      "model", "ac-check-reactive-candidate-cost"}};  ///< [$/MVAr-year]; 0 =
+                                                      ///< installed banks
+  AcChunkMode chunk_mode {};
   /// `chunked` blocks per task (0: max(⌈n / (4·threads)⌉, min(8, n)))
-  int chunk_size {0};
-  AcWarmStart warm_start {AcWarmStart::none};
+  int chunk_size {DefaultRef<int> {"model", "ac-check-chunk-size"}};
+  AcWarmStart warm_start {};
   /// a warm start over this many Newton iterations is redone flat
-  int warm_max_iterations {30};
+  int warm_max_iterations {
+      DefaultRef<int> {"model", "ac-check-warm-max-iterations"}};
   /// A Newton solution with an energised bus below this |V| [p.u.] is a
   /// low-voltage branch: the solve is redone from the next (higher
   /// voltage) start and, when every start lands there, the block is
   /// AC-unsolvable (`ac_check_vmin_floor`; 0 accepts it)
-  double vmin_floor {0.7};
+  double vmin_floor {DefaultRef<double> {"model", "ac-check-vmin-floor"}};
   /// start without a warm start (`ac_check_cold_start`); a DC start that
   /// fails is redone flat
-  AcColdStart cold_start {AcColdStart::dc};
+  AcColdStart cold_start {};
   /// `ac_check_lindistflow`: skip (default) or check the whole system
   /// under `network_model = "lindistflow"`
-  AcCheckLindistflow lindistflow {AcCheckLindistflow::skip};
+  AcCheckLindistflow lindistflow {};
   /// `ac_check_slack_buses`: bus names / uids; the slack of an island
   /// is the first of them in it (before the `reference_theta` bus)
   std::vector<std::string> slack_buses {};
   /// `ac_check_voltage_control`: false treats every unit as PQ (its
   /// `vset` ignored), the no-voltage-control reference (default true)
-  bool voltage_control {true};
+  bool voltage_control {DefaultRef<bool> {"model", "ac-check-voltage-control"}};
   /// `ac_check_pv_dispatched`: a unit with `vset` holds its bus only
   /// when dispatched (P > 0), an offline unit is PQ at Q = 0 (default
   /// false: every unit with a generation column holds it)
-  bool pv_dispatched {false};
+  bool pv_dispatched {DefaultRef<bool> {"model", "ac-check-pv-dispatched"}};
   /// `ac_check_q_limits_retry`: with `q_limits`, a power flow that fails
   /// with every PV bus at its set point is re-solved with the PV buses
   /// beyond their Q range at the best iterate held at that limit
@@ -310,44 +324,39 @@ struct AcCheckConfig
   /// `ac_check_lindistflow = system`, off otherwise.
   bool q_limits_retry {false};
   /// who solves a checked block (`ac_check_validator`)
-  AcValidator validator {AcValidator::power_flow};
+  AcValidator validator {};
   /// Newton sparse LU; `linear_auto` resolves it per network size and
   /// thread count (sparse_lu::choose_auto)
   sparse_lu::Backend linear_solver {sparse_lu::Backend::builtin};
   bool linear_auto {true};
   /// builtin LU pivot test and growth check (`ac_check_lu_pivot_mode`,
   /// `ac_check_lu_growth_limit`)
-  sparse_lu::PivotMode lu_pivot_mode {sparse_lu::PivotMode::relative};
-  double lu_growth_limit {1e8};
+  sparse_lu::PivotMode lu_pivot_mode {};
+  double lu_growth_limit {
+      DefaultRef<double> {"model", "ac-check-lu-growth-limit"}};
   /// builtin LU: a static-order failure re-pivots the Jacobian with
   /// threshold pivoting (`ac_check_lu_threshold_fallback`,
   /// `sparse_lu::Options::threshold_fallback`, btf_amd,
   /// u = 0.1) before the dense-LU fallback; false: straight to the
   /// dense LU, as in 1.4.0 and earlier
-  bool lu_threshold_fallback {true};
+  bool lu_threshold_fallback {
+      DefaultRef<bool> {"model", "ac-check-lu-threshold-fallback"}};
   /// the LP's zero-impedance ties in the power flow
   /// (`ac_check_tie_mode`): `merge` (default) joins their buses, so the
   /// AC network is the LP's (the tie flows come from the bus balance);
   /// `floor` stamps them with their impedance, |z| floored at 1e-9
   /// p.u. (the behaviour before)
-  acpf::ZeroImpedanceMode tie_mode {acpf::ZeroImpedanceMode::merge};
+  acpf::ZeroImpedanceMode tie_mode {};
   /// Time every LU factor / solve (AcCheckStats::lu_*_seconds); set by
   /// benchmarks, not an option
   bool lu_profile {false};
-  AcCheckBlocks blocks {AcCheckBlocks::selected};
-  std::vector<AcBlockSelector> selectors {
-      AcBlockSelector::peak_net_demand,
-      AcBlockSelector::solar_peak,
-      AcBlockSelector::min_net_demand,
-  };
-  std::vector<std::string> selector_names {
-      "peak_net_demand",
-      "solar_peak",
-      "night",
-  };
-  int blocks_per_selector {1};
-  AcSelectionScope scope {AcSelectionScope::stage};
-  AcSubsetApply subset_apply {AcSubsetApply::checked};
+  AcCheckBlocks blocks {};
+  std::vector<AcBlockSelector> selectors {};
+  std::vector<std::string> selector_names {};
+  int blocks_per_selector {
+      DefaultRef<int> {"model", "ac-check-blocks-per-selector"}};
+  AcSelectionScope scope {};
+  AcSubsetApply subset_apply {};
   std::vector<int> block_hours {};  ///< hours of day (`hours`)
   std::vector<int> block_uids {};  ///< block uids (`uids`)
   /// `opf`: the AC-OPF solver settings (from the `ac_opf_*` options;
@@ -357,9 +366,11 @@ struct AcCheckConfig
   /// (virtual-SVC deficit) / set the fault-level data (Z-bus).
   bool calibrate_voltage {false};
   bool calibrate_strength {false};
-  double calibrate_margin {0.0};  ///< [MVAr]
+  double calibrate_margin {
+      DefaultRef<double> {"model", "ac-check-calibrate-margin"}};  ///< [MVAr]
   /// raise the requirement for a slack unit beyond its qmax
-  bool calibrate_slack_q {false};
+  bool calibrate_slack_q {
+      DefaultRef<bool> {"model", "ac-check-calibrate-slack-q"}};
 
   /// Throws std::invalid_argument on an unknown name / bad value.
   [[nodiscard]] static AcCheckConfig from(const ModelOptions& mo);

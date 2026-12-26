@@ -92,7 +92,11 @@ from gtopt_daily.fuels import (
     tank_elements,
 )
 from gtopt_daily.names import NameMap, match_names, norm_key
-from gtopt_daily.pcp_overlay import COMMITMENT_LATER_VALUE, map_reservoir_eini
+from gtopt_daily.pcp_overlay import (
+    COMMITMENT_LATER_VALUE,
+    _first_value,
+    map_reservoir_eini,
+)
 from gtopt_daily.pcp_week import PAMPL_STMT_RX, RHS_CLAUSE_RX
 
 BASE_MODES = ("plp", "pcp")
@@ -680,7 +684,9 @@ def volume_map(
         base = plp_res.get(m.group(1)) if m else None
         if base is None:
             continue
-        entry = map_reservoir_eini(r, base, frame="plexos-band")
+        # A cyclic pond has no initial volume; the frame does not need it.
+        floor = _first_value(r.get("emin")) or 0.0
+        entry = map_reservoir_eini({"eini": floor, **r}, base, frame="plexos-band")
         p_fcr = float(r.get("flow_conversion_rate") or 0.0036)
         b_fcr = float(base.get("flow_conversion_rate") or 0.0036)
         conv = b_fcr / p_fcr
@@ -924,6 +930,58 @@ def _mean_pmax(gen: Mapping[str, Any], n_hours: int) -> float:
     return float(np.nanmean(v)) if v is not None and v.size else 0.0
 
 
+_FLOW_REF_RX = re.compile(
+    r"""(?P<cls>turbine|waterway)\((["'])(?P<name>[^"']+)\2\)\.flow\b"""
+)
+
+
+def expand_split_refs(text: str, record: Mapping[str, Mapping[str, Any]]) -> str:
+    """The flow of a split plant as the sum of its units.
+
+    *record* is what :func:`split_plant_turbines` returns.  The first unit
+    keeps the name of the plant's turbine (and waterway), so a row of the PLP
+    base that names it - an anchor of an irrigation agreement, a minimum river
+    flow - would otherwise count that unit only.
+    """
+    names: dict[tuple[str, str], list[str]] = {}
+    for rec in record.values():
+        for cls in ("turbine", "waterway"):
+            parts = [str(u[cls]) for u in rec["units"].values() if cls in u]
+            if len(parts) > 1:
+                names[(cls, parts[0])] = parts
+
+    def one(m: re.Match[str]) -> str:
+        parts = names.get((m["cls"], m["name"]))
+        if parts is None:
+            return m[0]
+        return "(" + " + ".join(f"{m['cls']}('{n}').flow" for n in parts) + ")"
+
+    return _FLOW_REF_RX.sub(one, text)
+
+
+def _expand_split_rows(
+    base: dict[str, Any], out_dir: Path, record: Mapping[str, Mapping[str, Any]]
+) -> list[str]:
+    """Apply :func:`expand_split_refs` to the rows and PAMPL files of the base.
+
+    Returns the names of the rows and files that changed.
+    """
+    changed: list[str] = []
+    for row in base.get("user_constraint_array", []):
+        new = expand_split_refs(str(row.get("expression", "")), record)
+        if new != row.get("expression", ""):
+            row["expression"] = new
+            changed.append(str(row["name"]))
+    for name in base.get("user_constraint_files", []) or []:
+        path = out_dir / name
+        text = path.read_text(encoding="utf-8")
+        new = expand_split_refs(text, record)
+        if new != text:
+            path.write_text(new, encoding="utf-8")
+            changed.append(str(name))
+    return changed
+
+
 def split_plant_turbines(
     base: dict[str, Any],
     units_of: Mapping[str, Sequence[str]],
@@ -1001,6 +1059,8 @@ def split_plant_turbines(
                     new_f.append(g)
             out_t.append(q)
             rec["units"][u] = {"turbine": q["name"], "share": round(sh, 6)}
+            if ww is not None:
+                rec["units"][u]["waterway"] = q["waterway"]
         if not rec["warnings"]:
             del rec["warnings"]
         record[str(plant)] = rec
@@ -1498,9 +1558,13 @@ def apply_pcp_base(  # noqa: PLR0912, PLR0915
         rep.lists["hydro_generators_on_plp_only_bus"] = hydro_on_plp_bus
     rep.lists["plp_only_buses_added"] = sorted(extra_buses)
 
+    split_record: dict[str, Any] = {}
     if units_mode:
-        rep.lists["plp_turbines_split_by_unit"] = split_plant_turbines(
-            base, units_of, unit_share, bgen_uid
+        split = split_plant_turbines(base, units_of, unit_share, bgen_uid)
+        split_record.update(split)
+        rep.lists["plp_turbines_split_by_unit"] = split
+        rep.lists["plp_rows_with_all_units"] = _expand_split_rows(
+            base, inp.out_dir, split
         )
         rep.counts["plp_hydro_generators_replaced_by_units"] = len(replaced_by_units)
     # Gas / LNG tanks: reservoirs of the PCP that are not hydro.  Added after
@@ -1528,7 +1592,12 @@ def apply_pcp_base(  # noqa: PLR0912, PLR0915
     absorb_map: dict[str, str] = {} if units_mode else absorbed
     # PCP hydro references (waterways, storages, junctions of the PLEXOS
     # hydro network) re-expressed on the PLP hydro model
-    resolve = make_hydro_resolver(inp.hydro_elements, base)
+    on_plp = make_hydro_resolver(inp.hydro_elements, base)
+
+    def resolve(cls: str, name: str, attr: str) -> str | None:
+        new = on_plp(cls, name, attr)
+        return None if new is None else expand_split_refs(new, split_record)
+
     vol = volume_map(sysp, base, resolve)
     vmap: dict[str, tuple[float, float]] = {k: (v["a"], v["b"]) for k, v in vol.items()}
     rep.lists["pcp_volume_terms_frame"] = vol

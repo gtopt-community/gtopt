@@ -30,6 +30,7 @@
 #include <parquet/arrow/writer.h>
 #include <sys/stat.h>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -265,7 +266,7 @@ TEST_CASE("cut seal: sealed SDDP cut files (rows digest)")  // NOLINT
   planning.options.output_directory = (dir / "out").string();
   planning.options.method = MethodType::sddp;
   PlanningLP planning_lp(std::move(planning));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 6;
   opts.convergence_tol = 1e-9;
   opts.enable_api = false;
@@ -440,7 +441,7 @@ TEST_CASE("cut seal: overhead on a large cut set"
   planning.options.output_directory = (dir / "out").string();
   planning.options.method = MethodType::sddp;
   PlanningLP planning_lp(std::move(planning));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.enable_api = false;
   SDDPMethod sddp(planning_lp, opts);
   REQUIRE(sddp.ensure_initialized().has_value());

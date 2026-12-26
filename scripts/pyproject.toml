@@ -16,7 +16,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gtopt-scripts"
-version = "1.6.0.dev0"
+version = "1.5.1"
 description = "gtopt conversion, diagram and utility scripts (gtopt_compare, cvs2parquet, gtopt_diagram, gtopt_check_lp, gtopt_check_json, gtopt_check_fingerprint, gtopt2pp, igtopt, plp2gtopt, pp2gtopt, ts2gtopt)"
 requires-python = ">=3.11"
 # Runtime dependencies.  This list is AUTHORITATIVE; requirements.txt
@@ -343,7 +343,7 @@ include = ["ameba2gtopt*", "gtopt_cuts*", "gtopt_energy_balance*", "gridrecon2gt
 "gilda2gtopt" = ["cases/*.json", "cases/gilda_opts/*.json", "cases/gilda_opts/LICENSE-gilda-opts"]
 "plp2gtopt" = ["solvers/*.prm", "solvers/*.opts", "data/*.csv", "data/*.csv.zst"]
 "ose2gtopt" = ["data/*.csv"]
-"gtopt_daily" = ["data/*.csv", "data/*.csv.zst", "data/*.txt"]
+"gtopt_daily" = ["data/*.csv", "data/*.csv.zst", "data/*.txt", "data/*.tampl"]
 # sddp2gtopt/data: published spillway capacities (--spillway-capacity source).
 "sddp2gtopt" = ["data/*.csv"]
 "gasnet2gtopt" = ["cases/*.json", "cases/literature/*.json", "cases/literature/*.md"]

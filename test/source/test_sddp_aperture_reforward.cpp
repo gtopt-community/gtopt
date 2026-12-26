@@ -57,6 +57,7 @@
 #include <gtopt/update_context.hpp>
 
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -155,7 +156,7 @@ TEST_CASE(  // NOLINT
 
   SUBCASE("cascade level override")
   {
-    SDDPOptions base;
+    SDDPOptions base = gtopt::test::engine_sddp_options();
     base.aperture_fcut_reduced_iterations = 7;
     const ReforwardTestableCascade cascade(std::move(base), CascadeOptions {});
     CascadeLevelMethod level;
@@ -494,7 +495,7 @@ auto run_reforward(const std::string& solver,
   }
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = setup.max_iterations;
   sddp_opts.convergence_tol = 1e-6;
   sddp_opts.enable_api = false;
@@ -796,7 +797,7 @@ TEST_CASE(  // NOLINT
     planning.options.sddp_options.low_memory_mode = LowMemoryMode::compress;
     PlanningLP plp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 3;
     sddp_opts.convergence_tol = 0.0;
     sddp_opts.stationary_tol = 0.0;

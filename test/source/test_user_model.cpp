@@ -38,6 +38,7 @@
 #include <gtopt/user_model.hpp>
 
 #include "json_parse_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -563,7 +564,7 @@ TEST_CASE(  // NOLINT
 
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 5;
   opts.convergence_tol = 1e-4;
   opts.cut_sharing = CutSharingMode::none;

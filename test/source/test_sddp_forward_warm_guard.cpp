@@ -47,6 +47,7 @@
 
 #include "json_parse_helpers.hpp"
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -313,7 +314,7 @@ struct WarmFwdConfig
   }
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = cfg.iterations;
   opts.min_iterations = cfg.iterations;
   opts.convergence_tol = 0.0;

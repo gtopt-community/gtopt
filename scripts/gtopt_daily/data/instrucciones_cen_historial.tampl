@@ -1,0 +1,538 @@
+# instrucciones_cen_historial.tampl -- expired instructions of the Coordinador
+#
+# Hydro orders of the daily reports of 2020 to 2025 that are over.  They are
+# kept as a reference: when a similar order comes out, copy its block to
+# `instrucciones_cen.tampl` (or to your own file), and change the id, the
+# limits, the source and the dates.  The names between double braces and the
+# fields of `instruccion` are explained at the top of that file.
+#
+# `instrucciones_cen_historial.csv` lists every order found since 2020, of all
+# the plants, with the instruction that writes it or the closest one.
+#
+# For a case of those years: `gtopt-daily build --instructions historial`.
+#
+# Dates: first and last daily report that show the order, in a sample of two
+# reports per month; the order can have started or ended up to 15 days away.
+# The orders of 2020 have short numbers (IL 1536) and no year.
+module instrucciones_cen_historial;
+
+{% call instruccion(
+     id='pangue_u2_sin_csf_2020',
+     descripcion='La unidad 2 de Pangue opera en modo local y no participa en el control secundario de frecuencia (AGC).',
+     fuente='Informe diario del Coordinador; IL 977, 1108, 1132, 1160 y 1341 de 2020',
+     fecha='2020-01-05',
+     desde='2020-01-05',
+     hasta='2020-06-05',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint hist_pangue_u2_sin_csf_2020 "Pangue U2: no secondary reserve [MW]":
+  {{ reserva('PANGUE_U2', 'CSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='pangue_u2_sin_cpf_csf_2020',
+     descripcion='La unidad 2 de Pangue no participa en el control primario ni secundario de frecuencia, por una falla del regulador de velocidad.',
+     fuente='Informe diario del Coordinador; IL 1536 y 2330 de 2020',
+     fecha='2020-07-05',
+     desde='2020-07-05',
+     hasta='2020-12-20',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint hist_pangue_u2_sin_cpf_csf_2020 "Pangue U2: no primary or secondary reserve [MW]":
+  {{ reserva('PANGUE_U2', 'CPF', 'CSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='pangue_subida_2021',
+     descripcion='La toma de carga de Pangue no puede superar 180 MW por hora de mayo a diciembre ni 50 MW por hora de enero a abril (orden de operación B-13), y la central no presta servicios complementarios. Sobre 300 MW la orden permite 100 MW por hora de enero a abril; ese escalón no es convexo y no se incluye.',
+     fuente='Informe diario del Coordinador; IL 2021000017',
+     fecha='2021-01-05',
+     desde='2021-01-05',
+     hasta='2021-02-20',
+     bloques='aproximada: sin reserva en ningún bloque; la toma de carga no se aplica, porque compara horas seguidas y los bloques simples no tienen orden.',
+     tipica='aproximada: el alza entre los promedios de dos bloques seguidos no supera el límite por hora multiplicado por las horas entre sus centros; el primer bloque del período no se limita; sin reserva en ningún bloque.') %}
+param pangue_subida_2021[month] = [50, 50, 50, 50, 180, 180, 180, 180, 180, 180, 180, 180];
+
+constraint hist_pangue_subida_2021 "Pangue: largest load pick-up [MW/h]":
+  {{ generacion('PANGUE') }} - ({{ generacion_previa('PANGUE') }}) <= pangue_subida_2021[month], {{ horas(previa='PANGUE') }};
+
+constraint hist_pangue_subida_2021_reserva "Pangue: no reserve [MW]":
+  {{ reserva('PANGUE') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='pangue_minimo_dia_2023',
+     descripcion='Pangue debe generar al menos 20 MW entre las 06:00 y las 17:00, por la seguridad de las personas aguas abajo y los compromisos de riego del Biobío.',
+     fuente='Informe diario del Coordinador; IL 2023000478',
+     fecha='2023-03-20',
+     desde='2023-03-20',
+     hasta='2023-03-20',
+     bloques='aproximada: el límite se aplica al promedio de los bloques completos entre las 06:00 y las 17:00; si no cabe ninguno, no se aplica.') %}
+param pangue_minimo_dia_2023 >= 0, default 20;
+
+constraint hist_pangue_minimo_dia_2023 "Pangue: smallest generation, 06:00 to 17:00 [MW]":
+  {{ generacion('PANGUE') }} >= pangue_minimo_dia_2023, {{ horas(6, 17) }};
+{% endcall %}
+
+{% call instruccion(
+     id='ralco_sin_reserva_2020',
+     descripcion='Con la cota baja del embalse, Ralco no presta servicios complementarios.',
+     fuente='Informe diario del Coordinador; IL 811 y 863 de 2020',
+     fecha='2020-04-05',
+     desde='2020-04-05',
+     hasta='2020-04-20',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint hist_ralco_sin_reserva_2020 "Ralco: no reserve [MW]":
+  {{ reserva('RALCO') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='ralco_sin_cpf_csf_2020',
+     descripcion='Ralco no presta control primario ni secundario de frecuencia.',
+     fuente='Informe diario del Coordinador; IL 930 de 2020',
+     fecha='2020-05-05',
+     desde='2020-05-05',
+     hasta='2020-06-05',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint hist_ralco_sin_cpf_csf_2020 "Ralco: no primary or secondary reserve [MW]":
+  {{ reserva('RALCO', 'CPF', 'CSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='ralco_cota_baja',
+     descripcion='Bajo la cota 700 m s.n.m. Ralco no regula la frecuencia (CPF), y bajo la cota 696 m s.n.m. tampoco opera en AGC (CSF). Se aplica según la cota con que parte la semana. La potencia máxima por cota de la misma orden no se incluye: la tabla no viene en el informe.',
+     fuente='Informe diario del Coordinador; órdenes de operación B-05 y B-08; IL 1542 y 2347 de 2020, IL 2021000325',
+     fecha='2020-07-05',
+     desde='2020-07-05',
+     hasta='2021-02-20',
+     bloques='aproximada: la condición de cota mira el volumen inicial del caso, así que vale solo en la primera fase; en las siguientes no se aplica, porque su cota inicial la decide el modelo.') %}
+constraint hist_ralco_bajo_700 "Ralco: no primary reserve below 700 m [MW]":
+  {{ reserva('RALCO', 'CPF') }} <= 0, {{ horas(bajo=('RALCO', 700)) }};
+
+constraint hist_ralco_bajo_696 "Ralco: no secondary reserve below 696 m [MW]":
+  {{ reserva('RALCO', 'CSF') }} <= 0, {{ horas(bajo=('RALCO', 696)) }};
+{% endcall %}
+
+{% call instruccion(
+     id='ralco_u2_sin_csf_2024',
+     descripcion='La unidad 2 de Ralco no opera en control secundario de frecuencia (AGC), por una falla de comunicaciones.',
+     fuente='Informe diario del Coordinador; IL 2024001217',
+     fecha='2024-09-20',
+     desde='2024-09-20',
+     hasta='2025-06-20',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint hist_ralco_u2_sin_csf_2024 "Ralco U2: no secondary reserve [MW]":
+  {{ reserva('RALCO_U2', 'CSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='ralco_crecida_2023_08',
+     descripcion='Por una crecida con caudales afluentes sobre 1100 m3/s, Ralco genera a plena carga y no presta servicios complementarios.',
+     fuente='Informe diario del Coordinador; IL 2023001335',
+     fecha='2023-08-20',
+     desde='2023-08-20',
+     hasta='2023-08-20',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo; sin reserva en ningún bloque.') %}
+constraint hist_ralco_crecida_2023_08 "Ralco: full load [MW]":
+  {{ generacion('RALCO') }} >= {{ potencia_disponible('RALCO') }}, {{ horas() }};
+
+constraint hist_ralco_crecida_2023_08_reserva "Ralco: no reserve [MW]":
+  {{ reserva('RALCO') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='ralco_crecida_2023_09',
+     descripcion='Por una crecida con caudales afluentes sobre 1500 m3/s (ley 20.304), Ralco genera a plena carga y no presta servicios complementarios.',
+     fuente='Informe diario del Coordinador; IL 2023001483',
+     fecha='2023-09-20',
+     desde='2023-09-20',
+     hasta='2023-09-20',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo; sin reserva en ningún bloque.') %}
+constraint hist_ralco_crecida_2023_09 "Ralco: full load [MW]":
+  {{ generacion('RALCO') }} >= {{ potencia_disponible('RALCO') }}, {{ horas() }};
+
+constraint hist_ralco_crecida_2023_09_reserva "Ralco: no reserve [MW]":
+  {{ reserva('RALCO') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='ralco_acceso_2023',
+     descripcion='Con el acceso a la central bloqueado, Ralco no presta control primario ni secundario de frecuencia. La orden también pide no detener las unidades, lo que no se incluye.',
+     fuente='Informe diario del Coordinador; IL 2023001620',
+     fecha='2023-10-20',
+     desde='2023-10-20',
+     hasta='2023-10-20',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint hist_ralco_acceso_2023 "Ralco: no primary or secondary reserve [MW]":
+  {{ reserva('RALCO', 'CPF', 'CSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='angostura_verano_2020',
+     descripcion='Del 1 de diciembre de 2020 al 31 de marzo de 2021 Angostura no puede aumentar el caudal que entrega entre las 09:00 y las 21:00, por la seguridad de las personas en el lecho del Biobío. En esas horas no presta CPF ni CTF. Se escribe sobre la generación.',
+     fuente='Informe diario del Coordinador; carta GM 213/2020; IL 2020002329',
+     fecha='2021-03-05',
+     desde='2020-12-01',
+     hasta='2021-03-31',
+     bloques='aproximada: la reserva es cero solo en los bloques completos entre las 09:00 y las 21:00; si no cabe ninguno, no se aplica; la prohibición de subir no se aplica, porque compara horas seguidas y los bloques simples no tienen orden.',
+     tipica='aproximada: el promedio de un bloque no supera al del bloque anterior, entre bloques completos dentro del horario; la reserva es cero solo en los bloques completos entre las 09:00 y las 21:00; si no cabe ninguno, no se aplica.') %}
+constraint hist_angostura_verano_2020 "Angostura: no increase of the flow, 09:00 to 21:00 [MW/h]":
+  {{ generacion('ANGOSTURA') }} - ({{ generacion_previa('ANGOSTURA') }}) <= 0, {{ horas(9, 21, previa='ANGOSTURA') }};
+
+constraint hist_angostura_verano_2020_reserva "Angostura: no primary or tertiary reserve, 09:00 to 21:00 [MW]":
+  {{ reserva('ANGOSTURA', 'CPF', 'CTF') }} <= 0, {{ horas(9, 21) }};
+{% endcall %}
+
+{% call instruccion(
+     id='angostura_verano_2022',
+     descripcion='Del 1 de diciembre de 2022 al 31 de marzo de 2023 Angostura no puede aumentar el caudal que entrega entre las 09:00 y las 21:00, por la seguridad de las personas en el lecho del Biobío. En esas horas no presta CPF ni CTF. Se escribe sobre la generación.',
+     fuente='Informe diario del Coordinador; carta GM 212/2022; IL 2022002160',
+     fecha='2023-01-05',
+     desde='2022-12-01',
+     hasta='2023-03-31',
+     bloques='aproximada: la reserva es cero solo en los bloques completos entre las 09:00 y las 21:00; si no cabe ninguno, no se aplica; la prohibición de subir no se aplica, porque compara horas seguidas y los bloques simples no tienen orden.',
+     tipica='aproximada: el promedio de un bloque no supera al del bloque anterior, entre bloques completos dentro del horario; la reserva es cero solo en los bloques completos entre las 09:00 y las 21:00; si no cabe ninguno, no se aplica.') %}
+constraint hist_angostura_verano_2022 "Angostura: no increase of the flow, 09:00 to 21:00 [MW/h]":
+  {{ generacion('ANGOSTURA') }} - ({{ generacion_previa('ANGOSTURA') }}) <= 0, {{ horas(9, 21, previa='ANGOSTURA') }};
+
+constraint hist_angostura_verano_2022_reserva "Angostura: no primary or tertiary reserve, 09:00 to 21:00 [MW]":
+  {{ reserva('ANGOSTURA', 'CPF', 'CTF') }} <= 0, {{ horas(9, 21) }};
+{% endcall %}
+
+{% call instruccion(
+     id='antuco_riego_2020',
+     descripcion='En la temporada de riego 2019-2020 la toma de carga de Antuco no puede superar 20 MW por hora (5 MW cada 15 minutos) y la central no presta CPF ni AGC. El mínimo técnico de 80 MW por unidad de la misma orden no se incluye.',
+     fuente='Informe diario del Coordinador; IL 2056 de 2019, IL 1111 y 1112 de 2020',
+     fecha='2020-01-05',
+     desde='2020-01-05',
+     hasta='2020-05-05',
+     bloques='aproximada: sin reserva en ningún bloque; la toma de carga no se aplica, porque compara horas seguidas y los bloques simples no tienen orden.',
+     tipica='aproximada: el alza entre los promedios de dos bloques seguidos no supera el límite por hora multiplicado por las horas entre sus centros; el primer bloque del período no se limita; sin reserva en ningún bloque.') %}
+param antuco_riego_2020 >= 0, default 20;
+
+constraint hist_antuco_riego_2020 "Antuco: largest load pick-up [MW/h]":
+  {{ generacion('ANTUCO') }} - ({{ generacion_previa('ANTUCO') }}) <= antuco_riego_2020, {{ horas(previa='ANTUCO') }};
+
+constraint hist_antuco_riego_2020_reserva "Antuco: no primary or secondary reserve [MW]":
+  {{ reserva('ANTUCO', 'CPF', 'CSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='antuco_u1_sin_cpf_csf_2020',
+     descripcion='La unidad 1 de Antuco no participa en el control primario ni secundario de frecuencia, por el comportamiento anormal de su controlador.',
+     fuente='Informe diario del Coordinador; IL 2279 de 2020 e IL 395 de 2021',
+     fecha='2020-12-05',
+     desde='2020-12-05',
+     hasta='2021-02-20',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint hist_antuco_u1_sin_cpf_csf_2020 "Antuco U1: no primary or secondary reserve [MW]":
+  {{ reserva('ANTUCO_U1', 'CPF', 'CSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='antuco_constante_2021',
+     descripcion='En la temporada de riego 2020-2021 Antuco debe seguir el promedio del caudal afluente, sin fluctuaciones en la descarga. Se escribe como generación constante dentro del día.',
+     fuente='Informe diario del Coordinador; IL 2020002301',
+     fecha='2021-03-05',
+     desde='2021-03-05',
+     hasta='2021-04-20',
+     bloques='aproximada: la generación de cada bloque es igual al promedio de la etapa.') %}
+constraint hist_antuco_constante_2021 "Antuco: no change of the generation inside a day [MW]":
+  {{ generacion('ANTUCO') }} - ({{ generacion_previa('ANTUCO') }}) = 0, {{ horas(1, 24, etapas='cronologica') }};
+
+constraint hist_antuco_constante_2021_bloques "Antuco: no change of the generation inside a day [MW]":
+  {{ duracion_etapa() }} * ({{ generacion('ANTUCO') }}) - (sum{b in stage} dur[b] * ({{ generacion('ANTUCO') }})) = 0, {{ horas(etapas=('tipica', 'bloques')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='antuco_subida_2021',
+     descripcion='La toma de carga de Antuco no puede superar 40 MW por hora, para no dañar con golpes de agua los canales de riego Zañartu, Collao, Ríos-Pinochet y Antuco. No presta CPF ni CSF.',
+     fuente='Informe diario del Coordinador; IL 2021001197 y 2021001198',
+     fecha='2021-05-05',
+     desde='2021-05-05',
+     hasta='2021-11-05',
+     bloques='aproximada: sin reserva en ningún bloque; la toma de carga no se aplica, porque compara horas seguidas y los bloques simples no tienen orden.',
+     tipica='aproximada: el alza entre los promedios de dos bloques seguidos no supera el límite por hora multiplicado por las horas entre sus centros; el primer bloque del período no se limita; sin reserva en ningún bloque.') %}
+param antuco_subida_2021 >= 0, default 40;
+
+constraint hist_antuco_subida_2021 "Antuco: largest load pick-up [MW/h]":
+  {{ generacion('ANTUCO') }} - ({{ generacion_previa('ANTUCO') }}) <= antuco_subida_2021, {{ horas(previa='ANTUCO') }};
+
+constraint hist_antuco_subida_2021_reserva "Antuco: no primary or secondary reserve [MW]":
+  {{ reserva('ANTUCO', 'CPF', 'CSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='antuco_riego_2022',
+     descripcion='Antuco no puede subir más de 40 MW por hora (dos escalones de 20 MW) y debe generar al menos 80 MW para los canales de riego del Laja. No presta CPF, CSF ni CTF.',
+     fuente='Informe diario del Coordinador; IL 2021002458 y 2021002459',
+     fecha='2021-11-20',
+     desde='2021-11-20',
+     hasta='2023-03-20',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo; sin reserva en ningún bloque; la toma de carga no se aplica, porque compara horas seguidas y los bloques simples no tienen orden.',
+     tipica='aproximada: el alza entre los promedios de dos bloques seguidos no supera el límite por hora multiplicado por las horas entre sus centros; el primer bloque del período no se limita; el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo; sin reserva en ningún bloque.') %}
+param antuco_riego_2022 >= 0, default 40;
+param antuco_riego_2022_minimo >= 0, default 80;
+
+constraint hist_antuco_riego_2022 "Antuco: largest load pick-up [MW/h]":
+  {{ generacion('ANTUCO') }} - ({{ generacion_previa('ANTUCO') }}) <= antuco_riego_2022, {{ horas(previa='ANTUCO') }};
+
+constraint hist_antuco_riego_2022_minimo "Antuco: smallest generation [MW]":
+  {{ generacion('ANTUCO') }} >= antuco_riego_2022_minimo, {{ horas() }};
+
+constraint hist_antuco_riego_2022_reserva "Antuco: no reserve [MW]":
+  {{ reserva('ANTUCO') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='antuco_constante_2024',
+     descripcion='En la temporada de riego 2023-2024 Antuco debe generar en forma constante el caudal ecológico más el que la DOH pide turbinar en El Toro. La generación puede cambiar solo a medianoche.',
+     fuente='Informe diario del Coordinador; IL 2023001884',
+     fecha='2023-12-20',
+     desde='2023-12-20',
+     hasta='2024-05-05',
+     bloques='aproximada: la generación de cada bloque es igual al promedio de la etapa.') %}
+constraint hist_antuco_constante_2024 "Antuco: no change of the generation inside a day [MW]":
+  {{ generacion('ANTUCO') }} - ({{ generacion_previa('ANTUCO') }}) = 0, {{ horas(1, 24, etapas='cronologica') }};
+
+constraint hist_antuco_constante_2024_bloques "Antuco: no change of the generation inside a day [MW]":
+  {{ duracion_etapa() }} * ({{ generacion('ANTUCO') }}) - (sum{b in stage} dur[b] * ({{ generacion('ANTUCO') }})) = 0, {{ horas(etapas=('tipica', 'bloques')) }};
+{% endcall %}
+
+{% call instruccion(
+     id='antuco_subida_2024',
+     descripcion='La toma de carga de Antuco no puede superar 64 MW por hora. La unidad 2 no presta CPF ni AGC.',
+     fuente='Informe diario del Coordinador; IL 2024001161 y 2024001162',
+     fecha='2024-07-20',
+     desde='2024-07-20',
+     hasta='2024-09-20',
+     bloques='aproximada: sin reserva en ningún bloque; la toma de carga no se aplica, porque compara horas seguidas y los bloques simples no tienen orden.',
+     tipica='aproximada: el alza entre los promedios de dos bloques seguidos no supera el límite por hora multiplicado por las horas entre sus centros; el primer bloque del período no se limita; sin reserva en ningún bloque.') %}
+param antuco_subida_2024 >= 0, default 64;
+
+constraint hist_antuco_subida_2024 "Antuco: largest load pick-up [MW/h]":
+  {{ generacion('ANTUCO') }} - ({{ generacion_previa('ANTUCO') }}) <= antuco_subida_2024, {{ horas(previa='ANTUCO') }};
+
+constraint hist_antuco_u2_sin_cpf_csf_2024 "Antuco U2: no primary or secondary reserve [MW]":
+  {{ reserva('ANTUCO_U2', 'CPF', 'CSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='eltoro_27_m3s',
+     descripcion='El Toro debe turbinar 27 m3/s en forma constante, por el pedido de riego de los canalistas del Laja y Antuco que hizo la DOH de Ñuble.',
+     fuente='Informe diario del Coordinador; IL 2322 de 2020',
+     fecha='2020-12-05',
+     desde='2020-12-05',
+     hasta='2020-12-05',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param eltoro_27_m3s >= 0, default 27;
+
+constraint hist_eltoro_27_m3s "El Toro: constant flow asked by the DOH [m3/s]":
+  {{ caudal('ELTORO') }} = eltoro_27_m3s, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='eltoro_tasa_diaria_2021',
+     descripcion='En la temporada de riego El Toro puede variar su potencia, pero la extracción promedio de cada día debe ser igual a la tasa que pide la DOH. La tasa no viene en el informe: hay que escribirla y activar la instrucción.',
+     fuente='Informe diario del Coordinador; IL 2456 de 2020, IL 2021002356 e IL 2023000020',
+     fecha='2020-12-20',
+     desde='2020-12-20',
+     hasta='2023-03-20',
+     activa=False,
+     bloques='aproximada: se cumple el promedio de la etapa completa, no el de cada día.') %}
+param eltoro_tasa_2021 >= 0, default 0;
+
+constraint hist_eltoro_tasa_diaria_2021 "El Toro: daily mean flow asked by the DOH [m3/s x 24 h]":
+  {{ caudal_diario('ELTORO') }} = 24 * eltoro_tasa_2021, {{ dias() }};
+{% endcall %}
+
+{% call instruccion(
+     id='eltoro_sin_csf_2021',
+     descripcion='El Toro no presta control secundario de frecuencia (AGC).',
+     fuente='Informe diario del Coordinador; IL 2021001180',
+     fecha='2021-05-05',
+     desde='2021-05-05',
+     hasta='2021-10-20',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint hist_eltoro_sin_csf_2021 "El Toro: no secondary reserve [MW]":
+  {{ reserva('ELTORO', 'CSF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='eltoro_sin_reserva_2023',
+     descripcion='Mientras se retira la maquinaria de la bocatoma Polcura, El Toro entrega el caudal que pide la DOH sin variaciones y no presta servicios complementarios.',
+     fuente='Informe diario del Coordinador; IL 2022002381',
+     fecha='2023-01-05',
+     desde='2023-01-05',
+     hasta='2023-01-05',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint hist_eltoro_sin_reserva_2023 "El Toro: no reserve [MW]":
+  {{ reserva('ELTORO') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='cipreses_u1_sin_reserva_2020',
+     descripcion='La unidad 1 de Cipreses no presta ningún servicio complementario. La orden también pide usarla lo menos posible, lo que no se incluye.',
+     fuente='Informe diario del Coordinador; IL 1143 de 2020',
+     fecha='2020-05-05',
+     desde='2020-05-05',
+     hasta='2020-08-20',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint hist_cipreses_u1_sin_reserva_2020 "Cipreses U1: no reserve [MW]":
+  {{ reserva('CIPRESES_U1') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='cipreses_u3_maximo_2020',
+     descripcion='La unidad 3 de Cipreses genera como máximo 31 MW, por una bobina dañada del estator. El mínimo de 20 MW de la unidad 2 (IL 2018000553) no se incluye.',
+     fuente='Informe diario del Coordinador; IL 2019000800',
+     fecha='2020-11-20',
+     desde='2020-11-20',
+     hasta='2021-02-20',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param cipreses_u3_maximo_2020 >= 0, default 31;
+
+constraint hist_cipreses_u3_maximo_2020 "Cipreses U3: largest generation [MW]":
+  {{ generacion('CIPRESES_U3') }} <= cipreses_u3_maximo_2020, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='invernada_cota_2021',
+     descripcion='Con el río Maule deficitario en Armerillo en temporada de riego, La Invernada no debe embalsar (convenio de 1947): la cota no sube sobre 1313,43 m s.n.m. El convenio del Maule ya tiene esta regla, por eso está desactivada.',
+     fuente='Informe diario del Coordinador; IL 2020002484',
+     fecha='2021-03-05',
+     desde='2021-03-05',
+     hasta='2021-08-05',
+     activa=False,
+     bloques='aproximada: el volumen se revisa al final de cada bloque del día típico, no en cada hora.') %}
+param invernada_volumen_2021 >= 0, default {{ volumen_a_cota('CIPRESES', 1313.43) }};
+
+constraint hist_invernada_cota_2021 "La Invernada: volume at the highest level allowed [hm3]":
+  {{ volumen('CIPRESES') }} <= invernada_volumen_2021, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='colbun_cota_418_2020',
+     descripcion='Con el embalse Colbún bajo la cota 418 m s.n.m., sus dos unidades no prestan control primario ni secundario de frecuencia.',
+     fuente='Informe diario del Coordinador; sin número de instrucción en el informe',
+     fecha='2020-04-20',
+     desde='2020-04-20',
+     hasta='2020-07-20',
+     bloques='aproximada: la condición de cota mira el volumen inicial del caso, así que vale solo en la primera fase; en las siguientes no se aplica, porque su cota inicial la decide el modelo.') %}
+constraint hist_colbun_cota_418_2020 "Colbun: no primary or secondary reserve below 418 m [MW]":
+  {{ reserva('COLBUN', 'CPF', 'CSF') }} <= 0, {{ horas(bajo=('COLBUN', 418)) }};
+{% endcall %}
+
+{% call instruccion(
+     id='colbun_crecida_2023',
+     descripcion='Por una crecida con caudales cercanos a 2000 m3/s, Colbún no presta servicios complementarios.',
+     fuente='Informe diario del Coordinador; IL 2023001333',
+     fecha='2023-08-20',
+     desde='2023-08-20',
+     hasta='2023-08-20',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint hist_colbun_crecida_2023 "Colbun: no reserve [MW]":
+  {{ reserva('COLBUN') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='rapel_u2_plena_carga_2023',
+     descripcion='La unidad 2 de Rapel opera con carga fija a plena potencia y no presta servicios complementarios, por la rotura de un pasador. Si se detiene, no puede volver al servicio hasta su reparación; eso último no se incluye.',
+     fuente='Informe diario del Coordinador; IL 2023001502',
+     fecha='2023-09-20',
+     desde='2023-09-20',
+     hasta='2023-09-20',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo; sin reserva en ningún bloque.') %}
+constraint hist_rapel_u2_plena_carga_2023 "Rapel U2: full load [MW]":
+  {{ generacion('RAPEL_U2') }} >= {{ potencia_disponible('RAPEL_U2') }}, {{ horas() }};
+
+constraint hist_rapel_u2_reserva_2023 "Rapel U2: no reserve [MW]":
+  {{ reserva('RAPEL_U2') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='canutillar_crecida_2023',
+     descripcion='Por una crecida y los vertimientos del embalse, Canutillar no presta servicios complementarios.',
+     fuente='Informe diario del Coordinador; IL 2023001482',
+     fecha='2023-09-20',
+     desde='2023-09-20',
+     hasta='2023-09-20',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint hist_canutillar_crecida_2023 "Canutillar: no reserve [MW]":
+  {{ reserva('CANUTILLAR') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='canutillar_160_mw',
+     descripcion='Canutillar debe generar 160 MW, porque el embalse llegó a la cota de alarma de 240,00 m s.n.m. Se escribe como mínimo.',
+     fuente='Informe diario del Coordinador; IL 2023001717',
+     fecha='2023-11-20',
+     desde='2023-11-20',
+     hasta='2023-12-05',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param canutillar_160_mw >= 0, default 160;
+
+constraint hist_canutillar_160_mw "Canutillar: smallest generation [MW]":
+  {{ generacion('CANUTILLAR') }} >= canutillar_160_mw, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='la_higuera_sin_ctf_2022',
+     descripcion='La Higuera no presta control terciario de frecuencia: el vertimiento del estanque puede dañar la ruta I-45.',
+     fuente='Informe diario del Coordinador; IL 2022002049',
+     fecha='2022-11-20',
+     desde='2022-11-20',
+     hasta='2023-03-20',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint hist_la_higuera_sin_ctf_2022 "La Higuera: no tertiary reserve [MW]":
+  {{ reserva('LA_HIGUERA', 'CTF') }} <= 0, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='la_higuera_minimo_2025',
+     descripcion='La Higuera no puede bajar de 90 MW, para evitar el desborde de los estanques Tinguiririca y Tricahue con caudales entrantes altos.',
+     fuente='Informe diario del Coordinador; IL 2025000240',
+     fecha='2025-02-20',
+     desde='2025-02-20',
+     hasta='2025-04-20',
+     bloques='aproximada: el límite se aplica al promedio de cada bloque; una hora del bloque puede no cumplirlo.') %}
+param la_higuera_minimo_2025 >= 0, default 90;
+
+constraint hist_la_higuera_minimo_2025 "La Higuera: smallest generation [MW]":
+  {{ generacion('LA_HIGUERA') }} >= la_higuera_minimo_2025, {{ horas() }};
+{% endcall %}
+
+{% call instruccion(
+     id='las_lajas_sin_reserva_2022',
+     descripcion='Las Lajas no presta servicios complementarios ni reduce su generación, porque los golpes de agua afectan a otros usuarios del río. Solo se incluye la reserva.',
+     fuente='Informe diario del Coordinador; IL 2022001761',
+     fecha='2022-10-05',
+     desde='2022-10-05',
+     hasta='2023-03-20',
+     bloques='exacta: sin reserva en ningún bloque.') %}
+constraint hist_las_lajas_sin_reserva_2022 "Las Lajas: no reserve [MW]":
+  {{ reserva('LAS_LAJAS') }} <= 0, {{ horas() }};
+{% endcall %}
+
+# Old hydro orders that are not written as constraints:
+#
+# They need `var` or `let` (gtopt 1.6):
+#   Minimum of a unit while it is on: Angostura U3 40 MW (IL 26 of 2020; IL
+#     2023000751), Antuco U1 53 MW and U2 80 or 60 MW (IL 2021001197,
+#     2023000713), Cipreses U2 20 MW (IL 2018000553), Pangue 20 MW
+#     (IL 2021002293), La Confluencia 80 MW (IL 2024000380).
+#   Which unit goes first or stays on: Ralco (IL 2021001531, 2021002169,
+#     2022001251, 2023001952), Pangue U1 (IL 2021001530), Angostura U1
+#     (IL 2021001495, 2021001568, 2021002256).
+#   Colbun between 420 and 418 m: only one unit gives reserve (IL 2024000797).
+#
+# They need data that the report does not give:
+#   Antuco at least at the natural flow of Polcura, Pichipolcura and the Laja
+#     canal, up to 50 m3/s (IL 2024000750).
+#   Rucue does not change its generation (IL 2023001898): it follows the inflow.
+#
+# Ralco: level drop of 12 cm per day at most (IL 2021000256, 2021001186), see
+# --daily-drawdown.
+#
+# No effect in the hourly program: autonomous start of Canutillar (IL 119) and
+# Colbun (IL 2021000818), reactive power of Pangue U1 (IL 2021000433), 40
+# minutes more to start Pangue (IL 2021002095), voltage regulator of Rucue
+# (IL 2024001661).

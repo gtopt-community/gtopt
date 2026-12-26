@@ -1,0 +1,408 @@
+{
+  "groups": [
+    {
+      "group": "run/method",
+      "title": "Planning method, build parallelism, run control"
+    },
+    {
+      "group": "run/log-debug",
+      "title": "LP dumps, logs and debug switches"
+    },
+    {
+      "group": "files/input",
+      "title": "Where and how input tables are read"
+    },
+    {
+      "group": "files/output",
+      "title": "Output directories, format, precision and safety"
+    },
+    {
+      "group": "model/objective",
+      "title": "Unserved energy, prices, risk and objective"
+    },
+    {
+      "group": "model/network",
+      "title": "Buses, Kirchhoff, line limits and tiny reactances"
+    },
+    {
+      "group": "model/losses",
+      "title": "Line losses"
+    },
+    {
+      "group": "model/distribution",
+      "title": "LinDistFlow, radiality and reliability"
+    },
+    {
+      "group": "model/contingency",
+      "title": "N-1 contingencies"
+    },
+    {
+      "group": "model/ac-check",
+      "title": "AC power flow check"
+    },
+    {
+      "group": "model/ac-feedback",
+      "title": "Rows, losses and equipment that the AC check returns to the LP"
+    },
+    {
+      "group": "model/ac-opf",
+      "title": "AC optimal power flow"
+    },
+    {
+      "group": "model/hydro",
+      "title": "Spill, seepage, production factor, water travel, ponds"
+    },
+    {
+      "group": "model/storage",
+      "title": "Integration, end of period and bounds of storage"
+    },
+    {
+      "group": "model/battery",
+      "title": "Battery commitment, losses and simultaneity"
+    },
+    {
+      "group": "model/commitment",
+      "title": "Unit commitment and ramps"
+    },
+    {
+      "group": "model/expansion",
+      "title": "Investment decisions"
+    },
+    {
+      "group": "model/reserve",
+      "title": "Reserve requirements inside the model"
+    },
+    {
+      "group": "model/reserve-market",
+      "title": "Reserve market clearing"
+    },
+    {
+      "group": "model/gas",
+      "title": "Gas network"
+    },
+    {
+      "group": "model/other",
+      "title": "Units, demand, emissions and process options"
+    },
+    {
+      "group": "scaling/objective-variables",
+      "title": "Scale of the objective and of the variables"
+    },
+    {
+      "group": "scaling/matrix",
+      "title": "Equilibration and dual scale of the matrix"
+    },
+    {
+      "group": "lp/assembly",
+      "title": "Labels, threads and memory of the LP build"
+    },
+    {
+      "group": "solver/algorithm",
+      "title": "Generic solver options, translated for each solver: algorithm"
+    },
+    {
+      "group": "solver/tolerances",
+      "title": "Generic solver options, translated for each solver: tolerances and limits"
+    },
+    {
+      "group": "solver/mip",
+      "title": "Generic solver options, translated for each solver: integer variables"
+    },
+    {
+      "group": "monolithic/solve",
+      "title": "Monolithic solve"
+    },
+    {
+      "group": "monolithic/mip-start",
+      "title": "Warm start of the MIP: relax, round, inject"
+    },
+    {
+      "group": "monolithic/mip-start-dive",
+      "title": "Warm start of the MIP: dive and repair"
+    },
+    {
+      "group": "monolithic/mip-start-rules",
+      "title": "Warm start of the MIP: domain rules"
+    },
+    {
+      "group": "monolithic/mip-start-unserved",
+      "title": "Warm start of the MIP: unserved energy checks"
+    },
+    {
+      "group": "sddp/iterations",
+      "title": "Number of iterations and run control"
+    },
+    {
+      "group": "sddp/convergence",
+      "title": "Stopping rule"
+    },
+    {
+      "group": "sddp/sampling",
+      "title": "Forward sampling and scenarios"
+    },
+    {
+      "group": "sddp/forward-backward",
+      "title": "Solves of the two passes and warm start"
+    },
+    {
+      "group": "sddp/optimality-cuts",
+      "title": "Future cost variable and optimality cuts"
+    },
+    {
+      "group": "sddp/feasibility-cuts",
+      "title": "Elastic filter and feasibility cuts"
+    },
+    {
+      "group": "sddp/apertures",
+      "title": "Backward apertures"
+    },
+    {
+      "group": "sddp/aperture-failures",
+      "title": "Apertures that fail or time out"
+    },
+    {
+      "group": "sddp/cut-files",
+      "title": "Cut files, recovery and hot start"
+    },
+    {
+      "group": "sddp/resources",
+      "title": "Memory, threads and pools"
+    },
+    {
+      "group": "sddp/diagnostics",
+      "title": "Dumps, audits and status interface"
+    },
+    {
+      "group": "sddp/future-cost",
+      "title": "Future cost functions from files or boundary cuts"
+    },
+    {
+      "group": "cascade/levels",
+      "title": "Cascade levels"
+    },
+    {
+      "group": "cascade/inherited-cuts",
+      "title": "Cuts passed between levels"
+    },
+    {
+      "group": "checks/input",
+      "title": "Sanity of the input data"
+    },
+    {
+      "group": "checks/lp",
+      "title": "Coefficients of the assembled LP"
+    },
+    {
+      "group": "ampl/modules",
+      "title": "PAMPL modules (agreements) and constraint mode"
+    },
+    {
+      "group": "ampl/limits",
+      "title": "Limits of the PAMPL files"
+    },
+    {
+      "group": "checks/conditioning",
+      "title": "Condition number of the LP"
+    },
+    {
+      "group": "security/integrity",
+      "title": "Manifest, fingerprints, cut seals"
+    },
+    {
+      "group": "security/confidential",
+      "title": "Keys, encryption and signed policies"
+    }
+  ],
+  "sections": [
+    {
+      "section": "planning",
+      "object": "options (top level)"
+    },
+    {
+      "section": "model",
+      "object": "model_options"
+    },
+    {
+      "section": "sddp",
+      "object": "sddp_options"
+    },
+    {
+      "section": "cascade",
+      "object": "cascade_options"
+    },
+    {
+      "section": "solver",
+      "object": "solver_options"
+    },
+    {
+      "section": "monolithic",
+      "object": "monolithic_options"
+    },
+    {
+      "section": "monolithic.mip-start",
+      "object": "monolithic_options.mip_start"
+    },
+    {
+      "section": "monolithic.mip-start.relax",
+      "object": "monolithic_options.mip_start.relax"
+    },
+    {
+      "section": "monolithic.mip-start.round",
+      "object": "monolithic_options.mip_start.round"
+    },
+    {
+      "section": "monolithic.mip-start.domain-rules",
+      "object": "monolithic_options.mip_start.domain_rules"
+    },
+    {
+      "section": "monolithic.mip-start.domain-rules.peak-injection",
+      "object": "monolithic_options.mip_start.domain_rules.peak_injection"
+    },
+    {
+      "section": "monolithic.mip-start.domain-rules.peak-injection.peak-window",
+      "object": "monolithic_options.mip_start.domain_rules.peak_injection.peak_window"
+    },
+    {
+      "section": "monolithic.mip-start.domain-rules.peak-injection.solar-window",
+      "object": "monolithic_options.mip_start.domain_rules.peak_injection.solar_window"
+    },
+    {
+      "section": "monolithic.mip-start.dive",
+      "object": "monolithic_options.mip_start.dive"
+    },
+    {
+      "section": "monolithic.mip-start.scip-repair",
+      "object": "monolithic_options.mip_start.scip_repair"
+    },
+    {
+      "section": "monolithic.mip-start.unserved-guard",
+      "object": "monolithic_options.mip_start.unserved_guard"
+    },
+    {
+      "section": "monolithic.mip-start.unserved-check",
+      "object": "monolithic_options.mip_start.unserved_check"
+    },
+    {
+      "section": "monolithic.mip-start.inject",
+      "object": "monolithic_options.mip_start.inject"
+    },
+    {
+      "section": "monolithic.mip-start.skip-proven",
+      "object": "monolithic_options.mip_start.skip_proven"
+    },
+    {
+      "section": "lp-matrix",
+      "object": "lp_matrix_options"
+    },
+    {
+      "section": "lp-matrix.validation",
+      "object": "lp_matrix_options.validation"
+    },
+    {
+      "section": "sanity",
+      "object": "sanity_options"
+    },
+    {
+      "section": "sanity.pampl-limits",
+      "object": "sanity_options.pampl_limits"
+    },
+    {
+      "section": "input",
+      "object": "input_options"
+    },
+    {
+      "section": "integrity",
+      "object": "integrity_options"
+    },
+    {
+      "section": "gas",
+      "object": "gas_options"
+    },
+    {
+      "section": "reserve-market",
+      "object": "reserve_market_options"
+    },
+    {
+      "section": "future-cost",
+      "object": "FutureCost element (system.future_cost_array)"
+    },
+    {
+      "section": "simulation",
+      "object": "simulation"
+    }
+  ],
+  "moments": [
+    {
+      "moment": "run",
+      "title": "Start and end of the program, whole process"
+    },
+    {
+      "moment": "read",
+      "title": "Reading of JSON, PAMPL files and input tables"
+    },
+    {
+      "moment": "validate",
+      "title": "Checks before the LP is built"
+    },
+    {
+      "moment": "build",
+      "title": "Assembly of the LP"
+    },
+    {
+      "moment": "sddp-setup",
+      "title": "Start of an SDDP solve: pools, future cost variable, cut files"
+    },
+    {
+      "moment": "forward",
+      "title": "SDDP forward pass (training)"
+    },
+    {
+      "moment": "backward",
+      "title": "SDDP backward pass, apertures included"
+    },
+    {
+      "moment": "elastic",
+      "title": "Repair of an infeasible phase and its feasibility cuts"
+    },
+    {
+      "moment": "update",
+      "title": "Change of LP coefficients between iterations"
+    },
+    {
+      "moment": "cuts",
+      "title": "Storage, sharing, filter and writing of the cuts"
+    },
+    {
+      "moment": "stop",
+      "title": "End of an iteration: bounds and stopping rule"
+    },
+    {
+      "moment": "simulation",
+      "title": "Final simulation pass"
+    },
+    {
+      "moment": "monolithic",
+      "title": "Monolithic solve"
+    },
+    {
+      "moment": "mip-start",
+      "title": "Warm start of the MIP"
+    },
+    {
+      "moment": "solve",
+      "title": "Every call to the solver, in any pass"
+    },
+    {
+      "moment": "cascade",
+      "title": "Change of cascade level"
+    },
+    {
+      "moment": "post-solve",
+      "title": "Checks and rounds after a solve: AC, contingencies, gas"
+    },
+    {
+      "moment": "output",
+      "title": "Writing of the results"
+    }
+  ]
+}

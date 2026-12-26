@@ -18,6 +18,7 @@
 #include <variant>
 #include <vector>
 
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/logging.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/system.hpp>
@@ -355,7 +356,8 @@ void System::expand_regulation_ponds(const PlanningOptionsLP& options)
       pond.cycle_window = 24.0;
     } else if (cycle == "weekly") {
       pond.cycle_window = 168.0;
-    } else if (options.model_options().reservoir_spill_profile.value_or("auto")
+    } else if (options.model_options().reservoir_spill_profile.value_or(
+                   DefaultRef<std::string> {"model", "reservoir-spill-profile"})
                == "auto")
     {
       // `stage`: no window, but the pond still orders the blocks in time,

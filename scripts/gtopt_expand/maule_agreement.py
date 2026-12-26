@@ -107,6 +107,7 @@ from gtopt_expand.operation_table_lp import (
     apply_maule_tables,
     maule_tables_ready,
 )
+from gtopt_shared.agreement_files import MONTH_END_LIST, month_ends
 
 _logger = logging.getLogger(__name__)
 
@@ -565,6 +566,9 @@ class MauleAgreement(_RightsAgreementBase):
             cfg,
             {
                 "friego": [p / 100.0 for p in self._pct_riego_stage()],
+                MONTH_END_LIST: month_ends(
+                    [int(st.get("month", 1)) for st in self._get_stages()]
+                ),
                 "q_res105": self._stage_monthly_values(
                     [float(v) for v in cfg["caudal_res105"]],
                     "caudal_res105_manual",

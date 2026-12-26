@@ -36,6 +36,7 @@
 #include <cmath>
 #include <filesystem>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -46,6 +47,7 @@
 #include <gtopt/solver_options.hpp>
 #include <gtopt/solver_registry.hpp>
 
+#include "native_option_test_helpers.hpp"
 #include "solver_test_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -832,4 +834,99 @@ TEST_CASE("MindOpt barrier on a MIP: solved, LP keeps barrier")  // NOLINT
   backend->resolve();
   REQUIRE(backend->is_proven_optimal());
   CHECK(backend->obj_value() == doctest::Approx(-2.5));
+}
+
+TEST_CASE("MindOpt crossover none: interior point, no basis")  // NOLINT
+{
+  // The plugin sent SolutionTarget = 2, which 2.3.0 refuses (range 0 to 1):
+  // the crossover ran in spite of `none`.
+  auto backend = make_mindopt_or_skip();
+  if (!backend) {
+    MESSAGE("MindOpt plugin unavailable, skipping");
+    return;
+  }
+
+  // min x0 + x1 + x2 + x3, sum >= 6, 0 <= x <= 5: every point of the face
+  // sum = 6 is optimal, a vertex has at most one x strictly inside its
+  // bounds, the interior solution has all of them inside.
+  constexpr int ncols = 4;
+  const std::array<int, 5> matbeg {
+      0,
+      1,
+      2,
+      3,
+      4,
+  };
+  const std::array<int, 4> matind {};
+  std::array<double, 4> ones {};
+  ones.fill(1.0);
+  const std::array<double, 4> collb {};
+  std::array<double, 4> colub {};
+  colub.fill(5.0);
+  const std::array<double, 1> rowlb {
+      6.0,
+  };
+  const std::array<double, 1> rowub {
+      backend->infinity(),
+  };
+  const auto load = [&]
+  {
+    backend->load_problem(ncols,
+                          1,
+                          matbeg.data(),
+                          matind.data(),
+                          ones.data(),
+                          collb.data(),
+                          colub.data(),
+                          ones.data(),
+                          rowlb.data(),
+                          rowub.data());
+  };
+  load();
+
+  const auto target = [&]
+  {
+    return solver_test::native_num(
+        backend->get_native_option("SolutionTarget"));
+  };
+  const auto inside = [&]
+  {
+    int n = 0;
+    for (const double x : std::span {backend->col_solution(), ncols}) {
+      n += (x > 1e-4 && x < 5.0 - 1e-4) ? 1 : 0;
+    }
+    return n;
+  };
+
+  SolverOptions opts;
+  opts.algorithm = LPAlgo::barrier;
+  opts.presolve = false;  // presolve solves this LP alone
+  opts.threads = 1;
+  opts.crossover = CrossoverMode::none;
+  backend->apply_options(opts);
+  CHECK(target() == doctest::Approx(1.0));
+  backend->initial_solve();
+  REQUIRE(backend->is_proven_optimal());
+  CHECK(backend->obj_value() == doctest::Approx(6.0));
+  CHECK(inside() == ncols);
+  CHECK(backend->row_price()[0] == doctest::Approx(1.0));
+  CHECK_FALSE(backend->get_basis().has_value());
+
+  // The default crosses over, also after a `none` solve on the same model,
+  // whatever the algorithm.
+  opts.crossover = CrossoverMode::automatic;
+  backend->apply_options(opts);
+  CHECK(target() == doctest::Approx(0.0));
+  load();  // MindOpt does not solve an unchanged, optimal model again
+  backend->initial_solve();
+  REQUIRE(backend->is_proven_optimal());
+  CHECK(backend->obj_value() == doctest::Approx(6.0));
+  CHECK(inside() <= 1);
+  CHECK(backend->get_basis().has_value());
+
+  opts.crossover = CrossoverMode::none;
+  backend->apply_options(opts);
+  opts.algorithm = LPAlgo::dual;
+  backend->apply_options(opts);
+  CHECK(target() == doctest::Approx(0.0));
 }

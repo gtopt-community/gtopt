@@ -22,6 +22,7 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/sddp_types.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -32,7 +33,7 @@ TEST_CASE("save_cuts_parquet handles unresolvable cuts")  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 2;
   sddp_opts.convergence_tol = 1e-6;
   SDDPMethod sddp(planning_lp, sddp_opts);

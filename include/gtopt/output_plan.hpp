@@ -134,7 +134,7 @@ struct OutputPlan
     Prelude prelude {Prelude::stb};
     FactorMode factor_mode {FactorMode::none};
     bool scale_ref_is_col {true};
-    bool force_dense {false};  ///< `mark_last_dense` (integer streams)
+    bool binary_domain {false};  ///< `mark_last_binary` (status, startup)
     bool snap {false};  ///< round to the nearest integer
     bool sum {false};  ///< value = Σ span over a column list
   };

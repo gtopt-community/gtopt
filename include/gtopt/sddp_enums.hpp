@@ -2463,16 +2463,17 @@ inline constexpr auto missing_cut_var_mode_entries =
  * All modes respect `min_iterations` and `max_iterations`.
  *
  * - `gap_only`:        Converge only when the deterministic gap closes.
- * - `gap_stationary`:  Also declare convergence when the gap stops
- *                      improving.
- * - `statistical`:     Full PLP-style criterion (default).  Adds a
- *                      confidence-interval test for multi-scene problems.
+ * - `gap_stationary`:  Converge when the bounds named by
+ *                      `stationary_bound` have stalled (default); the size
+ *                      of the gap does not matter.
+ * - `statistical`:     Adds a confidence-interval test for multi-scene
+ *                      problems.
  */
 enum class ConvergenceMode : uint8_t
 {
   gap_only = 0,  ///< Deterministic gap test only
-  gap_stationary = 1,  ///< Gap + stationary gap detection
-  statistical = 2,  ///< Gap + stationary + CI (default, PLP-style)
+  gap_stationary = 1,  ///< Stalled bounds (default)
+  statistical = 2,  ///< Stalled bounds + CI (PLP-style)
 };
 
 inline constexpr auto convergence_mode_entries =
@@ -2592,7 +2593,7 @@ inline constexpr auto stationary_bound_entries =
  *            current UB is itself below the current LB, i.e. incoherent /
  *            foreign cuts).  A no-op on healthy runs.
  *
- * Default `none` (`k_default_ub_best_filter`).
+ * Default `none` (`[sddp] stationary-ub-best-filter`).
  */
 enum class UbBestFilter : uint8_t
 {
@@ -2610,13 +2611,6 @@ inline constexpr auto ub_best_filter_entries =
 {
   return std::span {ub_best_filter_entries};
 }
-
-/// THE default of `stationary_ub_best_filter` (#975).  The owner chose
-/// `stationary_bound = ub_best_lb` as the default stop rule and kept this
-/// filter opt-in: `none`.  To make `clean` the default, change it here AND
-/// in the `stationary-ub-best-filter` line of both `gtopt-defaults.conf`
-/// copies (`share/gtopt/`, `scripts/gtopt_shared/data/`).
-inline constexpr UbBestFilter k_default_ub_best_filter = UbBestFilter::none;
 
 // ─── StationaryWindowScope ─────────────────────────────────────────────────
 

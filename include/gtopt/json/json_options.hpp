@@ -90,6 +90,7 @@ struct PlanningOptionsConstructor
       OptBool output_anonymous_staging,
       OptBool output_usage_metrics,
       OptBool output_dense_integer,
+      OptBool output_dense_continuous,
       OptBool use_uid_fname,
       OptName signal_handling_str,
       OptBool time_limits_count_suspended,
@@ -185,6 +186,7 @@ struct PlanningOptionsConstructor
     opts.output_anonymous_staging = output_anonymous_staging;
     opts.output_usage_metrics = output_usage_metrics;
     opts.output_dense_integer = output_dense_integer;
+    opts.output_dense_continuous = output_dense_continuous;
     opts.use_uid_fname = use_uid_fname;
     if (signal_handling_str) {
       opts.signal_handling = gtopt::require_enum<SignalHandling>(
@@ -282,6 +284,7 @@ struct json_data_contract<PlanningOptions>
       json_bool_null<"output_anonymous_staging", OptBool>,
       json_bool_null<"output_usage_metrics", OptBool>,
       json_bool_null<"output_dense_integer", OptBool>,
+      json_bool_null<"output_dense_continuous", OptBool>,
       json_bool_null<"use_uid_fname", OptBool>,
       json_string_null<"signal_handling", OptName>,
       json_bool_null<"time_limits_count_suspended", OptBool>,
@@ -349,6 +352,7 @@ struct json_data_contract<PlanningOptions>
         opt.output_anonymous_staging,
         opt.output_usage_metrics,
         opt.output_dense_integer,
+        opt.output_dense_continuous,
         opt.use_uid_fname,
         detail::enum_to_opt_name(opt.signal_handling),
         opt.time_limits_count_suspended,

@@ -59,6 +59,7 @@
 
 #include "log_capture.hpp"
 #include "require_value.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -187,7 +188,7 @@ public:
 TEST_CASE(  // NOLINT
     "Cascade - per-level aperture_infeasibility / aperture_fcut_sharing")
 {
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.aperture_infeasibility = ApertureInfeasibilityMode::drop;
   base.aperture_fcut_sharing = false;
   const FcutTestableCascade cascade(std::move(base), CascadeOptions {});
@@ -676,7 +677,7 @@ auto run_fixture(const std::string& solver,
     edit_planning(planning);
   }
   PlanningLP plp(std::move(planning));
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = max_iterations;
   // Vertex forward trial states, as these fixtures were designed under
   // (made the training forward interior by default).
@@ -1099,7 +1100,7 @@ TEST_CASE(  // NOLINT
         /*soft_efin=*/false);
     planning.options.lp_matrix_options.solver_name = solver;
     PlanningLP plp(std::move(planning));
-    SDDPOptions base;
+    SDDPOptions base = gtopt::test::engine_sddp_options();
     base.max_iterations = 12;
     base.enable_api = false;
     base.apertures = std::nullopt;
@@ -1399,7 +1400,7 @@ TEST_CASE(  // NOLINT
   }
   SUBCASE("cascade per-level override")
   {
-    SDDPOptions base;
+    SDDPOptions base = gtopt::test::engine_sddp_options();
     base.aperture_fcut_after_drops = 3;
     const FcutTestableCascade cascade(std::move(base), CascadeOptions {});
     CascadeLevelMethod level;

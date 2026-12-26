@@ -52,6 +52,7 @@
 #include <gtopt/utils.hpp>
 
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -279,7 +280,7 @@ void ar_attach_inflow_model(Planning& planning, double phi)
                                        double convergence_tol = 1.0e-9,
                                        bool synthetic_apertures = false)
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = max_iterations;
   opts.convergence_tol = convergence_tol;
   opts.stationary_tol = 0.0;

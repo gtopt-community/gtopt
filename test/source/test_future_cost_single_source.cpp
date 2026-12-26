@@ -26,6 +26,7 @@
 #include <gtopt/sddp_types.hpp>
 
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -89,7 +90,7 @@ auto write_three_iteration_cuts(const std::string& path) -> void
 {
   planning.options.method = MethodType::sddp;
   PlanningLP planning_lp(std::move(planning));
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
   sddp_opts.enable_api = false;
   SDDPMethod sddp(planning_lp, sddp_opts);
@@ -336,7 +337,7 @@ TEST_CASE("apply_future_cost_config maps every FCF field")  // NOLINT
         .missing_cut_var_mode = MissingCutVarMode::skip_cut,
         .valuation = BoundaryCutsValuation::present_value,
     };
-    SDDPOptions o;
+    SDDPOptions o = gtopt::test::engine_sddp_options();
     apply_future_cost_config(fc, o);
     CHECK(o.boundary_cuts_file == "x.csv");
     CHECK(o.scale_alpha == doctest::Approx(1e4));
@@ -350,7 +351,7 @@ TEST_CASE("apply_future_cost_config maps every FCF field")  // NOLINT
 
   SUBCASE("sharing derives from mode when unset")
   {
-    SDDPOptions o;
+    SDDPOptions o = gtopt::test::engine_sddp_options();
     apply_future_cost_config(
         FutureCost {
             .uid = Uid {1},
@@ -371,7 +372,7 @@ TEST_CASE("apply_future_cost_config maps every FCF field")  // NOLINT
 
   SUBCASE("unset fields leave the target untouched")
   {
-    SDDPOptions o;
+    SDDPOptions o = gtopt::test::engine_sddp_options();
     o.boundary_cuts_file = "keep.csv";
     o.boundary_max_iterations = 9;
     apply_future_cost_config(FutureCost {.uid = Uid {1}, .name = "fcf"}, o);

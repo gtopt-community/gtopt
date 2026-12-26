@@ -33,6 +33,7 @@
 #include <gtopt/output_plan.hpp>
 #include <gtopt/reservoir_lp.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -83,7 +84,7 @@ struct OpcdCells
 [[nodiscard]] auto opcd_bounds(PlanningLP& planning_lp)
     -> std::pair<std::uint64_t, std::uint64_t>
 {
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 4;
   sddp_opts.convergence_tol = 1e-6;
   sddp_opts.enable_api = false;

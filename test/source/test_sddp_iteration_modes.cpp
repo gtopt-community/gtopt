@@ -33,6 +33,7 @@
 #include <gtopt/sddp_options.hpp>
 
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -63,7 +64,7 @@ auto sim_count_append_siblings(const fs::path& dir) -> int
 
 auto sim_base_options(int spread) -> SDDPOptions
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 6;
   opts.convergence_tol = 1e-4;
   opts.cut_sharing = CutSharingMode::none;

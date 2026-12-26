@@ -138,6 +138,7 @@ ALL_FULL_GLOBS: tuple[tuple[str, str], ...] = (
 #: ``(glob, tests, reason)``; checked before :data:`IGNORED_GLOBS`.
 _ELEMENT_SYNC = "scripts/gtopt_shared/tests/test_element_catalog_sync.py"
 _DEFAULTS_SYNC = "scripts/gtopt_shared/tests/test_builtin_defaults_sync.py"
+_DEFAULTS_TREE = "tools/test_defaults_tree.py"
 DOC_SYNC_TESTS: tuple[tuple[str, tuple[str, ...], str], ...] = (
     ("docs/elements/*", (_ELEMENT_SYNC,), "element reference"),
     ("docs/modelling-catalog.md", (_ELEMENT_SYNC,), "element catalogue"),
@@ -149,6 +150,8 @@ DOC_SYNC_TESTS: tuple[tuple[str, tuple[str, ...], str], ...] = (
     ),
     ("docs/planning-options.md", (_DEFAULTS_SYNC,), "option defaults table"),
     ("share/gtopt/gtopt-defaults.conf", (_DEFAULTS_SYNC,), "built-in defaults"),
+    ("share/gtopt/defaults/*", (_DEFAULTS_TREE,), "groups of the defaults"),
+    ("docs/reference/options/*", (_DEFAULTS_TREE,), "option pages"),
 )
 
 #: Paths with no tests of their own (documentation, other CI systems ...).
@@ -854,7 +857,9 @@ class Selector:
                 continue
             for test in tests:
                 if self.repo.exists(test):
-                    self.sel.python.add(test, f"{path} changed ({reason})")
+                    in_tools = test.startswith("tools/")
+                    unit = self.sel.tools if in_tools else self.sel.python
+                    unit.add(test, f"{path} changed ({reason})")
                     hit = True
         return hit
 

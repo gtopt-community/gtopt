@@ -6,6 +6,139 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-26
+
+### Added
+
+- **`gtopt_daily`: daily limits in the PCP week.**  The Maule electric
+  extraction stays under 30 m3/s of daily mean (`--maule-daily-electric`) and
+  the net drawdown of Ralco under its maximum of each day (`--daily-drawdown`,
+  operation order B-06).  Both are on; `--legacy-profile cen` turns them off.
+- **`laja_delivery_shape`** (`--irrigation-option`): irrigation deliveries of
+  the Laja free over the blocks (`per_block`, default, as PLP) or one flow per
+  stage (`stage_uniform`).  The Maule has the same choice in `res105_shape`.
+- **`gtopt_daily --instructions FILE`: daily instructions of the Coordinador.**
+  An AMPL input file with the operating instructions of the PCP week.  The
+  shipped `instrucciones_cen.tampl` has the minimum flow and load pick-up of
+  Pangue, the load pick-up of Antuco and the summer rule of Angostura (daily
+  report, section 3.4); copy it and edit it for another day.  Every
+  instruction has a description, source, date, days in force and season.
+- **`gtopt_daily --instructions`: hydro orders of 2025 and 2026.**  The shipped
+  file also has the levels of Pangue and Colbún, the flows of Pangue, the
+  constant generation of Antuco in the irrigation season, the plants without
+  CPF, CSF or CTF and the maximum power of Rapel in a flood.  New names for
+  own files: `volumen`, `volumen_a_cota`, `caudal_diario`, `reserva`, `dias`
+  and the conditions `bajo` / `sobre` of `horas`.
+- **`gtopt_daily --instructions` in every stage.**  The daily instructions also
+  hold in the later stages, in the form of each kind of stage: real hours,
+  typical period or plain load blocks.  Each instruction documents whether it
+  is exact, approximate or not applied there.  New: `etapas=`, `disponible=`,
+  `duracion_etapa()` and `--instructions-stages {all,week}` (default `all`).
+- **`gtopt_daily --instructions historial`: expired orders since 2020.**  The
+  hydro orders of 2020 to 2025 that are over, written as constraints to copy
+  when a similar one comes out, and an index (CSV) of every order of the daily
+  reports since 2020.  New name for own files: `potencia_disponible` (full
+  load).  The current file also keeps one unit of Abanico on (5 MW).
+- **`reservoir_periodic_bounds = "none"`** and
+  `plp2gtopt --typical-day-volume none`: on a periodic stage only the
+  start and end volumes of a reservoir keep their limits, as when the
+  blocks are not chronological.
+- **One file with every option default**:
+  `share/gtopt/gtopt-defaults.conf` now holds the built-in default of every
+  option of `options`, plus those of `FutureCost` and `simulation` (607
+  entries, 289 before).  An option without a built-in value has a comment
+  line that says what gtopt does when it is not given.  No default value
+  changes.  `gtopt --show-defaults` and `--options-registry-json` list the
+  new entries.
+- **Options ordered by group**: the defaults are edited in
+  `share/gtopt/defaults/<group>/<subgroup>.conf`, and
+  `tools/defaults_tree.py` assembles `gtopt-defaults.conf` from them.  gtopt
+  still reads that one file.  `docs/reference/options/` lists every option
+  with its group, the moments of a run when it applies (build, forward,
+  backward, simulation and others), and its name in the JSON, `--set`, the
+  command line, igtopt and PAMPL.
+- **`Reservoir.periodic_bounds`**: the same choice (`first_last`,
+  `last`, `none`) per reservoir, one name or one per active stage;
+  `plp2gtopt --typical-day-reservoir NAME=MODE` writes it.
+- **Ramp shared with the reserve** (`Commitment.reserve_ramp_minutes`,
+  off by default; `pbcep2gtopt --reserve-ramp-coupling`): the hourly ramp
+  used within the delivery time of the reserve, plus the reserve, stay
+  within the unit's ramp.  Outputs `reserve_ramp_up_dual` /
+  `reserve_ramp_down_dual`.
+
+### Changed
+
+- **`maule_reserve_rows = month_end` in the `agreement` irrigation model**
+  (it was `per_block`): the 129 hm3 floor of Laguna del Maule and the
+  ordinary-reserve accounts are one row per stage, on its final volume, and
+  the floor holds only in the stage that closes a month.  Per
+  block, they held on the typical day that the month repeats: a shortage at
+  its start gave SDDP cuts of up to 11.2 MUSD/hm3, now at most 0.7.
+  `--irrigation-option maule_reserve_rows=per_block` goes back.
+  The La Invernada economies use the same row, and the deficit of the Laja
+  districts is that of the stage average (`laja_district_deficit =
+  stage_average`): the agreements set volumes and mean flows of a period,
+  not blocks.
+- **The `agreement` irrigation model uses the operation tables**
+  (`operation_tables = tables`, before only in the `plp` model).  With the
+  bound rules, each month's use of the ordinary reserve of Laguna del Maule
+  was capped at the rule of the volume at the start of the month, without
+  the share of that month's inflow, so in dry years the lake stopped above
+  its 129 hm3 floor with Resolution 105 water still short.
+  `--irrigation-option operation_tables=rules` goes back.
+- **`plp2gtopt --typical-day-volume` is `auto` by default** (it was `last`):
+  it writes `Reservoir.periodic_bounds` per stage, `first_last` on a stage
+  of up to 10 days (a PLP week) and `last` on a longer one (a month), and
+  `none` in the reservoirs whose plant moves less than 1 % of the useful
+  volume in a day (El Toro and Laguna del Maule).  `gtopt_daily` applies the
+  rule to its own stages.  gtopt keeps `reservoir_periodic_bounds = last`.
+- **`plexos2gtopt --min-stable-level csv|carry`**: a unit whose minimum
+  output is zero (<= 0.01 MW) during a whole day keeps the hourly
+  minimums of its last day with one (`carry`).  Default of
+  `--source-profile cen`: the CEN PCP drops most minimums from day 3 on,
+  which let a unit be on at 0.01 MW and offer its whole range as
+  reserve.  `csv` keeps the file; generic conversions do not change.
+- **Continuous result streams are dense by default** (`gtopt`,
+  `output_dense_continuous`, default `true`): the `_sol` tables of
+  continuous columns and every `_cost` table have one row per (scenario,
+  stage, block) cell where the variable exists, 0 values included, like
+  the dual tables and the integer `_sol` tables.  A missing row now means
+  that there is no such variable in that cell (inactive element, column
+  elided by `lp_reduction`), no longer "zero".  Values that only round to
+  0 are written as 0: `output_drop_rounded_zeros` acts on sparse streams
+  only.  A stream whose values are all 0 has rows, and so a file with
+  `output_write_empty = false` too.  `FlowRight/fail_sol` / `excess_sol`
+  rebuilt from the flow column and `Generator/usage_on_sol` /
+  `usage_ramp_sol` follow the same rule.  `--set
+  output_dense_continuous=false` restores the former files.  On a CEN
+  case of 36 stages x 8 blocks the tables have 55 % more rows and the
+  same size on disk within 1 %.
+
+### Fixed
+
+- **Crash at the end of a thread that ran HiGHS** (SIGSEGV in
+  `pthread_detach`, seen in an SDDP cascade on Ubuntu 24.04, about 1 run
+  in 160): HiGHS told its worker threads to leave before detaching them.
+  gtopt now builds and ships the fork `gtopt-1.16.1-dse.9`.
+- MIP start: the elastic repair LP uses the primal feasible point of a
+  barrier that ended without a clean dual solution, as the verify LP does
+  (`dive.verify_accept_tol`), in place of a second solve with crossover.
+- MIP start: an LP relaxation whose barrier without crossover ends not
+  optimal is solved again with crossover, before the algorithm fallbacks (a
+  simplex from scratch without presolve).
+- **CLP / CBC with `algorithm = barrier`**: gtopt cannot run the CLP
+  barrier and runs the primal simplex.  It now says so in one warning, and
+  `barrier_eps` no longer changes the dual tolerance of the simplex.
+- **MindOpt with `crossover = none`**: gtopt sent a value that MindOpt
+  2.3.0 refuses, so the crossover still ran, without a warning.  The solve
+  now stops at the interior point.  The SDDP passes that choose `none`
+  themselves get this too.
+- MIP start: a repair sub-MIP proven infeasible is solved again with the
+  integers one row further free, within the same time limit
+  (`dive.sub_mip_time_limit`).  When nothing more can be freed, those
+  integers go back to the first candidate and are held, and the elastic
+  repair rounds run once more on the others.
+
 ## [1.5.0] - 2026-12-25
 
 GTOpt 1.5.0 strengthens the numerical core, power-system security and
@@ -1922,6 +2055,18 @@ each default that moved.
 
 ### Fixed
 
+- **`gtopt_daily`: rows that name a plant count all its units.**  With the
+  hydro plants split in units, the anchors of the irrigation agreements
+  (El Toro, Cipreses) and the minimum flows of Pangue and Machicura counted
+  the first unit only: the other units used water without any right.
+- **`plexos2gtopt`: units out for maintenance stay in the rows.**  The rows of
+  a plant (Ralco daily budget, Pangue daily minimum, ...) name every unit; a
+  row whose units are all out is still inactive.
+- **`gtopt_daily`: opening balance of the irrigation accounts.**  A case that
+  starts with a month, a year or an irrigation season opened its accounts with
+  what was left of the period before; they now start renewed, as in PLP.  The
+  ordinary-reserve rights of the Maule are read from the PLP results too.
+  `coarsen` moves the stage lists of the operation tables to the new stages.
 - **`tools/setup_sandbox.sh`** reported the Python dependencies as installed
   when the installation had failed (no root).  It now installs pandas,
   pyarrow, numpy and pynacl in the user site and stops if they cannot be imported.
@@ -11616,7 +11761,9 @@ The detailed list of changes follows.
   tests for `sddp_cut_io`, `sddp_monitor`, battery expansion, reservoir
   efficiency, variable scaling, and enum options.
 
-[Unreleased]: https://github.com/gtopt-community/gtopt/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/gtopt-community/gtopt/compare/v1.5.1...HEAD
+[1.5.1]: https://github.com/gtopt-community/gtopt/compare/v1.5.0...v1.5.1
+[1.5.0]: https://github.com/gtopt-community/gtopt/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/gtopt-community/gtopt/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/gtopt-community/gtopt/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/gtopt-community/gtopt/compare/v1.1.0...v1.2.0

@@ -43,6 +43,7 @@
 #include <gtopt/system.hpp>
 #include <gtopt/system_file_loader.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "test_csv_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -819,7 +820,7 @@ TEST_CASE("CascadePlanningMethod: level ampl rebuilds level 0")  // NOLINT
               },
       },
   };
-  SDDPOptions sddp;
+  SDDPOptions sddp = gtopt::test::engine_sddp_options();
   sddp.max_iterations = 5;
   sddp.convergence_tol = 1e-6;
   sddp.apertures = std::vector<Uid> {};

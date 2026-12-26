@@ -23,6 +23,7 @@ from typing import Any
 import pandas as pd
 import pytest
 
+from gtopt_shared.output_reader import read_stream_pandas
 from gtopt_shared.testing.planning_json import load_case_system
 
 from plp2gtopt.tests.test_irrigation_e2e import (  # pylint: disable=unused-import
@@ -335,6 +336,45 @@ def test_laja_qdefm_per_hydrology_builds_and_solves(gtopt, tmp_path):
             stage,
             q,
         )
+
+
+def test_delivery_shape_of_both_agreements(gtopt, tmp_path):
+    """One irrigation flow per stage in the Laja and in the Maule solves,
+    and the physical intakes then take the same flow in every block."""
+    out = _convert(
+        tmp_path,
+        "--irrigation-option",
+        "laja_delivery_shape=stage_uniform",
+        "--irrigation-option",
+        "res105_shape=stage_uniform",
+    )
+    rights = load_case_system(out / f"{out.name}.json")["flow_right_array"]
+    uniform = [fr["name"] for fr in rights if fr.get("flow_mode") == "stage_uniform"]
+    assert "maule_resolucion_105" in uniform
+    assert any(name.endswith("_1o_reg") for name in uniform)
+    _solve(gtopt, out)
+    shapes = _intake_shapes(out)
+    assert shapes, "no intake tied to a delivery"
+    for name, spread in shapes.items():
+        assert spread == pytest.approx(0.0, abs=1e-3), name
+
+
+def _intake_shapes(case: Path) -> dict[str, float]:
+    """Largest spread over the blocks of a stage [m3/s] of each intake."""
+    text = "".join((case / f"{a}.pampl").read_text("utf-8") for a in ("laja", "maule"))
+    rows = re.findall(
+        r"constraint dist_anclaje_\S+ .*?flow_right\('([^']+)'\)\.flow =", text, re.S
+    )
+    rights = load_case_system(case / f"{case.name}.json")["flow_right_array"]
+    uid = {fr["name"]: fr["uid"] for fr in rights}
+    sol = read_stream_pandas(case / "results", "FlowRight/flow_sol")
+    out: dict[str, float] = {}
+    for name in rows:
+        own = sol[sol["uid"] == uid[name]]
+        cells = own.groupby(["scenario", "stage"])["value"]
+        if len(own):
+            out[name] = float((cells.max() - cells.min()).max())
+    return out
 
 
 def test_laja_primary_demand_per_hydrology(gtopt, tmp_path):

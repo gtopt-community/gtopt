@@ -60,6 +60,7 @@
 
 #include "json_parse_helpers.hpp"
 #include "require_value.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "test_paths.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -257,7 +258,7 @@ struct CaseConfig
     accept_price = sddp_method->sddp_options().forward_accept_price;
   }
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 1;
   opts.elastic_filter_mode = cfg.elastic_mode;
   opts.multi_cut_threshold = cfg.multi_cut_threshold;
@@ -1005,7 +1006,7 @@ TEST_CASE(  // NOLINT
     "(internal #1029)")
 {
   PlanningLP plp(test_json::planning_from_json(kChainJson));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 1;
   opts.elastic_filter_mode = ElasticFilterMode::elastic_recursive;
   opts.multi_cut_threshold = -1;

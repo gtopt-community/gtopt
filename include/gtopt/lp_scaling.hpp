@@ -32,6 +32,7 @@
 #include <vector>
 
 #include <gtopt/basic_types.hpp>  // Index
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/lp_matrix_enums.hpp>  // LpEquilibrationMethod
 #include <gtopt/sparse_col.hpp>  // ColIndex
 #include <gtopt/sparse_row.hpp>  // RowIndex
@@ -294,17 +295,19 @@ struct ScalingState
   /// `LpMatrixOptions::pin_logic_rows` at load_flat() time: `add_row` /
   /// `add_rows` skip the per-row normalisation of `SparseRow::pin_scale`
   /// rows while it is on.
-  bool pin_logic_rows {false};  // LpMatrixOptions::default_pin_logic_rows
+  bool pin_logic_rows {DefaultRef<bool> {"lp-matrix", "pin-logic-rows"}};
   /// `LpMatrixOptions::drop_tiny_cut_coeffs` at load_flat() time:
   /// `add_row` / `add_rows` drop (with a valid bound relaxation) cut-row
   /// coefficients whose LP magnitude is below the validator's tiny
   /// threshold.
-  bool drop_tiny_cut_coeffs {true};  // ::default_drop_tiny_cut_coeffs
+  bool drop_tiny_cut_coeffs {
+      DefaultRef<bool> {"lp-matrix", "drop-tiny-cut-coeffs"},
+  };
   /// `LpMatrixOptions::cut_coeff_raw_rel_eps` at load_flat() time: the
   /// LP-raw (scaled) relative floor of `filter_cut_row` (0 = off).
   double cut_coeff_raw_rel_eps {
-      1e-9,
-  };  // LpMatrixOptions::default_cut_coeff_raw_rel_eps
+      DefaultRef<double> {"lp-matrix", "cut-coeff-raw-rel-eps"},
+  };
   /// Moved from flatten.  `shared_ptr` so shallow clones can share
   /// it with the source instead of value-copying — see `CloneKind`.
   /// Mutated only via `load_flat` (source-side, before any clones)

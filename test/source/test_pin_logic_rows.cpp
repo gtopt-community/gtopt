@@ -164,7 +164,7 @@ TEST_CASE("LinearProblem::flatten honours SparseRow::pin_scale")  // NOLINT
   };
 
   // Opt-in: unset means off.
-  static_assert(!LpMatrixOptions::default_pin_logic_rows);
+  CHECK_FALSE(LpMatrixOptions::default_pin_logic_rows.value());
   CHECK_FALSE(LinearInterface {}.pin_logic_rows());
 
   for (const auto method :

@@ -52,6 +52,7 @@
 #include <gtopt/validate_planning.hpp>
 
 #include "lp_file_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -221,7 +222,7 @@ void vs_single_phase(Planning& planning)
 
 [[nodiscard]] SDDPOptions vs_sddp_opts()
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 10;
   opts.convergence_tol = 1.0e-9;
   opts.stationary_tol = 0.0;

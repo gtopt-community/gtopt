@@ -35,6 +35,7 @@
 #include <gtopt/sparse_col.hpp>
 #include <gtopt/state_variable.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "solver_test_helpers.hpp"
 
@@ -73,7 +74,7 @@ TEST_CASE(
       LpEquilibrationMethod::none;
 
   PlanningLP plp(std::move(planning));
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 10;
   sddp_opts.convergence_tol = 1e-4;
   sddp_opts.enable_api = false;
@@ -122,7 +123,7 @@ TEST_CASE(
   };
 
   PlanningLP plp(std::move(planning));
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   // var_scale=10 needs more iterations than the vanilla 2-phase test
   // because the per-iteration LB step is geometrically smaller.
   sddp_opts.max_iterations = 50;
@@ -453,7 +454,7 @@ TEST_CASE("SDDPMethod 2-phase pi convention - cut row dual sanity")  // NOLINT
       LpEquilibrationMethod::none;
 
   PlanningLP plp(std::move(planning));
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 5;
   sddp_opts.convergence_tol = 1e-6;
   sddp_opts.enable_api = false;
@@ -535,7 +536,7 @@ TEST_CASE("SDDPMethod 2-phase pi convention - var_scale invariance")  // NOLINT
     };
 
     PlanningLP plp(std::move(planning));
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     // Tight tolerance + generous iteration budget so both runs land
     // at the same converged optimum regardless of var_scale-induced
     // solver-path differences in the LP backend.
@@ -601,7 +602,7 @@ TEST_CASE("SDDPMethod 2-phase pi convention - ruiz consistency")  // NOLINT
     planning.options.lp_matrix_options.equilibration_method = method;
 
     PlanningLP plp(std::move(planning));
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 50;
     sddp_opts.convergence_tol = 1e-3;
     sddp_opts.enable_api = false;
@@ -730,7 +731,7 @@ TEST_CASE(
     }
 
     PlanningLP plp(std::move(planning));
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = max_iters;
     opts.convergence_tol = 1e-6;
     // Strict gap-only convergence + bootstrap floor — post-2026-05

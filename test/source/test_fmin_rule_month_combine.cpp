@@ -55,6 +55,7 @@
 #include <gtopt/waterway_lp.hpp>
 
 #include "lp_file_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -235,7 +236,7 @@ void mc_apply_aperture(SystemLP& sys, double q)
 
 [[nodiscard]] SDDPOptions mc_sddp_opts(ApertureChunkMode mode)
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 15;
   opts.convergence_tol = 1.0e-9;
   opts.stationary_tol = 0.0;

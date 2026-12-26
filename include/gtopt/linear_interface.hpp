@@ -2546,11 +2546,10 @@ public:
    * `LpMatrixOptions::validation`.  Mutates only `m_validation_options_`;
    * existing accumulator state is preserved.
    */
-  constexpr void set_validation_options(LpValidationOptions opts) noexcept
+  void set_validation_options(const LpValidationOptions& opts) noexcept
   {
-    // LpValidationOptions is trivially copyable — std::move would be a
-    // no-op (flagged by hicpp/performance-move-const-arg).
-    m_validation_options_ = opts;
+    // Resolved here: the hot paths read these options per coefficient.
+    m_validation_options_ = opts.resolved();
   }
 
   /**

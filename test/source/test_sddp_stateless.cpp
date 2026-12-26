@@ -34,6 +34,7 @@
 
 #include "json_parse_helpers.hpp"
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "test_paths.hpp"
 #include "tmp_dir_helpers.hpp"
@@ -147,7 +148,7 @@ constexpr std::string_view kStatelessJson = R"({
 
 [[nodiscard]] SDDPOptions stateless_opts(StatelessMode mode)
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 20;
   opts.convergence_tol = 1e-6;
   opts.enable_api = false;
@@ -292,7 +293,7 @@ TEST_CASE(  // NOLINT
 
 TEST_CASE("evaluate_convergence_check - stateless exact gap")  // NOLINT
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.min_iterations = 1;
   SDDPIterationResult ir {
       .iteration_index = IterationIndex {1},

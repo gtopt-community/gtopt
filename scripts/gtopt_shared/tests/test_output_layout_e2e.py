@@ -5,8 +5,8 @@ The 2 scenes x 2 phases tiny hydro case is solved with the default
 writer and with every layout option set to the former writer
 (``output_row_group_rows=0``, ``output_key_encoding=dictionary``,
 ``output_value_encoding=byte_stream_split``,
-``output_compression_level=0``, ``output_drop_rounded_zeros=false``,
-``output_write_empty=true``).  Checked with pyarrow alone:
+``output_compression_level=0``, ``output_dense_continuous=false``,
+``output_drop_rounded_zeros=false``, ``output_write_empty=true``).  Checked with pyarrow alone:
 
 - the non-zero rows of every stream are identical;
 - the default key columns are DELTA_BINARY_PACKED (readable by pyarrow);
@@ -14,6 +14,8 @@ writer and with every layout option set to the former writer
   groups the ``phase`` statistics let a filtered read skip the others;
 - every stream keeps its file by default; ``output_write_empty=false``
   leaves no footer-only (zero-row) file;
+- the default continuous streams are dense: the sparse ones
+  (``output_dense_continuous=false``) plus their zero rows;
 - ``output_precision=bits`` stays within its documented bound.
 """
 
@@ -39,6 +41,7 @@ _FORMER = (
     "output_key_encoding=dictionary",
     "output_value_encoding=byte_stream_split",
     "output_compression_level=0",
+    "output_dense_continuous=false",
     "output_drop_rounded_zeros=false",
     "output_write_empty=true",
 )
@@ -112,6 +115,34 @@ def test_default_layout_matches_former_writer(tmp_path: Path) -> None:
     former = next(f for f in _files(old) if "balance_dual" in str(f))
     assert "RLE_DICTIONARY" in _column_encodings(former, "uid")
     assert "BYTE_STREAM_SPLIT" in _column_encodings(former, "value")
+
+
+@_NEEDS_GTOPT
+def test_dense_continuous_adds_only_zero_rows(tmp_path: Path) -> None:
+    case = _write_case(tmp_path / "case")
+    dense = orr.open_results(_solve(case, tmp_path / "dense", ()))
+    sparse = orr.open_results(
+        _solve(case, tmp_path / "sparse", ("output_dense_continuous=false",))
+    )
+    added = 0
+    for stream in dense.streams():
+        cells: list[dict[tuple[int, ...], float]] = []
+        for res in (dense, sparse):
+            table = res.read(stream)
+            assert table is not None, stream
+            keys = [k for k in _KEYS if k in table.column_names]
+            rows = list(zip(*(table.column(k).to_pylist() for k in keys), strict=True))
+            assert len(rows) == len(set(rows)), stream  # one row per cell
+            values = table.column("value").to_pylist()
+            cells.append(dict(zip(rows, values, strict=True)))
+        full, short = cells[0], cells[1]
+        assert short.items() <= full.items(), stream
+        extra = full.keys() - short.keys()
+        assert all(full[k] == 0 for k in extra), stream
+        if stream.endswith("_dual"):
+            assert not extra, stream
+        added += len(extra)
+    assert added > 0
 
 
 @_NEEDS_GTOPT

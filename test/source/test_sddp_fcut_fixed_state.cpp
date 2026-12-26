@@ -56,6 +56,7 @@
 
 #include "fixture_helpers.hpp"
 #include "require_value.hpp"
+#include "sddp_engine_test_options.hpp"
 
 using namespace gtopt;
 
@@ -196,7 +197,7 @@ using gtopt::test_fixtures::make_uniform_stages;
 [[nodiscard]] auto knob_opts(ElasticFilterMode mode, int max_iterations)
     -> SDDPOptions
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = max_iterations;
   opts.convergence_tol = 1.0e-6;
   opts.cut_sharing = CutSharingMode::none;

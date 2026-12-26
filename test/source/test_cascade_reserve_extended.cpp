@@ -27,6 +27,7 @@
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/sddp_method.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "xres_sddp_case.hpp"
 
 using namespace gtopt;
@@ -78,7 +79,7 @@ TEST_CASE("Cascade extended reserves: per-level reserve options")  // NOLINT
   c.model_options_extra = R"(, "reserve_shortage_cost": 50)";
   PlanningLP plp(xres_planning(c));
 
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.max_iterations = 200;
   base.convergence_tol = 1.0e-8;
   base.convergence_mode = ConvergenceMode::gap_only;

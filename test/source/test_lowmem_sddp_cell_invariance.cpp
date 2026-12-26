@@ -43,6 +43,7 @@
 #include <gtopt/sddp_options.hpp>
 
 #include "lp_state_dump.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -160,7 +161,7 @@ RunTrace run_trace(LowMemoryMode mode,
   auto planning = make_update_lp_hydro_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = iters;
   opts.min_iterations = iters;
   opts.convergence_tol = 0.0;
@@ -270,7 +271,7 @@ ForgetTrace run_then_forget(LowMemoryMode mode, int iters, int forget_iters)
   auto planning = make_update_lp_hydro_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = iters;
   opts.min_iterations = iters;
   opts.convergence_tol = 0.0;
@@ -344,7 +345,7 @@ namespace
 
 SDDPOptions forget_opts(LowMemoryMode mode, int iters)
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = iters;
   opts.min_iterations = iters;
   opts.convergence_tol = 0.0;
@@ -430,7 +431,7 @@ std::vector<CascadeLevelStats> run_cascade(LowMemoryMode mode)
   auto planning = make_update_lp_hydro_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.max_iterations = 6;
   base.min_iterations = 1;
   base.convergence_tol = 1e-6;

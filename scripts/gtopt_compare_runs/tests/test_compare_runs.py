@@ -68,6 +68,27 @@ def _console() -> tuple[Console, io.StringIO]:
 # ── self comparison ────────────────────────────────────────────────────
 
 
+def test_dense_run_equals_sparse_run(tmp_path: Path) -> None:
+    """Zero rows (``output_dense_continuous``) are no difference: neither the
+    zero cells of a shared element nor an element at 0 in every cell."""
+    sparse = _run_dir(tmp_path, "sparse")
+    dense = _run_dir(tmp_path, "dense")
+    path = dense.joinpath(*GEN)
+    df = pd.read_parquet(path)
+    idle = int(df["uid"].iloc[0])
+    keep = df[df["uid"] != idle]
+    zeros = df[df["uid"] == idle].assign(value=0.0)
+    for out, frame in ((sparse, keep), (dense, pd.concat([keep, zeros]))):
+        target = out.joinpath(*GEN)
+        shutil.rmtree(target)
+        frame.to_parquet(target, index=False)
+    rep = compare_runs(Run.load(sparse), Run.load(dense), CompareOptions())
+    gen = rep.stream("Generator/generation_sol")
+    assert gen is not None and rep.passed
+    assert not gen.only_a and not gen.only_b
+    assert gen.n_b == gen.n_a + 1
+
+
 @pytest.mark.parametrize("layout", ["hive", "parquet", "csv"])
 def test_self_comparison_is_zero(tmp_path: Path, layout: str) -> None:
     a = _run_dir(tmp_path, "a", layout)

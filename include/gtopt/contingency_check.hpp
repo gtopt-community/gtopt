@@ -35,6 +35,7 @@
 #include <string>
 #include <string_view>
 
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/error.hpp>
 #include <gtopt/solver_options.hpp>
 
@@ -84,23 +85,26 @@ enum class ContingencyIslanding : std::uint8_t
 /// Parsed and validated `contingency_*` model options.
 struct ContingencyConfig
 {
-  ContingencyMode mode {ContingencyMode::off};
-  ContingencyAuto auto_list {ContingencyAuto::none};
-  double min_kv {0.0};  ///< 0 = no voltage filter
-  ContingencyScreening screening {ContingencyScreening::lazy};
-  ContingencyRating rating {ContingencyRating::ste};
-  double penalty {0.0};  ///< 0 = hard rows
-  double tolerance {0.1};  ///< MW
-  int max_rows_per_round {5};  ///< per block
-  int max_rounds {20};
-  double lodf_threshold {1e-4};
-  ContingencyIslanding islanding {ContingencyIslanding::skip};
+  ContingencyMode mode {};
+  ContingencyAuto auto_list {};
+  double min_kv {};  ///< 0 = no voltage filter
+  ContingencyScreening screening {};
+  ContingencyRating rating {};
+  double penalty {};  ///< 0 = hard rows
+  double tolerance {
+      DefaultRef<double> {"model", "contingency-tolerance"}};  ///< MW
+  int max_rows_per_round {DefaultRef<int> {
+      "model", "contingency-max-rows-per-round"}};  ///< per block
+  int max_rounds {DefaultRef<int> {"model", "contingency-max-rounds"}};
+  double lodf_threshold {
+      DefaultRef<double> {"model", "contingency-lodf-threshold"}};
+  ContingencyIslanding islanding {};
   /// Corrective redispatch window τ [min]: 0 = reserve-only recourse
   /// (Arroyo & Galiana), > 0 = immediate STE check + ramp-capped recourse
   /// (NTSyCS Art. 5-30, e.g. 15 min).
-  double corrective_minutes {0.0};
+  double corrective_minutes {};
   /// Post-window rating in corrective mode (lte when τ > 0, else rating).
-  ContingencyRating post_rating {ContingencyRating::ste};
+  ContingencyRating post_rating {};
 
   /// Parse the options; the error names the offending option and its
   /// valid values (rejects `contingency_islanding = shed`).

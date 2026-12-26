@@ -1,0 +1,264 @@
+{
+  "doc": "--set paths written by each gtopt command-line flag. An empty list: the flag has no option in the planning JSON.",
+  "flags": {
+    "algorithm": [
+      "solver_options.algorithm"
+    ],
+    "allow-external-plugins": [],
+    "allow-oversupply": [
+      "model_options.allow_oversupply"
+    ],
+    "aperture-chunk-mode": [
+      "sddp_options.aperture_chunk_mode"
+    ],
+    "aperture-chunk-size": [
+      "sddp_options.aperture_chunk_size"
+    ],
+    "aperture-failure-dump": [
+      "sddp_options.aperture_failure_dump"
+    ],
+    "aperture-failure-dump-max": [
+      "sddp_options.aperture_failure_dump_max"
+    ],
+    "aperture-rescue": [
+      "sddp_options.aperture_rescue"
+    ],
+    "aperture-timeout-retry": [
+      "sddp_options.aperture_timeout_retry"
+    ],
+    "async-logger": [],
+    "bidder-keys-dir": [
+      "integrity_options.bidder_keys_dir"
+    ],
+    "build-mode": [
+      "build_mode"
+    ],
+    "check-options": [],
+    "check-solvers": [],
+    "config": [],
+    "constraint-mode": [
+      "constraint_mode"
+    ],
+    "cpu-factor": [
+      "sddp_options.pool_cpu_factor"
+    ],
+    "cpu-quota": [],
+    "cut-directory": [
+      "sddp_options.cut_directory"
+    ],
+    "decrypt-key-file": [
+      "integrity_options.decrypt_key_file"
+    ],
+    "deterministic": [
+      "integrity_options.deterministic"
+    ],
+    "dump-case": [],
+    "encrypt-outputs": [
+      "integrity_options.encrypt_outputs"
+    ],
+    "fcut-log": [
+      "sddp_options.fcut_log"
+    ],
+    "help": [],
+    "hot-start": [
+      "sddp_options.cut_recovery_mode"
+    ],
+    "infeasibility-dump-after": [
+      "sddp_options.infeasibility_dump_after"
+    ],
+    "input-directory": [
+      "input_directory"
+    ],
+    "input-format": [
+      "input_format"
+    ],
+    "input-verify": [
+      "integrity_options.input_verify"
+    ],
+    "json-file": [],
+    "json-lenient": [],
+    "json-schema": [],
+    "list-ampl-options": [],
+    "list-dialects": [],
+    "list-linear-solvers": [],
+    "log-async-policy": [],
+    "log-directory": [
+      "log_directory"
+    ],
+    "log-flush-interval": [],
+    "low-memory": [
+      "sddp_options.low_memory_mode"
+    ],
+    "lp-coeff-ratio": [
+      "lp_matrix_options.lp_coeff_ratio_threshold"
+    ],
+    "lp-compression": [
+      "lp_compression"
+    ],
+    "lp-debug": [
+      "lp_debug"
+    ],
+    "lp-dump-backward": [
+      "lp_debug",
+      "log_directory",
+      "sddp_options.lp_debug_passes"
+    ],
+    "lp-error": [
+      "lp_error"
+    ],
+    "lp-file": [],
+    "lp-format": [],
+    "lp-label-style": [
+      "model_options.lp_label_style"
+    ],
+    "lp-only": [
+      "lp_only"
+    ],
+    "lp-reduction": [
+      "model_options.lp_reduction"
+    ],
+    "lp-scales": [
+      "lp_scales"
+    ],
+    "malloc-thp": [],
+    "manifest": [
+      "integrity_options.manifest"
+    ],
+    "matrix-eps": [],
+    "memory-checksum": [
+      "sddp_options.memory_checksum"
+    ],
+    "memory-limit": [
+      "sddp_options.pool_memory_limit_mb"
+    ],
+    "memory-quota": [],
+    "memory-saving": [
+      "sddp_options.low_memory_mode"
+    ],
+    "merge-rule": [],
+    "mip-gap": [
+      "solver_options.mip_gap"
+    ],
+    "mip-start": [
+      "monolithic_options.mip_start.enabled"
+    ],
+    "naming-dialect": [
+      "model_options.naming_dialect"
+    ],
+    "no-async-logger": [],
+    "no-line-losses": [
+      "model_options.use_line_losses",
+      "model_options.line_losses_override"
+    ],
+    "no-lp-reduction": [
+      "model_options.lp_reduction"
+    ],
+    "no-mip": [
+      "model_options.continuous_phases"
+    ],
+    "no-scale": [
+      "model_options.scale_objective",
+      "model_options.scale_theta",
+      "model_options.scale_loss_link",
+      "model_options.auto_scale",
+      "lp_matrix_options.equilibration_method"
+    ],
+    "options-registry-json": [],
+    "output-cert": [
+      "integrity_options.output_cert"
+    ],
+    "output-compression": [
+      "output_compression"
+    ],
+    "output-directory": [
+      "output_directory"
+    ],
+    "output-format": [
+      "output_format"
+    ],
+    "plugin-allowlist": [],
+    "plugin-check": [],
+    "plugin-trust": [],
+    "policy": [
+      "integrity_options.policy_file"
+    ],
+    "price-convention": [
+      "model_options.price_convention"
+    ],
+    "pricing-mode": [
+      "model_options.pricing_mode"
+    ],
+    "quiet": [],
+    "recover": [
+      "sddp_options.recovery_mode"
+    ],
+    "redact-paths": [],
+    "root-basis-cache": [
+      "monolithic_options.mip_start.root_basis_cache_file"
+    ],
+    "sandbox-no-symlinks": [],
+    "sandbox-read-root": [],
+    "sandbox-root": [],
+    "sddp-convergence-tol": [
+      "sddp_options.convergence_tol"
+    ],
+    "sddp-cpu-factor": [
+      "sddp_options.pool_cpu_factor"
+    ],
+    "sddp-elastic-mode": [
+      "sddp_options.elastic_mode"
+    ],
+    "sddp-elastic-penalty": [
+      "sddp_options.elastic_penalty"
+    ],
+    "sddp-max-iterations": [
+      "sddp_options.max_iterations"
+    ],
+    "sddp-min-iterations": [
+      "sddp_options.min_iterations"
+    ],
+    "sddp-num-apertures": [
+      "sddp_options.num_apertures"
+    ],
+    "security-checks": [
+      "integrity_options.security_checks"
+    ],
+    "set": [],
+    "show-defaults": [],
+    "signal-handling": [
+      "signal_handling"
+    ],
+    "solve-mps": [],
+    "solver": [],
+    "solver-param-allowlist": [],
+    "solvers": [],
+    "stats": [],
+    "strict-loader": [],
+    "swap-growth": [
+      "sddp_options.pool_swap_growth_mb"
+    ],
+    "swap-limit": [
+      "sddp_options.pool_max_process_swap_mb"
+    ],
+    "system-file": [],
+    "threads": [
+      "solver_options.threads"
+    ],
+    "time-limit": [
+      "solver_options.time_limit"
+    ],
+    "trace-log": [],
+    "use-kirchhoff": [
+      "model_options.use_kirchhoff"
+    ],
+    "use-single-bus": [
+      "model_options.use_single_bus"
+    ],
+    "verbose": [],
+    "verify-binary": [],
+    "version": [],
+    "write-out": [
+      "write_out"
+    ]
+  }
+}

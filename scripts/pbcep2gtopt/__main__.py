@@ -100,6 +100,14 @@ def make_parser() -> argparse.ArgumentParser:
         ),
     )
     p.add_argument(
+        "--reserve-ramp-coupling",
+        action="store_true",
+        help=(
+            "the hourly ramp and the reserve of a unit share its ramp in "
+            "--reserve-minutes (default: off, each has its own limit)"
+        ),
+    )
+    p.add_argument(
         "--noload-co2",
         action="store_true",
         help=(
@@ -126,6 +134,8 @@ def validate(args: argparse.Namespace) -> str | None:
             f"--subperiods must divide {SUBPERIODS_PER_HOUR} "
             f"(1, 2, 3, 4, 6 or 12), got {args.subperiods}"
         )
+    if args.reserve_ramp_coupling and args.reserve_minutes <= 0:
+        return "--reserve-ramp-coupling needs --reserve-minutes > 0"
     return None
 
 
@@ -149,6 +159,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             reserve_shortage_cost=args.reserve_shortage_cost,
             noload_co2=args.noload_co2,
             reserve_minutes=args.reserve_minutes,
+            reserve_ramp_coupling=args.reserve_ramp_coupling,
         )
         case = build_case(data, opts)
     except (DatasetError, ValueError, OSError) as exc:

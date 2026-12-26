@@ -58,6 +58,10 @@ Rules:
   their own last day;
 * rows with a ``<variable>_prev`` term are hourly ramps: the change of a
   block mean is not bounded by the hourly ramp, so they are switched off;
+* the limits of ``--instructions`` are written again for the new blocks
+  (``gtopt_daily.instructions``).  In a case without the ``.tampl`` copy they
+  keep the blocks whose hours all have the limit; without one, or for a limit
+  on a day, they are off;
 * daily rows that count start-ups or shut-downs (a crew limit) are
   switched off too: a block that joins the same hours of several days has
   no start or stop to count.  The hourly week MIP keeps them.
@@ -87,8 +91,14 @@ from gtopt_daily.calendar import (
     set_periodic_storage,
 )
 from gtopt_daily.day_types import DayTypes, block_demand, classify_days, day_profiles
+from gtopt_daily.instructions import FILE_MARK, rewrite_instructions
 from gtopt_daily.uc_grid import day_cells, parse_day_grid
-from gtopt_shared.agreement_files import agreement_files, split_agreements
+from gtopt_shared.cyclic_reservoirs import refresh_auto_bounds
+from gtopt_shared.agreement_files import (
+    MONTH_END_LIST,
+    agreement_files,
+    split_agreements,
+)
 from gtopt_shared.case_files import merge_system_files
 from gtopt_shared.dataframe import int32_table
 from gtopt_shared.json_input import load_json
@@ -181,6 +191,12 @@ class CoarsenReport:
     mixed_status: dict[str, int] = field(default_factory=dict)
     ramp_rows_off: list[str] = field(default_factory=list)
     start_rows_off: list[str] = field(default_factory=list)
+    #: limits by hour (``--instructions``) that lose the blocks they cut
+    hour_rows_cut: list[str] = field(default_factory=list)
+    #: limits by hour or by day that no week block can hold
+    hour_rows_off: list[str] = field(default_factory=list)
+    #: ``--instructions`` written again for the new blocks
+    instructions: list[dict[str, Any]] = field(default_factory=list)
     end_rows_moved: int = 0
     weekly_budgets: list[str] = field(default_factory=list)
     #: ``workday_holiday``: how the days were typed; periodic_storage note
@@ -489,6 +505,8 @@ def _coarsen_inline(
     value: Any, bm: BlockMap, rep: CoarsenReport, name: str = ""
 ) -> Any:
     """Inline lists of one element, recursively; *name* = the field."""
+    if name == "periodic_bounds":  # one name per stage: refresh_auto_bounds
+        return value
     if _is_stage_block(value, bm):
         rep.inline_lists += 1
         # the blocks of one group have the same duration
@@ -511,12 +529,21 @@ def _coarsen_inline(
     return value
 
 
-def remap_block_ranges(text: str, bm: BlockMap, rep: CoarsenReport) -> str:
-    """Rewrite the ``stage in`` / ``block in`` ranges of *text*."""
+def remap_block_ranges(
+    text: str, bm: BlockMap, rep: CoarsenReport, *, exact: bool = True
+) -> str:
+    """Rewrite the ``stage in`` / ``block in`` ranges of *text*.
+
+    A range that cuts a week block is an error, unless not *exact* (the
+    statement is inactive and its hours do not matter).
+    """
 
     def numbers(m: re.Match[str]) -> set[int]:
-        nums = [int(x) for x in re.findall(r"\d+", m.group(1))]
-        return set(nums if m.group(1).startswith("{") else range(nums[0], nums[1] + 1))
+        """``7``, ``1..5`` and ``{1, 5..10}``."""
+        out: set[int] = set()
+        for a, b in re.findall(r"(\d+)(?:\s*\.\.\s*(\d+))?", m.group(1)):
+            out.update(range(int(a), int(b or a) + 1))
+        return out
 
     def sub_stage(m: re.Match[str]) -> str:
         wanted = numbers(m)
@@ -539,7 +566,7 @@ def remap_block_ranges(text: str, bm: BlockMap, rep: CoarsenReport) -> str:
             if set(bm.members[last]) != wanted:
                 rep.end_rows_moved += 1
             return f"block in {{{last}}}"
-        if any(not wanted.issuperset(bm.members[b]) for b in new):
+        if exact and any(not wanted.issuperset(bm.members[b]) for b in new):
             one_end = len(wanted) == 1 and wanted == {bm.members[new[0]][-1]}
             if not (one_end and ".efin" in text):
                 raise ValueError(
@@ -552,16 +579,47 @@ def remap_block_ranges(text: str, bm: BlockMap, rep: CoarsenReport) -> str:
     return _STAGE_RX.sub(sub_stage, _RANGE_RX.sub(sub, text))
 
 
+def _whole_blocks(stmt: str, name: str, bm: BlockMap, rep: CoarsenReport) -> str:
+    """A limit by hour keeps the week blocks whose hours all have it.
+
+    A block that joins hours with and without the limit has one mean flow or
+    power, which the limit does not bound.  Without a whole block, or for a
+    limit on the sum of a day, the row is made inactive.
+    """
+    m = _RANGE_RX.search(stmt)
+    if m is None:
+        return stmt
+    wanted: set[int] = set()
+    for a, b in re.findall(r"(\d+)(?:\s*\.\.\s*(\d+))?", m.group(1)):
+        wanted.update(range(int(a), int(b or a) + 1))
+    touched = {bm.new_of[b] for b in wanted if b in bm.new_of}
+    whole = [b for b in sorted(touched) if wanted.issuperset(bm.members[b])]
+    if "in day}" in stmt or not whole:
+        rep.hour_rows_off.append(name)
+        return re.sub(r"^constraint\b", "inactive constraint", stmt, flags=re.M)
+    if len(whole) < len(touched):
+        rep.hour_rows_cut.append(name)
+        hours = ", ".join(str(h) for b in whole for h in sorted(bm.members[b]))
+        return stmt[: m.start()] + f"block in {{{hours}}}" + stmt[m.end() :]
+    return stmt
+
+
 def _coarsen_pampl(text: str, bm: BlockMap, rep: CoarsenReport) -> str:
     """One PAMPL file: ranges per statement, ramp rows made inactive."""
     out = []
+    by_hour = text.startswith(FILE_MARK)
     for stmt in re.split(r"(?<=;)", text):
         head = re.search(r"^(inactive\s+)?constraint\s+(\w+)", stmt, re.MULTILINE)
-        if head and _PREV_RX.search(stmt) and not head.group(1):
+        ramp = bool(head and _PREV_RX.search(stmt))
+        if head and ramp and not head.group(1):
             rep.ramp_rows_off.append(head.group(2))
             at = head.start()
             stmt = stmt[:at] + "inactive " + stmt[at:]
-        out.append(remap_block_ranges(stmt, bm, rep))
+        exact = not ramp
+        if head and by_hour and exact and not head.group(1):
+            stmt = _whole_blocks(stmt, head.group(2), bm, rep)
+            exact = head.group(2) not in rep.hour_rows_off
+        out.append(remap_block_ranges(stmt, bm, rep, exact=exact))
     return "".join(out)
 
 
@@ -688,6 +746,21 @@ def _weekly_budgets(
         )
         rep.weekly_budgets.append(name)
     system["user_constraint_array"] = out
+
+
+def _coarsen_tables(tables: Sequence[dict[str, Any]], bm: BlockMap) -> None:
+    """The ``per_stage`` lists of the operation tables on the new stages.
+
+    A new stage takes the value of the old stage it ends with; it closes a
+    month when any stage it joins does.
+    """
+    for table in tables:
+        lists = table.get("per_stage", {})
+        for name, values in lists.items():
+            if name == MONTH_END_LIST:
+                lists[name] = [max(values[s] for s in old) for old in bm.joined]
+            else:
+                lists[name] = [values[s] for s in bm.last_of]
 
 
 def _coarsen_constraints(system: dict[str, Any], bm: BlockMap, rep: Any) -> None:
@@ -882,6 +955,7 @@ def coarsen_case(  # pylint: disable=too-many-arguments,too-many-locals
         )
     system = {k: _coarsen_inline(v, bm, rep, k) for k, v in system.items()}
     _coarsen_constraints(system, bm, rep)
+    _coarsen_tables(system.get("operation_table_array", []), bm)
     new_sim = copy.deepcopy(sim)
     new_sim["block_array"] = bm.blocks
     new_sim["stage_array"] = bm.stages
@@ -891,6 +965,7 @@ def coarsen_case(  # pylint: disable=too-many-arguments,too-many-locals
         ph["first_stage"], ph["count_stage"] = hit[0], len(hit)
 
     last_uid = bm.last_uid(sim["stage_array"])
+    by_hour: list[Path] = []
     for p in sorted(src_dir.rglob("*")):
         rel = p.relative_to(src_dir)
         if p.is_dir() or rel.parts[0] in _SKIP or p.name.endswith(".cred.json"):
@@ -901,6 +976,10 @@ def coarsen_case(  # pylint: disable=too-many-arguments,too-many-locals
         dst.parent.mkdir(parents=True, exist_ok=True)
         if p.suffix == ".pampl":
             text = p.read_text(encoding="utf-8")
+            if text.startswith(FILE_MARK) and p.with_suffix(".tampl").exists():
+                shutil.copy2(p, dst)
+                by_hour.append(dst)
+                continue
             dst.write_text(_coarsen_pampl(text, bm, rep), encoding="utf-8")
             continue
         schema = pq.read_schema(p) if p.suffix == ".parquet" else None
@@ -919,10 +998,18 @@ def coarsen_case(  # pylint: disable=too-many-arguments,too-many-locals
         _write(df, schema, dst)
         rep.files += 1
 
+    for file in by_hour:
+        hour_map = pq.read_table(out_dir / f"{sim['block_hour_map']}.parquet")
+        shutil.copy2(src_dir / f"{file.stem}.tampl", out_dir)
+        rep.instructions += rewrite_instructions(
+            system, new_sim, hour_map.to_pandas(), file
+        )
+
     options = copy.deepcopy(data.get("options", {}))
     rep.periodic_storage = set_periodic_storage(options, bm.stages) or ""
     system["name"] = name or f"{system.get('name', case_json.stem)}_blocks"
     out = {**data, "options": options, "simulation": new_sim, "system": system}
+    refresh_auto_bounds(out)
     json_path = out_dir / f"{system['name']}.json"
     split_agreements(system, agreements, out_dir)
     json_path.write_text(json.dumps(out, indent=1), encoding="utf-8")

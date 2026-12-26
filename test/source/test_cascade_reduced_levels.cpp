@@ -57,6 +57,7 @@
 
 #include "cascade_helpers.hpp"
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "test_csv_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -199,7 +200,7 @@ auto write_system_file(const System& sys, std::string_view tag)
 
 auto base_sddp_opts() -> SDDPOptions
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 40;
   opts.convergence_tol = 1e-5;
   opts.apertures = std::vector<Uid> {};

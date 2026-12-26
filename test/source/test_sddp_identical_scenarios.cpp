@@ -24,6 +24,7 @@
 #include <gtopt/sddp_method.hpp>
 
 #include "json_parse_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 
 using namespace gtopt;
 
@@ -145,7 +146,7 @@ struct IdenticalScenariosBounds
 [[nodiscard]] IdenticalScenariosBounds run_identical_sddp(Planning planning)
 {
   PlanningLP plp(std::move(planning));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 60;
   opts.convergence_tol = 1e-6;
   opts.enable_api = false;

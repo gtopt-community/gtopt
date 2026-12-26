@@ -25,6 +25,7 @@
 #include <gtopt/signal_manager.hpp>
 #include <gtopt/solver_options.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -70,7 +71,7 @@ TEST_CASE("SDDPMethod::maybe_signal_checkpoint saves on request")  // NOLINT
 
   SUBCASE("with a cuts file: saves and consumes the request")
   {
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 1;
     opts.enable_api = false;
     opts.cuts_output_file = cuts_file.string();
@@ -99,7 +100,7 @@ TEST_CASE("SDDPMethod::maybe_signal_checkpoint saves on request")  // NOLINT
 
   SUBCASE("without a cuts file: consumes the request, saves nothing")
   {
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 1;
     opts.enable_api = false;
     SDDPMethod sddp(planning_lp, opts);
@@ -112,7 +113,7 @@ TEST_CASE("SDDPMethod::maybe_signal_checkpoint saves on request")  // NOLINT
 
   SUBCASE("the SDDP status reporter is gone after solve()")
   {
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 1;
     opts.enable_api = false;
     {

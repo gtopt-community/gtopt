@@ -1,0 +1,583 @@
+central,primer_informe,ultimo_informe,ordenes,temas,valores,instruccion,plantilla
+Abanico,2021-02-05,2021-02-05,2021008549,otra,,,
+Abanico,2021-03-05,2021-10-20,2020002320,minimo_unidad unidad_en_servicio,5 MW,abanico_minimo,
+Abanico,2025-01-05,2026-01-20,2020002320,unidad_en_servicio,,abanico_minimo,
+Abanico,2026-02-05,2026-10-05,2025002414,unidad_en_servicio,,abanico_minimo,
+Alfalfal,2022-10-05,2026-05-20,2022001757 2022001760 2024000725,reserva no_reducir caudal,,alfalfal_sin_reserva,
+Alfalfal,2026-11-05,2026-12-05,2026003169,caudal,,,pangue_caudal_min
+Alfalfal,2026-12-05,2026-12-05,2026003571,otra,,,
+Andes 3,2025-11-05,2026-01-20,2025002497,reactivos,,,
+ANDES SOLAR II-B Para,2026-12-05,2026-12-05,2026003523 2026003524 2026003525,reserva comunicaciones,,,antuco_sin_cpf_csf
+Andes Solar Iii Pfv Andes Solar Iii Bess,2026-11-20,2026-11-20,2026003413,reserva comunicaciones,,,antuco_sin_cpf_csf
+Andes Solar IV 10,2025-08-20,2025-12-20,2024001876 2024001976 2025001876,otra,,,
+Andina-CTA,2021-07-05,2021-07-05,2021001543 2021001546,ambiental,150 MW,,
+Angamos U1,2025-01-05,2026-12-05,2023001864,reserva comunicaciones,,,antuco_sin_cpf_csf
+Angamos-ANG1,2021-06-20,2021-07-05,2021001441,comunicaciones reactivos,,,
+Angamos-ANG1,2021-10-20,2021-10-20,2021091341 2021091342 2021091439 2021091451,otra,80 MW,,
+Angamos-ANG1 10,2026-05-20,2026-12-05,2026001076 2026001077,reserva comunicaciones,,,antuco_sin_cpf_csf
+Angamos-ANG2,2020-12-20,2020-12-20,98517,otra,,,
+Angostura,2020-06-05,2021-02-20,1979 2329 26 52,caudal,40 MW,,pangue_caudal_min
+Angostura,2021-03-05,2025-03-20,2020002329 2024001875,reserva subida_de_carga caudal horario,00 horas; 00 hrs,angostura_verano angostura_verano_2020,
+Angostura,2021-07-05,2021-07-05,2021001495,unidad_en_servicio,,,abanico_minimo
+Angostura,2021-07-20,2021-10-05,2021001568,reserva cota prioridad,,,colbun_cota_abril
+Angostura,2021-10-20,2021-11-20,2021002256,unidad_en_servicio,,,abanico_minimo
+Angostura,2023-01-05,2023-03-20,2022002160,reserva subida_de_carga caudal horario,00 horas; 00 hrs,angostura_verano_2022,
+Angostura,2023-05-05,2023-05-05,2023000751,reserva minimo_unidad caudal cota ambiental,"316,00 msnm; 40 MW; 24 MW",,pangue_caudal_min
+Angostura,2025-01-05,2025-03-20,2024000017,minimo_unidad caudal ambiental,40 MW,,pangue_caudal_min
+Angostura,2025-05-05,2025-06-20,2025000675,reserva comunicaciones,,angostura_u2_sin_csf,
+Angostura,2025-08-20,2026-08-05,2025001890,reserva minimo_unidad cota ambiental,"40 MW; 316,05 msnm; 24 MW; 736,00 m.s.n.m",,colbun_cota_abril
+Angostura,2025-09-05,2026-03-20,2025000639,reactivos,46 MW,,
+Angostura,2025-09-05,2025-11-20,2025000721,reserva minimo_unidad cota ambiental,"40 MW; 316,00 msnm; 24 MW",,colbun_cota_abril
+Angostura,2026-09-05,2026-09-05,2026002748,reserva comunicaciones,,angostura_sin_csf,
+Angostura,2026-09-05,2026-09-20,2026002750,reserva comunicaciones,,angostura_sin_csf,
+Angostura,2026-10-20,2026-12-05,2026003043,reserva minimo_unidad cota ambiental,"40 MW; 316,05 msnm; 24 MW",,colbun_cota_abril
+Angostura,2026-12-05,2026-12-05,2026003557,reserva subida_de_carga caudal horario,00 horas; 00 hrs,angostura_verano,
+Antilhue,2020-01-05,2020-03-05,,minimo_unidad,25 MW,,
+Antilhue,2020-07-05,2020-10-05,1439,minimo_unidad,17 MW; 25 MW,,
+Antilhue,2021-12-20,2021-12-20,2021002644,reserva,,,antuco_sin_cpf_csf
+Antofagasta,2026-07-20,2026-10-05,2026002218,reactivos,,,
+Antofagasta,2026-10-20,2026-12-05,2026003087,reserva,,,antuco_sin_cpf_csf
+Antuco,2020-01-05,2020-04-20,2056,reserva minimo_unidad subida_de_carga riego,20 MW por hora; 80 MW,antuco_riego_2020,
+Antuco,2020-05-05,2020-05-05,1111,reserva subida_de_carga riego,20 MW por cada hora; 5 MW,antuco_riego_2020,
+Antuco,2020-12-05,2021-02-20,2279 395,reserva comunicaciones,,antuco_u1_sin_cpf_csf_2020,
+Antuco,2021-03-05,2021-04-20,2020002301,caudal riego,,antuco_constante_2021,
+Antuco,2021-05-05,2021-11-05,2021001197,reserva minimo_unidad subida_de_carga comunicaciones,40 MW por cada hora; 80 MW; 60 MW; 160 MW,antuco_subida_2021,
+Antuco,2021-11-20,2021-12-20,2021002458,reserva minimo_unidad subida_de_carga riego comunicaciones,40 MW por cada hora; 20 MW; 53 MW; 80 MW; 160 MW,antuco_riego_2022,
+Antuco,2022-01-05,2023-03-20,2021002458,reserva minimo_unidad subida_de_carga riego prioridad comunicaciones,40 MW por cada hora; 20 MW; 53 MW; 80 MW; 160 MW,antuco_riego_2022,
+Antuco,2023-04-20,2023-04-20,2023000713,minimo_unidad,60 MW,,
+Antuco,2023-12-20,2024-05-05,2023001884,caudal riego,,antuco_constante_2024,
+Antuco,2024-05-20,2024-07-05,2024000750,minimo_unidad potencia_maxima caudal,80 MW; 50 m3/seg,,pangue_caudal_min
+Antuco,2024-07-20,2024-09-20,2024001161 2024001162,reserva minimo_unidad subida_de_carga,64 MW por cada hora; 80 MW,antuco_subida_2024,
+Antuco,2025-01-05,2025-11-05,2024001880 2024001968 2025000880,caudal riego,,antuco_constante,
+Antuco,2025-07-20,2025-08-05,2025001535,cota,732.00. m.s.n.m,,colbun_cota_abril
+Antuco,2025-11-20,2026-04-20,2025002753,caudal riego,,antuco_constante,
+Antuco,2026-05-05,2026-06-05,2026001074,reserva minimo_unidad subida_de_carga caudal horario comunicaciones,82 MW por cada hora; 00 horas; 110 MW por cada hora; 53 MW; 160 MW; 50 m3/s; 80 MW; 33 m3/s,antuco_subida antuco_sin_cpf_csf,
+Antuco,2026-06-05,2026-12-05,2026001075 2026001542,reserva minimo_unidad subida_de_carga horario comunicaciones,82 MW por cada hora; 00 horas; 110 MW por cada hora; 80 MW; 160 MW,antuco_subida antuco_sin_cpf_csf,
+Antuco,2026-06-20,2026-12-05,2026001541,reserva minimo_unidad subida_de_carga caudal horario comunicaciones,82 MW por cada hora; 00 horas; 110 MW por cada hora; 53 MW; 160 MW; 50 m3/s; 80 MW; 33 m3/s,antuco_subida antuco_sin_cpf_csf,
+Antuco,2026-07-20,2026-10-20,2026002053,minimo_unidad,30 MW; 80 MW,,
+Antuco,2026-12-05,2026-12-05,2026003581,no_reducir cota riego crecida,736.34 msnm,,colbun_cota_abril
+Atacama,2022-01-05,2022-04-05,2021001953,minimo_unidad combustible ambiental,,,
+Atacama,2022-06-05,2022-06-05,2022000702,tiempo_de_partida combustible,,,
+Atacama,2022-06-20,2022-06-20,2022001154,combustible,,,
+Atacama,2022-06-20,2022-07-05,2022001171,potencia_maxima combustible,30 MW,,rapel_crecida_julio
+Atacama,2023-02-20,2023-03-05,2023000370 2023000404,potencia_maxima combustible,300 MW,,rapel_crecida_julio
+Atacama,2023-08-20,2023-08-20,2023001284,reserva combustible comunicaciones,,,antuco_sin_cpf_csf
+Atacama,2024-01-05,2024-01-20,2024000029,combustible,,,
+Atacama,2024-05-05,2024-05-05,2024000693,prioridad combustible,,,
+Atacama,2024-06-20,2024-07-20,2024000947,arranques combustible ambiental,,,
+Atacama,2024-08-20,2024-08-20,2024001323,combustible,,,
+Atacama,2024-09-20,2024-09-20,2024001329,combustible,,,
+Atacama,2025-01-05,2025-01-05,2023001495,combustible,,,
+Atacama,2025-01-20,2025-03-20,2025000107 2025000108,reserva combustible comunicaciones,,,antuco_sin_cpf_csf
+Atacama,2025-04-20,2025-04-20,2025000787,reserva combustible,,,antuco_sin_cpf_csf
+Atacama,2025-08-20,2025-11-05,2025001831,reserva combustible,,,antuco_sin_cpf_csf
+Atacama,2025-10-05,2025-12-20,2025002229,reserva,,,antuco_sin_cpf_csf
+Atacama,2026-01-05,2026-05-20,2025003036 202500306 2025003062,reserva combustible,,,antuco_sin_cpf_csf
+Atacama,2026-01-05,2026-03-05,2025003047,combustible,,,
+Atacama,2026-02-05,2026-03-05,2026000205,arranques combustible,5 horas,,
+Atacama,2026-06-05,2026-06-20,2025002986,combustible,,,
+Atacama,2026-06-05,2026-07-05,2026000912,potencia_maxima combustible,340MW,,rapel_crecida_julio
+Atacama,2026-06-05,2026-06-05,2026001218,potencia_maxima combustible,31 MW,,rapel_crecida_julio
+Atacama,2026-06-05,2026-06-05,2026001442,combustible,,,
+Atacama,2026-06-20,2026-07-05,2026001746,minimo_unidad potencia_maxima combustible,31 MW,,rapel_crecida_julio
+Atacama,2026-06-20,2026-07-05,2026001747 2026001805,minimo_unidad potencia_maxima combustible,31 MW,,rapel_crecida_julio
+Atacama,2026-07-05,2026-07-05,2026001840,reserva comunicaciones reactivos,,,antuco_sin_cpf_csf
+Atacama,2026-07-20,2026-12-05,2026002059 2026002060 2026002061 2026002062,reserva combustible ambiental,48 MW; 50 MW,,antuco_sin_cpf_csf
+Atacama,2026-08-05,2026-08-05,2026002303,minimo_unidad potencia_maxima combustible,31 MW,,rapel_crecida_julio
+Atacama,2026-08-05,2026-12-05,2026002337,reserva comunicaciones reactivos,,,antuco_sin_cpf_csf
+Atacama,2026-10-05,2026-10-05,2026002968,reserva comunicaciones reactivos,,,antuco_sin_cpf_csf
+Atacama,2026-11-05,2026-12-05,2026002269,reactivos,,,
+Atacama,2026-11-05,2026-12-05,2026003221,reserva comunicaciones,,,antuco_sin_cpf_csf
+Atacama-1 Diésel,2021-08-20,2021-08-20,2021001792,combustible,,,
+Atacama-1 GNL,2021-09-05,2021-12-20,2021001953,ambiental,,,
+Atacama-1 GNL,2021-10-20,2021-11-05,2021002251,otra,255 MW,,
+Atacama-2 Diésel,2021-02-05,2021-02-05,2021000291,combustible,,,
+Atacama-2 Diésel,2021-04-20,2021-05-05,2021000775,combustible,,,
+Bocamina,2020-11-20,2020-11-20,2261,unidad_en_servicio,110 MW,,abanico_minimo
+Bocamina,2020-12-05,2020-12-05,95176,reserva potencia_maxima,80 MW,,rapel_crecida_julio
+Bocamina,2021-12-05,2022-01-05,2021002486,reserva,,,antuco_sin_cpf_csf
+Bocamina,2022-08-05,2022-09-20,202201498,unidad_en_servicio,,,abanico_minimo
+Bocamina 2,2020-12-05,2020-12-05,2333,otra,330 MW,,
+Bolero 10,2025-09-05,2025-11-20,2024001807,otra,,,
+Bolero 10,2025-12-05,2025-12-20,2025002813,comunicaciones,,,
+Cabo Leones Ii,2026-07-20,2026-07-20,2026002213,reserva comunicaciones,,,antuco_sin_cpf_csf
+Cabo Leones Ii,2026-10-05,2026-10-05,2026002975,reserva comunicaciones,,,antuco_sin_cpf_csf
+Calama,2026-11-20,2026-12-05,2026003393,reserva comunicaciones reactivos,,,antuco_sin_cpf_csf
+Campiche,2020-04-05,2020-04-05,,otra,,,
+Campiche,2020-06-05,2020-06-05,,otra,,,
+Campiche,2020-10-05,2020-10-20,1976,reserva estabilizacion horario,"272 MW; 205 MW; 204 MW; 137 MW; 1,5 hrs; 136 MW; 84 MW; 3 hrs",,antuco_sin_cpf_csf
+Campiche,2021-01-05,2021-01-05,2529,otra,,,
+Campiche,2021-04-05,2021-04-20,2021000891,reserva,,,antuco_sin_cpf_csf
+Campiche,2021-10-20,2021-12-20,2021002279,ambiental,00 hrs,,
+Campiche,2021-11-05,2021-11-05,2021002279 2021002378,minimo_unidad ambiental,00 hrs,,
+Campiche,2022-01-05,2022-04-20,2021002279,combustible ambiental,00 hrs,,
+Campiche,2025-09-05,2025-09-05,2025000727,horario ambiental,00 hrs,,
+Campos Del Sol,2026-05-20,2026-12-05,2026001231,reactivos,,,
+Candelaria,2024-07-20,2024-07-20,2024001132,combustible,,,
+Candelaria,2025-04-20,2025-04-20,2025000863 2025000865,combustible,,,
+Candelaria,2025-09-05,2025-10-05,2023001727,combustible ambiental,10MW; 6 MW,,
+Candelaria,2025-10-05,2025-11-05,2025002202,combustible ambiental,10 MW; 6 MW,,
+Candelaria 1 Diésel,2020-06-05,2020-06-05,1275,arranques,,,
+Candelaria 1 Diésel,2021-02-20,2021-02-20,495 496,combustible,,,
+Candelaria 1 Diésel,2021-07-20,2021-07-20,2021001662,combustible,,,
+Candelaria 1 GNL,2020-07-05,2020-07-20,1275 1279,arranques combustible,,,
+Candelaria 2 Diésel,2020-04-20,2020-06-05,1279 934 935,arranques,,,
+Canutillar,2020-01-05,2020-07-20,119,otra,,,
+Canutillar,2023-09-20,2023-09-20,2023001482,reserva no_reducir caudal crecida,,canutillar_crecida_2023,
+Canutillar,2023-11-20,2023-12-05,2023001717,cota unidad_en_servicio crecida,160 MW; 240.00 m.s.n.m,canutillar_160_mw,
+Canutillar,2026-08-20,2026-12-05,2026002447 2026003047,reserva,,,antuco_sin_cpf_csf
+Canutillar,2026-10-05,2026-10-05,2026002919,reserva no_reducir caudal crecida,,canutillar_crecida,
+Cardones,2021-08-20,2021-09-05,2017001231,reserva arranques horario combustible,8 horas,,antuco_sin_cpf_csf
+Cardones,2022-04-20,2026-12-05,2022000687 2026001067,reserva arranques horario combustible,8 horas,,antuco_sin_cpf_csf
+Ceme,2026-03-05,2026-03-20,2026000459,reserva,,,antuco_sin_cpf_csf
+Ceme,2026-04-05,2026-05-20,2026000775,reserva,,,antuco_sin_cpf_csf
+Ceme,2026-06-05,2026-10-20,2026000983 2026001870 2026002631 2026002760 2026003002,reactivos,45 hrs,,
+Ceme,2026-08-05,2026-08-05,2026084155,otra,,,
+Ceme,2026-08-20,2026-08-20,2026002352,reserva minimo_unidad,36 MW,,antuco_sin_cpf_csf
+Ceme,2026-11-05,2026-12-05,2026003220,reserva no_reducir comunicaciones reactivos,,,antuco_sin_cpf_csf
+Cerro Dominador Csp,2021-10-05,2023-04-05,2021002175 2023000067,otra,,,
+Cerro Tigre,2026-06-05,2026-06-05,2026001512,reserva comunicaciones,,,antuco_sin_cpf_csf
+Cerro Tigre 10,2022-04-20,2022-05-20,2022000617,comunicaciones,,,
+Chacayes,2023-01-05,2025-09-05,2023000041 2025000827,reserva no_reducir caudal riego horario,3 horas,,pangue_caudal_min
+Chacayes,2025-09-05,2026-05-20,2025000122,reserva minimo_unidad no_reducir caudal riego horario comunicaciones,"3 horas; 19,32 MW",,pangue_caudal_min
+Chacayes,2026-02-05,2026-12-05,2026000063,reserva no_reducir caudal riego,3 horas,,pangue_caudal_min
+Cipreses,2020-01-05,2020-04-20,,riego,,,
+Cipreses,2020-05-05,2020-08-20,1143,reserva riego,,cipreses_u1_sin_reserva_2020,
+Cipreses,2020-11-20,2021-02-20,2018000553 2019000800,potencia_maxima,20 MW; 31 MW,cipreses_u3_maximo_2020,
+Cipreses,2021-03-05,2026-11-20,2020002484 2022002173 2022002392 2025002923,caudal cota riego,1315.21 msnm,invernada_cota_lunes invernada_cota_2021,
+Cipreses,2026-08-05,2026-08-05,2026002370,reserva comunicaciones,,cipreses_u1_sin_csf,
+Cochrane,2022-04-20,2023-03-20,2022000634 2022000639 2022000696,reserva,,,antuco_sin_cpf_csf
+Cochrane,2022-12-05,2023-01-05,2022002043,potencia_maxima,140 MW,,rapel_crecida_julio
+Cochrane,2023-01-05,2026-10-05,2022001546 2024000416,reserva,,,antuco_sin_cpf_csf
+Cochrane,2025-01-05,2025-05-20,2023001949,reserva comunicaciones,,,antuco_sin_cpf_csf
+Cochrane,2025-01-05,2026-06-05,2024000732 2025001353,reserva comunicaciones,,,antuco_sin_cpf_csf
+Cochrane,2025-12-05,2026-01-20,2025002804,reserva,,,antuco_sin_cpf_csf
+Cochrane,2026-06-05,2026-10-20,2026000173,otra,,,
+Cochrane,2026-11-05,2026-12-05,2026003172,reserva comunicaciones,,,antuco_sin_cpf_csf
+Cochrane-CCH1,2020-01-05,2020-01-05,712,ambiental,,,
+Cochrane-CCH2,2021-06-05,2021-06-05,2021050129,otra,133 MW,,
+Colbún,2020-04-20,2020-07-20,,reserva cota,418.00 msnm,colbun_cota_418_2020,
+Colbún,2021-03-20,2021-10-20,2021000818,otra,,,
+Colbún,2023-08-20,2023-08-20,2023001333,reserva no_reducir caudal crecida,2000 m3/s,colbun_crecida_2023,
+Colbún,2024-06-05,2024-06-05,2024000797,reserva cota,418 m.s.n.m,,colbun_cota_abril
+Colbún,2025-04-20,2025-04-20,2025000840,subida_de_carga,,,antuco_subida
+Colbún,2025-05-05,2025-09-05,2025000940 2025002012,reserva subida_de_carga cota,415 m.s.n.m,colbun_cota_418,
+Colbún,2025-07-05,2026-04-20,2021001180,reserva cota riego,"421,00 m.s.n.m",,colbun_cota_abril
+Colbún,2026-03-20,2026-03-20,2026000558,cota riego,"420,50 m.s.n.m",colbun_cota_abril,
+Colbún,2026-03-20,2026-03-20,2026000615,reserva subida_de_carga cota,418 m.s.n.m,,antuco_subida
+Colbún,2026-04-20,2026-04-20,2026000901,reserva subida_de_carga cota,,,antuco_subida
+Colbún,2026-05-05,2026-05-20,2026001054,reserva subida_de_carga cota,415 m.s.n.m,colbun_cota_418,
+Colbún,2026-06-05,2026-07-20,2026001411 2026001888,subida_de_carga cota,415 m.s.n.m; 400 m.s.n.m,,antuco_subida
+Colbún,2026-09-05,2026-09-05,2026002717,reserva plena_carga no_reducir caudal crecida,,colbun_crecida_septiembre,
+Colbún,2026-10-05,2026-10-20,2026002850,reserva caudal crecida,,colbun_crecida_octubre,
+Conejo 10,2025-09-05,2026-03-05,2025000946,reserva comunicaciones reactivos,,,antuco_sin_cpf_csf
+Conejo Solar,2026-05-20,2026-12-05,2026001230,reactivos,,,
+Coya,2026-06-05,2026-10-05,2026001432,reactivos,,,
+Coya,2026-10-20,2026-10-20,2026003017,reactivos,,,
+COYA Se,2026-12-05,2026-12-05,2026003460,no_reducir,,,
+Curillinque,2026-06-20,2026-12-05,2026001737,reserva caudal,15 MW; 0 MW,,pangue_caudal_min
+Diego de Almagro Sur 10,2025-07-20,2025-09-05,2025001607,reserva,,,antuco_sin_cpf_csf
+Diego de Almagro Sur 10,2025-10-05,2025-10-05,2025002150,reserva,,,antuco_sin_cpf_csf
+El Pelicano,2026-06-05,2026-12-05,2026000517,comunicaciones reactivos,,,
+El Toro,2020-01-05,2020-04-20,,caudal,,,pangue_caudal_min
+El Toro,2020-12-05,2020-12-05,2322,caudal riego,27 m3/s,eltoro_27_m3s,
+El Toro,2020-12-20,2026-04-20,2020002456 2021001973 2022000011 2022002267 202200252 2024000023 2025002754 2456,reserva cota riego,"736,00 m.s.n.m",antuco_constante eltoro_tasa_diaria eltoro_tasa_diaria_2021,
+El Toro,2021-05-05,2021-10-20,2021001180,reserva,,eltoro_sin_csf eltoro_sin_csf_2021,
+El Toro,2022-01-05,2022-07-20,2021002356,reserva cota riego arranques horario combustible ambiental,36 horas,eltoro_tasa_diaria_2021,
+El Toro,2023-01-05,2023-01-05,2022002381,reserva caudal cota riego,"731,50 m.s.n.m",eltoro_sin_reserva_2023,
+El Toro,2023-01-20,2023-03-20,2023000020,reserva cota riego,"736,00 m.s.n.m",eltoro_tasa_diaria_2021,
+El Toro,2025-01-05,2025-06-20,2024001967,riego,,eltoro_tasa_diaria,
+El Toro,2026-05-05,2026-06-20,2026000768,minimo_unidad,,,
+El Toro,2026-05-20,2026-06-05,2026001081,reserva,,,antuco_sin_cpf_csf
+El Toro,2026-06-20,2026-12-05,2026001626,reserva comunicaciones,,eltoro_sin_cpf,
+El Toro,2026-07-05,2026-12-05,2026001873 2026001875,reserva minimo_unidad,,,antuco_sin_cpf_csf
+Estepa Solar,2026-08-20,2026-09-20,2026002458,reserva,,,antuco_sin_cpf_csf
+ESTEPA SOLAR CRCA Estepa Solar I,2026-12-05,2026-12-05,2026003619,reserva ambiental comunicaciones,,,antuco_sin_cpf_csf
+Eólica San Gabriel,2020-12-05,2020-12-05,2349,otra,,,
+Eólica San Juan,2020-07-20,2020-08-05,1592,potencia_maxima,90 MW,,rapel_crecida_julio
+Eólica Sarco,2021-02-20,2021-02-20,356,otra,,,
+Eólica Taltal,2021-05-20,2021-10-05,2021001225,comunicaciones reactivos,,,
+Finis Terrae,2026-06-20,2026-12-05,2026001643,reserva reactivos,,,antuco_sin_cpf_csf
+Granja Solar,2026-06-20,2026-10-20,2026001555,reserva reactivos,,,antuco_sin_cpf_csf
+Granja Solar 10,2021-12-20,2022-01-20,2021002626,comunicaciones reactivos,,,
+Granja Solar 10,2025-01-05,2025-08-05,2024000700,reactivos,17 MVAr,,
+Guacolda,2021-03-05,2023-03-20,2019000957 2019000958 2019000959 2020000111 2023000393,minimo_unidad plena_carga estabilizacion,2 hrs,,ralco_crecida_2023_09
+Guacolda,2022-03-05,2022-03-05,202200358,reserva,,,antuco_sin_cpf_csf
+Guacolda,2022-05-05,2022-05-05,202200802,reserva,,,antuco_sin_cpf_csf
+Guacolda,2022-06-20,2022-12-05,2022000603,reserva,,,antuco_sin_cpf_csf
+Guacolda,2022-06-20,2023-03-05,2022000802,reserva potencia_maxima,139 MW,,rapel_crecida_julio
+Guacolda,2022-12-05,2022-12-20,2022002004,potencia_maxima,145 MW,,rapel_crecida_julio
+Guacolda,2023-03-20,2023-04-05,2023000488 2023000528,potencia_maxima,144 MW,,rapel_crecida_julio
+Guacolda,2023-06-20,2023-06-20,2023001066,reserva comunicaciones,,,antuco_sin_cpf_csf
+Guacolda,2024-01-05,2024-02-05,2023002021,arranques tiempo_minimo ambiental,89 horas; 37 horas; 18 horas; 68 horas; 60 horas; 21 horas,,
+Guacolda,2024-01-05,2024-02-05,2023002022 2023002023 2023002024,arranques tiempo_minimo ambiental,161 horas; 137 horas; 72 horas,,
+Guacolda,2024-03-05,2026-05-05,2024000309 2024000310 2024000311 2024000312 2024000322 2024000461 2024000462 2024000463 2024000464 2024000465 2024001022 2024001026 2024001177 2024001178 2024001179 2024001180 2024001181 2024001529 2024001530 2024001531 2024001532 2024001533 2024001681 2024001682 2024001683 2024001684 2024001690 2025002449 2026000001 2026000002 2026000003 2026000005 2026000497 2026000705,arranques tiempo_minimo horario ambiental,48 horas; 31 horas; 8 horas; 27 horas,,
+Guacolda,2024-05-05,2026-05-20,2024000630 2024000631 2024000632 2024000633 2024000634 2026000004 2026001132,arranques tiempo_minimo horario ambiental,48 horas; 37 horas; 8 horas; 16 horas,,
+Guacolda,2024-07-05,2024-07-20,2024001023 2024001024 2024001025,arranques tiempo_minimo ambiental,,,
+Guacolda,2025-01-05,2025-09-05,2024002071 2025000614 2025001077 2025001401 2025001595 2025002071 2025002072,arranques tiempo_minimo horario ambiental,48 horas; 6 horas; 8 horas; 4 horas,,
+Guacolda,2025-01-05,2025-09-05,2024002072 2024002073 2024002074 2024002075 2025001073 2025001074 2025001075 2025001403 2025001404 2025001405 2025001596 2025001597 2025001598 2025001599 2025002073 2025002074 2025002075,arranques tiempo_minimo horario ambiental,48 horas; 5 horas; 8 horas,,
+Guacolda,2025-04-05,2025-05-20,2025000589 2025000590 2025000591 2025000592,minimo_unidad plena_carga arranques tiempo_minimo estabilizacion horario ambiental,100 MW; 2 horas; 48 horas; 12 horas; 8 horas; 9 horas,,ralco_crecida_2023_09
+Guacolda,2025-06-05,2025-07-05,2025001076 2025001402,arranques tiempo_minimo horario ambiental,48 horas; 6 horas; 8 horas,,
+Guacolda,2025-10-05,2026-05-20,2025001989 2025001990 2025002248 2025002249 2025002250 2025002450 2025002451 2025002452 2026000492 2026000493 2026000494 2026000696 2026000699 2026000701 2026000703 2026001006 2026001008 2026001009 2026001010,arranques tiempo_minimo horario ambiental,48 horas; 18 horas; 8 horas; 11 horas,,
+Guacolda,2026-06-05,2026-11-05,2026000235,horario,12 horas,,
+Guacolda,2026-06-05,2026-12-05,2026001308 2026001309 2026001310 2026001311 2026001312 2026001833 2026001834 2026001835 2026001836 2026001837 2026002233 2026002234 2026002235 2026002236 2026002237 2026002647 2026002648 2026002649 2026002650 2026002651 2026002873 2026002874 2026002875 2026002876 2026002877 2026003106 2026003107 2026003108 2026003109 2026003110 2026003614,arranques tiempo_minimo horario ambiental,48 horas; 11 horas; 8 horas; 6 horas,,
+Guacolda,2026-12-05,2026-12-05,2026003613 2026003615 2026003616 2026003617,arranques tiempo_minimo horario ambiental,48 horas; 8 horas; 5 horas,,
+Guacolda 1,2020-02-20,2020-02-20,1737,plena_carga,147 MW,,ralco_crecida_2023_09
+Guacolda 1,2021-02-20,2021-02-20,412 497,reserva potencia_maxima comunicaciones,133 MW,,rapel_crecida_julio
+Guacolda 1,2021-10-05,2021-10-05,2021002164,reserva potencia_maxima,80 MW,,rapel_crecida_julio
+Guacolda 2,2020-09-20,2020-09-20,1934 1938 1962,reserva,,,antuco_sin_cpf_csf
+Guacolda 2,2020-12-20,2020-12-20,2409 2410,otra,,,
+Guacolda 2,2021-03-05,2021-03-05,20210002409,unidad_en_servicio,,,abanico_minimo
+Guacolda 3,2021-02-20,2021-02-20,453 497,reserva comunicaciones,,,antuco_sin_cpf_csf
+Guacolda 3,2021-10-05,2021-10-05,202102136,minimo_unidad,100 MW,,
+Guacolda 4,2020-04-05,2020-04-05,875,otra,,,
+Guacolda 5,2021-02-20,2021-02-20,14648,potencia_maxima,50 MW,,rapel_crecida_julio
+Guacolda 5,2021-03-05,2021-06-20,2020002295,estabilizacion,2 hrs,,
+Guanchoi,2026-05-20,2026-12-05,2026001232,reactivos,,,
+Guanchoi 10,2025-04-20,2026-05-20,2025000738 2025002611,reserva,,,antuco_sin_cpf_csf
+Horizonte,2025-12-05,2025-12-20,2025002963,reserva comunicaciones,,,antuco_sin_cpf_csf
+Horizonte,2025-12-05,2026-10-05,2025002966,reserva comunicaciones,,,antuco_sin_cpf_csf
+Horizonte,2026-01-05,2026-05-05,2025003177,reserva comunicaciones,,,antuco_sin_cpf_csf
+Horizonte,2026-01-20,2026-01-20,2026000133,reserva comunicaciones,,,antuco_sin_cpf_csf
+Horizonte,2026-05-20,2026-05-20,2026001170,reserva comunicaciones,,,antuco_sin_cpf_csf
+Horizonte,2026-06-20,2026-12-05,2026001562,reserva comunicaciones,,,antuco_sin_cpf_csf
+Horizonte,2026-08-20,2026-08-20,2026002574,estabilizacion,30 MW,,
+Horizonte,2026-11-20,2026-11-20,2026003431,reserva comunicaciones,,,antuco_sin_cpf_csf
+Horizonte,2026-11-20,2026-11-20,2026003432,reserva,,,antuco_sin_cpf_csf
+Horizonte,2026-12-05,2026-12-05,2026003451 2026003452,reserva,110 MW,,antuco_sin_cpf_csf
+Hornitos-CTH,2021-01-20,2021-01-20,2021000947,otra,140 MW,,
+Hornitos-CTH,2021-02-05,2021-02-05,2021000947,otra,140 MW,,
+Hornitos-CTH,2021-03-05,2021-03-05,2021000475,ambiental,,,
+Hornitos-CTH,2021-04-05,2021-04-05,2021000965,otra,,,
+Huatacondo 10,2023-11-20,2024-12-20,2023001783 2023001784,otra,,,
+IE Mejillones,2020-01-05,2020-01-05,,otra,223 MW,,
+IE Mejillones,2020-08-20,2020-08-20,63391,otra,,,
+Iem 10,2025-06-05,2025-07-05,2025001138,reserva comunicaciones,,,antuco_sin_cpf_csf
+Kelar,2022-07-05,2022-07-05,2022001214,combustible,,,
+Kelar Diésel,2021-02-05,2021-02-05,2021000313,combustible,,,
+Kelar GNL,2020-01-05,2020-01-05,,otra,,,
+Kelar GNL,2020-08-20,2020-08-20,1813,combustible,,,
+La Cabaña,2026-06-20,2026-12-05,2026001642 2026001647,reserva reactivos,,,antuco_sin_cpf_csf
+La Cabaña,2026-08-05,2026-08-05,2026002418,reserva comunicaciones,,,antuco_sin_cpf_csf
+La Confluencia,2024-03-20,2024-04-05,2024000380,no_reducir caudal,80 MW,,pangue_caudal_min
+La Confluencia,2025-01-20,2025-06-20,2025000119 2025000120,minimo_unidad no_reducir,90 MW,,
+La Confluencia,2025-11-05,2026-03-20,2025002525 2025002758 2025002831,reserva no_reducir caudal riego horario,3 horas,,pangue_caudal_min
+La Confluencia,2026-11-20,2026-12-05,2026003334 2026003335,no_reducir caudal,,,pangue_caudal_min
+La Higuera,2022-11-20,2023-03-20,2022002049,reserva crecida,,la_higuera_sin_ctf_2022,
+La Higuera,2022-12-05,2023-03-20,2022002139,minimo_unidad caudal,130 MW,,pangue_caudal_min
+La Higuera,2022-12-05,2025-01-05,2022002140 2024001585 2024001586 2024001632 2024001676,minimo_unidad no_reducir caudal,100 MW,,pangue_caudal_min
+La Higuera,2025-02-20,2025-04-20,2025000240,caudal,90 MW,la_higuera_minimo_2025,
+La Higuera,2025-11-05,2026-03-20,2025002524 2025002757 2025002830,no_reducir caudal,,,pangue_caudal_min
+Las Lajas,2022-10-05,2023-03-20,2022001761,reserva no_reducir caudal,,las_lajas_sin_reserva_2022,
+Las Lajas,2026-11-05,2026-12-05,2026003170 2026003173,reserva no_reducir caudal,,las_lajas_sin_reserva,
+Los Cóndores,2025-04-05,2026-05-20,2025000512,caudal riego,,,pangue_caudal_min
+Los Cóndores,2026-06-05,2026-08-05,2025001886,otra,,,
+Los Olmos Pe Los Olmos,2026-06-05,2026-08-05,2026001493,reserva comunicaciones,,,antuco_sin_cpf_csf
+Los Pinos,2021-07-20,2021-07-20,2021001671,combustible,,,
+Los Pinos,2021-08-05,2021-08-05,2021001844,combustible,,,
+Los Pinos,2022-10-20,2023-03-20,2022001899,otra,5 hrs,,
+Los Vientos,2021-09-05,2021-09-05,2021002073,arranques,,,
+Los Vientos,2023-08-05,2023-08-05,2023001052,minimo_unidad combustible ambiental,78 MW,,
+Los Vientos,2024-03-05,2024-03-05,2024000277,combustible,,,
+Los Vientos,2024-04-20,2024-10-20,2024000544 2024000896,horario combustible,00 horas; 30 horas,,
+Los Vientos,2025-01-05,2026-05-20,2024000778 2025000930,minimo_unidad plena_carga arranques estabilizacion horario combustible,100 MW; 2 horas; 6 horas,,ralco_crecida_2023_09
+Los Vientos,2025-01-05,2025-04-20,2024001199 2025000535,minimo_unidad combustible ambiental,68 MW; 70 MW,,
+Los Vientos,2025-08-05,2025-08-05,2025001768,arranques combustible,15 MW,,
+Los Vientos,2025-08-20,2025-10-05,2025001778,arranques combustible,15 MW,,
+Los Vientos,2025-09-05,2026-08-05,2024000780 2026002393,otra,,,
+Luz Del Norte,2026-11-20,2026-11-20,2026003381,otra,,,
+Luz del Norte 10,2022-07-05,2022-07-20,2022001295,reserva comunicaciones,,,antuco_sin_cpf_csf
+Luz del Norte 10,2022-08-05,2022-11-20,2022001473,reserva comunicaciones,,,antuco_sin_cpf_csf
+Luz del Norte 10,2025-04-20,2025-09-05,2025000612,reserva minimo_unidad,12 MW,,antuco_sin_cpf_csf
+Luz del Norte 10,2025-06-20,2025-10-05,2025000953,reserva,,,antuco_sin_cpf_csf
+LUZ DEL NORTE PFV LUZ DEL NORTE Se,2026-11-05,2026-11-05,2026003283,comunicaciones,,,
+Malgarida 10,2024-08-20,2024-09-20,2024001310 2024001319,reserva comunicaciones,,,antuco_sin_cpf_csf
+Malgarida 10,2025-01-05,2025-01-05,2024001826,reserva,,,antuco_sin_cpf_csf
+Malleco Norte,2026-08-05,2026-12-05,2026002296,reserva comunicaciones,,,antuco_sin_cpf_csf
+Malleco Norte 10,2025-04-20,2025-05-05,2025000697 2025000698,reserva comunicaciones,,,antuco_sin_cpf_csf
+Malleco Sur,2026-06-20,2026-12-05,2026001659 2026001660,reserva reactivos,40 MVAr,,antuco_sin_cpf_csf
+Malleco Sur,2026-08-05,2026-12-05,2026002299,reserva comunicaciones,,,antuco_sin_cpf_csf
+Mejillones,2024-03-05,2024-04-05,2024000351,reserva combustible,,,antuco_sin_cpf_csf
+Mejillones,2024-10-05,2024-10-05,2024001526,reserva combustible comunicaciones,,,antuco_sin_cpf_csf
+Mejillones,2024-11-20,2024-11-20,2024001791,reserva combustible comunicaciones,,,antuco_sin_cpf_csf
+Mejillones,2025-01-05,2025-03-20,2024001829,combustible,,,
+Mejillones,2026-01-05,2026-01-20,2025003079,reserva combustible comunicaciones,,,antuco_sin_cpf_csf
+Mejillones,2026-06-05,2026-06-20,2026001482,combustible,,,
+Mejillones,2026-12-05,2026-12-05,2026003586,tiempo_de_partida combustible,,,
+Mejillones IEM,2021-07-05,2021-07-20,2021001155,reserva potencia_maxima,355 MW,,rapel_crecida_julio
+Mejillones IEM,2021-10-20,2021-11-20,2021002233,reserva potencia_maxima,355 MW,,rapel_crecida_julio
+Mejillones-CTM1,2021-04-05,2021-04-05,790,otra,,,
+Mejillones-CTM1,2021-07-05,2021-07-20,2021001500 2021001549 2021001558,otra,90 MW,,
+Mejillones-CTM1,2021-08-20,2021-08-20,2021001748 2021001921 2021001980,otra,85 MW,,
+Mejillones-CTM2,2020-02-20,2020-02-20,255,otra,,,
+Mejillones-CTM2,2021-02-20,2021-02-20,2020078949,otra,50 MW,,
+Mejillones-CTM2,2021-04-05,2021-04-05,2021000736,otra,,,
+Mejillones-CTM2,2021-06-05,2021-06-05,2021001120 2021001379,otra,65 MW,,
+Mejillones-CTM2,2021-07-20,2021-07-20,2021001666,reserva potencia_maxima,135 MW; 60 MW; 99 MW,,rapel_crecida_julio
+Mejillones-CTM3 GNL,2021-01-20,2021-01-20,202100022,otra,237 MW,,
+Meseta De Los Andes,2026-06-20,2026-06-20,2026001567,comunicaciones,,,
+Nehuenco,2022-01-05,2022-02-05,2021002095,arranques tiempo_de_partida unidad_en_servicio combustible,,,abanico_minimo
+Nehuenco,2022-01-20,2022-01-20,2022000126,reserva combustible comunicaciones,,,antuco_sin_cpf_csf
+Nehuenco,2022-06-05,2022-06-20,2022001057,reserva minimo_unidad plena_carga combustible,345 MW,,ralco_crecida_2023_09
+Nehuenco,2022-07-05,2022-09-05,2022001277 2022001372,minimo_unidad combustible,386 MW,,
+Nehuenco,2022-12-20,2023-01-20,2022002187,plena_carga arranques combustible,,,ralco_crecida_2023_09
+Nehuenco,2023-01-05,2023-03-20,2022002172,arranques horario combustible,36 horas,,
+Nehuenco,2023-04-20,2023-04-20,2023000654,minimo_unidad combustible,3 horas,,
+Nehuenco,2023-05-05,2025-09-05,2023000761 2025000643,combustible,,,
+Nehuenco,2024-03-05,2024-07-05,2024000237,arranques combustible,,,
+Nehuenco,2024-05-20,2024-05-20,2024000718,combustible,,,
+Nehuenco,2025-04-20,2025-04-20,2025000864,reserva combustible,,,antuco_sin_cpf_csf
+Nehuenco,2025-06-05,2025-06-20,2025001186 2025001196,combustible,,,
+Nehuenco,2025-07-05,2025-09-05,2025000642,minimo_unidad combustible,3 horas,,
+Nehuenco,2025-07-20,2025-08-05,2025001612,combustible,,,
+Nehuenco,2025-11-20,2025-11-20,2025002776,reserva combustible,350 MW,,antuco_sin_cpf_csf
+Nehuenco,2025-11-20,2025-12-20,2025002778,combustible,,,
+Nehuenco,2025-12-05,2025-12-20,2025002905,horario combustible,00 hrs,,
+Nehuenco,2026-01-20,2026-03-20,2026000011,minimo_unidad combustible ambiental,,,
+Nehuenco,2026-01-20,2026-03-20,2026000012,combustible,,,
+Nehuenco,2026-02-05,2026-03-05,2026000249,potencia_maxima combustible,365 MW; 360 MW,,rapel_crecida_julio
+Nehuenco,2026-04-05,2026-12-05,2026000820,minimo_unidad horario combustible ambiental,3 horas,,
+Nehuenco,2026-04-05,2026-05-20,2026000822,combustible,,,
+Nehuenco,2026-04-20,2026-04-20,2026000943,horario combustible,,,
+Nehuenco,2026-05-05,2026-05-05,2026001027,combustible,,,
+Nehuenco,2026-05-20,2026-05-20,2026001288 2026001294,combustible,,,
+Nehuenco,2026-06-05,2026-10-05,2026000644,combustible reactivos,,,
+Nehuenco,2026-10-20,2026-11-05,2026003000,reactivos,,,
+Nehuenco,2026-11-20,2026-12-05,2026003370,otra,,,
+Nehuenco,2026-12-05,2026-12-05,2026003601,reserva comunicaciones,,,antuco_sin_cpf_csf
+Nehuenco 1 Diésel,2020-01-05,2021-02-20,797/2017,combustible ambiental,,,
+Nehuenco 1 Gas Arg,2020-02-20,2020-03-05,327 343,minimo_unidad,,,
+Nehuenco 1 GNL,2021-07-20,2021-07-20,2021001668,combustible,,,
+Nehuenco 1 GNL,2021-09-20,2021-12-20,2021002083 2021002142 2021002356,arranques horario,36 horas,,
+Nehuenco 2 GNL,2020-02-20,2020-02-20,325,otra,,,
+Nehuenco 2 GNL,2021-07-20,2021-07-20,2021001669,minimo_unidad combustible,,,
+Nehuenco II,2025-12-05,2025-12-20,2025002906,horario combustible,00 hrs; 59 hrs,,
+Nehuenco II,2026-05-20,2026-05-20,2026001275,combustible,,,
+Norgener,2023-09-20,2024-04-05,2023001479,otra,30 horas,,
+Norgener,2023-09-20,2024-04-05,2023001480,minimo_unidad tiempo_de_partida horario,30 horas; 6 horas,,
+Norgener,2024-04-05,2024-04-05,2024000233,minimo_unidad plena_carga combustible,,,ralco_crecida_2023_09
+Norgener-NTO1,2021-01-20,2021-01-20,2021000072,otra,,,
+Norgener-NTO1,2021-03-05,2021-07-20,2021000072,otra,,,
+Norgener-NTO1,2021-06-05,2021-06-05,2021000072 2021050128,otra,65 MW,,
+Norgener-NTO1,2021-08-20,2021-09-20,2021000072,otra,134 MW,,
+Norgener-NTO1,2021-10-20,2021-12-05,2021002238 2021091842,otra,85 MW,,
+Norgener-NTO2,2021-01-20,2021-01-20,202100073,otra,129 MW,,
+Norgener-NTO2,2021-02-05,2021-02-05,202100073,otra,129 MW,,
+Nueva Renca,2024-03-05,2024-03-05,2024000345,reserva combustible comunicaciones,,,antuco_sin_cpf_csf
+Nueva Renca,2025-01-05,2025-07-05,2024000680,reserva combustible,40 MW,,antuco_sin_cpf_csf
+Nueva Renca,2025-06-05,2025-07-05,2025001155,combustible,,,
+Nueva Renca,2025-07-20,2025-08-05,2025001615,combustible,,,
+Nueva Renca,2025-08-05,2025-10-05,2025001669,reserva minimo_unidad combustible comunicaciones,200 MW; 240 MW,,antuco_sin_cpf_csf
+Nueva Renca,2025-08-05,2025-08-05,2025001814,combustible,,,
+Nueva Renca,2025-10-20,2025-10-20,2025002481,horario combustible,00 hrs; 59 hrs,,
+Nueva Renca,2025-10-20,2025-10-20,2025002486,combustible,00 hrs,,
+Nueva Renca,2025-12-05,2025-12-20,2025002907,horario combustible,00 hrs; 59 hrs,,
+Nueva Renca,2026-04-20,2026-04-20,2026000945,combustible,,,
+Nueva Renca,2026-05-05,2026-05-05,2026001028,combustible,,,
+Nueva Renca,2026-06-05,2026-07-20,2026001222,otra,,,
+Nueva Renca,2026-08-05,2026-11-05,2026002261,combustible reactivos,80 MVAr,,
+Nueva Renca,2026-11-20,2026-12-05,2026003337,reserva,,,antuco_sin_cpf_csf
+Nueva Renca Diésel,2020-08-05,2020-10-05,1487,combustible ambiental,,,
+Nueva Renca Diésel,2021-03-05,2021-05-05,20200001487,combustible ambiental,,,
+Nueva Renca GNL,2020-01-05,2020-01-20,,reserva,,,antuco_sin_cpf_csf
+Nueva Renca GNL,2020-07-05,2020-10-05,1462,arranques,2 horas; 8 horas,,
+Nueva Renca GNL,2020-12-05,2021-01-05,2336,tiempo_minimo horario combustible,40 horas,,
+Nueva Ventanas,2020-01-05,2020-08-20,1688,otra,,,
+Nueva Ventanas,2020-03-05,2020-08-20,713,otra,,,
+Nueva Ventanas,2020-07-05,2020-07-05,1583,otra,,,
+Nueva Ventanas,2020-10-20,2021-03-05,1580 20200002317 2112,reserva estabilizacion horario,"272 MW; 205 MW; 204 MW; 137 MW; 1,5 hrs; 136 MW; 84 MW; 3 horas",,antuco_sin_cpf_csf
+Nueva Ventanas,2021-01-05,2021-01-05,,reserva,,,antuco_sin_cpf_csf
+Nueva Ventanas,2021-09-05,2021-09-05,,minimo_unidad combustible,,,
+Nueva Ventanas,2022-06-05,2022-06-05,2022000991,reserva arranques unidad_en_servicio comunicaciones,,,abanico_minimo
+Nueva Ventanas,2023-02-20,2023-02-20,2023000351,potencia_maxima,220 MW,,rapel_crecida_julio
+Nueva Ventanas,2025-05-05,2026-05-20,2021002403,horario combustible ambiental,00 hrs,,
+Nueva Ventanas,2025-07-20,2025-08-05,2025001549,minimo_unidad,,,
+Nuevo Quillagua Ii,2026-08-05,2026-12-05,2026002407,reserva,,,antuco_sin_cpf_csf
+Pampa Fidelia,2026-11-20,2026-12-05,2026003302,reactivos,130 MVAr,,
+Pampa Tigre,2026-08-20,2026-12-05,2026002485,reserva reactivos,,,antuco_sin_cpf_csf
+Pangue,2020-01-05,2020-06-05,1108 1132 1160 1341 977,reserva,,pangue_u2_sin_csf_2020,
+Pangue,2020-07-05,2020-12-20,1536 2330,reserva,,pangue_u2_sin_cpf_csf_2020,
+Pangue,2021-01-05,2021-02-20,17 2021000017 433,reserva potencia_maxima subida_de_carga,"180 MW por hora; 30 MW; 3 MW; 50 MW por hora; 10 MW; 0,834 MW; 300 MW; 100 MW por hora",pangue_subida_2021,
+Pangue,2021-03-05,2021-05-20,2021000433,reactivos,25 MVAr; 180 MW,,
+Pangue,2021-07-05,2021-08-05,2021001530,unidad_en_servicio comunicaciones,,,abanico_minimo
+Pangue,2021-09-20,2021-12-20,2021002095 2021002293,arranques tiempo_de_partida,,,
+Pangue,2022-01-05,2022-02-05,2021002293,minimo_unidad riego,20 MW,,
+Pangue,2024-01-05,2024-05-20,2023001974,minimo_unidad subida_de_carga caudal horario,15 hrs; 20 MW; 40 m3/s; 09 hrs; 300 MW; 50 MW; 10 MW; 100 MW,,antuco_subida
+Pangue,2025-01-05,2025-10-20,2024000840,minimo_unidad subida_de_carga caudal cota ambiental,20MW; 40 m3/s; 20 MW; 467 MW; 180 MW; 30 MW,pangue_subida_2025,
+Pangue,2025-01-05,2025-01-20,2025000010,minimo_unidad caudal horario,20 MW; 20MW; 40 m3/s,,pangue_caudal_min
+Pangue,2025-02-05,2025-09-05,2025000184,minimo_unidad caudal riego horario,09.00 hrs; 19.00 hrs; 20 MW; 40 m3/s; 65 m3/s,pangue_caudal_diario,
+Pangue,2025-10-05,2026-06-05,2025002208,unidad_en_servicio prioridad comunicaciones,,,abanico_minimo
+Pangue,2025-11-05,2026-01-20,2025002627 2026000006,minimo_unidad subida_de_carga caudal cota ambiental,40 m3/s; 20MW; 20 MW; 467 MW; 180 MW; 30 MW,pangue_subida_2025,
+Pangue,2026-02-05,2026-05-05,2026000026,minimo_unidad subida_de_carga caudal,15MW; 40 m3/s; 15 MW; 300 MW; 50 MW; 10 MW; 467 MW; 100 MW,pangue_subida_verano_2026,
+Pangue,2026-03-20,2026-05-05,2026000668,caudal cota,"509,50 m.s.n.m",pangue_cota_max,
+Pangue,2026-05-20,2026-12-05,2026001240,minimo_unidad caudal,15MW; 40 m3/s,pangue_caudal_min,
+Pangue,2026-05-20,2026-05-20,2026001245,caudal cota,"509,50 m.s.n.m",pangue_cota_max,
+Pangue,2026-05-20,2026-05-20,2026001277,caudal,00 hrs,pangue_caudal_max,
+Pangue,2026-05-20,2026-05-20,2026049958,otra,,pangue_cota_max pangue_caudal_max,
+Pangue,2026-06-20,2026-12-05,2026001637,minimo_unidad caudal,80 MW; 20 MW,,pangue_caudal_min
+Pangue,2026-11-05,2026-12-05,2026003179,potencia_maxima subida_de_carga caudal,"180 MW por hora; 30 MW; 3 MW; 50 MW por hora; 10 MW; 0,834 MW; 300 MW; 100 MW por hora",pangue_subida,
+Pehuenche,2023-03-20,2023-03-20,2023000478,minimo_unidad caudal cota riego horario crecida comunicaciones,20MW; 20 MW; 10 MW; 6 horas,,pangue_caudal_min
+Pehuenche,2025-02-05,2025-08-05,2025000101,otra,,,
+Pehuenche,2026-02-20,2026-03-05,2026000397,cota riego crecida comunicaciones,,,colbun_cota_abril
+Pehuenche,2026-03-20,2026-09-05,2026000596,caudal cota riego unidad_en_servicio crecida comunicaciones,"6,5 horas; 3 horas",,pangue_caudal_min
+Pehuenche,2026-06-05,2026-09-20,2026000302,otra,,,
+Pehuenche,2026-07-20,2026-07-20,2026002116,reserva,,pehuenche_crecida,
+Pehuenche,2026-09-05,2026-12-05,2026002755,reserva minimo_unidad potencia_maxima,140 MW,pehuenche_u1_sin_cpf,
+Pehuenche,2026-09-20,2026-12-05,2026002820,minimo_unidad arranques prioridad,,,
+Quilapilun,2026-06-05,2026-06-20,2026001527,reserva comunicaciones reactivos,,,antuco_sin_cpf_csf
+Quilapilun,2026-07-05,2026-10-20,2026001869,otra,,,
+Quintero,2022-06-05,2022-06-05,2022000875,reserva minimo_unidad plena_carga combustible,,,ralco_crecida_2023_09
+Quintero,2022-06-20,2022-07-05,2022001072,reserva minimo_unidad plena_carga arranques prioridad combustible,315 horas,,ralco_crecida_2023_09
+Quintero,2022-12-20,2023-03-20,2022002241,reserva minimo_unidad plena_carga arranques prioridad combustible,,,ralco_crecida_2023_09
+Quintero,2023-08-05,2023-08-20,2023001270,reserva minimo_unidad plena_carga arranques prioridad combustible ambiental,,,ralco_crecida_2023_09
+Quintero,2025-05-20,2025-09-05,2025001050,reserva combustible,90 MW; 120 MW,,antuco_sin_cpf_csf
+Quintero,2025-07-05,2026-05-20,2020000259,combustible ambiental,,,
+Quintero,2025-07-05,2026-05-20,2020000260,combustible ambiental,,,
+Quintero,2026-07-05,2026-12-05,2026001821 2026001822,reserva comunicaciones,,,antuco_sin_cpf_csf
+Quintero,2026-10-20,2026-11-05,2026003072,minimo_unidad,,,
+Quintero,2026-11-20,2026-12-05,2026003088,reserva,,,antuco_sin_cpf_csf
+Quintero 1A Diésel,2020-01-05,2021-12-20,1872 1873 2020000259 2020000260 259 260,combustible ambiental,,,
+Ralco,2020-04-05,2020-04-20,811 863 930,reserva cota,,ralco_sin_reserva_2020 ralco_sin_cpf_csf_2020,
+Ralco,2020-05-05,2020-06-05,930,reserva,,ralco_sin_cpf_csf_2020,
+Ralco,2020-07-05,2021-02-20,1542 2021000325 2347,reserva cota comunicaciones,"700,00 msnm; 696,00 msnm",ralco_cota_baja,
+Ralco,2021-03-05,2021-05-20,2021000256 2021001186,riego,12 cms/día,,
+Ralco,2021-07-05,2021-09-20,2021001531,unidad_en_servicio prioridad comunicaciones,,,abanico_minimo
+Ralco,2021-10-05,2021-12-20,2021002169,comunicaciones,,,
+Ralco,2022-01-05,2023-03-20,2021002169 2022001251,reserva cota riego unidad_en_servicio ambiental comunicaciones,,,colbun_cota_abril
+Ralco,2023-08-20,2023-08-20,2023001335,reserva no_reducir caudal crecida,1100 m3/s,ralco_crecida_2023_08,
+Ralco,2023-09-20,2023-09-20,2023001483,reserva plena_carga no_reducir caudal crecida,1500 m3/s,ralco_crecida_2023_09,
+Ralco,2023-10-20,2023-10-20,2023001620,reserva cota,,ralco_acceso_2023,
+Ralco,2023-12-20,2023-12-20,2023001952,otra,,,
+Ralco,2025-01-05,2025-06-20,2024000371,reserva,,ralco_u1_sin_csf,
+Ralco,2025-01-05,2025-06-20,2024001217,reserva comunicaciones,,ralco_u2_sin_csf_2024,
+Ralco,2025-07-05,2026-01-20,2024000660,reserva subida_de_carga caudal cota riego horario unidad_en_servicio crecida comunicaciones,"7 horas; 4 horas; 696,00 msnm; 696,00 m.s.n.m",,antuco_subida
+Ralco,2025-10-05,2026-09-05,2025002207,cota unidad_en_servicio prioridad comunicaciones,7 horas; 4 horas,,colbun_cota_abril
+Ralco,2026-11-05,2026-12-05,2026003180,cota,710 m.s.n.m; 695 m.s.n.m; 692 m.s.n.m,,colbun_cota_abril
+Rapel,2023-09-20,2023-09-20,2023001502,reserva plena_carga,,rapel_u2_plena_carga_2023,
+Rapel,2025-01-05,2025-03-20,2024000924,reserva minimo_unidad,50 MW; 58 MW,,antuco_sin_cpf_csf
+Rapel,2025-07-05,2025-09-05,2022002402,caudal,"1,2 m3/s",,pangue_caudal_min
+Rapel,2025-07-05,2025-09-05,2024001288,reserva minimo_unidad comunicaciones,50 MW; 58 MW,,antuco_sin_cpf_csf
+Rapel,2025-10-20,2026-05-20,2025002355,reserva minimo_unidad plena_carga,25 MW; 35 MW,,ralco_crecida_2023_09
+Rapel,2026-06-05,2026-10-05,2025002387 2025002388,reserva prioridad,,,antuco_sin_cpf_csf
+Rapel,2026-07-20,2026-07-20,2026002186,caudal,45 MW; 70 MW; 65 MW,rapel_crecida_julio,
+Rapel,2026-08-05,2026-08-05,2026002375,reserva cota crecida,"104,73 msnm",rapel_crecida_agosto,
+Rucúe,2023-12-20,2024-05-20,2023001898,otra,,,
+Rucúe,2024-11-05,2024-11-05,2024001661,reactivos,,,
+Rucúe,2025-01-05,2025-06-20,2024001857,reserva,24 horas,rucue_sin_ctf,
+San Gabriel,2026-05-20,2026-09-20,2026001099,reserva prioridad comunicaciones,,,antuco_sin_cpf_csf
+SAN GABRIEL Actualmente,2026-10-05,2026-12-05,2026002933,reserva prioridad,,,antuco_sin_cpf_csf
+San Isidro,2021-03-05,2023-03-20,2021000298 2021000299 2022001307,combustible ambiental comunicaciones,,,
+San Isidro,2021-09-05,2022-04-20,2021000299,combustible ambiental,,,
+San Isidro,2022-01-20,2022-02-05,2022000038,reserva minimo_unidad combustible,268 MW,,antuco_sin_cpf_csf
+San Isidro,2022-01-20,2022-01-20,2022000127,reserva combustible ambiental,,,antuco_sin_cpf_csf
+San Isidro,2022-04-05,2022-04-05,2022000546,reserva plena_carga combustible ambiental,160 MW; 200 MW; 240MW,,ralco_crecida_2023_09
+San Isidro,2022-08-05,2022-09-20,2022001497,combustible,,,
+San Isidro,2025-01-05,2025-11-05,2024000720,reserva combustible,260 MW; 200 MW; 6 MW,,antuco_sin_cpf_csf
+San Isidro,2026-04-20,2026-05-20,2026000406,minimo_unidad combustible ambiental,145 MW; 90 MW; 55 MW,,
+San Isidro,2026-08-20,2026-12-05,2026002457,reserva ambiental,10 MW,,antuco_sin_cpf_csf
+San Isidro 1,2022-11-05,2023-03-20,2022001908 2022001909,otra,,,
+San Isidro 1 Diésel,2020-01-05,2020-05-05,,combustible,,,
+San Isidro 1 Diésel,2020-07-05,2020-11-05,2019001108,combustible,,,
+San Isidro 1 GNL,2020-08-05,2020-08-05,1732,plena_carga,315 MW,,ralco_crecida_2023_09
+San Isidro 1 GNL,2021-03-20,2021-03-20,2021000749,reserva potencia_maxima,200 MW,,rapel_crecida_julio
+San Isidro 1 GNL,2021-07-05,2021-07-05,2021056646,otra,,,
+San Isidro 2 Diésel,2020-12-20,2021-02-20,2441 2511,combustible,,,
+San Isidro 2 GNL,2020-04-05,2020-05-05,122,otra,,,
+San Isidro 2 GNL,2020-08-05,2020-08-05,1734,reserva plena_carga,302 MW,,ralco_crecida_2023_09
+San Isidro 2 GNL,2021-12-20,2021-12-20,2021112520,otra,,,
+San Juan,2026-06-05,2026-12-05,2026001324,reserva reactivos,,,antuco_sin_cpf_csf
+San Juan 10,2024-11-20,2024-11-20,2024001792,reserva comunicaciones,,,antuco_sin_cpf_csf
+San Juan 10,2025-05-20,2026-05-20,2025000121,minimo_unidad,"19,32 MW; 2,32 MW",,
+San Juan Pe San Juan,2026-07-20,2026-07-20,2026002208,otra,,,
+San Juan Pe San Juan,2026-10-20,2026-12-05,2026003057,reserva comunicaciones,,,antuco_sin_cpf_csf
+San Pedro,2026-08-05,2026-08-05,2026002363,reserva,,,antuco_sin_cpf_csf
+San Pedro 10,2026-03-05,2026-03-05,2026000539,reserva reactivos,,,antuco_sin_cpf_csf
+Santa Isabel,2026-06-05,2026-11-20,2025002910,comunicaciones,,,
+Santa María,2020-06-05,2020-06-05,,otra,,,
+Santa María,2020-08-20,2020-08-20,62891,otra,,,
+Santa María,2020-12-05,2020-12-05,95198,minimo_unidad,,,
+Santa María,2020-12-20,2021-10-20,1130 20200001130 2020001885,estabilizacion,2 horas,,
+Santa María,2021-01-05,2021-01-05,100832 1130,potencia_maxima estabilizacion,240 MW; 2 horas,,rapel_crecida_julio
+Santa María,2022-12-20,2022-12-20,2022002202,potencia_maxima,220 MW,,rapel_crecida_julio
+Sauzal,2026-11-05,2026-11-20,2026003131,reserva no_reducir caudal riego,,sauzal_sin_ctf,
+Sauzal,2026-12-05,2026-12-05,2026003507,caudal crecida,45MW,,pangue_caudal_min
+Sierra Gorda Este 10,2025-04-20,2026-05-20,2025000784,reactivos,,,
+Sol De Lila,2026-06-20,2026-12-05,2026001644,reserva reactivos,,,antuco_sin_cpf_csf
+Sol Del Desierto,2026-06-05,2026-09-20,2026001528,reserva comunicaciones reactivos,,,antuco_sin_cpf_csf
+Sol Del Desierto,2026-10-05,2026-12-05,2026002972,reserva comunicaciones reactivos,,,antuco_sin_cpf_csf
+Sol del Desierto 10,2025-07-20,2025-07-20,2025001553,otra,,,
+Solar Luz del Norte,2021-03-05,2021-09-20,2020001994,reserva,,,antuco_sin_cpf_csf
+Solar Luz del Norte,2021-10-05,2021-10-05,2021002185,reserva,,,antuco_sin_cpf_csf
+Solar Luz del Norte,2022-01-20,2022-01-20,2022000090,reserva comunicaciones,,,antuco_sin_cpf_csf
+Taira,2026-06-05,2026-06-05,2026001536,potencia_maxima,50MW,,rapel_crecida_julio
+Taira 10,2025-08-20,2025-12-20,2025001863,reserva reactivos,,,antuco_sin_cpf_csf
+Taira 10,2025-12-05,2025-12-20,2025002913,reserva comunicaciones,,,antuco_sin_cpf_csf
+Taira 10,2026-02-05,2026-12-05,2026000244,reserva reactivos,,,antuco_sin_cpf_csf
+Taltal,2021-06-20,2023-03-20,2021001458,arranques prioridad combustible ambiental,,,
+Taltal,2024-10-20,2024-11-20,2024001635,reserva combustible comunicaciones,,,antuco_sin_cpf_csf
+Taltal,2025-03-20,2025-09-05,2025000441,reserva combustible,70 MW; 85 MW,,antuco_sin_cpf_csf
+Taltal,2025-06-05,2025-09-05,2025001152,reserva combustible,70 MW; 90 MW,,antuco_sin_cpf_csf
+Taltal,2025-11-05,2025-11-20,2025002413 2025002448,combustible,,,
+Taltal 1,2022-04-20,2022-05-05,2022000701,combustible,,,
+Taltal 1,2025-06-05,2025-07-05,2023001906,combustible,,,
+Taltal 1 Diésel,2021-08-20,2021-08-20,2021001887,combustible,,,
+Taltal 1 GNL,2020-11-20,2020-12-20,2230 2231,arranques tiempo_minimo horario ambiental,3 horas; 5 horas; 7 horas,,
+Taltal 2 GNL,2020-01-05,2020-01-20,,combustible ambiental,,,
+Taltal 2 GNL,2020-02-20,2020-06-05,1605,combustible,,,
+Tamarico,2025-08-20,2026-06-20,2025001866,reactivos,,,
+Tamarico,2026-06-05,2026-12-05,2026001296,reactivos,,,
+Tamaya Solar,2026-09-20,2026-10-05,2026002841,reactivos,,,
+Tamaya Solar 10,2025-10-05,2025-10-05,2025002223,reserva,,,antuco_sin_cpf_csf
+Tchamma 10,2022-08-20,2022-08-20,2022001604,comunicaciones reactivos,,,
+TER Atacama 1 Diésel,2023-05-20,2023-05-20,2023000890,combustible,,,
+TER Guacolda 2,2023-04-05,2023-04-05,2022001352 2023000609,potencia_maxima,135 MW; 146 MW,,rapel_crecida_julio
+TER Guacolda 2,2023-07-05,2023-09-05,2023000905,otra,146 MW,,
+TER Ventanas II,2023-06-05,2023-06-05,2023000980,minimo_unidad,,,
+Tocopilla,2022-02-05,2022-02-20,2022000220,reserva combustible,,,antuco_sin_cpf_csf
+Tocopilla,2022-03-05,2022-03-05,2022000345,reserva,,,antuco_sin_cpf_csf
+Tocopilla,2023-09-20,2023-10-05,2023001445,arranques horario combustible,72 horas,,
+Tocopilla,2023-11-05,2023-12-20,2023001632 2023001757,arranques combustible,72 horas,,
+Tocopilla,2024-01-05,2024-01-20,2023001836,subida_de_carga arranques combustible,72 horas,,antuco_subida
+Tocopilla,2024-02-05,2024-11-05,2024000152 2024001072,arranques combustible,72 horas,,
+Tocopilla,2024-03-05,2024-03-05,2024000331,reserva minimo_unidad combustible,150 MW,,antuco_sin_cpf_csf
+Tocopilla,2025-06-05,2025-07-05,2025001171,minimo_unidad combustible,140 MW,,
+Tocopilla,2025-07-20,2025-08-05,2025001395,minimo_unidad combustible,130 MW,,
+Tocopilla,2025-08-05,2025-09-05,2025001624,reserva minimo_unidad combustible,130 MW; 144 MW,,antuco_sin_cpf_csf
+Tocopilla,2025-10-05,2025-10-20,2025002191,combustible ambiental,,,
+Tocopilla,2025-11-05,2025-11-05,2025002548,reserva combustible,,,antuco_sin_cpf_csf
+Tocopilla,2025-11-20,2025-11-20,2025002692,reserva combustible,,,antuco_sin_cpf_csf
+Tocopilla,2026-03-05,2026-03-05,2026000553,combustible,,,
+Tocopilla,2026-05-20,2026-05-20,2026001041,reserva,,,antuco_sin_cpf_csf
+Tocopilla,2026-06-05,2026-12-05,2026001165,reserva,,,antuco_sin_cpf_csf
+Tocopilla,2026-06-05,2026-07-20,2026001494,combustible,,,
+Tocopilla,2026-08-05,2026-11-20,2026001274,combustible,,,
+Tocopilla,2026-08-20,2026-09-05,2026002552,otra,,,
+Tocopilla-U14,2020-09-20,2020-09-20,1032 1308/2019,reserva potencia_maxima comunicaciones,100 MW; 30 MW; 50 MW,,rapel_crecida_julio
+Tocopilla-U14,2020-10-20,2020-10-20,1308/2019 2068,reserva potencia_maxima comunicaciones,50 MW,,rapel_crecida_julio
+Tocopilla-U14,2021-03-05,2021-03-05,2021000554,otra,,,
+Tocopilla-U14,2021-03-05,2021-03-05,2021000554,reserva comunicaciones,,,antuco_sin_cpf_csf
+Tocopilla-U14,2021-09-20,2021-10-05,2021000609 2021002115,otra,70 MW,,
+Tocopilla-U15,2021-02-20,2021-02-20,201 376,otra,110 MW,,
+Tocopilla-U15,2021-03-05,2021-04-05,2021000376,otra,,,
+Tocopilla-U16,2024-03-05,2024-03-05,2024000315,arranques,72 horas,,
+Tocopilla-U16 Diésel,2021-11-05,2021-12-05,2021002349 2021002354,reserva minimo_unidad comunicaciones,150 MW,,antuco_sin_cpf_csf
+Tocopilla-U16 GNL,2020-08-20,2020-12-20,1337 2071,reserva,,,antuco_sin_cpf_csf
+Tocopilla-U16 GNL,2021-01-05,2021-01-05,2021000025 2512,reserva potencia_maxima,355 MW,,rapel_crecida_julio
+Tocopilla-U16 GNL,2021-01-20,2021-01-20,2020002512,reserva,,,antuco_sin_cpf_csf
+Tocopilla-U16 GNL,2021-04-05,2021-04-05,2021000915,otra,,,
+Tocopilla-U16 GNL,2021-05-05,2021-05-05,2021001192,minimo_unidad,150 MW,,
+Tocopilla-U16 GNL,2021-05-20,2021-05-20,2021001192,minimo_unidad,150 MW,,
+Tocopilla-U16 GNL,2021-07-05,2021-07-20,2021001511,minimo_unidad,150 MW,,
+Tocopilla-U16 GNL,2021-08-20,2021-09-20,2021001815,reserva,,,antuco_sin_cpf_csf
+Valle Escondido,2026-01-05,2026-12-05,2025003027,otra,0MW,,
+Ventanas,2023-01-20,2023-03-20,2023000090 2023000091 2023000092,horario ambiental,00 hrs,,
+Ventanas 1,2020-06-05,2020-06-05,1414,minimo_unidad,55 MW,,
+Ventanas 1,2020-10-05,2020-12-05,1978,estabilizacion tiempo_de_partida horario,80 MW; 3 horas; 120 MW,,
+Ventanas 2,2021-03-05,2021-04-05,2020001738,estabilizacion horario,115 MW; 3 horas; 180 MW; 1.5 horas; 215 MW,,
+Ventanas 2,2021-04-20,2021-04-20,,otra,,,
+Ventanas 2,2021-11-05,2021-11-05,2021002377,minimo_unidad ambiental,,,
+Ventanas 2,2021-12-20,2021-12-20,2021112521,otra,,,
+Ventanas 2,2023-02-20,2023-03-20,2023000211,otra,195 MW,,
+Victor Jara,2026-07-20,2026-07-20,2026002082,reserva reactivos,,,antuco_sin_cpf_csf
+VICTOR JARA BESS Victor Jara,2026-08-05,2026-12-05,2026002377,reserva,,,antuco_sin_cpf_csf
+Willka 10,2026-01-20,2026-04-20,2026000037,reactivos,,,

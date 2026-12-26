@@ -124,6 +124,14 @@ CEN_PROFILE: Final[tuple[LegacyToggle, ...]] = (
         ("--plexos-reserve-ucs",),
     ),
     LegacyToggle(
+        "min_stable_level",
+        "carry",
+        "minimum outputs the PCP drops to 0 / 0.01 MW from day 3 on keep "
+        "their last values: a unit ON at 0.01 MW cannot offer its whole "
+        "range as reserve; --min-stable-level csv keeps the file",
+        ("--min-stable-level",),
+    ),
+    LegacyToggle(
         "reserve_model",
         "native",
         "reserve requirements as native gtopt ReserveZones (hard)",

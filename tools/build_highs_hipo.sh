@@ -17,13 +17,13 @@
 #                             # --fork, that fork tag's commit)
 #
 #   --prefix DIR  install prefix (e.g. ~/opt/highs-1.16.1-hipo; for the
-#                 fork ~/opt/highs-1.16.1-dse.8-b2, the prefix FindHiGHS.cmake
+#                 fork ~/opt/highs-1.16.1-dse.9-b2, the prefix FindHiGHS.cmake
 #                 prefers); default with --fork: ~/opt/highs-<pin>-<fork>,
 #                 plus -<HIGHS_RECIPE> for the pinned fork (tools/highs_pin.sh)
 #   --fork dse.N  build the gtopt HiGHS DSE fork instead of upstream: tag
 #                 gtopt-<pin>-dse.N of https://github.com/gtopt-community/HiGHS-dse
 #                 (MIT), same HiPO recipe.  `--fork pinned` = the fork
-#                 tools/highs_pin.sh pins (dse.8, what every release and
+#                 tools/highs_pin.sh pins (dse.9, what every release and
 #                 CI job ships: dse.2 + the MIP user interrupt forwarded to
 #                 the inner LP solves).  --check reports a fork prefix
 #                 ("DSE fork") and its HConfig.h githash; --check with
@@ -66,6 +66,7 @@ fork_commit() {
     dse.6) echo 617e7216459bb98d757b5b8443b7c24bc97c5dd8 ;;
     dse.7) echo 40c4b4e26411073378c8a3503bb0666c03f8efe6 ;;
     dse.8) echo b82917cea8ae81c47f1021ddfbe10edb08ad670c ;;
+    dse.9) echo 524937470e126d407b8931796990d31327837864 ;;
     *) return 1 ;;
   esac
 }
@@ -200,7 +201,7 @@ src_commit=$HIGHS_COMMIT
 what="HiGHS $PIN"
 if [ -n "$fork" ]; then
   src_commit=$(fork_commit "$fork") || {
-    echo "build_highs_hipo.sh: unknown fork tag '$fork' (known: dse.1 dse.2 dse.3 dse.4 dse.5 dse.6 dse.7 dse.8)" >&2
+    echo "build_highs_hipo.sh: unknown fork tag '$fork' (known: dse.1 dse.2 dse.3 dse.4 dse.5 dse.6 dse.7 dse.8 dse.9)" >&2
     exit 2
   }
   src_url=$FORK_URL

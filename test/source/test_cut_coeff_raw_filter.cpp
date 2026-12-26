@@ -319,7 +319,8 @@ TEST_CASE("LinearInterface::add_cut_row - LP-raw cut filter")  // NOLINT
 
 TEST_CASE("cut_coeff_raw_rel_eps option plumbing")  // NOLINT
 {
-  static_assert(LpMatrixOptions::default_cut_coeff_raw_rel_eps == 1e-9);
+  CHECK(LpMatrixOptions::default_cut_coeff_raw_rel_eps.value()
+        == doctest::Approx(1e-9));
   CHECK(LinearInterface {}.cut_coeff_raw_rel_eps() == doctest::Approx(1e-9));
 
   const auto unset = daw::json::from_json<LpMatrixOptions>("{}");

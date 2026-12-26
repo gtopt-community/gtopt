@@ -21,6 +21,7 @@
 #include <string>
 
 #include <gtopt/basic_types.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/lp_matrix_enums.hpp>
 #include <gtopt/lp_validation.hpp>
 #include <gtopt/phase.hpp>  // PhaseIndex
@@ -172,8 +173,14 @@ struct LpMatrixOptions
   /// `PlanningOptionsLP::resolve_lp_matrix_options`); unset resolves to
   /// `default_ruiz_max_iterations` / `default_ruiz_tolerance` at the
   /// consumer site.
-  static constexpr int default_ruiz_max_iterations = 5;
-  static constexpr double default_ruiz_tolerance = 1e-3;
+  static constexpr DefaultRef<int> default_ruiz_max_iterations {
+      "lp-matrix",
+      "ruiz-max-iterations",
+  };
+  static constexpr DefaultRef<double> default_ruiz_tolerance {
+      "lp-matrix",
+      "ruiz-tolerance",
+  };
   OptInt ruiz_max_iterations {};
   OptReal ruiz_tolerance {};
 
@@ -185,7 +192,10 @@ struct LpMatrixOptions
   /// Unset = `default_pin_logic_rows` (false): they are balanced like
   /// every other row.  Opt-in: on cuc39 (MIP) pinning made the solve much
   /// slower, and kappa never moved.
-  static constexpr bool default_pin_logic_rows = false;
+  static constexpr DefaultRef<bool> default_pin_logic_rows {
+      "lp-matrix",
+      "pin-logic-rows",
+  };
   OptBool pin_logic_rows {};
 
   /// Post-build cut rows (SDDP / boundary cuts: rows with a
@@ -199,7 +209,10 @@ struct LpMatrixOptions
   /// 1e5).  Kept when the column has an infinite bound or the row is
   /// ranged / equality.  Unset = `default_drop_tiny_cut_coeffs` (true);
   /// `false` installs every coefficient as before.
-  static constexpr bool default_drop_tiny_cut_coeffs = true;
+  static constexpr DefaultRef<bool> default_drop_tiny_cut_coeffs {
+      "lp-matrix",
+      "drop-tiny-cut-coeffs",
+  };
   OptBool drop_tiny_cut_coeffs {};
 
   /// LP-raw floor of cut coefficients, applied AFTER scaling to every
@@ -216,7 +229,10 @@ struct LpMatrixOptions
   /// UC week: the gas-tank terms of the loaded cuts sit at 7e-15..7e-11
   /// of the row maximum, the smallest real term at 2e-5; HiGHS's default
   /// `small_matrix_value` is 1e-9 too); 0 = off (previous behaviour).
-  static constexpr double default_cut_coeff_raw_rel_eps = 1e-9;
+  static constexpr DefaultRef<double> default_cut_coeff_raw_rel_eps {
+      "lp-matrix",
+      "cut-coeff-raw-rel-eps",
+  };
   OptReal cut_coeff_raw_rel_eps {};
 
   /// Target magnitude of the LP-space dual of rows that carry a
@@ -227,7 +243,10 @@ struct LpMatrixOptions
   OptReal water_dual_target {};
   /// Symmetric clamp `c in [1/k, k]` for the factor above (default 1e3).
   OptReal water_dual_clamp {};
-  static constexpr double default_water_dual_clamp = 1e3;
+  static constexpr DefaultRef<double> default_water_dual_clamp {
+      "lp-matrix",
+      "water-dual-clamp",
+  };
 
   /// EXPERIMENTAL.  Post-equilibration conditioning of the node-angle KVL
   /// rows (`Line.theta`).  The KVL dual is `dLMP / x_tau`, up to 1e6-1e7
@@ -238,7 +257,10 @@ struct LpMatrixOptions
   /// physical duals, cuts and outputs unchanged).  Default off.
   OptBool kvl_row_scale {};
   OptReal kvl_row_clamp {};  ///< k in c in [1/k, k] (default 100)
-  static constexpr double default_kvl_row_clamp = 100.0;
+  static constexpr DefaultRef<double> default_kvl_row_clamp {
+      "lp-matrix",
+      "kvl-row-clamp",
+  };
   /// Reference x_tau.  Unset: `PlanningLP::auto_scale_theta` fills it with
   /// median(X/V^2) when `kvl_row_scale` is true.  An explicit value (also
   /// enables the scaling) overrides the median.

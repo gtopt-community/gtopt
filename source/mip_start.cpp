@@ -26,6 +26,7 @@
 #  include <arrow/io/api.h>
 #endif
 #include <gtopt/basis.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/confidential_mode.hpp>
 #include <gtopt/csv_reader.hpp>
 #include <gtopt/csv_table_writer.hpp>
@@ -296,7 +297,8 @@ void apply_seed_and_domain_rules(const MipStartContext& ctx,
   // Stage 1 — generic rounding of the integer columns.
   const auto lb = li.get_col_low_raw();
   const auto ub = li.get_col_upp_raw();
-  const double threshold = ctx.opts.round.threshold.value_or(0.5);
+  const double threshold = ctx.opts.round.threshold.value_or(
+      DefaultRef<Real> {"monolithic.mip-start.round", "threshold"});
   for (const int i : ctx.int_cols) {
     const auto u = static_cast<std::size_t>(i);
     const double l = (u < lb.size()) ? lb[u] : 0.0;
@@ -732,7 +734,10 @@ void lift_floors(LinearInterface& li, std::vector<ServedLoadFloor>& floors)
 [[nodiscard]] bool same_unguarded_dive(MipStartContext& ctx,
                                        std::span<const double> guarded_first)
 {
-  if (guarded_first.empty() || !ctx.opts.dive.enabled.value_or(true)) {
+  if (guarded_first.empty()
+      || !ctx.opts.dive.enabled.value_or(
+          DefaultRef<Bool> {"monolithic.mip-start.dive", "enabled"}))
+  {
     return false;
   }
   MipStartOptions probe_opts = ctx.opts;
@@ -793,7 +798,8 @@ void lift_floors(LinearInterface& li, std::vector<ServedLoadFloor>& floors)
         ctx.int_cols,
         cand,
         lp_opts,
-        ctx.opts.dive.verify_unclear_retry.value_or(false),
+        ctx.opts.dive.verify_unclear_retry.value_or(DefaultRef<Bool> {
+            "monolithic.mip-start.dive", "verify-unclear-retry"}),
         ctx.opts.dive.verify_accept_tol.value_or(
             dive_default_verify_accept_tol));
     if (fx.interrupted || mip_start_stop_requested()) {
@@ -810,7 +816,14 @@ void lift_floors(LinearInterface& li, std::vector<ServedLoadFloor>& floors)
     if (r >= rounds) {
       break;
     }
-    const auto el = solve_elastic_lp(li, ctx.int_cols, cand, 0.0, elastic_opts);
+    const auto el = solve_elastic_lp(li,
+                                     ctx.int_cols,
+                                     cand,
+                                     0.0,
+                                     elastic_opts,
+                                     /*stats=*/nullptr,
+                                     ctx.opts.dive.verify_accept_tol.value_or(
+                                         dive_default_verify_accept_tol));
     if (mip_start_stop_requested()) {
       return std::nullopt;
     }
@@ -860,7 +873,9 @@ std::unique_ptr<MipStartGenerator> make_mip_start_generator(
   if (opts.from_file.has_value() && !opts.from_file->empty()) {
     return std::make_unique<FileMipStart>();
   }
-  if (opts.dive.enabled.value_or(true)) {
+  if (opts.dive.enabled.value_or(
+          DefaultRef<Bool> {"monolithic.mip-start.dive", "enabled"}))
+  {
     return std::make_unique<DiveGenerator>();
   }
   return std::make_unique<WarmStartGenerator>();
@@ -1110,8 +1125,10 @@ std::expected<MipStartReport, Error> apply_mip_start(
 {
   MipStartReport report;
 
-  const bool enabled = opts.enabled.value_or(false);
-  const bool relax_check = opts.relax.check.value_or(false);
+  const bool enabled = opts.enabled.value_or(
+      DefaultRef<bool> {"monolithic.mip-start", "enabled"});
+  const bool relax_check = opts.relax.check.value_or(
+      DefaultRef<Bool> {"monolithic.mip-start.relax", "check"});
   if (!enabled && !relax_check) {
     return report;  // feature off
   }
@@ -1159,7 +1176,9 @@ std::expected<MipStartReport, Error> apply_mip_start(
       opts.from_file.has_value() && !opts.from_file->empty();
   const bool has_seed_file =
       opts.seed_solution_file.has_value() && !opts.seed_solution_file->empty();
-  if (enabled && opts.skip_relaxation.value_or(false)
+  if (enabled
+      && opts.skip_relaxation.value_or(
+          DefaultRef<Bool> {"monolithic.mip-start", "skip-relaxation"})
       && (has_from_file || has_seed_file))
   {
     MipStartContext ctx {
@@ -1222,7 +1241,7 @@ std::expected<MipStartReport, Error> apply_mip_start(
                                        }
                                      }};
   const auto relax_t0 = std::chrono::steady_clock::now();
-  const auto rr = li.resolve(relax_opts);
+  const auto rr = solve_relaxation_lp(li, relax_opts);
   report.relax_seconds =
       std::chrono::duration<double>(std::chrono::steady_clock::now() - relax_t0)
           .count();
@@ -1258,7 +1277,8 @@ std::expected<MipStartReport, Error> apply_mip_start(
 
   if (!feasible) {
     const auto action =
-        opts.relax.on_infeasible.value_or(RelaxInfeasibleAction::stop);
+        opts.relax.on_infeasible.value_or(DefaultRef<RelaxInfeasibleAction> {
+            "monolithic.mip-start.relax", "on-infeasible"});
     // Name the real outcome: a crossover numerical error or a time limit
     // is not an infeasible relaxation.  The resolve error text is added
     // only for an internal error (the non-optimal one repeats the status).
@@ -1317,7 +1337,9 @@ std::expected<MipStartReport, Error> apply_mip_start(
   auto relax_basis = want_root_basis ? li.get_basis() : std::optional<Basis> {};
 
   // Feasible: optional saturated-row report.
-  if (opts.relax.report_saturated.value_or(false)) {
+  if (opts.relax.report_saturated.value_or(
+          DefaultRef<Bool> {"monolithic.mip-start.relax", "report-saturated"}))
+  {
     report_saturated_rows(li, 50);
   }
 
@@ -1387,6 +1409,8 @@ std::expected<MipStartReport, Error> apply_mip_start(
       report.start_obj = sm.start_obj;
       report.repair_rounds = sm.repair_rounds;
       report.sub_mip_used = sm.sub_mip_used;
+      report.sub_mip_widenings = sm.sub_mip_widenings;
+      report.held_cells = sm.held_cells;
       report.sub_mip_time_limit = sm.sub_mip_time_limit;
       report.violated_int_rows_rounded = sm.violated_int_rows_rounded;
       report.violated_int_rows_dive = sm.violated_int_rows_dive;
@@ -1405,7 +1429,9 @@ std::expected<MipStartReport, Error> apply_mip_start(
   // shedding load; the floors are lifted before injection.  A `from_file`
   // replay is the user's explicit start and is never guarded.
   const auto& gopts = opts.unserved_guard;
-  auto floors = (gopts.enabled.value_or(true) && !has_from_file)
+  auto floors = (gopts.enabled.value_or(DefaultRef<Bool> {
+                     "monolithic.mip-start.unserved-guard", "enabled"})
+                 && !has_from_file)
       ? apply_served_load_floors(
             li,
             served_load_cols,
@@ -1431,11 +1457,18 @@ std::expected<MipStartReport, Error> apply_mip_start(
     // The dive verifies (and repairs) under the floors itself; a legacy
     // `warmstart` candidate (or an unverified dive with verify off) gets the
     // guard's own fixed-LP check + elastic repair.
-    const bool dive_verifies =
-        opts.dive.enabled.value_or(true) && opts.dive.verify.value_or(true);
+    const bool dive_verifies = opts.dive.enabled.value_or(DefaultRef<Bool> {
+                                   "monolithic.mip-start.dive", "enabled"})
+        && opts.dive.verify.value_or(
+            DefaultRef<Bool> {"monolithic.mip-start.dive", "verify"});
     if (cand.start && !cand.verified && !dive_verifies) {
       if (auto fx = guard_repair_candidate(
-              ctx, *cand.start, std::max(0, gopts.repair_rounds.value_or(3))))
+              ctx,
+              *cand.start,
+              std::max(0,
+                       gopts.repair_rounds.value_or(DefaultRef<Int> {
+                           "monolithic.mip-start.unserved-guard",
+                           "repair-rounds"}))))
       {
         cand.start = std::move(fx->solution);
         cand.verified = true;
@@ -1469,7 +1502,9 @@ std::expected<MipStartReport, Error> apply_mip_start(
     }
     report.unserved_guard_ok = cand.start.has_value() && cand.verified;
     if (!*report.unserved_guard_ok) {
-      if (gopts.drop_on_fail.value_or(false)) {
+      if (gopts.drop_on_fail.value_or(DefaultRef<Bool> {
+              "monolithic.mip-start.unserved-guard", "drop-on-fail"}))
+      {
         SPDLOG_WARN(
             "MIP-start[guard]: no start serving the relaxation's load found; "
             "injecting nothing (unserved_guard.drop_on_fail)");
@@ -1487,14 +1522,17 @@ std::expected<MipStartReport, Error> apply_mip_start(
       //     dive ⇒ the floors did not change the dive and the rerun would
       //     repeat it: CEN PCP 2026-11-09 re-ran the same dive, repair
       //     rounds and sub-MIP, failing on the same rows (268 s).
-      bool rerun = !cand.start || gopts.rerun_unguarded.value_or(false);
+      bool rerun = !cand.start
+          || gopts.rerun_unguarded.value_or(DefaultRef<Bool> {
+              "monolithic.mip-start.unserved-guard", "rerun-unguarded"});
       if (!rerun) {
         auto fx = solve_fixed_integer_lp(
             li,
             int_cols,
             *cand.start,
             guard_verify_lp_options(relax_opts, opts.dive),
-            opts.dive.verify_unclear_retry.value_or(false),
+            opts.dive.verify_unclear_retry.value_or(DefaultRef<Bool> {
+                "monolithic.mip-start.dive", "verify-unclear-retry"}),
             opts.dive.verify_accept_tol.value_or(
                 dive_default_verify_accept_tol));
         if (abandon_on_stop("unserved guard check")) {
@@ -1553,7 +1591,10 @@ std::expected<MipStartReport, Error> apply_mip_start(
   // any active solver — turns the round+rules candidate into a genuinely
   // feasible integer solution via SCIP's completesol/repair.  On failure (no
   // SCIP plugin / no flat LP / nothing feasible) keep the pre-SCIP candidate.
-  if (start && !verified && opts.scip_repair.enabled.value_or(false)) {
+  if (start && !verified
+      && opts.scip_repair.enabled.value_or(
+          DefaultRef<Bool> {"monolithic.mip-start.scip-repair", "enabled"}))
+  {
     if (auto repaired = scip_repair_candidate(ctx, *start)) {
       start = std::move(repaired);
       source += "+scip";
@@ -1777,17 +1818,26 @@ std::expected<UnservedCheckReport, Error> check_unserved_after_mip(
     std::span<const double> relax_ref)
 {
   UnservedCheckReport rep;
-  if (!opts.enabled.value_or(true) || served_load_cols.empty()
-      || !li.has_integer_cols())
+  if (!opts.enabled.value_or(
+          DefaultRef<bool> {"monolithic.mip-start.unserved-check", "enabled"})
+      || served_load_cols.empty() || !li.has_integer_cols())
   {
     return rep;
   }
-  const double tol = opts.tolerance.value_or(1e-6);
-  const double min_mwh = opts.min_unserved.value_or(1e-3);
-  const double fraction = opts.gap_fraction.value_or(0.5);
-  const double min_gap = opts.min_gap.value_or(1e-6);
-  const int max_rounds = std::max(0, opts.max_rounds.value_or(3));
-  const bool tighten = opts.tighten.value_or(true);
+  const double tol = opts.tolerance.value_or(
+      DefaultRef<double> {"monolithic.mip-start.unserved-check", "tolerance"});
+  const double min_mwh = opts.min_unserved.value_or(
+      DefaultRef<Real> {"monolithic.mip-start.unserved-check", "min-unserved"});
+  const double fraction = opts.gap_fraction.value_or(
+      DefaultRef<Real> {"monolithic.mip-start.unserved-check", "gap-fraction"});
+  const double min_gap = opts.min_gap.value_or(
+      DefaultRef<Real> {"monolithic.mip-start.unserved-check", "min-gap"});
+  const int max_rounds =
+      std::max(0,
+               opts.max_rounds.value_or(DefaultRef<Int> {
+                   "monolithic.mip-start.unserved-check", "max-rounds"}));
+  const bool tighten = opts.tighten.value_or(
+      DefaultRef<Bool> {"monolithic.mip-start.unserved-check", "tighten"});
 
   rep.ran = true;
   rep.relaxation_reference = relax_ref.size() == served_load_cols.size();

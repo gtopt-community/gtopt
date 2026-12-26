@@ -84,6 +84,17 @@
 # (`param <p> default <v>;`, set by options.ampl, --set or a cascade
 # level; docs/irrigation-agreements.md).  Every param below is stored
 # as conv_laja.<param>.  balance_cost only: legacy stays byte-identical.
+#
+# How each averaging period of the agreement holds in each kind of stage
+# (docs/irrigation-agreements.md, section 10.7).  The Laja has no daily or
+# weekly mean:
+#
+#   season      volume accounts (irrigation, electric, mixed, anticipated):
+#               every stage draws on them, an hourly week too; they open
+#               again in December (the anticipated one in September)
+#   monthly     need of the irrigators [m3/s]: the mean of the stage, in the
+#               three kinds of stage (chronological, typical_period and
+#               load_blocks), so an hourly week meets it as a weekly mean
 module conv_laja;
 {% endif %}
 # ---------------------------------------------------------------------------

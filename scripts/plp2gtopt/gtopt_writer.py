@@ -24,6 +24,7 @@ from typing import Any, Dict, Optional
 
 import numpy as np
 
+from gtopt_shared.cyclic_reservoirs import resolve_auto_bounds
 from gtopt_shared.agreement_files import exclude_from_uninodal
 from gtopt_shared.cli_flags import apply_spill_om_cost
 from gtopt_shared.flow_ramp_spec import apply_flow_ramps
@@ -1717,6 +1718,7 @@ class GTOptWriter(
         self.process_afluents(options)
         self.process_generator_profiles(options)
         self.process_junctions(options)
+        resolve_auto_bounds(self.planning["system"], self.planning["simulation"])
         self.process_flow_turbines(options)
         self.process_pmin_flowright(options)
         _step("water_rights")

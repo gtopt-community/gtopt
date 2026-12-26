@@ -40,6 +40,7 @@
 #endif
 #include <fcntl.h>
 #include <gtopt/atomic_file.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/confidential_mode.hpp>
 #include <gtopt/cut_audit.hpp>
 #include <gtopt/file_io.hpp>
@@ -377,7 +378,8 @@ std::expected<void, std::string> ConfidentialMode::configure_outputs(
     const PlanningOptions& options, fs::path output_root)
 {
   const auto& io = options.integrity_options;
-  const auto audit = io.confidential_audit.value_or("sealed");
+  const auto audit = io.confidential_audit.value_or(
+      DefaultRef<std::string> {"integrity", "confidential-audit"});
   if (audit != "sealed" && audit != "omit") {
     return std::unexpected(std::format(
         "integrity_options.confidential_audit '{}': expected sealed or omit",
@@ -392,7 +394,10 @@ std::expected<void, std::string> ConfidentialMode::configure_outputs(
     }
     extra.push_back(*pk);
   }
-  if (io.encrypt_outputs.value_or(false) && !active()) {
+  if (io.encrypt_outputs.value_or(
+          DefaultRef<Bool> {"integrity", "encrypt-outputs"})
+      && !active())
+  {
     return std::unexpected(
         std::string {"Invalid options: integrity_options.encrypt_outputs needs "
                      "confidential market mode "
@@ -408,9 +413,11 @@ std::expected<void, std::string> ConfidentialMode::configure_outputs(
   m_output_root_ = std::move(output_root);
   m_audit_sealed_.store(audit == "sealed", std::memory_order_release);
   m_publish_requirement_dual_.store(
-      options.reserve_market_options.publish_requirement_dual.value_or(false),
+      options.reserve_market_options.publish_requirement_dual.value_or(
+          DefaultRef<Bool> {"reserve-market", "publish-requirement-dual"}),
       std::memory_order_release);
-  m_encrypt_outputs_.store(io.encrypt_outputs.value_or(false),
+  m_encrypt_outputs_.store(io.encrypt_outputs.value_or(DefaultRef<Bool> {
+                               "integrity", "encrypt-outputs"}),
                            std::memory_order_release);
   if (encrypt_outputs()) {
     SPDLOG_INFO("  confidential mode: every output is sealed to {} key(s)",
@@ -621,13 +628,13 @@ std::expected<void, std::string> check_confidential_options(
     return {};
   }
   std::vector<std::string> bad;
-  if (options.lp_debug.value_or(false)) {
+  if (options.lp_debug.value_or(DefaultRef<Bool> {"planning", "lp-debug"})) {
     bad.emplace_back("lp_debug / --lp-debug (model files)");
   }
-  if (options.lp_error.value_or(false)) {
+  if (options.lp_error.value_or(DefaultRef<Bool> {"planning", "lp-error"})) {
     bad.emplace_back("lp_error (error model files)");
   }
-  if (options.lp_only.value_or(false)) {
+  if (options.lp_only.value_or(DefaultRef<Bool> {"planning", "lp-only"})) {
     bad.emplace_back("lp_only / --lp-only");
   }
   if (lp_file_requested) {
@@ -637,16 +644,22 @@ std::expected<void, std::string> check_confidential_options(
     bad.emplace_back("lp_scales / --lp-scales");
   }
   const auto& io = options.integrity_options;
-  if (io.fingerprint_level.value_or(0) >= 2) {
+  if (io.fingerprint_level.value_or(
+          DefaultRef<Int> {"integrity", "fingerprint-level"})
+      >= 2)
+  {
     bad.emplace_back(
         "integrity_options.fingerprint_level >= 2 (value digests)");
   }
-  if (io.deterministic.value_or(false)) {
+  if (io.deterministic.value_or(
+          DefaultRef<Bool> {"integrity", "deterministic"}))
+  {
     bad.emplace_back(
         "integrity_options.deterministic / --deterministic (implies value "
         "fingerprints)");
   }
-  if (options.method.value_or(MethodType::monolithic) != MethodType::monolithic)
+  if (options.method.value_or(DefaultRef<MethodType> {"planning", "method"})
+      != MethodType::monolithic)
   {
     // SDDP / cascade publish per-iteration bounds (logs, solver_status,
     // convergence files) and cut intercepts: the objective with its
@@ -655,12 +668,16 @@ std::expected<void, std::string> check_confidential_options(
         "method sddp / cascade (iteration bounds and cuts carry the "
         "objective)");
   }
-  if (options.sddp_options.fcut_log.value_or(false)) {
+  if (options.sddp_options.fcut_log.value_or(
+          DefaultRef<Bool> {"sddp", "fcut-log"}))
+  {
     bad.emplace_back("sddp_options.fcut_log / --fcut-log");
   }
   const auto solver_logs = [&bad](const SolverOptions& so, std::string_view w)
   {
-    if (so.log_mode.value_or(SolverLogMode::nolog) != SolverLogMode::nolog) {
+    if (so.log_mode.value_or(DefaultRef<SolverLogMode> {"solver", "log-mode"})
+        != SolverLogMode::nolog)
+    {
       bad.emplace_back(std::format("{}.log_mode (solver log files)", w));
     }
     if (so.log_level > 0) {

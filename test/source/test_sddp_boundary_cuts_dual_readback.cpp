@@ -24,6 +24,7 @@
 #include <gtopt/sddp_cut_io.hpp>
 #include <gtopt/sddp_types.hpp>  // register_alpha_variables
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -68,7 +69,7 @@ TEST_CASE(  // NOLINT
     ofs << "1,0," << phys_rhs << ",0.0\n";
   }
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.boundary_cuts_mode = BoundaryCutsMode::separated;
   opts.boundary_max_iterations = 0;
 

@@ -85,8 +85,8 @@ CLP/CBC (libgtopt_solver_osi.so).  The default backend is chosen
 automatically; select one with `--solver highs|clp|cbc`.
 
 The bundled lib/libhighs.so.1 is the gtopt fork of HiGHS,
-https://github.com/gtopt-community/HiGHS-dse tag gtopt-1.16.1-dse.8
-(commit b82917cea8ae), MIT like upstream: HiGHS 1.16.1
+https://github.com/gtopt-community/HiGHS-dse tag gtopt-1.16.1-dse.9
+(commit 524937470e12), MIT like upstream: HiGHS 1.16.1
 (https://github.com/ERGO-Code/HiGHS) plus DSE weight carry-over and the
 MIP user interrupt forwarded to the inner LP solves.  Its licence is in
 third_party/.
@@ -106,7 +106,7 @@ The log then says "HiGHS barrier: HiPO (parallel interior point)".
 
 `gtopt --version` ends with the open-source solver libraries it runs, e.g.
 
-    highs      HiGHS 1.16.1 (gtopt-community/HiGHS-dse gtopt-1.16.1-dse.8, githash b82917cea, HiPO)
+    highs      HiGHS 1.16.1 (gtopt-community/HiGHS-dse gtopt-1.16.1-dse.9, githash 524937470, HiPO)
 
 (the fork, the githash of the loaded libhighs, HiPO or not); quote it in
 bug reports.

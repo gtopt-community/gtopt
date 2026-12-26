@@ -42,6 +42,7 @@
 #include <parquet/arrow/writer.h>
 
 #include "json_parse_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
@@ -899,7 +900,7 @@ TEST_CASE(  // NOLINT
   // The SDDP method itself (its constructor loads the cache).
   {
     PlanningLP planning_lp(std::move(planning));
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 1;
     sddp_opts.enable_api = false;
     const SDDPMethod sddp(planning_lp, sddp_opts);

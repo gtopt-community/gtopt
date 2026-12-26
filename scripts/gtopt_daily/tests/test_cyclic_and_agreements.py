@@ -13,8 +13,10 @@ from typing import Any
 
 import pytest
 
+from gtopt_daily.irrigation import add_daily_electric_limit
 from gtopt_daily.builder import BuildOptions, build_case, set_cyclic_reservoirs
 from gtopt_daily.coarsen import coarsen_case
+from gtopt_daily.irrigation import DAILY_ELECTRIC_ROW
 from gtopt_daily.main import DAILY_LEGACY_PROFILES, build_parser
 from gtopt_shared.case_files import load_case_planning
 
@@ -131,6 +133,111 @@ def test_agreements_inside_the_main_json_warn(
         rep = build_case(base, tmp_path / "o", DAY, None, BuildOptions(name="t"))
     assert rep["levels_without_agreements"] == []
     assert "convert the base again" in caplog.text
+
+
+def _maule_base(d: Path, limit: str = "") -> Path:
+    """The base with a Maule file pair: two electric rights, one of irrigation."""
+    base = _base(d)
+    names = ("elec_a", "elec_b", "riego")
+    rights = [
+        {
+            "uid": k + 1,
+            "name": name,
+            "direction": -1,
+            "target": 0.0,
+            "fmax": 500.0,
+            "use_average": True,
+        }
+        for k, name in enumerate(names)
+    ]
+    (d / "maule_water_rights.json").write_text(
+        json.dumps(
+            {
+                "system": {
+                    "flow_right_array": rights,
+                    "user_constraint_files": ["maule.pampl"],
+                }
+            }
+        )
+    )
+    (d / "maule.pampl").write_text(
+        limit
+        + """
+constraint maule_ledger_elec_mensual "Monthly counter":
+  volume_right('laja_vol').extraction = flow_right('elec_a').flow
+    + flow_right('elec_b').flow;
+"""
+    )
+    path = next(
+        p for p in d.glob("*.json") if "simulation" in json.loads(p.read_text())
+    )
+    case = json.loads(path.read_text())
+    case["system"]["system_files"].append("maule_water_rights.json")
+    path.write_text(json.dumps(case))
+    return base
+
+
+def _daily_rows(system: dict[str, Any]) -> list[dict[str, Any]]:
+    rows = system.get("user_constraint_array", [])
+    return [r for r in rows if r["name"] == DAILY_ELECTRIC_ROW]
+
+
+def test_maule_electric_extraction_has_a_daily_limit(tmp_path: Path) -> None:
+    """One row per day in the PCP week, in the file of the agreement."""
+    base, out = _maule_base(tmp_path / "b"), tmp_path / "o"
+    rep = build_case(base, out, DAY, None, BuildOptions(name="t"))
+    assert rep["maule_daily_electric"] == pytest.approx(30.0)
+    main = json.loads((out / "t.json").read_text())
+    assert not _daily_rows(main["system"])  # the uninodal levels do not read it
+    (row,) = _daily_rows(load_case_planning(out / "t.json")["system"])
+    assert row["expression"] == (
+        "flow_right('elec_a').flow + flow_right('elec_b').flow <= 720"
+    )
+    assert row["daily_sum"] is True and row["constraint_type"] == "energy"
+    stages = main["simulation"]["stage_array"]
+    assert row["active_stages"] == [int(s.get("chronological", False)) for s in stages]
+    assert 0 < sum(row["active_stages"]) < len(stages)
+
+    # The block version keeps the limit of the same days.
+    blocks = tmp_path / "c"
+    coarsen_case(out / "t.json", blocks, "0,6,8,13,18,23", name="t")
+    assert _daily_rows(load_case_planning(blocks / "t.json")["system"])
+
+
+def test_maule_daily_limit_of_an_older_case(tmp_path: Path) -> None:
+    """Agreements inside the main JSON: the row is added all the same."""
+    text = (
+        "constraint maule_ledger_elec_mensual:\n"
+        "  volume_right('m').extraction = flow_right('e').flow;\n"
+    )
+    (tmp_path / "maule.pampl").write_text(text, encoding="utf-8")
+    system: dict = {"user_constraint_files": ["maule.pampl", "gone.pampl"]}
+    files, value = add_daily_electric_limit(system, (), tmp_path, [True, False])
+    assert not files and value == pytest.approx(30.0)
+    (row,) = system["user_constraint_array"]
+    assert row["expression"] == "flow_right('e').flow <= 720"
+    assert row["active_stages"] == [1, 0]
+
+
+def test_maule_daily_limit_of_the_case(tmp_path: Path) -> None:
+    """A case with its own maximum keeps it."""
+    base = _maule_base(tmp_path / "b", "param gasto_elec_dia_max = 25.0;")
+    rep = build_case(base, tmp_path / "o", DAY, None, BuildOptions(name="t"))
+    assert rep["maule_daily_electric"] == pytest.approx(25.0)
+
+
+def test_maule_daily_limit_off(tmp_path: Path) -> None:
+    base, out = _maule_base(tmp_path / "b"), tmp_path / "o"
+    opts = BuildOptions(name="t", maule_daily_electric=False)
+    assert "maule_daily_electric" not in build_case(base, out, DAY, None, opts)
+    assert not _daily_rows(load_case_planning(out / "t.json")["system"])
+
+
+def test_no_daily_limit_without_the_maule_or_without_days(tmp_path: Path) -> None:
+    base = _base(tmp_path / "b")
+    rep = build_case(base, tmp_path / "o", DAY, None, BuildOptions(name="t"))
+    assert rep["maule_daily_electric"] is None
+    assert add_daily_electric_limit({}, (), tmp_path, [False, False]) == ((), None)
 
 
 def test_cli() -> None:

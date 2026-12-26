@@ -339,7 +339,9 @@ void apply_deterministic_mode(PlanningOptions& options)
 
   auto& integrity = options.integrity_options;
   integrity.fingerprint_level =
-      std::max<Int>(integrity.fingerprint_level.value_or(0), 3);
+      std::max<Int>(integrity.fingerprint_level.value_or(
+                        DefaultRef<Int> {"integrity", "fingerprint-level"}),
+                    3);
   integrity.manifest = true;
   SPDLOG_INFO(
       "deterministic mode: solver threads=1, fingerprint level {}, run "
@@ -417,7 +419,8 @@ void drop_case_trust_dirs(IntegrityOptions& integrity)
   state.deterministic = integrity.effective_deterministic();
   // The case credential was verified before (activate_case_credential):
   // the input_verify / case_signing_keys rules check its outcome.
-  state.input_verify = integrity.input_verify.value_or("warn");
+  state.input_verify = integrity.input_verify.value_or(
+      DefaultRef<std::string> {"integrity", "input-verify"});
   state.case_credentials = policy_case_credentials();
   if (auto r = guard.check("activation", state); !r) {
     return reject(std::move(r.error()));
@@ -433,8 +436,8 @@ void drop_case_trust_dirs(IntegrityOptions& integrity)
     Planning& planning)
 {
   auto& integrity = planning.options.integrity_options;
-  const auto mode =
-      cuts::parse_cut_verify_mode(integrity.input_verify.value_or("warn"));
+  const auto mode = cuts::parse_cut_verify_mode(integrity.input_verify.value_or(
+      DefaultRef<std::string> {"integrity", "input-verify"}));
   if (!mode) {
     return std::unexpected(
         std::format("Invalid integrity_options.input_verify '{}': expected "
@@ -480,7 +483,8 @@ void drop_case_trust_dirs(IntegrityOptions& integrity)
           "fingerprint_level = 0: the fingerprint is not compared");
       return {};
     }
-    if (integrity.fingerprint_level.value_or(0)
+    if (integrity.fingerprint_level.value_or(
+            DefaultRef<Int> {"integrity", "fingerprint-level"})
         < act->required_fingerprint_level)
     {
       integrity.fingerprint_level = act->required_fingerprint_level;
@@ -717,7 +721,8 @@ security_checks_option(const PlanningOptions& options)
 [[nodiscard]] std::expected<void, std::string> check_keep_partial_outputs(
     const PlanningOptions& options)
 {
-  if (options.keep_partial_outputs.value_or(false)
+  if (options.keep_partial_outputs.value_or(
+          DefaultRef<Bool> {"planning", "keep-partial-outputs"})
       && confidential_mode_active())
   {
     return std::unexpected(std::string {
@@ -1307,12 +1312,13 @@ jq '.system | keys' gtopt_state.json
     }
     if (confidential_mode_active()
         || my_planning.options.integrity_options.encrypt_outputs.value_or(
-            false))
+            DefaultRef<Bool> {"integrity", "encrypt-outputs"}))
     {
       if (auto co = ConfidentialMode::instance().configure_outputs(
               my_planning.options,
               my_planning.options.output_directory.value_or(
-                  opts.output_directory.value_or(std::string {"output"})));
+                  opts.output_directory.value_or(DefaultRef<std::string> {
+                      "planning", "output-directory"})));
           !co)
       {
         return std::unexpected(std::move(co.error()));
@@ -1470,7 +1476,8 @@ jq '.system | keys' gtopt_state.json
     if (auto pr = activate_run_policy(
             my_planning,
             my_planning.options.output_directory.value_or(
-                opts.output_directory.value_or(std::string {"output"})));
+                opts.output_directory.value_or(
+                    DefaultRef<std::string> {"planning", "output-directory"})));
         !pr)
     {
       return std::unexpected(std::move(pr.error()));
@@ -1529,7 +1536,8 @@ jq '.system | keys' gtopt_state.json
       //   3. ``"output"`` (built-in default, same as
       //      ``PlanningOptionsLP::output_directory``)
       const std::string out_dir = my_planning.options.output_directory.value_or(
-          opts.output_directory.value_or(std::string {"output"}));
+          opts.output_directory.value_or(
+              DefaultRef<std::string> {"planning", "output-directory"}));
       // Under a path sandbox an output directory outside the root is an
       // input error up front, not a stream of refused writes after the
       // solve (the per-file gates stay in place behind this check).
@@ -1548,18 +1556,22 @@ jq '.system | keys' gtopt_state.json
       // fsync policy of every output file (`output_fsync`).
       fio::set_fsync_policy(my_planning.options.output_fsync.value_or(
           PlanningOptionsLP::default_output_fsync));
-      // Codec of every LP / MPS model file (`lp_compression`; unset =
-      // zstd, `none` = plain files).
-      fio::set_lp_file_codec(my_planning.options.lp_compression.has_value()
-                                 ? fio::codec_from_name(enum_name(
-                                       *my_planning.options.lp_compression))
-                                 : fio::FileCodec::zstd);
+      // Codec of every LP / MPS model file (`lp_compression`; `none` =
+      // plain files).
+      fio::set_lp_file_codec(fio::codec_from_name(
+          enum_name(my_planning.options.lp_compression.value_or(
+              DefaultRef<CompressionCodec> {
+                  "planning",
+                  "lp-compression",
+              }))));
       // Output pre-flight (`output_preflight`, default on,
       // O(1)): the directory is created and a probe file written, fsync'ed
       // and removed BEFORE the LP build, so an unwritable output directory
       // stops the run here (exit 2), never after hours of solve.  Low free
       // space is a warning only.
-      if (my_planning.options.output_preflight.value_or(true)) {
+      if (my_planning.options.output_preflight.value_or(
+              DefaultRef<Bool> {"planning", "output-preflight"}))
+      {
         const auto min_free_mb =
             my_planning.options.output_min_free_mb.value_or(
                 PlanningOptionsLP::default_output_min_free_mb);
@@ -1586,7 +1598,8 @@ jq '.system | keys' gtopt_state.json
       // result file cut short by an interrupted write-out under its
       // hidden staging name; never in confidential mode.
       const bool keep_partial =
-          my_planning.options.keep_partial_outputs.value_or(false);
+          my_planning.options.keep_partial_outputs.value_or(
+              DefaultRef<Bool> {"planning", "keep-partial-outputs"});
       if (auto kp = check_keep_partial_outputs(my_planning.options); !kp) {
         return std::unexpected(std::move(kp.error()));
       }
@@ -1594,7 +1607,8 @@ jq '.system | keys' gtopt_state.json
       // Anonymous O_TMPFILE staging of the result streams (always on in
       // confidential mode): nothing named exists before a file is done.
       set_output_anonymous_staging(
-          my_planning.options.output_anonymous_staging.value_or(false));
+          my_planning.options.output_anonymous_staging.value_or(
+              DefaultRef<Bool> {"planning", "output-anonymous-staging"}));
       // A forced exit (third SIGTERM / second Ctrl-C) or an `os`-mode
       // re-raise removes every tracked temporary first.
       SignalManager::set_exit_cleanup(&temp_registry::cleanup_all_noexcept);

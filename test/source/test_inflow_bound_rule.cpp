@@ -42,6 +42,7 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/sddp_types.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -168,7 +169,7 @@ void ir_apply_aperture(SystemLP& sys, double q)
 [[nodiscard]] SDDPOptions ir_sddp_opts(int max_iterations,
                                        bool synthetic_apertures)
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = max_iterations;
   opts.convergence_tol = 1.0e-9;
   opts.stationary_tol = 0.0;

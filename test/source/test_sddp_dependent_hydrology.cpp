@@ -31,6 +31,7 @@
 #include <gtopt/sddp_options.hpp>
 #include <gtopt/sddp_types.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -155,7 +156,7 @@ struct DhRun
 {
   PlanningLP planning_lp(dh_make_planning(c));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = c.max_iterations;
   sddp_opts.convergence_tol = 1e-9;
   sddp_opts.stationary_tol = 0.0;
@@ -749,7 +750,7 @@ TEST_CASE(  // NOLINT
   PlanningLP planning_lp(dh_make_planning(
       dh_hand_case(0b110U, DependentHydrologyMode::persistent)));
 
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.max_iterations = 30;
   base.convergence_tol = 1e-9;
   base.stationary_tol = 0.0;
@@ -936,7 +937,7 @@ TEST_CASE(  // NOLINT
         std::string {enum_name(c.mode)};
     PlanningLP plp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 0;
     sddp_opts.enable_api = false;
     SDDPMethod sddp(plp, sddp_opts);

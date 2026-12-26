@@ -44,6 +44,7 @@
 #include <gtopt/battery.hpp>
 #include <gtopt/battery_flow_mode.hpp>
 #include <gtopt/build_lifetime.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/carrier.hpp>
 #include <gtopt/cascade_model_options.hpp>
 #include <gtopt/confidential_mode.hpp>
@@ -1814,6 +1815,45 @@ void check_storage_cycle_flags(ValidationResult& result,
         storage_state_defaults::allowance_pool);
 }
 
+/// `Reservoir.periodic_bounds`: the names must be valid (error); entries past
+/// the last active stage are ignored (warning).
+void check_periodic_bounds(ValidationResult& result,
+                           const Reservoir& rsv,
+                           std::size_t active_stages)
+{
+  if (!rsv.periodic_bounds) {
+    return;
+  }
+  const auto check_name = [&](const Name& name)
+  {
+    if (!enum_from_name<PeriodicBounds>(name)) {
+      result.errors.push_back(
+          std::format("Reservoir '{}': periodic_bounds '{}' must be "
+                      "'first_last', 'last' or 'none'",
+                      rsv.name,
+                      name));
+    }
+  };
+  if (const auto* one = std::get_if<Name>(&*rsv.periodic_bounds)) {
+    check_name(*one);
+    return;
+  }
+  const auto& per_stage = std::get<std::vector<Name>>(*rsv.periodic_bounds);
+  for (const auto& name : per_stage) {
+    if (!name.empty()) {
+      check_name(name);
+    }
+  }
+  if (per_stage.size() > active_stages) {
+    result.warnings.push_back(
+        std::format("Reservoir '{}': periodic_bounds has {} entries for {} "
+                    "active stage(s); the extra entries are ignored",
+                    rsv.name,
+                    per_stage.size(),
+                    active_stages));
+  }
+}
+
 /// `cycle_close` of Battery / Reservoir: the names must be valid
 /// (error); a value on a storage with a state variable has no effect, and
 /// a relaxed close (`le` / `none`) on the first stage of a later phase
@@ -1961,8 +2001,8 @@ void check_prev_stage_link(ValidationResult& result, const Planning& planning)
 void check_reserve_planes(ValidationResult& result, const Planning& planning)
 {
   const auto& sys = planning.system;
-  const auto cmode =
-      planning.options.constraint_mode.value_or(ConstraintMode::strict);
+  const auto cmode = planning.options.constraint_mode.value_or(
+      DefaultRef<ConstraintMode> {"planning", "constraint-mode"});
   const bool strict = cmode != ConstraintMode::normal;
   const auto coupling =
       planning.options.model_options.reserve_coupling.value_or(
@@ -2172,7 +2212,8 @@ void check_offline_provisions(ValidationResult& result,
 {
   const auto& sys = planning.system;
   const bool strict =
-      planning.options.constraint_mode.value_or(ConstraintMode::strict)
+      planning.options.constraint_mode.value_or(
+          DefaultRef<ConstraintMode> {"planning", "constraint-mode"})
       != ConstraintMode::normal;
   const auto gen_uid = [&](const SingleId& sid) -> std::optional<Uid>
   {
@@ -4452,7 +4493,8 @@ void check_seepage_mode_reservoirs(ValidationResult& result,
 /// report.
 void check_elastic_voll(ValidationResult& result, const Planning& planning)
 {
-  const auto method = planning.options.method.value_or(MethodType::monolithic);
+  const auto method = planning.options.method.value_or(
+      DefaultRef<MethodType> {"planning", "method"});
   if (method == MethodType::monolithic
       || planning.simulation.phase_array.size() < 2)
   {
@@ -4521,7 +4563,8 @@ void check_elastic_voll(ValidationResult& result, const Planning& planning)
 /// and every level's `model_options` overlay.  No silent fallback.
 void check_seepage_exact_mip(ValidationResult& result, const Planning& planning)
 {
-  const auto method = planning.options.method.value_or(MethodType::monolithic);
+  const auto method = planning.options.method.value_or(
+      DefaultRef<MethodType> {"planning", "method"});
   if (method == MethodType::monolithic) {
     return;
   }
@@ -4848,7 +4891,8 @@ void check_ranges(ValidationResult& result, const Planning& planning)
             "{} '{}' must be 'auto', 'uniform' or 'free'", what, *value));
       }
     };
-    if (const double margin = mo.storage_cap_margin.value_or(0.0);
+    if (const double margin = mo.storage_cap_margin.value_or(
+            DefaultRef<Real> {"model", "storage-cap-margin"});
         !std::isfinite(margin) || margin < 0.0)
     {
       result.errors.push_back(std::format(
@@ -4864,10 +4908,15 @@ void check_ranges(ValidationResult& result, const Planning& planning)
     {
       result.errors.push_back(
           std::format("model_options.reservoir_periodic_bounds '{}' must be "
-                      "'first_last' or 'last'",
+                      "'first_last', 'last' or 'none'",
                       *value));
     }
+    const auto active_stages =
+        std::ranges::count_if(planning.simulation.stage_array,
+                              [](const Stage& st) { return st.is_active(); });
     for (const auto& rsv : planning.system.reservoir_array) {
+      check_periodic_bounds(
+          result, rsv, static_cast<std::size_t>(active_stages));
       check_spill_mode(std::format("Reservoir '{}': spill_mode", rsv.name),
                        rsv.spill_mode);
       check_spill_profile(
@@ -5805,8 +5854,8 @@ void check_aperture_order_wetness(ValidationResult& result,
   }();
   // Under a cascade the global scope stands for the levels without
   // `sddp_options` of their own: they select with the level default.
-  const bool cascade_run =
-      planning.options.method.value_or(MethodType::monolithic)
+  const bool cascade_run = planning.options.method.value_or(
+                               DefaultRef<MethodType> {"planning", "method"})
       == MethodType::cascade;
   scopes.push_back(Scope {
       .num = global_sddp.num_apertures,
@@ -5832,7 +5881,8 @@ void check_aperture_order_wetness(ValidationResult& result,
   // of some phase's effective aperture list.  Otherwise the order cannot
   // change what is solved and the check stays silent — also about
   // file-backed inflows it could not rank.
-  const auto method = planning.options.method.value_or(MethodType::monolithic);
+  const auto method = planning.options.method.value_or(
+      DefaultRef<MethodType> {"planning", "method"});
   if (method != MethodType::sddp && method != MethodType::cascade) {
     return;
   }
@@ -6643,7 +6693,8 @@ void check_model_options(ValidationResult& result, const Planning& planning)
       cascade_cvar = cascade_cvar
           || (level.model_options && is_cvar(*level.model_options));
     }
-    const auto method = opts.method.value_or(MethodType::monolithic);
+    const auto method =
+        opts.method.value_or(DefaultRef<MethodType> {"planning", "method"});
     if (cascade_cvar) {
       result.errors.emplace_back(
           "cascade_options model_options.risk_measure: the risk measure of a "
@@ -6672,7 +6723,9 @@ void check_model_options(ValidationResult& result, const Planning& planning)
             rank_name));
       }
       for (const auto& fc : planning.system.future_cost_array) {
-        if (fc.use_user_alpha.value_or(false)) {
+        if (fc.use_user_alpha.value_or(
+                DefaultRef<Bool> {"future-cost", "use-user-alpha"}))
+        {
           result.errors.push_back(std::format(
               "model_options.risk_measure = 'cvar' under method '{}' cannot "
               "be combined with FutureCost.use_user_alpha: the user-authored "
@@ -8953,6 +9006,48 @@ void check_battery_flow_mode(ValidationResult& result, const Planning& planning)
   }
 }
 
+/// `Commitment.reserve_ramp_minutes`: a positive time, on a commitment of
+/// one generator with a ramp limit, with the default ramp rows.
+void check_reserve_ramp_minutes(ValidationResult& result,
+                                const Planning& planning,
+                                const Commitment& cm)
+{
+  if (!cm.reserve_ramp_minutes) {
+    return;
+  }
+  if (!std::isfinite(*cm.reserve_ramp_minutes)
+      || *cm.reserve_ramp_minutes <= 0.0)
+  {
+    result.errors.push_back(
+        std::format("Commitment uid={} '{}': reserve_ramp_minutes = {} must "
+                    "be finite and > 0 (leave it unset for no coupling)",
+                    cm.uid,
+                    cm.name,
+                    *cm.reserve_ramp_minutes));
+  }
+  if (cm.demand || cm.battery || cm.is_configuration()) {
+    result.errors.push_back(
+        std::format("Commitment uid={} '{}': reserve_ramp_minutes applies to "
+                    "single-generator commitments only",
+                    cm.uid,
+                    cm.name));
+  }
+  if (planning.options.model_options.ramp_formula.value_or("") == "central2") {
+    result.errors.push_back(
+        std::format("Commitment uid={} '{}': reserve_ramp_minutes needs "
+                    "model_options.ramp_formula = 'backward' (not 'central2')",
+                    cm.uid,
+                    cm.name));
+  }
+  if (!cm.ramp_up && !cm.ramp_down) {
+    result.warnings.push_back(
+        std::format("Commitment uid={} '{}': reserve_ramp_minutes without "
+                    "ramp_up / ramp_down has no effect",
+                    cm.uid,
+                    cm.name));
+  }
+}
+
 /// Configuration commitment (`members`): every member generator exists,
 /// appears once, and is gated by no other commitment; the
 /// generator-only fields (noload_fuel, power_based, trajectories) are
@@ -9792,15 +9887,17 @@ void check_contingencies(ValidationResult& result, const Planning& planning)
   }
   const bool on = cfg && cfg->mode != ContingencyMode::off;
   if (on) {
-    const auto method =
-        planning.options.method.value_or(MethodType::monolithic);
+    const auto method = planning.options.method.value_or(
+        DefaultRef<MethodType> {"planning", "method"});
     if (method != MethodType::monolithic) {
       result.errors.emplace_back(
           "contingency_mode is supported on method = 'monolithic' only "
           "(the SDDP / cascade row pool is not implemented yet); set "
           "contingency_mode = 'off' or method = 'monolithic'");
     }
-    if (planning.options.model_options.use_single_bus.value_or(false)) {
+    if (planning.options.model_options.use_single_bus.value_or(
+            DefaultRef<Bool> {"model", "use-single-bus"}))
+    {
       result.warnings.emplace_back(
           "contingency_mode is set but use_single_bus = true: no network, "
           "the contingency check is skipped");
@@ -10573,7 +10670,8 @@ void check_reserve_markets(ValidationResult& result, const Planning& planning)
         "'cap_penalty' (bidders cost their offer price); ignored");
   }
   if (rmo.run_settlement() && !sys.reserve_market_array.empty()
-      && planning.options.method.value_or(MethodType::monolithic)
+      && planning.options.method.value_or(
+             DefaultRef<MethodType> {"planning", "method"})
           != MethodType::monolithic)
   {
     result.warnings.emplace_back(
@@ -11032,8 +11130,10 @@ void check_datacenters(ValidationResult& result, const Planning& planning)
   if (sys.datacenter_array.empty()) {
     return;
   }
-  const bool economic =
-      mopts.datacenter_priority.value_or("below_public") == "economic";
+  const bool economic = mopts.datacenter_priority
+      ? *mopts.datacenter_priority == "economic"
+      : PlanningOptionsLP::default_datacenter_priority.value()
+          == DataCenterPriority::economic;
   const double fail_cost = mopts.demand_fail_cost.value_or(
       PlanningOptionsLP::default_demand_fail_cost);
 
@@ -11840,6 +11940,7 @@ void check_commitment_options(ValidationResult& result,
                       cm.name,
                       *cm.ramp_allowance));
     }
+    check_reserve_ramp_minutes(result, planning, cm);
     if (cm.cycle && *cm.cycle != "none" && *cm.cycle != "stage") {
       result.errors.push_back(
           std::format("Commitment '{}': cycle '{}' must be 'none' or 'stage'",
@@ -12106,7 +12207,8 @@ void check_line_commitments(ValidationResult& result, const Planning& planning)
   // misconfiguration surfaces at JSON load time rather than failing
   // mid-SDDP with an opaque error.  A future SDDiP-style relaxation
   // (Lagrangian cuts) would lift this restriction.
-  const auto method = planning.options.method.value_or(MethodType::monolithic);
+  const auto method = planning.options.method.value_or(
+      DefaultRef<MethodType> {"planning", "method"});
   if (method != MethodType::monolithic && active_lc_count > 0) {
     const std::string_view method_name = (method == MethodType::sddp)
         ? std::string_view {"sddp"}
@@ -12257,7 +12359,8 @@ void check_water_travel_method(ValidationResult& result,
 {
   const auto& sys = planning.system;
   const auto& mopts = planning.options.model_options;
-  const auto method = planning.options.method.value_or(MethodType::monolithic);
+  const auto method = planning.options.method.value_or(
+      DefaultRef<MethodType> {"planning", "method"});
   if (method == MethodType::monolithic
       || !mopts.use_water_travel_time.value_or(
           PlanningOptionsLP::default_use_water_travel_time))

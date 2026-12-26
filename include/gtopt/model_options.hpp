@@ -597,7 +597,8 @@ struct ModelOptions
   /// DEFAULT OFF — the un-reduced LP is the honest model and a modern
   /// solver's presolve (CPLEX / Gurobi) reduces it to the same core, often
   /// marginally faster (PLEXOS 20260517: CPLEX presolve takes
-  /// both LPs to ~555k×820k; the un-reduced solve comes out ahead).  Enable with
+  /// both LPs to ~555k×820k; the un-reduced solve comes out ahead).  Enable
+  /// with
   /// `--lp-reduction` (or `model_options.lp_reduction = true`) for the
   /// weak-presolve backends (CLP / CBC / HiGHS) that benefit from the
   /// smaller LP up front — they will not otherwise strip the provably
@@ -904,8 +905,9 @@ struct ModelOptions
 
   /// Cycles of a periodic stage that hold the volume limits of the
   /// reservoirs with a state variable, under `periodic_storage`:
-  /// `"first_last"` (default) or `"last"` (the last cycle only).  See
-  /// `PeriodicBounds`.
+  /// `"last"` (default: the last cycle only), `"first_last"` or `"none"`
+  /// (only the stage start and end levels).  `Reservoir.periodic_bounds`
+  /// overrides it per reservoir and stage.  See `PeriodicBounds`.
   OptName reservoir_periodic_bounds {};
 
   /// Margin [hm³] over the volume cap of reservoirs and water rights

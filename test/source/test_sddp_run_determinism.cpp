@@ -32,6 +32,7 @@
 #include <gtopt/solver_registry.hpp>
 
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -115,7 +116,7 @@ struct RunFingerprint
   planning.options.lp_matrix_options.solver_name = solver;
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 6;
   opts.convergence_tol = 1e-9;
   opts.stationary_tol = 0.0;
@@ -145,7 +146,7 @@ struct RunFingerprint
   planning.options.lp_matrix_options.solver_name = solver;
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 8;
   opts.convergence_tol = 1e-3;
   opts.elastic_filter_mode = ElasticFilterMode::single_cut;

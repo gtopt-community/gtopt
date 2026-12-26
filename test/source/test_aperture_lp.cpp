@@ -39,6 +39,7 @@
 #include <gtopt/system_lp.hpp>
 
 #include "fixture_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 
 using namespace gtopt;
 using gtopt::test_fixtures::make_uniform_blocks;
@@ -1572,7 +1573,7 @@ TEST_CASE("SDDPMethod with explicit aperture_array converges")  // NOLINT
   auto planning = make_2phase_aperture_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 15;
   sddp_opts.convergence_tol = 1e-3;
   sddp_opts.enable_api = false;
@@ -1621,7 +1622,7 @@ TEST_CASE(
   SUBCASE("explicit aperture_array (apertures=nullopt)")
   {
     PlanningLP plp(make_2phase_aperture_planning());
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 10;
     sddp_opts.convergence_tol = 1e-3;
     sddp_opts.enable_api = false;
@@ -1642,7 +1643,7 @@ TEST_CASE(
   SUBCASE("apertures=[] disables apertures")
   {
     PlanningLP plp(make_2phase_aperture_planning());
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 10;
     sddp_opts.convergence_tol = 1e-3;
     sddp_opts.enable_api = false;
@@ -1964,7 +1965,7 @@ TEST_CASE("aperture_system equivalence: aperture==forward reproduces baseline")
       planning.options.sddp_options.aperture_system_file = ap_file;
     }
     PlanningLP plp(std::move(planning));
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 15;
     sddp_opts.convergence_tol = 1e-3;
     sddp_opts.enable_api = false;

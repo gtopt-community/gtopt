@@ -32,6 +32,7 @@
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/sddp_method.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -54,7 +55,7 @@ constexpr int kMaxIterations = 30;
 
 [[nodiscard]] auto gap_only_opts() -> SDDPOptions
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = kMaxIterations;
   opts.convergence_tol = 1e-4;
   opts.stationary_tol = 0.0;  // ΔUB stationarity can never fire
@@ -85,7 +86,7 @@ TEST_CASE("sddp_gap_converged band semantics")  // NOLINT
 
   static_assert(sddp_gap_converged(0.0, 1e-4));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   CHECK(opts.stationarity_enabled());  // defaults: 0.005 / 4 / gap_stationary
   opts.stationary_tol = 0.0;
   CHECK_FALSE(opts.stationarity_enabled());

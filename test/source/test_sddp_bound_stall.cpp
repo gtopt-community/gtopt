@@ -40,6 +40,7 @@
 #include <gtopt/sddp_method.hpp>
 
 #include "json_parse_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -90,7 +91,7 @@ struct BoundPoint
 
 [[nodiscard]] SDDPOptions stall_opts(StationaryBound mode)
 {
-  SDDPOptions o;
+  SDDPOptions o = gtopt::test::engine_sddp_options();
   o.min_iterations = 1;
   o.stationary_tol = 0.005;
   o.stationary_window = 3;
@@ -713,7 +714,7 @@ public:
 
 TEST_CASE("SDDP bound stall: cascade global and per-level override")  // NOLINT
 {
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   REQUIRE(base.stationary_bound == StationaryBound::ub_lb);
 
   SUBCASE("inherit the base")
@@ -861,7 +862,7 @@ constexpr std::string_view bound_stall_case_json = R"js({
   Planning base;
   base.merge(parse_planning_json(bound_stall_case_json));
   PlanningLP plp(std::move(base));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 30;
   opts.cut_sharing = CutSharingMode::none;
   opts.enable_api = false;
@@ -1186,7 +1187,7 @@ namespace
                                       StationaryBound mode,
                                       int window)
 {
-  SDDPOptions o;
+  SDDPOptions o = gtopt::test::engine_sddp_options();
   o.min_iterations = 1;
   o.stationary_tol = 0.005;
   o.stationary_window = window;
@@ -1289,7 +1290,7 @@ TEST_CASE("SDDP ub_best filter: option default and enum names")  // NOLINT
 {
   const SDDPOptions o;
   CHECK(o.stationary_ub_best_filter == UbBestFilter::none);
-  CHECK(k_default_ub_best_filter == UbBestFilter::none);
+  CHECK(SDDPOptions {}.stationary_ub_best_filter == UbBestFilter::none);
   CHECK(o.stationary_ub_best_max_gap == doctest::Approx(0.10));
   CHECK(static_cast<UbBestFilter>(
             PlanningOptionsLP::default_sddp_stationary_ub_best_filter)
@@ -1878,7 +1879,7 @@ TEST_CASE("SDDP window scope: 2-level cascade, inherited cuts")  // NOLINT
   {
     auto planning = make_3phase_hydro_planning();
     PlanningLP planning_lp(std::move(planning));
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 40;
     sddp_opts.enable_api = false;
     sddp_opts.stationary_window_scope = scope;

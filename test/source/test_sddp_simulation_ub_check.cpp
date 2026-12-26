@@ -34,6 +34,7 @@
 
 #include "json_parse_helpers.hpp"
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "solver_test_helpers.hpp"
 
 using namespace gtopt;
@@ -250,14 +251,13 @@ TEST_CASE(  // NOLINT
       std::string_view {R"({"options":{"sddp_options":{)"
                         R"("simulation_state_mode":"training"}}})"});
   REQUIRE(legacy.options.sddp_options.simulation_state_mode.has_value());
-  CHECK(*legacy.options.sddp_options.simulation_state_mode == "training");
+  CHECK(legacy.options.sddp_options.simulation_state_mode.value_or("")
+        == "training");
   const auto report = validate_planning(legacy);
-  CHECK(std::ranges::any_of(report.warnings,
-                            [](const std::string& w)
-                            {
-                              return w.find("simulation_state_mode was removed")
-                                  != std::string::npos;
-                            }));
+  CHECK(std::ranges::any_of(
+      report.warnings,
+      [](const std::string& w)
+      { return w.contains("simulation_state_mode was removed"); }));
 }
 
 TEST_CASE("SDDP simulation_ub_check on a spill-degenerate phase"
@@ -335,7 +335,7 @@ TEST_CASE(
     auto planning = gtopt::test_json::planning_from_json(spill_case_json);
     planning.options.lp_matrix_options.solver_name = solvers.front();
     PlanningLP plp(std::move(planning));
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 2;
     opts.enable_api = false;
     opts.apertures = std::vector<Uid> {Uid {1}, Uid {2}};

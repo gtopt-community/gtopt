@@ -37,6 +37,7 @@
 #include <gtopt/sddp_types.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -211,7 +212,7 @@ struct FrtOutcome
                                              LowMemoryMode mode)
 {
   PlanningLP planning_lp(std::move(planning));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 4;
   opts.enable_api = false;
   opts.low_memory_mode = mode;

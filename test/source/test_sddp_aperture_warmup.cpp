@@ -37,6 +37,7 @@
 #include <gtopt/validate_planning.hpp>
 
 #include "json_parse_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 
 using namespace gtopt;
 
@@ -207,7 +208,7 @@ struct SddpBounds
 [[nodiscard]] SDDPOptions warmup_sddp_opts(int num_apertures,
                                            ApertureSelectionMode mode)
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 60;
   opts.convergence_tol = 1e-7;
   opts.enable_api = false;

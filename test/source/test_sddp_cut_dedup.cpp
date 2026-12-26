@@ -22,6 +22,7 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/sparse_row.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -121,7 +122,7 @@ TEST_CASE(  // NOLINT
   planning.system.reservoir_array.clear();
   planning.system.turbine_array.clear();
   PlanningLP plp(std::move(planning));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 20;
   opts.convergence_tol = 1e-6;
   opts.enable_api = false;
@@ -150,7 +151,7 @@ TEST_CASE(  // NOLINT
   planning.system.reservoir_array.clear();
   planning.system.turbine_array.clear();
   PlanningLP plp(std::move(planning));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 20;
   opts.convergence_tol = 1e-6;
   opts.enable_api = false;
@@ -182,7 +183,7 @@ struct CutDedupHydroRun
                                                    CutSharingMode sharing)
 {
   PlanningLP plp(std::move(planning));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 50;
   opts.convergence_tol = 1e-6;
   opts.enable_api = false;

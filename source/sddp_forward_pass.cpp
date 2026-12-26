@@ -35,6 +35,7 @@
 #include <gtopt/as_label.hpp>
 #include <gtopt/basis.hpp>
 #include <gtopt/benders_cut.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/fcut_log.hpp>
 #include <gtopt/future_cost_lp.hpp>
 #include <gtopt/iteration.hpp>
@@ -703,7 +704,8 @@ auto SDDPMethod::forward_pass(SceneIndex scene_index,
 
     // Configure solver log file based on log_mode.
     // Configure per-solve log file when log_mode is detailed.
-    if (effective_opts.log_mode.value_or(SolverLogMode::nolog)
+    if (effective_opts.log_mode.value_or(
+            DefaultRef<SolverLogMode> {"solver", "log-mode"})
             == SolverLogMode::detailed
         && !m_options_.log_directory.empty())
     {

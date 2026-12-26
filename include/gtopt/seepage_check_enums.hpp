@@ -115,12 +115,4 @@ inline constexpr auto seepage_mode_entries =
 // seepage-mode` entry of the built-in defaults file
 // (`PlanningOptionsLP::default_seepage_mode`).
 
-/// THE single default of `sanity_options.seepage_check`.
-inline constexpr auto default_seepage_check_mode = SeepageCheckMode::warn;
-
-/// THE single default of `sanity_options.seepage_tolerance`: the slack
-/// used for volume comparisons [hm³] and for the continuity of the
-/// piecewise line at its break-points [m³/s].
-inline constexpr Real default_seepage_tolerance = 1e-3;
-
 }  // namespace gtopt

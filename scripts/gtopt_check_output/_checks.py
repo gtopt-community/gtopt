@@ -126,10 +126,10 @@ def check_expected_files(results_dir: Path) -> list[Finding]:
         ("Generator/generation_sol", "generator dispatch"),
         ("Bus/balance_dual", "bus marginal prices (LMPs)"),
     ]
-    # `Demand/fail_sol` is not listed: a sparse stream without non-zero
-    # rows writes no file (`output_write_empty = false`, the default), so
-    # its absence means "no load shedding", reported by
-    # `check_load_shedding`.
+    # `Demand/fail_sol` is not listed: a sparse stream
+    # (`output_dense_continuous = false`) without non-zero rows may have no
+    # file (`output_write_empty = false`), so its absence means "no load
+    # shedding", reported by `check_load_shedding`.
     expected = [
         ("Demand/load_sol", "demand served"),
         ("Line/flow_sol", "line flows (signed)"),
@@ -346,8 +346,8 @@ def _streaming_uid_abs_max_per_col(dataset) -> dict[int, float]:
 
     Layout-aware (mirrors ``_reader.streaming_uid_sum_per_col``): the
     long-form path groups ``|value|`` by ``uid`` per batch, the wide-form
-    path iterates the ``uid:N`` columns.  Long form drops zero rows, so a
-    uid that is identically zero is simply absent from the result — which
+    path iterates the ``uid:N`` columns.  A sparse long stream has no zero
+    rows, so a uid that is identically zero may be absent — which
     is the right semantics for the congestion ranking (a never-flowing
     line has zero utilization and is not congested)."""
     if dataset is None:
@@ -1297,7 +1297,7 @@ def check_renewable_curtailment(
     )
 
     if not spill_energy_per_uid:
-        # Long-form output drops zero rows, so an empty spillover map means
+        # A sparse long stream has no zero rows, so an empty map means
         # zero curtailment — emit the same INFO finding as the explicit
         # all-zero wide-form case rather than returning silently.
         findings.append(
@@ -1361,7 +1361,9 @@ def check_renewable_curtailment(
             )
         )
 
-    # Per-profile breakdown (sorted by curtailment energy descending)
+    # Breakdown of the curtailed profiles (dense output also has the
+    # uncurtailed ones, at 0), by curtailment energy descending
+    per_profile = [row for row in per_profile if row[2] > 0.0]
     per_profile.sort(key=lambda x: -x[2])
     for pname, gen_name, curtail_e, potential_e, pct in per_profile[:top_n]:
         findings.append(

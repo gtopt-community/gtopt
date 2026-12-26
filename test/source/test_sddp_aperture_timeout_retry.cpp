@@ -42,6 +42,7 @@
 #include "fault_injection.hpp"
 #include "json_parse_helpers.hpp"
 #include "require_value.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -118,7 +119,7 @@ auto satr_run(const std::string& solver,
       make_4aperture_10phase_two_reservoir_planning(/*soft_efin=*/true);
   planning.options.lp_matrix_options.solver_name = solver;
   PlanningLP plp(std::move(planning));
-  SDDPOptions o;
+  SDDPOptions o = gtopt::test::engine_sddp_options();
   o.max_iterations = 2;
   o.convergence_tol = 1e-4;
   o.enable_api = false;

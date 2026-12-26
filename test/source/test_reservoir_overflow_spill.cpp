@@ -35,6 +35,7 @@
 #include <gtopt/system_lp.hpp>
 #include <gtopt/validate_planning.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -403,7 +404,7 @@ TEST_CASE("Overflow spill - SDDP matches the single-LP optimum")  // NOLINT
                               .get_obj_value();
 
   PlanningLP sddp_lp(make(false));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 30;
   opts.convergence_tol = 1e-6;
   opts.enable_api = false;

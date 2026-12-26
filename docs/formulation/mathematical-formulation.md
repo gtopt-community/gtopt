@@ -5252,7 +5252,9 @@ e^{\text{fin}}_t = s + n_t\,(x_{t,b_{last}} - s) .
 
 The level of repetition $j$ is $`x_{t,b} + j\,(x_{t,b_{last}} - s)`$,
 linear in $j$, so bounding the first repetition (column bounds) and the
-last one, $`m_t = \lceil n_t \rceil`$ (rows `cycle_shift`),
+last one, $`m_t = \lceil n_t \rceil`$ (rows `cycle_shift`;
+`reservoir_periodic_bounds = "first_last"` for a reservoir, always for the
+other storages),
 
 ```math
 \underline{E}_b \le x_{t,b} + (m_t - 1)\,(x_{t,b_{last}} - s)
@@ -5275,6 +5277,17 @@ repetition leaves the range by at most its own swing,
 $`\max_b (x_{t,b} - s)`$.  When $m_t = 1$ the column bounds stay.  The
 overflow spill law then reads the level of that last repetition in place
 of $`x_{t,b}`$.
+
+With `reservoir_periodic_bounds = "none"` the `cycle_shift` rows are not
+written either: only $`s`$ and $`e^{\text{fin}}_t`$ keep their limits, as
+when the blocks of the stage are not chronological.  The overflow spill
+law then reads $`e^{\text{fin}}_t`$ in every block, without its inflow cap.
+
+The default is `"last"`.  `Reservoir.periodic_bounds` sets the form per
+reservoir and per stage: on a week of typical days the first and the last
+day are a large part of the stage and `"first_last"` fits, and a very large
+reservoir, whose level moves little inside a day, can use `"none"`.
+`plp2gtopt` writes these values.
 
 A `VolumeRight` is an account of the stage volume, not a store with a
 typical day: `periodic_storage` keeps its balance over the whole stage.
@@ -9485,6 +9498,20 @@ p_{g,s,t,b-1} \;-\; p_{g,s,t,b} \;-\; R_g^{\text{dn}}\Delta_b\,u_{g,s,t,p(b)} \;
 \end{aligned}
 ```
 <!-- source: source/commitment_lp.cpp:406-430 -->
+
+#### C4r / C5r — Ramp Shared with the Reserve (`reserve_ramp_minutes`)
+
+Optional, with $`\tau`$ the delivery time of the reserve in hours and
+$`\sigma_b = \min(1, \tau/\Delta_b)`$; $`r^{\pm}_{i}`$ are the online
+provisions of the unit:
+
+```math
+\begin{aligned}
+\sigma_b\,(p_{b} - p_{b-1}) + \sum_i r^{+}_{i,b} &\leq \sigma_b\,\bigl(R^{\text{up}}\Delta_b\,(u_{p(b-1)} + F_b\,v_{p(b)}) + F_b\,\text{SU}^{\text{ramp}}\,v_{p(b)}\bigr) \\
+\sigma_b\,(p_{b-1} - p_{b}) + \sum_i r^{-}_{i,b} &\leq \sigma_b\,\bigl(R^{\text{dn}}\Delta_b\,u_{p(b)} + F_b\,\text{SD}^{\text{ramp}}\,w_{p(b)}\bigr)
+\end{aligned}
+```
+<!-- source: source/commitment_lp.cpp CommitmentLP::add_reserve_ramp_rows -->
 
 $`F_b = 1`$ when block $b$ is the first block of its commitment period
 $`p(b)`$ and 0 otherwise: the start / stop allowance is granted once, in

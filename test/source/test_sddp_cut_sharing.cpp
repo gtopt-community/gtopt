@@ -17,6 +17,7 @@
 #include <gtopt/sddp_types.hpp>
 
 #include "require_value.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -442,8 +443,8 @@ TEST_CASE(  // NOLINT
 // share_cuts_for_phase routes through `add_cut_row` so optimality cuts that
 // reference α release the bootstrap pin (bound_alpha_for_cut).
 //
-// Regression for a large hydrothermal case iter i1 p1 infeasibility (2026-04-30):
-// every scene declared "no predecessor phase to cut on" because
+// Regression for a large hydrothermal case iter i1 p1 infeasibility
+// (2026-04-30): every scene declared "no predecessor phase to cut on" because
 // `sddp_share_m1_*` cuts demanded α ≈ 1.16e8 against a pinned α = 0.
 // Root cause: `share_cuts_for_phase` used the raw `add_row + record_cut_row`
 // pair instead of the unified `add_cut_row` free function, so
@@ -518,7 +519,7 @@ TEST_CASE(  // NOLINT
 
   // Drive SDDP init so α is registered + pinned at lowb=uppb=0 on
   // every (scene, phase).  max_iterations=0 skips the solve loop.
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 0;
   sddp_opts.enable_api = false;
   SDDPMethod sddp(plp, sddp_opts);
@@ -578,7 +579,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning(0.6, 0.4);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 0;
   sddp_opts.enable_api = false;
   SDDPMethod sddp(plp, sddp_opts);
@@ -622,7 +623,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 0;  // register α, skip the solve loop
   sddp_opts.enable_api = false;
   sddp_opts.cut_sharing = CutSharingMode::multicut;
@@ -659,7 +660,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 0;
   sddp_opts.enable_api = false;
   sddp_opts.cut_sharing = CutSharingMode::none;
@@ -701,7 +702,7 @@ TEST_CASE(  // NOLINT
     PlanningLP plp(std::move(planning));
     CHECK(plp.options().sddp_share_cut_own_scene() == own_scene);
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 0;
     sddp_opts.enable_api = false;
     sddp_opts.cut_sharing = CutSharingMode::multicut;
@@ -777,7 +778,7 @@ TEST_CASE(  // NOLINT
     planning.options.sddp_options.cut_coeff_eps = kEps;
     PlanningLP plp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 0;
     sddp_opts.enable_api = false;
     SDDPMethod sddp(plp, sddp_opts);

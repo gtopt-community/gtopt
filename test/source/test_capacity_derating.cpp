@@ -27,6 +27,8 @@
 #include <gtopt/sddp_types.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "sddp_engine_test_options.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -201,7 +203,7 @@ TEST_CASE("annual_derating - same law across SDDP phases")  // NOLINT
                               "[1, 0, 1, 0]",
                               1000.0,
                               /*one_phase_per_stage=*/true));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 10;
   opts.enable_api = false;
   opts.apertures = std::vector<Uid> {};

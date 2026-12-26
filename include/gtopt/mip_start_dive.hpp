@@ -44,6 +44,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <expected>
 #include <map>
 #include <optional>
 #include <span>
@@ -51,6 +52,8 @@
 #include <vector>
 
 #include <gtopt/basis.hpp>
+#include <gtopt/builtin_defaults.hpp>
+#include <gtopt/error.hpp>
 #include <gtopt/solver_backend.hpp>
 #include <gtopt/solver_enums.hpp>
 
@@ -126,7 +129,10 @@ struct DiveOutput
 
 /// Default `dive.verify_accept_tol`: relative primal infeasibility, i.e.
 /// the measured max violation over max(1, max|x|).
-inline constexpr double dive_default_verify_accept_tol = 1e-8;
+inline constexpr DefaultRef<double> dive_default_verify_accept_tol {
+    "monolithic.mip-start.dive",
+    "verify-accept-tol",
+};
 
 /// Largest |x| that may loosen the relative test of
 /// `fixed_lp_point_acceptable`: a feasible week of the CEN has max|x| of
@@ -232,12 +238,34 @@ struct FixedLpResult
     bool unclear_retry = false,
     double accept_primal_tol = 0.0);
 
+/// Solve the LP relaxation of the MIP start with @p opts.  A barrier WITHOUT
+/// crossover that ends not optimal is solved again by barrier + primal
+/// crossover, and only that solve may enter the algorithm-fallback ladder of
+/// @p opts.  The ladder itself goes on with a simplex from scratch and without
+/// presolve: on a CEN 24 h unit commitment (211 k rows) HiPO was optimal in
+/// 21 s, the postsolved duals missed the tolerance (6e-4 relative), and the
+/// simplex was still in phase 1 after minutes; the crossover takes seconds.
+/// Not solved again after a stop request or a time-out.
+/// @return the result of the last solve; `li.is_optimal()` has its verdict.
+[[nodiscard]] std::expected<int, Error> solve_relaxation_lp(
+    LinearInterface& li, const SolverOptions& opts);
+
+/// Free also the integer cells that share a row of at most 64 columns with a
+/// cell free on entry (@p free_mask, 1 = free): the neighbourhood of the repair
+/// sub-MIP, one row further per call.  @return whether a cell was added.
+[[nodiscard]] bool widen_free_cells(const FlatLinearProblem& flat,
+                                    std::span<const char> is_int,
+                                    std::span<char> free_mask);
+
 /// Solves made by one `solve_elastic_lp` call, and whether the last one was
 /// stopped by its time limit.
 struct ElasticLpStats
 {
   int solves {0};
   bool timed_out {false};
+  /// The returned point comes from a solve that ended neither optimal nor
+  /// at its time limit, taken by its measured quality (`accept_primal_tol`).
+  bool accepted_by_quality {false};
 };
 
 /// Elastic LP: keep integrality relaxed, add `penalty · |x_j − candidate_j|`
@@ -250,8 +278,17 @@ struct ElasticLpStats
 /// with barrier + primal crossover, except when it was stopped by its
 /// `opts.time_limit` (`stopped_by_time_limit`): the limit keeps the MIP's
 /// time, so a time-out goes straight to the next stage.
+/// Before that re-solve, a point whose measured primal infeasibility passes
+/// `fixed_lp_point_acceptable` with @p accept_primal_tol (> 0; 0 = off) is
+/// used as it is: the repair reads the column values only.  HiGHS HiPO
+/// solves the presolved elastic LP of a CEN 24 h unit commitment to
+/// optimality, and the postsolved point has dual infeasibilities of 0.03
+/// but primal ones below 2e-6: its status became "Unknown", and each
+/// re-solve with crossover took 106-120 s against 19-41 s.
 /// @param stats when given, receives the number of solves and whether the
 ///   last one was stopped by the time limit.
+/// @param held integer cells (1 = held, by column) fixed at the candidate in
+///   place of being moved; empty = none.
 /// @return the raw primal of the elastic LP, or empty on failure.
 [[nodiscard]] std::vector<double> solve_elastic_lp(
     LinearInterface& li,
@@ -259,7 +296,9 @@ struct ElasticLpStats
     std::span<const double> candidate,
     double penalty,
     const SolverOptions& opts,
-    ElasticLpStats* stats = nullptr);
+    ElasticLpStats* stats = nullptr,
+    double accept_primal_tol = 0.0,
+    std::span<const char> held = {});
 
 /// Solver options of the elastic repair LP, derived from `lp_opts` (the
 /// verify LP's options before their barrier override: no fallback ladder,
@@ -379,7 +418,10 @@ struct CommitmentRunInfo;
                                       double move_tol = 1e-6);
 
 /// Default of `dive.repair_move_tol`.
-inline constexpr double k_default_repair_move_tol = 1e-4;
+inline constexpr DefaultRef<double> k_default_repair_move_tol {
+    "monolithic.mip-start.dive",
+    "repair-move-tol",
+};
 
 /// `dive.repair_move_tol` resolved: unset or not a positive finite number
 /// gives the default.
@@ -399,6 +441,10 @@ struct DiveSummary
   std::optional<double> start_obj {};  ///< its physical objective
   int repair_rounds {0};  ///< elastic repair rounds run
   bool sub_mip_used {false};  ///< the bounded sub-MIP produced the start
+  int sub_mip_widenings {0};  ///< times its free cells were proven too few
+  /// Integer cells held at the candidate, proven unable to repair it, while
+  /// the elastic LP repaired the others (0 = not needed).
+  int held_cells {0};
   /// `dive.polish_vertex`: the verified start is the optimal VERTEX of its
   /// fixed-integer LP (warm dual simplex), exact to the solver tolerances.
   bool vertex {false};

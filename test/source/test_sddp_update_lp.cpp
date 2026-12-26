@@ -22,6 +22,7 @@
 #include <gtopt/system_lp.hpp>
 #include <gtopt/validate_planning.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -62,7 +63,7 @@ TEST_CASE(
   auto planning_sddp = make_5phase_reservoir_planning();
   PlanningLP plp_sddp(std::move(planning_sddp));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 50;
   sddp_opts.convergence_tol = 1e-4;
 
@@ -124,7 +125,7 @@ TEST_CASE(
   auto planning_sddp = make_5phase_small_reservoir_planning();
   PlanningLP plp_sddp(std::move(planning_sddp));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 50;
   sddp_opts.convergence_tol = 1e-4;
 
@@ -185,7 +186,7 @@ TEST_CASE(
   auto planning_sddp = make_5phase_expansion_planning();
   PlanningLP plp_sddp(std::move(planning_sddp));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 50;
   sddp_opts.convergence_tol = 1e-4;
 
@@ -245,7 +246,7 @@ TEST_CASE(
   auto planning_sddp = make_12phase_yearly_hydro_planning();
   PlanningLP plp_sddp(std::move(planning_sddp));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 50;
   sddp_opts.convergence_tol = 1e-4;
 
@@ -286,7 +287,7 @@ TEST_CASE("SDDPMethod API - iteration callback")  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 20;
   sddp_opts.convergence_tol = 1e-6;
 
@@ -324,7 +325,7 @@ TEST_CASE("SDDPMethod API - programmatic stop")  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 100;
   sddp_opts.convergence_tol = 1e-12;  // very tight → won't converge in 2 iters
   // Disable the stationary path so the test's strict-gap target alone
@@ -364,7 +365,7 @@ TEST_CASE("SDDPMethod API - live query atomics")  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 5;
   sddp_opts.convergence_tol = 1e-3;
 

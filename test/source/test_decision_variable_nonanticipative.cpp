@@ -38,6 +38,7 @@
 #include <gtopt/system_lp.hpp>
 
 #include "output_stream_paths.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "test_csv_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -195,7 +196,7 @@ struct CaseSpec
 
 [[nodiscard]] SDDPOptions sddp_opts()
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 30;
   opts.convergence_tol = 1.0e-6;
   opts.cut_sharing = CutSharingMode::none;
@@ -893,8 +894,10 @@ TEST_CASE("Nonanticipative DV: cascade options that are refused")  // NOLINT
 TEST_CASE(  // NOLINT
     "Nonanticipative DV: SDDP investment master is refused")
 {
-  const auto res =
-      solve_investment_master(two_phase_planning(), InvestmentMasterOptions {});
+  const auto res = solve_investment_master(
+      two_phase_planning(),
+      InvestmentMasterOptions {.sddp_options =
+                                   gtopt::test::engine_sddp_options()});
   REQUIRE_FALSE(res.has_value());
   CHECK(res.error().code == ErrorCode::InvalidInput);
   CHECK(res.error().message.find("'cargo'") != std::string::npos);

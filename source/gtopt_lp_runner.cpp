@@ -30,6 +30,7 @@
 #include <gtopt/as_label.hpp>
 #include <gtopt/battery.hpp>
 #include <gtopt/build_info.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/bus_lp.hpp>
 #include <gtopt/cascade_method.hpp>
 #include <gtopt/cascade_model_options.hpp>
@@ -704,8 +705,10 @@ void warn_param_file_ignored(const Planning& planning)
   // already carry the CLI flags, `--set` and the JSON (and .gtopt.conf)
   // values — a JSON-only `"lp_debug": true` used to dump name-less LPs.
   const bool enable_names = opts.lp_file.has_value()
-      || planning.options.lp_debug.value_or(false)
-      || planning.options.lp_error.value_or(false);
+      || planning.options.lp_debug.value_or(
+          DefaultRef<Bool> {"planning", "lp-debug"})
+      || planning.options.lp_error.value_or(
+          DefaultRef<Bool> {"planning", "lp-error"});
   // Equilibration is deliberately left unset: `SystemLP::create_lp`
   // resolves it from the (possibly cascade-level-overridden) planning
   // options via `PlanningOptionsLP::resolve_lp_matrix_options`, the same
@@ -780,8 +783,8 @@ void resolve_solver_setup(Planning& planning, const MainOptions& opts)
       && !solver_key.empty())
   {
     const std::filesystem::path candidate =
-        std::filesystem::path(
-            planning.options.input_directory.value_or(std::string {"input"}))
+        std::filesystem::path(planning.options.input_directory.value_or(
+            DefaultRef<std::string> {"planning", "input-directory"}))
         / "solvers" / (solver_key + ".prm");
     std::error_code ec;
     if (std::filesystem::exists(candidate, ec) && !ec) {
@@ -809,7 +812,8 @@ void resolve_solver_setup(Planning& planning, const MainOptions& opts)
   const auto operator_files = operator_solver_param_files(
       opts.set_options,
       config_options,
-      planning.options.input_directory.value_or(std::string {"input"}));
+      planning.options.input_directory.value_or(
+          DefaultRef<std::string> {"planning", "input-directory"}));
   resolve_solver_param_files(planning.options, operator_files);
 }
 
@@ -1230,7 +1234,8 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
   raise_open_file_limit_once();
   try {
     const bool do_stats = opts.print_stats.value_or(true)
-        || planning.options.lp_matrix_options.compute_stats.value_or(false);
+        || planning.options.lp_matrix_options.compute_stats.value_or(
+            DefaultRef<Bool> {"lp-matrix", "compute-stats"});
     const auto flat_opts = prepare_matrix_options(planning, opts, do_stats);
 
     // When running cascade, pre-apply the effective level-0 model overrides
@@ -1240,7 +1245,8 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
     // overrides are kept apart (`set_cascade_base_model_options` below):
     // they, not level 0's, are what every later level builds on.
     std::optional<ModelOptions> cascade_base_model;
-    if (planning.options.method.value_or(MethodType::monolithic)
+    if (planning.options.method.value_or(
+            DefaultRef<MethodType> {"planning", "method"})
         == MethodType::cascade)
     {
       const auto& co = planning.options.cascade_options;
@@ -1308,8 +1314,9 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
         return std::nullopt;
       }
       const PlanningOptionsLP probe {planning.options};
-      if (opts.lp_only.value_or(false) || probe.lp_only()
-          || opts.lp_file.has_value() || probe.lp_fingerprint() || want_cert
+      if (opts.lp_only.value_or(DefaultRef<Bool> {"planning", "lp-only"})
+          || probe.lp_only() || opts.lp_file.has_value()
+          || probe.lp_fingerprint() || want_cert
           || RunManifest::instance().enabled()
           || case_cred::CaseCredentialGuard::instance().pins_fingerprint())
       {
@@ -1469,7 +1476,8 @@ std::expected<int, std::string> build_solve_and_output(Planning&& planning,
     }
 
     const bool want_lp_only =
-        opts.lp_only.value_or(false) || planning_lp.options().lp_only();
+        opts.lp_only.value_or(DefaultRef<Bool> {"planning", "lp-only"})
+        || planning_lp.options().lp_only();
 
     // lp_only is now SDDP-independent: under rebuild / compress modes
     // the PlanningLP ctor no longer eagerly flattens every cell, so

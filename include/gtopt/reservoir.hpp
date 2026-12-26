@@ -58,6 +58,7 @@
 #include <gtopt/lp_class_name.hpp>
 #include <gtopt/object.hpp>
 #include <gtopt/reservoir_discharge_limit.hpp>
+#include <gtopt/reservoir_enums.hpp>
 #include <gtopt/reservoir_production_factor.hpp>
 #include <gtopt/reservoir_seepage.hpp>
 #include <gtopt/water_travel_mode.hpp>
@@ -287,6 +288,12 @@ struct Reservoir
   /// `equal` (default), `le` or `none` (see Battery::cycle_close and
   /// cycle_close.hpp).
   OptCycleCloseSched cycle_close {};
+
+  /// Cycles of a periodic stage that hold the volume limits of this reservoir
+  /// (`periodic_storage`, state variable): `first_last`, `last` or
+  /// `none`.  One name, or one per active stage ("" = the model option).
+  /// Unset: `model_options.reservoir_periodic_bounds`.  See `PeriodicBounds`.
+  OptPeriodicBoundsSched periodic_bounds {};
 
   /// Point-stage storage integration rule of this element (`block` = `cc` |
   /// `trapezoid` | `lg4` | `lg6` | `lg4_pos` | `lg6_pos`); unset: the

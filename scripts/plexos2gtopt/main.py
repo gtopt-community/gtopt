@@ -106,6 +106,7 @@ from ._native_reserve import (
     RESERVE_MODELS,
 )
 from ._gas_tanks import GAS_TANK_MODES, GAS_USABLE_MODES
+from ._min_stable_level import MIN_STABLE_LEVEL_MODES
 from ._prohibited_zones import PROHIBITED_ZONE_MODES
 from ._lng_inflexible import (
     DEFAULT_LNG_INFLEXIBLE_MODE,
@@ -2864,6 +2865,19 @@ def make_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--min-stable-level",
+        choices=MIN_STABLE_LEVEL_MODES,
+        default=MIN_STABLE_LEVEL_MODES[0],
+        help=(
+            "minimum outputs of Gen_MinStableLevel.csv.  'csv': as they are.  "
+            "'carry' (default of --source-profile cen): a unit whose minimum "
+            "is zero (<= 0.01 MW) during a whole day keeps the hourly "
+            "minimums of its last day with one; the CEN PCP drops them from "
+            "day 3 on, which lets a unit be ON at 0.01 MW and offer its "
+            "whole range as reserve"
+        ),
+    )
+    parser.add_argument(
         "--commitment-pmin-documented",
         default=str(DEFAULT_DOCUMENTED),
         metavar="CSV|none",
@@ -3243,6 +3257,9 @@ def main(argv: list[str] | None = None) -> None:
             args, "battery_self_discharge", BATTERY_SELF_DISCHARGE_MODES[0]
         ),
         "prohibited_zones": getattr(args, "prohibited_zones", PROHIBITED_ZONE_MODES[0]),
+        "min_stable_level": getattr(
+            args, "min_stable_level", MIN_STABLE_LEVEL_MODES[0]
+        ),
         "reserves": getattr(args, "reserves", "keep"),
         "reserves_degenerate": getattr(
             args, "reserves_degenerate", DEGENERATE_CHOICES[0]

@@ -32,6 +32,7 @@
 #include <gtopt/utils.hpp>
 
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -288,7 +289,7 @@ TEST_CASE(
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 1;
   opts.cut_sharing = CutSharingMode::markov;
   opts.enable_api = false;
@@ -316,7 +317,7 @@ TEST_CASE("SDDP markov — missing config fails solve")  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 1;
   opts.cut_sharing = CutSharingMode::markov;
   opts.enable_api = false;
@@ -337,7 +338,7 @@ TEST_CASE(
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 1;
   opts.cut_sharing = CutSharingMode::markov;
   opts.enable_api = false;
@@ -366,7 +367,7 @@ TEST_CASE("SDDP markov WARN — silent for singleton states")  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 1;
   opts.cut_sharing = CutSharingMode::markov;
   opts.enable_api = false;

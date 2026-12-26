@@ -27,6 +27,7 @@
 #include <gtopt/sddp_options.hpp>
 #include <gtopt/sddp_types.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -37,7 +38,7 @@ namespace
 [[nodiscard]] SDDPOptions cut_oracle_option_opts(CutAuditOracleMode mode,
                                                  bool apertures)
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 6;
   opts.convergence_tol = 1.0e-9;
   opts.stationary_tol = 0.0;

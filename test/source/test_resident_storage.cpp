@@ -41,6 +41,7 @@
 #include <gtopt/state_codec.hpp>
 #include <parquet/arrow/reader.h>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -115,7 +116,7 @@ void rst_check_same(const OutputPlan& a, const OutputPlan& b)
     CHECK(x.prelude == y.prelude);
     CHECK(x.factor_mode == y.factor_mode);
     CHECK(x.scale_ref_is_col == y.scale_ref_is_col);
-    CHECK(x.force_dense == y.force_dense);
+    CHECK(x.binary_domain == y.binary_domain);
     CHECK(x.snap == y.snap);
     CHECK(x.sum == y.sum);
   }
@@ -228,7 +229,7 @@ struct RstRun
         run.aperture_freed_cells += sys.aperture_state_freed() ? 1 : 0;
       }
     }
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 4;
     sddp_opts.min_iterations = 4;
     sddp_opts.convergence_tol = 0.0;

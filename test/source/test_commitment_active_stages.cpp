@@ -23,6 +23,8 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "sddp_engine_test_options.hpp"
+
 using namespace gtopt;
 
 namespace active_stages_test
@@ -187,7 +189,7 @@ TEST_CASE(  // NOLINT
   base.merge(
       parse_planning_json(make_json(full_uc("[1, 1, 0, 0]"), /*phases=*/true)));
   PlanningLP plp(std::move(base));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 5;
   opts.convergence_tol = 1e-6;
   SDDPMethod sddp(plp, opts);

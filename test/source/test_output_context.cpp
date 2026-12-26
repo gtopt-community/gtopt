@@ -686,9 +686,9 @@ TEST_CASE(  // NOLINT
   system_lp.write_out();
 
   // Output is read back with the general `read_csv_output_table` (the
-  // strict `csv_read_table` is for numeric model input).  Long output drops
-  // zero rows, so a field with no non-zero dispatch is header-only: scan
-  // every gzip CSV shard and confirm at least one round-trips with data.
+  // strict `csv_read_table` is for numeric model input).  A stream
+  // without cells is header-only: scan every gzip CSV shard and confirm at
+  // least one round-trips with data.
   bool found_readable = false;
   for (const auto& entry :
        std::filesystem::recursive_directory_iterator(tmpdir))

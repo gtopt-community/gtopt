@@ -507,6 +507,15 @@ def test_curtailment_multiple_profiles(tmp_path: Path):
     info_msgs = [f.message for f in findings if "gp_wind" in f.message]
     assert len(info_msgs) == 1
     assert "30.0" in info_msgs[0]
+    # An uncurtailed profile (a 0 row of a dense stream) is not listed.
+    _write_csv(
+        results / "GeneratorProfile" / "spillover_sol.csv",
+        spill.assign(**{"uid:1": [0.0]}),
+    )
+    findings, data = check_renewable_curtailment(results, planning)
+    assert data["gp_solar"] == 0.0
+    assert any("gp_wind" in f.message for f in findings)
+    assert not any("gp_solar" in f.message for f in findings)
 
 
 def test_run_all_checks(tmp_path: Path):

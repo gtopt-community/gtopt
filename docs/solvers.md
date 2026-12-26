@@ -84,10 +84,10 @@ note above).
 | Solver | Versions developed / tested with | Notes |
 |--------|----------------------------------|-------|
 | CPLEX | 22.1.1 | |
-| HiGHS | 1.16.1; 1.16.0; 1.15.0; 1.12.0 | 1.16.1 is the pin (parallel MIP by default), as the gtopt fork [HiGHS-dse](https://github.com/gtopt-community/HiGHS-dse) tag `gtopt-1.16.1-dse.8` (`tools/highs_pin.sh`): the HiGHS of every release, `install.sh` build and CI job; distribution packages (Ubuntu 26.04 / Debian 13 ship upstream 1.12.0) are not used |
-| MindOpt | 2.3.0 | `algorithm: barrier` applies to LP solves only: 2.3.0 crashes with barrier on a model with integer columns, so a MIP solves with MindOpt's automatic method (logged once) |
+| HiGHS | 1.16.1; 1.16.0; 1.15.0; 1.12.0 | 1.16.1 is the pin (parallel MIP by default), as the gtopt fork [HiGHS-dse](https://github.com/gtopt-community/HiGHS-dse) tag `gtopt-1.16.1-dse.9` (`tools/highs_pin.sh`): the HiGHS of every release, `install.sh` build and CI job; distribution packages (Ubuntu 26.04 / Debian 13 ship upstream 1.12.0) are not used |
+| MindOpt | 2.3.0 | `algorithm: barrier` applies to LP solves only: 2.3.0 crashes with barrier on a model with integer columns, so a MIP solves with MindOpt's automatic method (logged once).  `crossover: none` sets `SolutionTarget = 1` (interior solution, no basis) |
 | SCIP | 9.1.1 | `install.sh` installs the SCIP Opt Suite 10.1.0 package, not yet covered by the test suites |
-| CBC / CLP | 2.10.12 / 1.17.10 | Ubuntu/Debian `coinor-libcbc-dev` / `coinor-libclp-dev` |
+| CBC / CLP | 2.10.12 / 1.17.10 | Ubuntu/Debian `coinor-libcbc-dev` / `coinor-libclp-dev`.  gtopt cannot run the CLP barrier: `algorithm: barrier` runs the primal simplex and ignores `barrier_eps`, with one warning.  The SDDP passes ask for `barrier` when no algorithm is set, so they give this warning too |
 | cuOpt | 26.10.1; 26.12 (nightly) | minimum 26.10 (method enum renumbered); the C API ships in the `libcuopt_mathopt` wheel; `install.sh` installs `>= 26.10` |
 | Gurobi | — | written against the C API of Gurobi 10–14 (`libgurobi100` … `libgurobi140`); not run against any version |
 
@@ -590,7 +590,7 @@ build of its library:
 
 ```text
 LP solver libraries:
-  highs      HiGHS 1.16.1 (gtopt-community/HiGHS-dse gtopt-1.16.1-dse.8, githash b82917cea, HiPO)
+  highs      HiGHS 1.16.1 (gtopt-community/HiGHS-dse gtopt-1.16.1-dse.9, githash 524937470, HiPO)
   clp        CLP 1.17.10
   cbc        CBC 2.10.12 (compiled; on CLP 1.17.10)
   (run `gtopt --solvers` for all solver libraries)

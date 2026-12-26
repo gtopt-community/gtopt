@@ -49,6 +49,7 @@
 #include <gtopt/system_lp.hpp>
 #include <gtopt/update_context.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -151,7 +152,7 @@ struct msv_RunTrace
 {
   PlanningLP planning_lp(msv_make_volume_rule_planning());
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 15;
   opts.convergence_tol = 1.0e-4;
   opts.enable_api = false;

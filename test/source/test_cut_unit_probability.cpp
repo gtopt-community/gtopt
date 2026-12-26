@@ -35,6 +35,7 @@
 #include <parquet/arrow/reader.h>
 #include <parquet/arrow/writer.h>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -45,7 +46,7 @@ namespace
 
 [[nodiscard]] auto unit_prob_opts(int iterations) -> SDDPOptions
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = iterations;
   opts.min_iterations = iterations;
   opts.convergence_tol = 1e-12;

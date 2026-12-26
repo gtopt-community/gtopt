@@ -23,6 +23,7 @@
 #include <vector>
 
 #include <gtopt/battery_lp.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/bus_lp.hpp>
 #include <gtopt/commitment_lp.hpp>
 #include <gtopt/converter_lp.hpp>
@@ -937,7 +938,9 @@ void ConverterLP::add_mode_binary(SystemContext& sc,
     return;
   }
   // `skip_commitment` (LP levels): no commitment binaries at all.
-  if (sc.options().model_options().skip_commitment.value_or(false)) {
+  if (sc.options().model_options().skip_commitment.value_or(
+          DefaultRef<Bool> {"model", "skip-commitment"}))
+  {
     return;
   }
 

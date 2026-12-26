@@ -38,7 +38,10 @@ Entry schema (stable; ``SCHEMA_VERSION``): ``id``, ``surface``, ``tool``,
 ``effect``, ``effect_evidence``, ``secure_mode``, ``class`` (``model`` |
 ``numerical`` | ``cosmetic`` | ``security`` for ``gtopt-json`` options,
 read from ``source/option_class.cpp``, the table behind the manifest's
-run-configuration signatures).
+run-configuration signatures), ``group``, ``moments``, ``scope`` and
+``element_fields`` (``gtopt-json`` options: the group of the option, when a
+run uses it, and where it can have its own value; read from the defaults
+file, see ``tools/defaults_tree.py``).
 """
 
 from __future__ import annotations
@@ -194,6 +197,10 @@ class Entry:  # pylint: disable=too-many-instance-attributes
             "effect_evidence": None,
             "secure_mode": None,
             "class": "",
+            "group": "",
+            "moments": [],
+            "scope": [],
+            "element_fields": [],
         }
         out.update(self.extra)
         return out
@@ -294,18 +301,147 @@ def extract_struct_members() -> dict[str, dict[str, str]]:
 # ── gtopt defaults file + descriptors ───────────────────────────────────
 
 _SPEC_RE = re.compile(
-    r"defaults_spec::(\w+)(?:<(\w+)>)?\(\s*\"(\w+)\"\s*,\s*\"([\w-]+)\"\s*,(.*?)\)\s*,\s*$",
+    r"defaults_spec::(\w+)(?:<(?:\w+::)*(\w+)>)?\(\s*\"([\w.-]+)\"\s*,\s*\"([\w-]+)\"\s*,(.*?)\)\s*,\s*$",
     re.MULTILINE,
 )
 _SECTION_TO_BLOCK = {
-    "model": "model_options",
-    "sddp": "sddp_options",
-    "cascade": "cascade_options",
-    "sanity": "sanity_options",
-    "monolithic": "monolithic_options",
-    "solver": "solver_options",
     "planning": "",
+    "gas": "gas_options",
+    "input": "input_options",
+    "integrity": "integrity_options",
+    "reserve-market": "reserve_market_options",
+    "sanity": "sanity_options",
+    "sanity.pampl-limits": "sanity_options.pampl_limits",
+    "lp-matrix": "lp_matrix_options",
+    "lp-matrix.validation": "lp_matrix_options.validation",
+    "monolithic": "monolithic_options",
+    "monolithic.mip-start": "monolithic_options.mip_start",
+    "monolithic.mip-start.relax": "monolithic_options.mip_start.relax",
+    "monolithic.mip-start.round": "monolithic_options.mip_start.round",
+    "monolithic.mip-start.domain-rules": "monolithic_options.mip_start.domain_rules",
+    "monolithic.mip-start.domain-rules.peak-injection": "monolithic_options.mip_start.domain_rules.peak_injection",
+    "monolithic.mip-start.domain-rules.peak-injection.peak-window": "monolithic_options.mip_start.domain_rules.peak_injection.peak_window",
+    "monolithic.mip-start.domain-rules.peak-injection.solar-window": "monolithic_options.mip_start.domain_rules.peak_injection.solar_window",
+    "monolithic.mip-start.dive": "monolithic_options.mip_start.dive",
+    "monolithic.mip-start.scip-repair": "monolithic_options.mip_start.scip_repair",
+    "monolithic.mip-start.unserved-guard": "monolithic_options.mip_start.unserved_guard",
+    "monolithic.mip-start.unserved-check": "monolithic_options.mip_start.unserved_check",
+    "monolithic.mip-start.inject": "monolithic_options.mip_start.inject",
+    "monolithic.mip-start.skip-proven": "monolithic_options.mip_start.skip_proven",
+    "cascade": "cascade_options",
+    "sddp": "sddp_options",
+    "solver": "solver_options",
+    "model": "model_options",
 }
+
+
+_BANNER_RE = re.compile(r"# --- (\S+) ---")
+_AT_RE = re.compile(r"# at: ([a-z, -]+?)(?: \(not confirmed\))?")
+_OPTION_RE = re.compile(
+    r"(?:# ([a-z0-9-]+): (?:unset|structured|fixed) = |([a-z0-9-]+)\s*=)"
+)
+
+
+def scopes(fields: list[str], json_name: str, per_level: bool) -> list[str]:
+    """Where the option can have its own value."""
+    if json_name.startswith("system."):
+        return ["element"]
+    level_only = ".level_array.N." in json_name
+    out = [] if level_only else ["global"]
+    if per_level or level_only:
+        out.append("cascade level")
+    in_time = [f for f in fields if f.startswith(("Stage.", "Phase."))]
+    if len(in_time) < len(fields):
+        out.append("element")
+    if in_time or any(f.endswith("(by stage)") for f in fields):
+        out.append("stage")
+    return out
+
+
+def extract_element_fields() -> dict[str, list[str]]:
+    """``JSON path -> element fields that replace it`` (``# also:`` lines)."""
+    text = (ROOT / "share/gtopt/gtopt-defaults.conf").read_text(encoding="utf-8")
+    out: dict[str, list[str]] = {}
+    block: str | None = None
+    fields: list[str] = []
+    for line in text.splitlines():
+        if line.startswith("["):
+            block = _SECTION_TO_BLOCK.get(line.strip("[]"))
+        elif line.startswith("# also: "):
+            fields = [x.strip() for x in line.removeprefix("# also: ").split(",")]
+        elif fields and block is not None and (m := _OPTION_RE.match(line)):
+            key = (m[1] or m[2]).replace("-", "_")
+            out[f"{block}.{key}" if block else key] = fields
+            fields = []
+    return out
+
+
+def extract_groups() -> dict[str, tuple[str, list[str]]]:
+    """``JSON path -> (group, moments)`` from the defaults file."""
+    text = (ROOT / "share/gtopt/gtopt-defaults.conf").read_text(encoding="utf-8")
+    out: dict[str, tuple[str, list[str]]] = {}
+    block: str | None = None
+    group = ""
+    moments: list[str] = []
+    for line in text.splitlines():
+        if line.startswith("["):
+            block, group = _SECTION_TO_BLOCK.get(line.strip("[]")), ""
+        elif m := _BANNER_RE.match(line):
+            group = m[1]
+        elif m := _AT_RE.fullmatch(line):
+            moments = [x.strip() for x in m[1].split(",")]
+        elif group and block is not None and (m := _OPTION_RE.match(line)):
+            key = (m[1] or m[2]).replace("-", "_")
+            out[f"{block}.{key}" if block else key] = (group, moments)
+    return out
+
+
+#: Options that exist only in a cascade level, so the defaults file has none.
+_LEVEL_ONLY = {"sddp_options.forward_scenes": ("sddp/sampling", ["forward"])}
+_LEVEL_RE = re.compile(r"cascade_options\.level_array\.N\.(?=\w+_options\b)")
+_PASS_RE = re.compile(r"(sddp_options\.(?:for|back)ward_solver_options)\.(\w+)")
+
+
+def group_of_json_path(
+    path: str, groups: Mapping[str, tuple[str, list[str]]]
+) -> tuple[str, list[str]]:
+    """Group and moments of an option path.
+
+    A cascade level uses those of the same option outside the level; a
+    solver option of one SDDP pass applies when that pass runs.
+    """
+    path = _LEVEL_RE.sub("", path)
+    if path in _LEVEL_ONLY:
+        return _LEVEL_ONLY[path]
+    if (m := _PASS_RE.fullmatch(path)) and m[1] in groups:
+        group = groups.get(f"solver_options.{m[2]}", groups[m[1]])[0]
+        return group, groups[m[1]][1]
+    path = path.replace(".N.", ".")
+    while path:
+        if path in groups:
+            return groups[path]
+        path = path.rpartition(".")[0]
+    return "", []
+
+
+def extract_specs() -> dict[tuple[str, str], dict[str, Any]]:
+    """C++ descriptor of every entry, keyed by ``(section, key)``."""
+    specs: dict[tuple[str, str], dict[str, Any]] = {}
+    for hdr in sorted((ROOT / "include/gtopt").glob("*_defaults.hpp")):
+        text = hdr.read_text(encoding="utf-8")
+        for m in _SPEC_RE.finditer(text):
+            kind, enum_t, sec, key, rest = m.groups()
+            rng = re.search(r"defaults_range::(\w+)", rest)
+            strs = re.findall(r"\"((?:[^\"\\]|\\.)*)\"", rest)
+            specs[(sec, key)] = {
+                "kind": kind,
+                "enum": enum_t or "",
+                "range": rng.group(1) if rng else "",
+                "unit": strs[0] if kind in ("real", "integer") and strs else "",
+                "doc": strs[-1] if strs else "",
+                "source": f"{rel(hdr)}:{line_of(text, m.start())}",
+            }
+    return specs
 
 
 def extract_defaults() -> dict[str, dict[str, Any]]:
@@ -322,21 +458,7 @@ def extract_defaults() -> dict[str, dict[str, Any]]:
             continue
         key, _, val = line.partition("=")
         values[(section, key.strip())] = (val.strip(), n)
-    specs: dict[tuple[str, str], dict[str, Any]] = {}
-    for hdr in sorted((ROOT / "include/gtopt").glob("*_defaults.hpp")):
-        text = hdr.read_text(encoding="utf-8")
-        for m in _SPEC_RE.finditer(text):
-            kind, enum_t, sec, key, rest = m.groups()
-            rng = re.search(r"defaults_range::(\w+)", rest)
-            strs = re.findall(r"\"((?:[^\"\\]|\\.)*)\"", rest)
-            specs[(sec, key)] = {
-                "kind": kind,
-                "enum": enum_t or "",
-                "range": rng.group(1) if rng else "",
-                "unit": strs[0] if kind in ("real", "integer") and strs else "",
-                "doc": strs[-1] if strs else "",
-                "source": f"{rel(hdr)}:{line_of(text, m.start())}",
-            }
+    specs = extract_specs()
     out: dict[str, dict[str, Any]] = {}
     for (sec, key), (val, n) in values.items():
         block = _SECTION_TO_BLOCK.get(sec)
@@ -358,7 +480,7 @@ _CONTRACT_RE = re.compile(
     r"struct\s+json_data_contract<\s*(?:gtopt::)?(\w+)\s*>\s*\{(.*?)\n\};", re.DOTALL
 )
 _MEMBER_LIST_RE = re.compile(
-    r"using\s+type\s*=\s*json_member_list<(.*?)>\s*;", re.DOTALL
+    r"using\s+type\s*=\s*(?://[^\n]*\n\s*)*json_member_list<(.*?)>\s*;", re.DOTALL
 )
 _JMEMBER_RE = re.compile(
     r"json_(\w+?)<\s*\"(\w+)\"\s*(?:,\s*([\w:]+(?:<\s*[\w:]+\s*>)?))?"
@@ -1159,6 +1281,8 @@ def doc_files() -> list[Path]:
     for g in DOC_GLOBS:
         files.update(p for p in ROOT.glob(g) if p.is_file())
     files.discard(ROOT / MD_OUT)
+    # the pages by group are generated from this catalogue
+    files -= set((ROOT / "docs/reference/options").glob("**/*.md"))
     # design plans under docs/scripts/plans/ propose names; they document
     # no option
     plans = ROOT / "docs/scripts/plans"
@@ -1495,9 +1619,20 @@ def build_catalog(previous: dict[str, Any] | None = None) -> dict[str, Any]:
     # from the previous catalogue): a reclassified option must make the
     # committed catalogue stale, as the manifest signatures change with it.
     top_classes, class_overrides = extract_option_classes()
+    groups = extract_groups()
+    element_fields = extract_element_fields()
+    names = {j["name"] for j in entries if j["surface"] == "gtopt-json"}
     for j in entries:
         if j["surface"] == "gtopt-json":
             j["class"] = classify_json_path(j["name"], top_classes, class_overrides)
+            j["group"], j["moments"] = group_of_json_path(j["name"], groups)
+            own = _LEVEL_RE.sub("", j["name"])
+            j["element_fields"] = element_fields.get(own, [])
+            j["scope"] = scopes(
+                j["element_fields"],
+                own if own in names else j["name"],
+                f"cascade_options.level_array.N.{own}" in names,
+            )
     solver_fields = sorted(
         {
             j["name"].split(".")[-1]
@@ -1588,8 +1723,9 @@ def render_md(cat: dict[str, Any]) -> str:
         out += [
             f"## `{s}`",
             "",
-            "| Tool | Name | Type | Values | Default | Source | Doc |",
-            "|------|------|------|--------|---------|--------|-----|",
+            "| Tool | Name | Group | Applies at | Scope | Type | Values | Default | Source "
+            + "| Doc |",
+            "|---|---|---|---|---|---|---|---|---|---|",
         ]
         for e in by_surface[s]:
             vals = ", ".join(e["values"][:8]) + (" ..." if len(e["values"]) > 8 else "")
@@ -1600,6 +1736,8 @@ def render_md(cat: dict[str, Any]) -> str:
                 doc += f" (doc default `{e['doc_default']}`)"
             out.append(
                 f"| {e['tool']} | `{_md_cell(e['name'])}` "
+                f"| {e['group']} | {', '.join(e['moments'])} "
+                f"| {', '.join(e['scope'])} "
                 f"| {_md_cell(e['type'])} | {_md_cell(vals)} "
                 f"| {_md_cell(d)} | {e['source'].split(':')[0]} | {doc} |"
             )

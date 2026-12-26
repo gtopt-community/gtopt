@@ -33,11 +33,14 @@
 #include <gtopt/sddp_types.hpp>
 
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
 
 namespace l0_quantile_test
+{
+namespace
 {
 
 using Idx = std::vector<std::size_t>;
@@ -85,6 +88,7 @@ auto make_4scene_wet_to_dry_planning() -> Planning
   return planning;
 }
 
+}  // namespace
 }  // namespace l0_quantile_test
 
 using namespace l0_quantile_test;
@@ -205,15 +209,19 @@ TEST_CASE("aperture_quantile / forward_scenes JSON")  // NOLINT
   })";
   const auto opts = daw::json::from_json<CascadeOptions>(js);
   REQUIRE(opts.level_array.size() == 1);
-  const auto& lso = opts.level_array[0].sddp_options;
-  REQUIRE(lso.has_value());
-  CHECK(lso->aperture_quantile == OptReal {0.1});
-  CHECK(lso->forward_scenes == OptInt {1});
+  REQUIRE(opts.level_array[0].sddp_options.has_value());
+  const auto lso =
+      opts.level_array[0].sddp_options.value_or(CascadeLevelMethod {});
+  CHECK(lso.aperture_quantile == OptReal {0.1});
+  CHECK(lso.forward_scenes == OptInt {1});
 
   const auto round = daw::json::to_json(opts);
   const auto back = daw::json::from_json<CascadeOptions>(round);
-  CHECK(back.level_array[0].sddp_options->aperture_quantile == OptReal {0.1});
-  CHECK(back.level_array[0].sddp_options->forward_scenes == OptInt {1});
+  REQUIRE(back.level_array[0].sddp_options.has_value());
+  const auto lso_back =
+      back.level_array[0].sddp_options.value_or(CascadeLevelMethod {});
+  CHECK(lso_back.aperture_quantile == OptReal {0.1});
+  CHECK(lso_back.forward_scenes == OptInt {1});
 
   const auto sddp =
       daw::json::from_json<SddpOptions>(R"({"aperture_quantile": 0.25})");
@@ -276,7 +284,7 @@ TEST_CASE(  // NOLINT
 
   PlanningLP planning_lp(make_4scene_wet_to_dry_planning());
 
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.max_iterations = 30;
   base.min_iterations = 2;
   base.convergence_tol = 1e-6;
@@ -365,7 +373,7 @@ TEST_CASE(  // NOLINT
 TEST_CASE("Cascade level rejects forward_scenes other than 1")  // NOLINT
 {
   PlanningLP planning_lp(make_4scene_wet_to_dry_planning());
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.max_iterations = 3;
   base.apertures = std::nullopt;
   base.enable_api = false;

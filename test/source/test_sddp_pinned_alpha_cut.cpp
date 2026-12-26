@@ -43,6 +43,7 @@
 #include <gtopt/system_lp.hpp>
 #include <gtopt/utils.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -200,7 +201,7 @@ struct PinnedAlphaRun
 {
   PlanningLP plp(make_pinned_alpha_planning(
       reward, /*single_lp=*/false, forward_scenario, second_scenario));
-  SDDPOptions o;
+  SDDPOptions o = gtopt::test::engine_sddp_options();
   o.max_iterations = 40;
   o.convergence_tol = 1e-7;
   o.stationary_tol = 0.0;

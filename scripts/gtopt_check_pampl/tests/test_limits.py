@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import configparser
 import re
 from dataclasses import fields
 from pathlib import Path
@@ -26,6 +27,7 @@ from gtopt_check_pampl.gtopt_check_pampl import check_pampl
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 LIMITS_HPP = REPO_ROOT / "include" / "gtopt" / "pampl_limits.hpp"
+LIMITS_CONF = REPO_ROOT / "share" / "gtopt" / "defaults" / "ampl" / "limits.conf"
 CPARSER_CPP = REPO_ROOT / "source" / "constraint_parser.cpp"
 PPARSER_CPP = REPO_ROOT / "source" / "pampl_parser.cpp"
 
@@ -39,10 +41,10 @@ def _issues(source: str, **kw: object) -> list[str]:
 
 
 def _cpp_default(name: str) -> str:
-    text = LIMITS_HPP.read_text(encoding="utf-8")
-    m = re.search(rf"default_{name}\s*=\s*([^;]+);", text)
-    assert m, f"default_{name} not found in {LIMITS_HPP}"
-    return m.group(1).replace("'", "").strip()
+    """The value the solver loads: its defaults file, not the C++ header."""
+    conf = configparser.ConfigParser()
+    conf.read_string(LIMITS_CONF.read_text(encoding="utf-8"))
+    return conf["sanity.pampl-limits"][name.replace("_", "-")]
 
 
 @pytest.mark.skipif(not LIMITS_HPP.exists(), reason="no C++ source tree")

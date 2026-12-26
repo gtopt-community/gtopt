@@ -68,11 +68,17 @@ from gtopt_daily.calendar import (
 from gtopt_daily.day_types import DayTypes, block_demand, classify_days, day_profiles
 from gtopt_daily.emissions import add_emissions, set_pcp_emissions, unit_fuels
 from gtopt_daily.inflow_condition import ConditionOptions, condition_inflows
+from gtopt_daily.instructions import add_instructions, instructions_file
 from gtopt_daily.irrigation import (
     ledger_states,
+    add_daily_drawdown_limits,
+    add_daily_electric_limit,
+    mark_month_ends,
+    open_reserve_zone,
     remap_stage_sets,
     remap_table_stages,
     stage_map,
+    stage_month_ends,
 )
 from gtopt_daily.month_shapes import MONTH_SHAPE_MODES, apply_month_shapes
 from gtopt_daily.names import load_aliases
@@ -137,6 +143,7 @@ from gtopt_daily.uc_grid import (
     parse_uc_grid,
 )
 from gtopt_shared.agreement_files import (
+    AgreementFile,
     case_file_names,
     exclude_from_uninodal,
     split_agreements,
@@ -153,6 +160,7 @@ from gtopt_shared.cyclic_reservoirs import (
     DEFAULT_DAILY_CYCLE_RESERVOIRS,
     daily_cycle_names,
     drop_volume_state,
+    refresh_auto_bounds,
     reservoir_key,
 )
 from gtopt_shared.scene_exchange import apply_exchange_groups
@@ -284,6 +292,15 @@ class BuildOptions:
     phase0_cycle_close: str | None = "week"
     #: Uninodal cascade levels solve without the irrigation agreements.
     cascade_exclude_agreements: bool = True
+    #: Daily maximum of the Maule electric extraction in the PCP week.
+    maule_daily_electric: bool = True
+    #: Daily maximum of the net drawdown (Ralco) in the PCP week.
+    daily_drawdown: bool = True
+    #: Daily instructions of the Coordinador: ``cen`` (the shipped file),
+    #: ``none`` or a file (``gtopt_daily.instructions``).
+    instructions: str = "cen"
+    #: Stages with the instructions: ``all`` or ``week`` (the PCP week).
+    instructions_stages: str = "all"
     #: Reservoirs without a volume state between stages (``NAME[,NAME...]``
     #: or ``none`` = as the base case).
     daily_cycle_reservoirs: str = DEFAULT_DAILY_CYCLE_RESERVOIRS
@@ -452,7 +469,7 @@ def set_cyclic_reservoirs(
 
 
 def _split_agreements(
-    base: BaseCase,
+    agreements: Sequence[AgreementFile],
     system: dict[str, Any],
     options: dict[str, Any],
     out_dir: Path,
@@ -460,10 +477,10 @@ def _split_agreements(
     notes: list[str],
 ) -> list[str]:
     """Agreements in their own files, left out of the uninodal levels."""
-    split_agreements(system, base.agreements, out_dir)
+    split_agreements(system, agreements, out_dir)
     if not opts.cascade_exclude_agreements:
         return []
-    names = case_file_names(base.agreements)
+    names = case_file_names(agreements)
     levels = exclude_from_uninodal(options, names)
     if levels:
         notes.append(
@@ -1325,7 +1342,11 @@ def _irrigation_states(
     stage = int(base.hour_stage[start])
     hours = np.flatnonzero(np.asarray(base.hour_stage) == stage)
     part = float(start - hours[0]) / len(hours)
-    states = ledger_states(opts.plp_results, rights, stage + 1, part)
+    states = ledger_states(
+        opts.plp_results, rights, stage + 1, part, hours=float(len(hours))
+    )
+    if open_reserve_zone(system.get("operation_table_array", []), states):
+        notes.append("Laguna del Maule starts in its ordinary reserve, as PLP")
     rows = []
     for right in rights:
         if right["name"] in states:
@@ -1661,6 +1682,9 @@ def build_case(
         system.get("operation_table_array", []),
         stage_map(np.asarray(base.hour_stage), layout.stages),
     )
+    mark_month_ends(
+        system.get("operation_table_array", []), stage_month_ends(layout.stages)
+    )
     _irrigation_states(base, layout, system, opts, report, notes)
     pmin = reconcile_pmin(system, out_dir, n0, keys)
     pmin["initial_states_clamped"] = reconcile_initial_states(system, out_dir)
@@ -1791,6 +1815,9 @@ def build_case(
     note = set_periodic_storage(case_options, simulation["stage_array"])
     if note:
         notes.append(note)
+    refresh_auto_bounds(
+        {"options": case_options, "simulation": simulation, "system": system}
+    )
     snow_phases = simulation.pop("_snowmelt_phases")
     if layout.mode == MODE_MONTHS and inflow_flows:
         report["inflow_condition"] = cond = _join_inflows(
@@ -1855,8 +1882,43 @@ def build_case(
         "deshielo_phases": exch.deshielo_phases,
     }
     notes.extend(f"exchange groups: split: {r}" for r in exch.reasons)
+    if opts.daily_drawdown:
+        chronological = [st.chronological for st in layout.stages]
+        report["daily_drawdown"] = add_daily_drawdown_limits(system, chronological)
+        notes.extend(
+            f"{d['reservoir']}: net drawdown of each day of the week <= "
+            f"{d['m3s']:.1f} m3/s (maximum level drop per day)"
+            for d in report["daily_drawdown"]
+        )
+    instructions = add_instructions(
+        system,
+        layout,
+        out_dir,
+        instructions_file(opts.instructions),
+        opts.instructions_stages,
+    )
+    report["instructions"] = instructions
+    if instructions:
+        notes.append(
+            f"daily instructions of the Coordinador ({instructions['file']}): "
+            + (
+                ", ".join(e["id"] for e in instructions["instructions"] if e["rows"])
+                or "none in force"
+            )
+        )
+    agreements = base.agreements
+    if opts.maule_daily_electric:
+        agreements, limit = add_daily_electric_limit(
+            system, agreements, out_dir, [st.chronological for st in layout.stages]
+        )
+        report["maule_daily_electric"] = limit
+        if limit is not None:
+            notes.append(
+                f"Maule electric extraction: at most {limit:g} m3/s of daily mean "
+                "in the chronological stages (1947 agreement, art. 4)"
+            )
     report["levels_without_agreements"] = _split_agreements(
-        base, system, case_options, out_dir, opts, notes
+        agreements, system, case_options, out_dir, opts, notes
     )
     with (out_dir / f"{name}.json").open("w", encoding="utf-8") as fh:
         json.dump(case, fh, indent=1)

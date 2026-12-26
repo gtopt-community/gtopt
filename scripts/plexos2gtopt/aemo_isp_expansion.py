@@ -108,6 +108,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from gtopt_shared.cyclic_reservoirs import refresh_auto_bounds
 from gtopt_shared.point_sampling import (
     POINT_STORAGE_INTEGRATION,
     commitment_breaks_options,
@@ -1861,6 +1862,7 @@ def _build_expansion_case(  # pylint: disable=too-many-locals,too-many-branches,
         "simulation": simulation,
         "system": system_out,
     }
+    refresh_auto_bounds(planning)
     stats.update(
         {
             "first_fy": opts.first_fy,

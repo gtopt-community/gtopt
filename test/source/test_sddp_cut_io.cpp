@@ -46,6 +46,7 @@
 #include <gtopt/sddp_cut_io.hpp>
 #include <gtopt/sddp_method.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -233,7 +234,7 @@ TEST_CASE("save and load cuts round-trip via SDDPMethod")  // NOLINT
     auto planning = make_3phase_hydro_planning();
     PlanningLP planning_lp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 3;
     sddp_opts.convergence_tol = 1e-6;
     sddp_opts.cuts_output_file = cuts_file;
@@ -259,7 +260,7 @@ TEST_CASE("save and load cuts round-trip via SDDPMethod")  // NOLINT
     auto planning2 = make_3phase_hydro_planning();
     PlanningLP planning_lp2(std::move(planning2));
 
-    SDDPOptions load_opts;
+    SDDPOptions load_opts = gtopt::test::engine_sddp_options();
     load_opts.max_iterations = 1;
     load_opts.convergence_tol = 1e-6;
     load_opts.cuts_input_file = cuts_file;
@@ -306,7 +307,7 @@ TEST_CASE(  // NOLINT
     planning.options.sddp_options.cut_sharing_mode = CutSharingMode::multicut;
     PlanningLP planning_lp(std::move(planning));
 
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 3;
     opts.convergence_tol = 1e-6;
     opts.cut_sharing = CutSharingMode::multicut;
@@ -323,7 +324,7 @@ TEST_CASE(  // NOLINT
   planning2.options.sddp_options.cut_sharing_mode = CutSharingMode::multicut;
   PlanningLP planning_lp2(std::move(planning2));
 
-  SDDPOptions lopts;
+  SDDPOptions lopts = gtopt::test::engine_sddp_options();
   lopts.cut_sharing = CutSharingMode::multicut;
   SDDPMethod sddp2(planning_lp2, lopts);
   REQUIRE(sddp2.ensure_initialized().has_value());
@@ -401,7 +402,7 @@ TEST_CASE(  // NOLINT
     planning.options.sddp_options.cut_sharing_mode = CutSharingMode::markov;
     PlanningLP planning_lp(std::move(planning));
 
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 3;
     opts.convergence_tol = 1e-6;
     opts.cut_sharing = CutSharingMode::markov;
@@ -419,7 +420,7 @@ TEST_CASE(  // NOLINT
   planning2.options.sddp_options.cut_sharing_mode = CutSharingMode::markov;
   PlanningLP planning_lp2(std::move(planning2));
 
-  SDDPOptions lopts;
+  SDDPOptions lopts = gtopt::test::engine_sddp_options();
   lopts.cut_sharing = CutSharingMode::markov;
   lopts.markov = markov_config;
   SDDPMethod sddp2(planning_lp2, lopts);
@@ -472,7 +473,7 @@ TEST_CASE("load_boundary_cuts_csv noload mode returns 0")  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.boundary_cuts_mode = BoundaryCutsMode::noload;
 
   const LabelMaker label_maker {LpNamesLevel::none};
@@ -491,7 +492,7 @@ TEST_CASE(
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.boundary_cuts_mode = BoundaryCutsMode::separated;
 
   const LabelMaker label_maker {LpNamesLevel::none};
@@ -524,7 +525,7 @@ TEST_CASE(
     ofs << "cut1,10.0\n";
   }
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.boundary_cuts_mode = BoundaryCutsMode::separated;
 
   const LabelMaker label_maker {LpNamesLevel::none};
@@ -562,7 +563,7 @@ TEST_CASE(
     ofs << "2,0,200.0,10.0\n";
   }
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.boundary_cuts_mode = BoundaryCutsMode::separated;
   opts.boundary_max_iterations = 0;  // no filtering
 
@@ -595,7 +596,7 @@ TEST_CASE(
     ofs << "1,0,50.0,3.0\n";
   }
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.boundary_cuts_mode = BoundaryCutsMode::combined;
 
   const LabelMaker label_maker {LpNamesLevel::none};
@@ -630,7 +631,7 @@ TEST_CASE(
     ofs << "0,75.0,4.0\n";
   }
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.boundary_cuts_mode = BoundaryCutsMode::separated;
 
   const LabelMaker label_maker {LpNamesLevel::none};
@@ -663,7 +664,7 @@ TEST_CASE("load_boundary_cuts_csv filters by max_iterations")  // NOLINT
     ofs << "3,0,35.0,3.5\n";
   }
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.boundary_cuts_mode = BoundaryCutsMode::separated;
   // Keep only the last 2 iterations (iterations 2 and 3)
   opts.boundary_max_iterations = 2;
@@ -700,7 +701,7 @@ TEST_CASE(
     ofs << "1,0,20.0,2.0\n";
   }
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.boundary_cuts_mode = BoundaryCutsMode::separated;
 
   const LabelMaker label_maker {LpNamesLevel::none};
@@ -733,7 +734,7 @@ TEST_CASE(
     ofs << "1,1,10.0,1.0\n";
   }
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.boundary_cuts_mode = BoundaryCutsMode::combined;
 
   const LabelMaker label_maker {LpNamesLevel::none};
@@ -767,7 +768,7 @@ TEST_CASE(
     ofs << "1,1,10.0,1.0\n";
   }
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.boundary_cuts_mode = BoundaryCutsMode::combined;
 
   const LabelMaker label_maker {LpNamesLevel::none};
@@ -799,7 +800,7 @@ TEST_CASE(
     ofs << "1,1,10.0,1.0\n";
   }
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.boundary_cuts_mode = BoundaryCutsMode::combined;
 
   const LabelMaker label_maker {LpNamesLevel::none};
@@ -832,7 +833,7 @@ TEST_CASE(
     ofs << "1,1,10.0,0.0\n";
   }
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.boundary_cuts_mode = BoundaryCutsMode::combined;
 
   const LabelMaker label_maker {LpNamesLevel::none};
@@ -863,7 +864,7 @@ TEST_CASE(
     ofs << "1,1,100.0,5.0\n";
   }
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.boundary_cuts_mode = BoundaryCutsMode::combined;
 
   const LabelMaker label_maker {LpNamesLevel::none};
@@ -914,7 +915,7 @@ TEST_CASE(
     // No data lines
   }
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.boundary_cuts_mode = BoundaryCutsMode::combined;
 
   const LabelMaker label_maker {LpNamesLevel::none};
@@ -955,7 +956,7 @@ TEST_CASE(
     ofs << "2,0,200.0,10.0\r\n";
   }
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.boundary_cuts_mode = BoundaryCutsMode::separated;
   opts.boundary_max_iterations = 0;
 
@@ -990,7 +991,7 @@ TEST_CASE(
     ofs << "2,0,200.0,10.0\r\n";
   }
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.boundary_cuts_mode = BoundaryCutsMode::separated;
   opts.boundary_max_iterations = 0;
 

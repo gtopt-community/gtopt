@@ -32,6 +32,7 @@
 #include <gtopt/user_constraint_lp.hpp>
 #include <gtopt/validate_planning.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -289,7 +290,7 @@ TEST_CASE("operation_table rows follow the state in SDDP")  // NOLINT
     PlanningLP plp(
         op_planning("generator('hydro_gen').generation <= "
                     "operation_table('limits').stock"));
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 3;
     opts.cut_sharing = CutSharingMode::none;
     opts.apertures = std::vector<Uid> {Uid {1}, Uid {2}};

@@ -38,6 +38,8 @@
 #include <gtopt/system_lp.hpp>
 #include <gtopt/validate_planning.hpp>
 
+#include "sddp_engine_test_options.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -133,7 +135,7 @@ EmissionCapSddpRun sddp_run(std::string_view zone,
                             std::string_view pool = "")
 {
   PlanningLP plp(cap_window_planning(zone, phases, pool));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 20;
   opts.convergence_tol = 1.0e-9;
   opts.stationary_tol = 0.0;

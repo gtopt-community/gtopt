@@ -40,6 +40,7 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/sddp_types.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -102,8 +103,8 @@ struct CellMemoryRun
   double lb {0.0};
 };
 
-[[nodiscard]] CellMemoryRun run_cell_memory_sddp(PlanningLP& plp,
-                                                 SDDPOptions opts = {})
+[[nodiscard]] CellMemoryRun run_cell_memory_sddp(
+    PlanningLP& plp, SDDPOptions opts = gtopt::test::engine_sddp_options())
 {
   opts.max_iterations = 4;
   opts.convergence_tol = 1e-9;
@@ -221,7 +222,7 @@ TEST_CASE(  // NOLINT
   {
     PlanningLP off_lp(make_cell_memory_planning(LowMemoryMode::off));
     PlanningLP cmp_lp(make_cell_memory_planning(LowMemoryMode::compress));
-    SDDPOptions off_opts;
+    SDDPOptions off_opts = gtopt::test::engine_sddp_options();
     off_opts.release_backends = false;
     const auto off = run_cell_memory_sddp(off_lp, off_opts);
     const auto cmp = run_cell_memory_sddp(cmp_lp);
@@ -284,7 +285,7 @@ TEST_CASE(  // NOLINT
   {
     const auto auto_scale = [](PlanningLP& plp)
     {
-      SDDPOptions opts;
+      SDDPOptions opts = gtopt::test::engine_sddp_options();
       opts.max_iterations = 1;
       opts.enable_api = false;
       opts.scale_alpha = 0.0;  // auto
@@ -654,7 +655,7 @@ TEST_CASE(  // NOLINT
 
   SUBCASE("default: release after alpha, shared scales")
   {
-    const auto p = probe_sddp_setup(SDDPOptions {});
+    const auto p = probe_sddp_setup(gtopt::test::engine_sddp_options());
     CHECK(p.cells == kCells);
     // One scene task holds at most one cell at a time.
     CHECK(p.peak_materialized >= 1);
@@ -666,7 +667,7 @@ TEST_CASE(  // NOLINT
 
   SUBCASE("share_cell_scales = false: one private copy per cell")
   {
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.share_cell_scales = false;
     const auto p = probe_sddp_setup(opts);
     CHECK(p.peak_materialized <= kScenes);
@@ -677,7 +678,7 @@ TEST_CASE(  // NOLINT
 
   SUBCASE("release_after_alpha = false: every cell live (the old peak)")
   {
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.release_after_alpha = false;
     const auto p = probe_sddp_setup(opts);
     // The hook sees the unbounded behaviour: all cells at once (plus
@@ -710,7 +711,7 @@ TEST_CASE(  // NOLINT
       planning.options.sddp_options.release_backends = false;
     }
     PlanningLP plp(std::move(planning));
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 4;
     opts.convergence_tol = 1e-9;
     opts.stationary_tol = 0.0;

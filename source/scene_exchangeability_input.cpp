@@ -42,6 +42,7 @@
 #endif
 #include <gtopt/array_index_traits.hpp>
 #include <gtopt/arrow_types.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/constraint_parser.hpp>
 #include <gtopt/field_sched.hpp>
 #include <gtopt/logging.hpp>
@@ -1039,7 +1040,8 @@ struct ExchBoundary
     if (exch_inactive(fc.active) || !fc.cuts_file || fc.cuts_file->empty()) {
       continue;
     }
-    const auto mode = fc.mode.value_or(BoundaryCutsMode::separated);
+    const auto mode =
+        fc.mode.value_or(DefaultRef<BoundaryCutsMode> {"future-cost", "mode"});
     const auto sharing =
         fc.sharing.value_or((mode == BoundaryCutsMode::combined
                              || mode == BoundaryCutsMode::average)

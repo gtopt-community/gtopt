@@ -21,6 +21,7 @@
 #include <stdexcept>
 #include <unordered_map>
 
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/linear_problem.hpp>
 #include <gtopt/lp_build_parallel.hpp>
 #include <gtopt/lp_equilibration.hpp>
@@ -280,7 +281,8 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
 
   // Optionally track coefficient stats during the matrix scan (zero cost
   // when disabled — the branch is predictable and the inner loop is hot).
-  const bool do_stats = opts.compute_stats.value_or(false);
+  const bool do_stats = opts.compute_stats.value_or(
+      DefaultRef<Bool> {"lp-matrix", "compute-stats"});
 
   // Effective minimum for stats min/max tracking:
   //   max(eps, stats_eps) — applied after the matrix eps filter.
@@ -755,8 +757,8 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
     row_scales_vec = apply_row_max_equilibration(
         matind, matval, rowlb, rowub, m_infinity_, rowpin);
   } else if (eq_method == LpEquilibrationMethod::ruiz) {
-    const auto sqrt_method =
-        opts.fast_sqrt_method.value_or(FastSqrtMethod::ieee_halve);
+    const auto sqrt_method = opts.fast_sqrt_method.value_or(
+        DefaultRef<FastSqrtMethod> {"lp-matrix", "fast-sqrt-method"});
     const int ruiz_max_iterations = opts.ruiz_max_iterations.value_or(
         LpMatrixOptions::default_ruiz_max_iterations);
     const double ruiz_tolerance =
@@ -817,7 +819,8 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
   // (c cancels).  Applied after equilibration because row_max / ruiz
   // would otherwise renormalise the row and undo the factor.
   {
-    const double target = opts.water_dual_target.value_or(0.0);
+    const double target = opts.water_dual_target.value_or(
+        DefaultRef<Real> {"lp-matrix", "water-dual-target"});
     const double clamp_k = LpMatrixOptions::effective_row_clamp(
         opts.water_dual_clamp, LpMatrixOptions::default_water_dual_clamp);
     std::vector<double> cfac;
@@ -1001,8 +1004,8 @@ auto LinearProblem::flatten(const LpMatrixOptions& opts) -> FlatLinearProblem
     const bool have_full = any_col_metadata && any_row_metadata;
 
     const double max_threshold = opts.validation.effective_coeff_warn_max();
-    const double ratio_threshold =
-        opts.lp_coeff_ratio_threshold.value_or(1.0e7);
+    const double ratio_threshold = opts.lp_coeff_ratio_threshold.value_or(
+        DefaultRef<Real> {"lp-matrix", "lp-coeff-ratio-threshold"});
     const bool max_exceeds = stats_max > max_threshold;
     const bool ratio_exceeds = ratio > ratio_threshold;
     const bool any_threshold_hit = max_exceeds || ratio_exceeds;

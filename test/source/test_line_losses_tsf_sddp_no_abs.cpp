@@ -32,6 +32,7 @@
 #include <gtopt/system_lp.hpp>
 
 #include "json_parse_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 
 using namespace gtopt;
 
@@ -206,7 +207,7 @@ void collect(PlanningLP& plp, Result& r)
       r.n_abs_cols += count_abs_cols(sys.linear_interface());
     }
   }
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 20;
   opts.convergence_tol = 1e-9;
   opts.enable_api = false;

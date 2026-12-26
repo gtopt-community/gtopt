@@ -334,7 +334,8 @@ resolved in this order (highest priority first):
 3. **JSON files** (`"options"` section; with several `-s` files the last
    file that sets a field wins)
 4. **Config file** (`.gtopt.conf` `[gtopt]` section)
-5. **Built-in defaults** (compiled into the binary)
+5. **Built-in defaults** (the file `gtopt-defaults.conf`, see
+   [Built-in defaults file](planning-options.md#built-in-defaults-file))
 
 A config-file value is therefore applied only to the options that neither
 the planning JSON, `--set` nor a CLI flag set (`solver` fills
@@ -754,10 +755,11 @@ Example `generation_sol.csv`:
 1,5,5,1,20
 ```
 
-Output files (CSV and Parquet) use a long layout: one row per non-zero
-`(scenario, stage, block, uid)` cell, with the value in `value` (here the
-dispatch in MW of the generator with UID 1).  Zero values are not
-written.  The key columns are `int32` (the `Uid` type); uids and block
+Output files (CSV and Parquet) use a long layout: one row per
+`(scenario, stage, block, uid)` cell where the element has the variable,
+0 values included, with the value in `value` (here the dispatch in MW of
+the generator with UID 1); see
+[Output in Parquet format](#output-in-parquet-format).  The key columns are `int32` (the `Uid` type); uids and block
 numbers above 65535 are valid, so readers must not cast them to 16-bit
 types.
 
@@ -835,13 +837,21 @@ gtopt system_c0.json --set output_format=parquet --set output_compression=zstd
 ```
 
 Every solution table is in long form: `scenario`, `stage`, `block`,
-`uid` (all `int32`) and `value`.  Primal (`*_sol`) and cost (`*_cost`)
-tables of continuous columns omit exact zeros — a missing row means
-zero.  Dual tables (`*_dual`, e.g. `Bus/balance_dual`) are dense: every
-cell of the LP rows is written, zeros included, so per-block price
-averages and counts need no gap filling.
+`uid` (all `int32`) and `value`.  Every table is dense by default: one
+row per cell where the variable (or the LP row, for `*_dual`) exists,
+zeros included, so averages, minima and counts need no gap filling.  A
+missing row means that there is no such variable in that cell: the
+element is inactive there, or `lp_reduction` elided its column (a unit
+with `pmax = 0` in the block).  To average over every block, fill those
+cells with 0 first.  A stream whose values are all 0 has its rows as
+well.
 
-The `*_sol` tables of integer / binary columns are dense too
+Two options turn the zero rows off, per kind of column.  With
+`options.output_dense_continuous = false` the `*_sol` tables of
+continuous columns and all the `*_cost` tables are sparse, as before
+2026-12-23: zero rows are omitted and a missing row reads as zero.
+
+The `*_sol` tables of integer / binary columns have their own option
 (`options.output_dense_integer`, default `true`): `Commitment/status`,
 `startup`, `shutdown`, `LineCommitment/status` and its switching
 streams, battery mode binaries, integer expansion modules and any other
@@ -850,9 +860,11 @@ block) of the element, with explicit `0` rows for an off unit or an
 open line.  The choice is keyed on the column's integrality, so new
 integer columns follow automatically; the commitment streams of a
 relaxed element (`relax: true`) or a continuous phase stay dense as
-well.  `--set output_dense_integer=false` restores the former
-all-sparse output byte for byte.  Dense tables are compressed like
-every other table with `output_compression`.
+well.  `--set output_dense_integer=false` writes them sparse; with both
+options `false` only the dual tables keep their zeros.  Dense tables are
+compressed like every other table with `output_compression`; runs of
+zeros cost almost nothing (a CEN case of 36 stages x 8 blocks: 55 % more
+rows, the same bytes within 1 %).
 
 ### Output layout on disk
 
@@ -989,15 +1001,18 @@ switch back to the former writer (see
 | `output_key_encoding` | `delta` (DELTA_BINARY_PACKED keys) | `dictionary` |
 | `output_value_encoding` | `auto` (plain; split only for float64 trimmed to <= 20 bits) | `byte_stream_split` |
 | `output_compression_level` | 3 with zstd | `0` (codec default: zstd 1) |
-| `output_drop_rounded_zeros` | `true` | `false` |
+| `output_drop_rounded_zeros` | `true` (sparse streams only) | `false` |
+| `output_dense_continuous` | `true` (explicit 0 rows) | `false` |
 | `output_write_empty` | `true` (as before; `false` = no footer-only files) | `true` |
 | `output_precision` | unset (= `float32`) | unset |
 | `output_mantissa_bits` | 24 (only with `bits`) | — |
 
-**What changes for a reader.**  Rows whose stored value is 0 are not
-written in the `_sol` / `_cost` streams (duals and dense integer streams
-keep every row): read a missing row as 0, as the former writer already
-required for exact zeros.  Every stream still gets its file, a schema +
+**What changes for a reader.**  Every stream has a row per cell where the
+variable exists, values stored as 0 included.  In a sparse stream
+(`output_dense_continuous = false`, `output_dense_integer = false`; duals
+are never sparse) rows whose stored value is 0 are not written: read a
+missing row as 0.  Code that reads a missing row as 0 is right with both.
+Every stream still gets its file, a schema +
 footer only (~440 B) when it has no rows; `output_write_empty = false`
 (opt-in) skips those files, and the readers above
 (`gtopt_shared.output_reader`, `gtopt_compare_runs`, `gtopt_check_output`,
@@ -1006,7 +1021,7 @@ several phases, so select a phase by its `phase` column (statistics
 prune it), never by row-group index.
 
 **Measurements** (a 2-year national case, 49 streams x 2 scenes, SDDP simulation pass,
-CPLEX; Parquet files only, native writer):
+CPLEX; Parquet files only, native writer, sparse continuous streams):
 
 | Layout | Files | Bytes | vs former `per_scene` |
 |---|---:|---:|---:|
@@ -1334,7 +1349,7 @@ Anti-patterns (measured worse or neutral — do not copy into case files):
 gtopt consumes the tagged public fork
 [`gtopt-community/HiGHS-dse`](https://github.com/gtopt-community/HiGHS-dse)
 (MIT, like upstream HiGHS), branch `gtopt/dse-carryover-1.16.1`, tags
-`gtopt-1.16.1-dse.1` to `gtopt-1.16.1-dse.8`; `dse.8`, built with HiPO, is
+`gtopt-1.16.1-dse.1` to `gtopt-1.16.1-dse.9`; `dse.9`, built with HiPO, is
 the HiGHS gtopt uses and ships (release tarball, sealed package,
 `install.sh`, CI; pinned by commit in `tools/highs_pin.sh`):
 
@@ -1376,7 +1391,9 @@ the HiGHS gtopt uses and ships (release tarball, sealed package,
   between two solves of the same LP, which gtopt does when it retries a
   failed LP; optional diving at the root node
   (`mip_heuristic_root_diving`, off by default); fixes of upstream HiGHS
-  after 1.16.1 in presolve, MIP cuts and the parallel MIP solver.
+  after 1.16.1 in presolve, MIP cuts and the parallel MIP solver;
+- `dse.9`: a thread that had run HiGHS could crash the process when it
+  ended (the worker threads are detached before they are told to leave).
 
 - **ABI break, intentional**: the patch adds a member to `HighsOptionsStruct`,
   so the fork is NOT a drop-in `libhighs.so` under a plugin built against
@@ -1387,7 +1404,7 @@ the HiGHS gtopt uses and ships (release tarball, sealed package,
 - Arm an install with `bash tools/build_highs_hipo.sh --fork pinned` (or
   `scripts/install-highs-dse.sh`, same build; `tools/setup_sandbox.sh`
   does it by default): commit-verified clone of the tag, production flags
-  incl. HiPO + OpenBLAS, installed to `~/opt/highs-<pin>-dse.8-b2` (`-<HIGHS_RECIPE>` of
+  incl. HiPO + OpenBLAS, installed to `~/opt/highs-<pin>-dse.9-b2` (`-<HIGHS_RECIPE>` of
   `tools/highs_pin.sh`).  A fresh
   gtopt configure then picks it up: `GTOPT_HIGHS_DSE` (default ON) makes
   the newest `~/opt/highs-<pin>-dse.<N>` with HiPO the default prefix and

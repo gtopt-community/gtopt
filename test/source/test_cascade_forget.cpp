@@ -31,6 +31,7 @@
 #include <gtopt/solver_registry.hpp>
 
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -74,7 +75,7 @@ struct ForgetRunResult
   }
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.max_iterations = 40;
   base.min_iterations = 1;
   base.convergence_tol = 1e-5;

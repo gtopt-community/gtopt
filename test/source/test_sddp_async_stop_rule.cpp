@@ -30,6 +30,7 @@
 #include <gtopt/sddp_options.hpp>
 
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -90,7 +91,7 @@ namespace
 
 TEST_CASE("scene gap check follows the synchronous gap rule")  // NOLINT
 {
-  SDDPOptions o;
+  SDDPOptions o = gtopt::test::engine_sddp_options();
   o.min_iterations = 1;
   o.convergence_tol = 0.01;
   const auto scene = [&](double gap, int dropped = 0, int solves = 0)
@@ -166,7 +167,7 @@ TEST_CASE("convergence_stop - one decision for both paths")  // NOLINT
   // (`statistical_ci_applies` needs `apertures_ok`).
   c.apertures_ok = false;
   CHECK(convergence_stop(c, false, false) == ConvergenceStop::none);
-  SDDPOptions o;
+  SDDPOptions o = gtopt::test::engine_sddp_options();
   o.convergence_mode = ConvergenceMode::statistical;
   o.convergence_confidence = 0.95;
   CHECK_FALSE(statistical_ci_applies(c, o, 2));
@@ -196,7 +197,7 @@ TEST_CASE(  // NOLINT
   // convergence_tol = 1 puts every iteration's gap in the converged
   // band: before the fix the async path stopped both scenes on their gap
   // at the first iteration, the sync path waits for the bound stall.
-  SDDPOptions o;
+  SDDPOptions o = gtopt::test::engine_sddp_options();
   o.max_iterations = 12;
   o.min_iterations = 1;
   o.convergence_tol = 1.0;
@@ -224,7 +225,7 @@ TEST_CASE(  // NOLINT
 TEST_CASE(  // NOLINT
     "SDDP stop rule - nested mean-CVaR: same stop, sync and async")
 {
-  SDDPOptions o;
+  SDDPOptions o = gtopt::test::engine_sddp_options();
   o.max_iterations = 6;
   o.min_iterations = 1;
   o.convergence_tol = 1.0;  // a gap test would stop at once
@@ -281,7 +282,7 @@ TEST_CASE(  // NOLINT
     p.options.lp_matrix_options.solver_name = solver;
     return p;
   };
-  SDDPOptions o;
+  SDDPOptions o = gtopt::test::engine_sddp_options();
   o.max_iterations = 10;
   o.min_iterations = 2;
   o.convergence_tol = 1.0;
@@ -309,7 +310,7 @@ TEST_CASE(  // NOLINT
 {
   for (const bool zero_window : {false, true}) {
     CAPTURE(zero_window);
-    SDDPOptions o;
+    SDDPOptions o = gtopt::test::engine_sddp_options();
     o.max_iterations = 6;
     o.min_iterations = 2;
     if (zero_window) {
@@ -353,7 +354,7 @@ TEST_CASE("SDDP async mode warns once that it is experimental")  // NOLINT
   {
     const gtopt::test::LogCapture logs;
     PlanningLP plp(make_2scene_3phase_hydro_planning(0.5, 0.5));
-    SDDPOptions o;
+    SDDPOptions o = gtopt::test::engine_sddp_options();
     o.max_iterations = 2;
     o.enable_api = false;
     o.cut_sharing = CutSharingMode::none;

@@ -34,6 +34,7 @@
 
 #include "log_capture.hpp"
 #include "require_value.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -136,7 +137,7 @@ TEST_CASE("SDDP bounds sanity — cut_sharing=none is strictly correct")
     auto planning = make_2scene_3phase_hydro_planning(0.6, 0.4);
     PlanningLP plp(std::move(planning));
 
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 8;
     opts.convergence_tol = 1.0e-4;
     opts.cut_sharing = CutSharingMode::none;
@@ -153,7 +154,7 @@ TEST_CASE("SDDP bounds sanity — cut_sharing=none is strictly correct")
     auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
     PlanningLP plp(std::move(planning));
 
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 8;
     opts.convergence_tol = 1.0e-4;
     opts.cut_sharing = CutSharingMode::none;
@@ -170,7 +171,7 @@ TEST_CASE("SDDP bounds sanity — cut_sharing=none is strictly correct")
     auto planning = make_2scene_10phase_two_reservoir_planning();
     PlanningLP plp(std::move(planning));
 
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 6;
     opts.convergence_tol = 1.0e-4;
     opts.cut_sharing = CutSharingMode::none;
@@ -194,7 +195,7 @@ TEST_CASE("SDDP bounds sanity — cut_sharing=none is strictly correct")
     auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
     PlanningLP plp(std::move(planning));
 
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 8;
     opts.convergence_tol = 1.0e-4;
     opts.cut_sharing = CutSharingMode::none;
@@ -237,7 +238,7 @@ TEST_CASE(
     auto planning = make_2scene_3phase_hydro_planning(0.6, 0.4);
     PlanningLP plp(std::move(planning));
 
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 8;
     opts.convergence_tol = 1.0e-4;
     opts.cut_sharing = CutSharingMode::multicut;
@@ -270,7 +271,7 @@ TEST_CASE(
     auto planning = make_2scene_3phase_hydro_planning(0.6, 0.4);
     PlanningLP plp(std::move(planning));
 
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 8;
     opts.convergence_tol = 1.0e-4;
     opts.cut_sharing = CutSharingMode::markov;
@@ -306,7 +307,7 @@ TEST_CASE("SDDP bounds sanity — identical scenes, markov preserves LB <= UB")
   auto planning = make_2scene_10phase_two_reservoir_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 6;
   opts.convergence_tol = 1.0e-4;
   opts.cut_sharing = CutSharingMode::markov;
@@ -349,7 +350,7 @@ TEST_CASE(
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 6;
   opts.convergence_tol = 1.0e-4;
   opts.cut_sharing = CutSharingMode::markov;
@@ -470,7 +471,7 @@ TEST_CASE(
       auto planning = make_2scene_10phase_two_reservoir_planning();
       PlanningLP plp(std::move(planning));
 
-      SDDPOptions opts;
+      SDDPOptions opts = gtopt::test::engine_sddp_options();
       opts.max_iterations = 6;
       opts.convergence_tol = 1.0e-4;
       opts.cut_sharing = mode;
@@ -517,7 +518,7 @@ TEST_CASE(
         auto planning = make_2scene_3phase_hydro_planning(p0, p1);
         PlanningLP plp(std::move(planning));
 
-        SDDPOptions opts;
+        SDDPOptions opts = gtopt::test::engine_sddp_options();
         opts.max_iterations = 6;
         opts.convergence_tol = 1.0e-9;  // keep iterating — no early exit
         opts.stationary_tol = 0.0;
@@ -579,7 +580,7 @@ TEST_CASE("SDDP scale_alpha probe — LB <= UB across scale_alpha = 1, 10, 100")
       auto planning = make_2scene_10phase_two_reservoir_planning();
       PlanningLP plp(std::move(planning));
 
-      SDDPOptions opts;
+      SDDPOptions opts = gtopt::test::engine_sddp_options();
       opts.max_iterations = 6;
       opts.convergence_tol = 1.0e-12;  // force all iters to run
       opts.cut_sharing = CutSharingMode::none;
@@ -639,7 +640,7 @@ TEST_CASE(
       auto planning = make_2scene_10phase_two_reservoir_planning();
       PlanningLP plp(std::move(planning));
 
-      SDDPOptions opts;
+      SDDPOptions opts = gtopt::test::engine_sddp_options();
       opts.max_iterations = 6;
       opts.convergence_tol = 1.0e-12;
       opts.cut_sharing = CutSharingMode::none;
@@ -681,7 +682,7 @@ TEST_CASE("SDDP scale_alpha probe — variable_scales force scale_alpha")
       };
       PlanningLP plp(std::move(planning));
 
-      SDDPOptions opts;
+      SDDPOptions opts = gtopt::test::engine_sddp_options();
       opts.max_iterations = 6;
       opts.convergence_tol = 1.0e-12;
       opts.cut_sharing = CutSharingMode::none;
@@ -717,7 +718,7 @@ TEST_CASE(
   auto planning = make_2scene_3phase_hydro_planning(0.6, 0.4);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 1;  // single iter is enough to trigger init
   opts.cut_sharing = CutSharingMode::multicut;
   opts.enable_api = false;
@@ -745,7 +746,7 @@ TEST_CASE(
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 1;
   opts.cut_sharing = CutSharingMode::multicut;
   opts.enable_api = false;
@@ -766,7 +767,7 @@ TEST_CASE("SDDP cut_sharing INFO — silent for cut_sharing=none")
   auto planning = make_2scene_3phase_hydro_planning(0.6, 0.4);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 1;
   opts.cut_sharing = CutSharingMode::none;
   opts.enable_api = false;
@@ -789,7 +790,7 @@ TEST_CASE("SDDP cut_sharing INFO — silent for single-scene runs")
   auto planning = make_3phase_hydro_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 1;
   opts.cut_sharing = CutSharingMode::multicut;
   opts.enable_api = false;

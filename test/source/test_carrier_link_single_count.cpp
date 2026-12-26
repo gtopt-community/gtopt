@@ -39,6 +39,8 @@
 #include <gtopt/sddp_options.hpp>
 #include <gtopt/validate_planning.hpp>
 
+#include "sddp_engine_test_options.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -636,7 +638,7 @@ std::string clsc_carry_json(std::string_view p,
 double clsc_carry_sddp(const std::string& json)
 {
   PlanningLP plp(parse_planning_json(json));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 10;
   opts.convergence_tol = 1.0e-9;
   opts.stationary_tol = 0.0;
@@ -671,11 +673,12 @@ TEST_CASE("carrier stock - tank / stockpile carried across SDDP phases")
   {
     CAPTURE(f.prefix);
     const double mono =
-        clsc_obj(clsc_carry_json(f.prefix, f.tank_array, false));
+        clsc_obj(clsc_carry_json(f.prefix, f.tank_array, /*phases=*/false));
     CHECK(mono == doctest::Approx(16000.0));
     // Phase 2 must start from the stage-1 closing stock (1), not from
     // eini again (that would cost 0) nor a free initial stock.
-    CHECK(clsc_carry_sddp(clsc_carry_json(f.prefix, f.tank_array, true))
+    CHECK(clsc_carry_sddp(
+              clsc_carry_json(f.prefix, f.tank_array, /*phases=*/true))
           == doctest::Approx(16000.0));
   }
 }

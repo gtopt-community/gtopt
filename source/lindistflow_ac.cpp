@@ -27,6 +27,7 @@
 #include <variant>
 #include <vector>
 
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/bus_lp.hpp>
 #include <gtopt/capacitor_lp.hpp>
 #include <gtopt/confidential_mode.hpp>
@@ -46,7 +47,8 @@ namespace gtopt
 LdfAcConfig LdfAcConfig::from(const ModelOptions& mo)
 {
   LdfAcConfig c;
-  const auto mode = mo.ldf_ac_check.value_or("off");
+  const auto mode = mo.ldf_ac_check.value_or(
+      DefaultRef<std::string> {"model", "ldf-ac-check"});
   if (mode == "off") {
     c.mode = LdfAcMode::off;
   } else if (mode == "report") {
@@ -57,7 +59,8 @@ LdfAcConfig LdfAcConfig::from(const ModelOptions& mo)
     throw std::invalid_argument(std::format(
         "ldf_ac_check must be off, report or slp (got '{}')", mode));
   }
-  const auto method = mo.ldf_ac_method.value_or("auto");
+  const auto method = mo.ldf_ac_method.value_or(
+      DefaultRef<std::string> {"model", "ldf-ac-method"});
   if (method == "auto") {
     c.method = acpf::Method::automatic;
   } else if (method == "sweep") {
@@ -68,21 +71,31 @@ LdfAcConfig LdfAcConfig::from(const ModelOptions& mo)
     throw std::invalid_argument(std::format(
         "ldf_ac_method must be auto, sweep or newton (got '{}')", method));
   }
-  const auto frac = mo.ldf_ac_fractional.value_or("scale");
+  const auto frac = mo.ldf_ac_fractional.value_or(
+      DefaultRef<std::string> {"model", "ldf-ac-fractional"});
   if (frac != "scale" && frac != "skip") {
     throw std::invalid_argument(std::format(
         "ldf_ac_fractional must be scale or skip (got '{}')", frac));
   }
   c.scale_fractional = frac == "scale";
-  c.pf_tolerance = mo.ldf_ac_tolerance.value_or(c.pf_tolerance);
-  c.max_iterations = mo.ldf_slp_iterations.value_or(c.max_iterations);
-  c.tolerance = mo.ldf_slp_tolerance.value_or(c.tolerance);
-  c.obj_tolerance = mo.ldf_slp_obj_tolerance.value_or(c.obj_tolerance);
-  c.damping = mo.ldf_slp_damping.value_or(c.damping);
-  c.trust_region = mo.ldf_slp_trust_region.value_or(c.trust_region);
-  c.fix_integers = mo.ldf_slp_fix_integers.value_or(c.fix_integers);
-  c.calibrate = mo.ldf_calibrate.value_or(c.calibrate);
-  const auto slack = mo.ldf_ac_slack.value_or("single");
+  c.pf_tolerance = mo.ldf_ac_tolerance.value_or(
+      DefaultRef<double> {"model", "ldf-ac-tolerance"});
+  c.max_iterations = mo.ldf_slp_iterations.value_or(
+      DefaultRef<int> {"model", "ldf-slp-iterations"});
+  c.tolerance = mo.ldf_slp_tolerance.value_or(
+      DefaultRef<double> {"model", "ldf-slp-tolerance"});
+  c.obj_tolerance = mo.ldf_slp_obj_tolerance.value_or(
+      DefaultRef<double> {"model", "ldf-slp-obj-tolerance"});
+  c.damping = mo.ldf_slp_damping.value_or(
+      DefaultRef<double> {"model", "ldf-slp-damping"});
+  c.trust_region = mo.ldf_slp_trust_region.value_or(
+      DefaultRef<double> {"model", "ldf-slp-trust-region"});
+  c.fix_integers = mo.ldf_slp_fix_integers.value_or(
+      DefaultRef<bool> {"model", "ldf-slp-fix-integers"});
+  c.calibrate =
+      mo.ldf_calibrate.value_or(DefaultRef<bool> {"model", "ldf-calibrate"});
+  const auto slack = mo.ldf_ac_slack.value_or(
+      DefaultRef<std::string> {"model", "ldf-ac-slack"});
   if (slack == "single") {
     c.slack = LdfAcSlack::single;
   } else if (slack == "headroom") {
@@ -96,8 +109,10 @@ LdfAcConfig LdfAcConfig::from(const ModelOptions& mo)
         "ldf_ac_slack must be single, headroom, pmax or marginal (got '{}')",
         slack));
   }
-  c.threads = mo.ldf_ac_threads.value_or(c.threads);
-  if (const auto lin = mo.ac_check_linear_solver.value_or("auto");
+  c.threads =
+      mo.ldf_ac_threads.value_or(DefaultRef<int> {"model", "ldf-ac-threads"});
+  if (const auto lin = mo.ac_check_linear_solver.value_or(
+          DefaultRef<std::string> {"model", "ac-check-linear-solver"});
       lin != "auto")
   {
     c.linear_auto = false;
@@ -115,7 +130,8 @@ LdfAcConfig LdfAcConfig::from(const ModelOptions& mo)
           "ac_check_linear_solver = {}: not available ({})", lin, info.note));
     }
   }
-  const auto pm = mo.ac_check_lu_pivot_mode.value_or("relative");
+  const auto pm = mo.ac_check_lu_pivot_mode.value_or(
+      DefaultRef<std::string> {"model", "ac-check-lu-pivot-mode"});
   if (const auto mode = sparse_lu::parse_pivot_mode(pm)) {
     c.lu.pivot_mode = *mode;
   } else {
@@ -123,8 +139,10 @@ LdfAcConfig LdfAcConfig::from(const ModelOptions& mo)
         "ac_check_lu_pivot_mode must be relative or absolute (got '{}')", pm));
   }
   // a static-order failure re-pivots before the dense LU (after 1.4.0)
-  c.lu.threshold_fallback = mo.ac_check_lu_threshold_fallback.value_or(true);
-  c.lu.growth_limit = mo.ac_check_lu_growth_limit.value_or(c.lu.growth_limit);
+  c.lu.threshold_fallback = mo.ac_check_lu_threshold_fallback.value_or(
+      DefaultRef<Bool> {"model", "ac-check-lu-threshold-fallback"});
+  c.lu.growth_limit = mo.ac_check_lu_growth_limit.value_or(
+      DefaultRef<double> {"model", "ac-check-lu-growth-limit"});
   if (!std::isfinite(c.lu.growth_limit)
       || (c.lu.growth_limit != 0.0 && c.lu.growth_limit < 1.0))
   {
@@ -133,7 +151,8 @@ LdfAcConfig LdfAcConfig::from(const ModelOptions& mo)
                     "value >= 1 (got {})",
                     c.lu.growth_limit));
   }
-  c.block_stride = mo.ldf_ac_block_stride.value_or(c.block_stride);
+  c.block_stride = mo.ldf_ac_block_stride.value_or(
+      DefaultRef<int> {"model", "ldf-ac-block-stride"});
   if (c.threads < 0 || c.block_stride < 1) {
     throw std::invalid_argument(
         "ldf_ac_threads must be >= 0 and ldf_ac_block_stride >= 1");

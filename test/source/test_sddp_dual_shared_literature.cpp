@@ -67,6 +67,7 @@
 #include <doctest/doctest.h>
 #include <gtopt/sddp_cut_store.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 namespace dual_shared_lit
@@ -321,7 +322,7 @@ struct RunOutcome
   }
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = iterations;
   opts.min_iterations = iterations;
   opts.convergence_tol = 0.0;

@@ -37,6 +37,7 @@
 #include <gtopt/solver_registry.hpp>
 #include <gtopt/validate_planning.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "test_paths.hpp"
 
 using namespace gtopt;
@@ -714,7 +715,7 @@ namespace
       .phases = true,
   })));
   PlanningLP plp(std::move(planning));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 20;
   opts.convergence_tol = 1.0e-9;
   opts.stationary_tol = 0.0;
@@ -764,7 +765,7 @@ TEST_CASE("candidate KVL — cascade transport → full network")
         .phases = true,
     })));
     PlanningLP planning_lp(std::move(planning));
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 30;
     sddp_opts.convergence_tol = 1.0e-9;
     sddp_opts.apertures = std::vector<Uid> {};

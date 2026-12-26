@@ -15,6 +15,7 @@
 #include <gtopt/simulation_lp.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -261,7 +262,7 @@ TEST_CASE("SDDP reports the UB net of agreement rewards")
       };
     }
     PlanningLP planning_lp(std::move(planning));
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 3;
     opts.convergence_tol = 1e-6;
     SDDPMethod sddp(planning_lp, opts);

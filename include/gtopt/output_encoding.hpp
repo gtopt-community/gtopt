@@ -65,8 +65,8 @@ struct OutputValueRule
   /// absolute zero floor (`bits`); `<= 0`: none.  Unset precision:
   /// `1..7` store float32, `>= 8` / `<= 0` float64.
   int round_digits {0};
-  /// `output_drop_rounded_zeros`: a sparse stream (`_sol` / `_cost`,
-  /// not dense integer) drops a row whose STORED value is 0 (after
+  /// `output_drop_rounded_zeros`: a sparse stream (`_sol` / `_cost`
+  /// not written dense) drops a row whose STORED value is 0 (after
   /// rounding and narrowing), not only an exact 0 from the solver.
   bool drop_rounded_zeros {false};
   /// `output_precision`; unset = the rule of `round_digits` alone.

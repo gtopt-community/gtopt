@@ -2,7 +2,7 @@
  * @file      test_feasibility_cut_transfer.cpp
  * @brief     Feasibility-cut transfer: cascade inherit_feasibility_cuts,
  *            typed cut files (CSV / Parquet), boundary feasibility rows,
- * and directory hot-start cut persistence 
+ * and directory hot-start cut persistence
  * @date      2026-12-09
  * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
  *            see LICENSING.md
@@ -29,6 +29,7 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/sddp_types.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -58,7 +59,7 @@ namespace
 
 [[nodiscard]] auto fcut_base_options() -> SDDPOptions
 {
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.max_iterations = 4;
   base.convergence_tol = 1e-6;
   base.apertures = std::vector<Uid> {};

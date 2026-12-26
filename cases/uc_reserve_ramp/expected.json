@@ -1,0 +1,38 @@
+{
+  "reserve_ramp_off": {
+    "description": "no coupling: 10 MW of reserve each way in every block",
+    "objective": 4600.0,
+    "checks": [
+      {
+        "file": "ReserveZone/urequirement_sol",
+        "uid": 1,
+        "stage": 1,
+        "sum": 40.0
+      },
+      {
+        "file": "ReserveZone/drequirement_sol",
+        "uid": 1,
+        "stage": 1,
+        "sum": 40.0
+      }
+    ]
+  },
+  "reserve_ramp_tau5": {
+    "description": "tau = 5 min: 5, 2.5, 5, 7.5 MW up and 5, 7.5, 5, 2.5 MW down; the sums are the reserve given (urequirement_sol, drequirement_sol)",
+    "objective": 8600.0,
+    "checks": [
+      {
+        "file": "ReserveZone/urequirement_sol",
+        "uid": 1,
+        "stage": 1,
+        "sum": 20.0
+      },
+      {
+        "file": "ReserveZone/drequirement_sol",
+        "uid": 1,
+        "stage": 1,
+        "sum": 20.0
+      }
+    ]
+  }
+}

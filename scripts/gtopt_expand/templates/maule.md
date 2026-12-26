@@ -67,7 +67,7 @@ activate one zone at a time based on the Laguna del Maule volume.  gtopt
 keeps the same calculation as data, in one of two forms
 (`--irrigation-option operation_tables=tables|rules`):
 
-- **Operation tables** (default of the `plp` model with SDDP): the values PLP
+- **Operation tables** (default): the values PLP
   computes between stages, as named expressions.  See
   [Operation Tables](#operation-tables).
 - **Bound rules**: overlapping `bound_rule` segments with step functions,

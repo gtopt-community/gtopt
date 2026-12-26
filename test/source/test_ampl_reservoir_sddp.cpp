@@ -51,6 +51,7 @@
 #include <gtopt/system_lp.hpp>
 #include <gtopt/user_constraint.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -71,7 +72,7 @@ namespace
   planning.options.method = MethodType::sddp;
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 8;
   opts.convergence_tol = 1.0e-4;
   opts.cut_sharing = CutSharingMode::none;

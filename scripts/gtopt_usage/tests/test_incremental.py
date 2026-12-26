@@ -16,11 +16,13 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import pandas as pd
 import pytest
 
 from gtopt_compare_runs.reader import Run
+from gtopt_usage.accounting import reserve_table
 from gtopt_usage.counters import CalendarEvent
 from gtopt_usage.incremental import (
     WearParams,
@@ -271,6 +273,19 @@ def test_alpha_needs_pmax(tmp_path: Path) -> None:
     data["units"] = {}
     with pytest.raises(ValueError, match="pmax"):
         unit_periods(Run.load(_sscc_run(tmp_path / "b")), _params(data))
+
+
+def test_zero_reserve_needs_no_pmax(tmp_path: Path) -> None:
+    """The 0 rows of a dense run (idle provisions) ask for no pmax."""
+    data = json.loads(json.dumps(COUNTERS))
+    data["units"] = {}
+    data["technologies"]["gas_turbine"]["load_weight"] = {"a": 1.0, "b": 0.0}
+    run = Run.load(_sscc_run(tmp_path / "b"))
+    zero = reserve_table(run).assign(mwh=0.0)
+    assert not zero.empty
+    with mock.patch("gtopt_usage.incremental.reserve_table", return_value=zero):
+        periods = unit_periods(run, _params(data))
+    assert periods["G1"].eoh > 0
 
 
 def test_calendar_csv(tmp_path: Path) -> None:

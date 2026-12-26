@@ -66,6 +66,7 @@
 #include <gtopt/utils.hpp>
 
 #include "fixture_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 
 using namespace gtopt;
 
@@ -399,7 +400,7 @@ constexpr double kEini2 = 5000.0;  // reservoir 2 initial volume
 /// forward-pass solutions stay readable from each (scene, phase) SystemLP.
 void run_sddp(PlanningLP& plp)
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 16;
   opts.convergence_tol = 1.0e-6;
   opts.cut_sharing = CutSharingMode::none;

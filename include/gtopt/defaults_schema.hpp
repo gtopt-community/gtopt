@@ -86,6 +86,12 @@ struct DefaultSpec
   bool min_open {false};  ///< `min` itself is excluded
   bool max_open {false};  ///< `max` itself is excluded
   bool allow_empty {false};  ///< string: the empty value is valid
+  /// The range checks the defaults file only.  A user value outside it is
+  /// judged by the option's own code (clamp, error or special meaning),
+  /// not by check_option_ranges() (validate_option_ranges.hpp).
+  bool file_only {false};
+  /// string: the accepted values, ", "-separated (empty = free text)
+  std::string_view choices {};
   std::string_view unit {};
   std::string_view doc {};
   DefaultEnumParser parse_enum {nullptr};
@@ -99,6 +105,7 @@ struct DefaultRange
   double max {std::numeric_limits<double>::infinity()};
   bool min_open {false};
   bool max_open {false};
+  bool file_only {false};  ///< see DefaultSpec::file_only
 };
 
 namespace defaults_range
@@ -114,6 +121,12 @@ inline constexpr DefaultRange unit_interval {.min = 0.0, .max = 1.0};
 [[nodiscard]] constexpr DefaultRange between(double lo, double hi) noexcept
 {
   return {.min = lo, .max = hi};
+}
+/// @p r for the defaults file only (DefaultSpec::file_only).
+[[nodiscard]] constexpr DefaultRange file_only(DefaultRange r) noexcept
+{
+  r.file_only = true;
+  return r;
 }
 }  // namespace defaults_range
 
@@ -183,6 +196,7 @@ namespace defaults_spec
       .max = range.max,
       .min_open = range.min_open,
       .max_open = range.max_open,
+      .file_only = range.file_only,
       .unit = unit,
       .doc = doc,
   };
@@ -202,6 +216,7 @@ namespace defaults_spec
       .max = range.max,
       .min_open = range.min_open,
       .max_open = range.max_open,
+      .file_only = range.file_only,
       .unit = unit,
       .doc = doc,
   };
@@ -217,6 +232,23 @@ namespace defaults_spec
       .key = key,
       .type = DefaultType::string,
       .allow_empty = allow_empty,
+      .doc = doc,
+  };
+}
+
+/// Text option with a fixed list of values that has no NamedEnum: the
+/// option is an `OptName` its own code compares by name.  @p choices is
+/// the ", "-separated list of canonical names.
+[[nodiscard]] consteval DefaultSpec choice(std::string_view section,
+                                           std::string_view key,
+                                           std::string_view choices,
+                                           std::string_view doc)
+{
+  return {
+      .section = section,
+      .key = key,
+      .type = DefaultType::string,
+      .choices = choices,
       .doc = doc,
   };
 }

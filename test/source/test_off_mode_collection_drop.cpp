@@ -34,6 +34,7 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -96,7 +97,7 @@ struct RunResult
   // HasUpdateLP types stay resident either way.
   CHECK(sys0.collections_resident());
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 6;
   opts.convergence_tol = 1e-6;
   opts.enable_api = false;
@@ -192,7 +193,7 @@ TEST_CASE(  // NOLINT
     auto planning = make_3phase_hydro_planning();
     planning.options.method = method;
     PlanningLP planning_lp(std::move(planning));
-    SDDPOptions base;
+    SDDPOptions base = gtopt::test::engine_sddp_options();
     base.max_iterations = 4;
     base.apertures = std::vector<Uid> {};
     base.enable_api = false;

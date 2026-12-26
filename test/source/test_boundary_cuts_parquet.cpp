@@ -33,6 +33,7 @@
 #include <gtopt/sddp_types.hpp>  // register_alpha_variables
 
 #include "require_value.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -197,7 +198,7 @@ TEST_CASE(  // NOLINT
   }
   REQUIRE(rsv_col.has_value());
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.boundary_cuts_mode = BoundaryCutsMode::separated;
   const LabelMaker label_maker {LpNamesLevel::none};
   auto states = make_default_scene_phase_states(planning_lp);

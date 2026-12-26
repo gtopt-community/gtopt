@@ -44,6 +44,7 @@
 #include <expected>
 
 #include <gtopt/ac_power_flow.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/error.hpp>
 #include <gtopt/model_options.hpp>
 #include <gtopt/solver_options.hpp>
@@ -72,20 +73,22 @@ enum class LdfAcSlack : std::uint8_t
 /// The `ldf_ac_*` / `ldf_slp_*` model options, parsed with defaults.
 struct LdfAcConfig
 {
-  LdfAcMode mode {LdfAcMode::off};
-  acpf::Method method {acpf::Method::automatic};
-  double pf_tolerance {1e-10};
-  bool scale_fractional {true};
-  int max_iterations {8};
-  double tolerance {1e-4};
-  double obj_tolerance {1e-4};
-  double damping {1.0};
-  double trust_region {0.0};
-  bool fix_integers {true};
-  bool calibrate {false};
-  LdfAcSlack slack {LdfAcSlack::single};
-  int threads {0};  ///< 0 = hardware concurrency
-  int block_stride {1};  ///< check every k-th block (1 = all)
+  LdfAcMode mode {};
+  acpf::Method method {};
+  double pf_tolerance {DefaultRef<double> {"model", "ldf-ac-tolerance"}};
+  bool scale_fractional {};
+  int max_iterations {DefaultRef<int> {"model", "ldf-slp-iterations"}};
+  double tolerance {DefaultRef<double> {"model", "ldf-slp-tolerance"}};
+  double obj_tolerance {DefaultRef<double> {"model", "ldf-slp-obj-tolerance"}};
+  double damping {DefaultRef<double> {"model", "ldf-slp-damping"}};
+  double trust_region {DefaultRef<double> {"model", "ldf-slp-trust-region"}};
+  bool fix_integers {DefaultRef<bool> {"model", "ldf-slp-fix-integers"}};
+  bool calibrate {DefaultRef<bool> {"model", "ldf-calibrate"}};
+  LdfAcSlack slack {};
+  int threads {DefaultRef<int> {
+      "model", "ldf-ac-threads"}};  ///< 0 = hardware concurrency
+  int block_stride {DefaultRef<int> {
+      "model", "ldf-ac-block-stride"}};  ///< check every k-th block (1 = all)
   /// Newton sparse LU (`ac_check_linear_solver`; auto: by size/threads)
   sparse_lu::Backend linear_solver {sparse_lu::Backend::builtin};
   bool linear_auto {true};

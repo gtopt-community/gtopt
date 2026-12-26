@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-gtopt-commercial
 /**
  * @file      test_missing_cuts_file.cpp
- * @brief A missing FutureCost cuts_file is an error 
+ * @brief A missing FutureCost cuts_file is an error
  * @date      2026-12-05
  * @author    marcelo
  * @copyright Copyright (c) 2024-2026 Marcelo Matus. Dual-licensed,
@@ -22,6 +22,7 @@
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/sddp_method.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -64,7 +65,7 @@ TEST_CASE("SDDP: a missing FutureCost cuts_file is an error")  // NOLINT
     auto planning = planning_with_missing_cuts(policy, /*on_element=*/false);
     planning.options.method = MethodType::sddp;
     PlanningLP planning_lp(std::move(planning));
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 2;
     opts.enable_api = false;
     opts.boundary_cuts_file = missing_cuts_path();

@@ -33,6 +33,7 @@
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/sddp_method.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -98,7 +99,7 @@ TEST_CASE(  // NOLINT
         },
     };
     PlanningLP planning_lp(std::move(planning));
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 1;
     opts.enable_api = false;
     SDDPMethod sddp(planning_lp, opts);
@@ -115,7 +116,7 @@ TEST_CASE(  // NOLINT
     planning.options.input_options.missing_cuts_file =
         MissingCutsFilePolicy::error;
     PlanningLP planning_lp(std::move(planning));
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 2;
     opts.enable_api = false;
     opts.boundary_cuts_file = (dir / "planes.csv").string();

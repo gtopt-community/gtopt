@@ -21,6 +21,7 @@
 #include <gtopt/sddp_method.hpp>
 
 #include "require_value.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -191,7 +192,7 @@ struct EepSddpRun
     });
   }
   PlanningLP plp(std::move(planning));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 6;
   opts.convergence_tol = 1e-6;
   opts.enable_api = false;

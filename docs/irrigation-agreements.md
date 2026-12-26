@@ -29,6 +29,7 @@ the LP formulation, the entity mapping, and the PLP-to-gtopt comparison.
    - [Volume Right Bounds Comparison](#99-volume-right-bounds-comparison-march)
 10. [Known Simplifications and Gaps](#10-known-simplifications-and-gaps)
     - [Agreement text vs PLP: difference table and options](#106-agreement-text-vs-plp-difference-table-and-options)
+    - [Averaging periods and kinds of stage](#107-averaging-periods-and-kinds-of-stage)
 11. [Configuration and Usage](#11-configuration-and-usage)
 12. [See Also](#12-see-also)
 
@@ -639,7 +640,7 @@ set them); `"ampl:<module>.<param>"` references in JSON scalar fields.
 
 ### 6.5 Operation Table
 
-With `operation_tables = tables` (default of the `plp` model with SDDP)
+With `operation_tables = tables` (default of both models)
 the zone formula and the December reset are in one table, `laja_eltoro`,
 instead of the bound rules and `reset_month` of §6.3:
 
@@ -713,7 +714,7 @@ instead of the bound rules and `reset_month` of §6.3:
 
 ### 7.4 Operation Tables
 
-With `operation_tables = tables` (default of the `plp` model with SDDP)
+With `operation_tables = tables` (default of both models)
 five small tables replace the bound rules and the resets of the rights
 they set.  They are evaluated in this order:
 
@@ -1651,7 +1652,8 @@ legacy profile) and `plp2gtopt/tests/test_irrigation_model_e2e.py`
 | L5 | Forced El Toro flows (`NumCaudalToro`) | Not agreement terms (operational data) | First N stages: the stage average of El Toro fixed at `CaudalToro` with free blocks, riego cap row dropped (`genpdlajam.f:290`, `:761-780`) | Dropped with a warning | gtopt | `laja_forced_flows`: `ignore` / `apply` (stage-average equality `laja_toro_forzado_prom`, blocks free, as PLP) |
 | L6 | Filtration in `qdefm` | 1958 cl. 3: complete 47 m³/s including seepage | Seepage at the stage-start volume | Same (`laja_qfilt`) | Equal | — |
 | L7 | Saltos del Laja 7 m³/s (scarcity decree) | 2017 Acuerdo | Absent | Absent | Both deviate | Gap (needs decree data) |
-| L8 | District (retiro) deficit | Delivery obligation | One slack per retiro on the stage average, delivery free over the blocks (`genpdlajam.f:302-303`, cost `:356`) | Demand and deficit per block | PLP | `laja_district_deficit`: `per_block` / `stage_average` |
+| L8 | District (retiro) deficit | Delivery obligation | One slack per retiro on the stage average, delivery free over the blocks (`genpdlajam.f:302-303`, cost `:356`) | As PLP (default since 1.5.1); `per_block` measures them in each block | PLP | `laja_district_deficit`: `per_block` / `stage_average` |
+| L8b | District delivery over the blocks | None | Free per block (`genpdlajam.f`); in the Maule PLP has one flow per stage (M14) | Free per block | Equal | `laja_delivery_shape`: `per_block` / `stage_uniform` (one flow per stage) |
 | L9 | Unused rights | Rights end with the season | Ledger rows are equalities (`genpdlajam.f:229-252`): a right is lost only at its December reset | Free disposal at any stage (`forfeit`) | PLP | `unused_rights` (Laja and Maule): `forfeit` / `keep` |
 | L10 | Hoya-intermedia inflow in `qdefm` | 1958 cl. 3: the lake makes up what the tributaries do not deliver | `GetQsLajaM` nets the primary demand by the hoya inflow of each simulation (`genpdlajam.f:403-473`) | Inflow of each scenario and aperture, as PLP | Equal (owner 2026-12-24) | `laja_qdefm_inflow`: `hydrology` / `mean` (one series: the mean of the hydrologies) (inflow rule on the hoya Flows) |
 | L11 | First irrigators' demand per hydrology | 1958 cl. 3: the first irrigators are served from the tributaries and the filtration first | `GetQsLajaM` re-sets `QPRiego = min(QP, QFiltHist + QHoya)` per simulation (`genpdlajam.f:448-467`); the retiro deficit `qrhr` is booked against it (`:302-309`) | Demand of each scenario and aperture, as PLP | Equal (owner 2026-12-24) | `laja_primary_target`: `mean` (fixed `1o_reg` target netted by the mean hoya inflow) / `hydrology` (`laja_qpr` inflow-rule carrier; `1o_reg` + `1o_reg_deficit` >= share x `laja_qpr`, stage average, deficit priced as the target's `fcost`) |
@@ -1668,7 +1670,7 @@ legacy profile) and `plp2gtopt/tests/test_irrigation_model_e2e.py`
 | M3 | La Invernada economias | Art. 8: releases above the inflow that save deficit water are ENDESA's economias, outside the 250 / 350 hm³ counts; Supreme Court 2021: usable only in the upper portion | IVMDEIF / IQMEI in the partition; flags `EconInvernUsoEnReserva`, `AcumAnual`, `Costo`, `Activas` | None (2026-11 removed a dead ledger) | PLP (with the flags the ruling demands) | `invernada_economy`: `upper_portion` / `plp_flags`; `none` = before |
 | M4 | Spill castigo (art. 9) | Economias reduced by the Laguna del Maule spill "por falta de espacio", cancelled when the spill reaches them | Spill subtracted from the COMPENSATION, lagged (`FijaMaule`, "restamos el rebalse") | None | gtopt (for the compensation) | `plp` model: PLP's form, through the operation tables; `agreement`: none, the text's form is not an LP row (see below) |
 | M5 | Res. 105 shortfall price | Delivery obligation | `+CostoRiegoNS105` (`genpdmaule.f:536`): with `ValorRiego105` = 1100 > 1000 every unit booked as shortfall earns 100 | `CostoRiegoNS105 + ValorRiego105` | gtopt | `res105_shortfall`: `net` / `plp` |
-| M6 | Rights flow caps | Art. 2: irrigation ≤ monthly curve × seasonal maximum; art. 4: ENDESA ≤ 30 m³/s daily | `IQMNRH` / `IQMORH` DINFTY in season, `IQMCEH` DINFTY in the normal regime | Curve × `GastoRiegoMax`; compensation ≤ `GastoElecDiaMax` | gtopt | `maule_flow_caps`: `agreement` / `plp` (1e4 m³/s, capped by the anchored turbine; the 30 m³/s of ENDESA bound the stage average, `maule_tope_elec_*_prom`; the ordinary rights stay open below the extraordinary boundary) |
+| M6 | Rights flow caps | Art. 2: irrigation ≤ monthly curve × seasonal maximum; art. 4: ENDESA ≤ 30 m³/s daily | `IQMNRH` / `IQMORH` DINFTY in season, `IQMCEH` DINFTY in the normal regime | Curve × `GastoRiegoMax`; compensation ≤ `GastoElecDiaMax` | gtopt | `maule_flow_caps`: `agreement` / `plp` (1e4 m³/s, capped by the anchored turbine; the 30 m³/s of ENDESA bound the stage average, `maule_tope_elec_*_prom`, and in the PCP week of `gtopt_daily` each day too, `maule_tope_elec_diario`; the ordinary rights stay open below the extraordinary boundary) |
 | M7 | Partition anchor | The rights are extractions; spilled water serves no entitlement | `qg + qv` (`genpdmaule.f:75-103`) | Generation only | gtopt | `anchor_spill`: `generation` / `generation_spill` |
 | M8 | 2025 savings / return (Colbún–Pehuenche–JVRM) and DOH–Enel seasonal agreement | Acuerdo 2025-2035; Acuerdo DOH–Enel 2024-2025 | No ledger; only the Colbún minimum trajectory of `plpminembh.dat` (soft `emin`) stands in for the savings | Full model: `--maule-agreements FILE`, else the built-in A25 data (savings, return, §4.b caps with the Convenio Riego–Endesa curve above 800 hm³, Volumen Pehuenche, §6 Colbún ≥ 422.3 m.s.n.m. on 1 Oct net of the savings = 956.44 hm³, hard under `hard_first`, from the Colbún cubic `elevation_volume_curve` of the CEN IPLP workbook (add-in `Vol_COLBUN`, 9 cached points within 0.0004 hm³; note plpmaulen's "Cota 425" 979.46 hm³ is V(423 m))) | gtopt | `maule_savings`: `model` / `none`; own switch `--maule-savings-agreement a2025\|off` (cen profile: off; explicit wins) |
 | M9 | CIPRESES generation | Not taxed | Costs only on storing in deficit stages | Fixed 2026-11 | Equal | — |
@@ -1676,7 +1678,7 @@ legacy profile) and `plp2gtopt/tests/test_irrigation_model_e2e.py`
 | M11 | Extraordinary reserve | Art. 6 | `IVMUTIL` lower bound | Hard floor | Equal | — |
 | M12 | Winter supplementary quota | Art. 5d | Absent | Absent | Both deviate | Gap |
 | M13 | Zone thresholds (extraordinary top, upper / intermediate boundary) | Art. 1: fixed volumes 170 / 500 / 900 hm³ of the original design; art. 2: the ordinary reserve shrinks 4 hm³ per m³/s of undeveloped irrigation | `VReservaExtraord` / `VReservaOrdinaria` from `plpmaulen.dat` (170 / 460 → 630 hm³ in 2026-10; 129 / 452 → 581 before) | Same data | Equal (data) | `maule_zone_thresholds`: `curve2025` / `plp` (r3: upper boundary 670 hm³, extraordinary from the data); `design1947` (170 / 500 → 670); numeric overrides `maule_extraordinary_hm3`, `maule_ordinary_hm3`, `maule_upper_min_hm3` (table below) |
-| M14 | Res. 105 flow over the blocks | Minimum flow | One stage variable (`genpdmaule.f`) | Free per block | PLP | `res105_shape`: `per_block` / `stage_uniform` |
+| M14 | Res. 105 flow over the blocks | Minimum flow | One stage variable (`genpdmaule.f`) | Free per block | PLP | `res105_shape`: `per_block` / `stage_uniform` (Laja: `laja_delivery_shape`).  An intake without a slack that follows its river (Melado) stays per block |
 | M16 | Res. 105 offtake deficit | Shares of the Res. 105 delivery | Slack only on HolgRiego offtakes (CEN data: Melado); with COLBUN out in March, Sur123SCDZ gets no water and every share falls to 0 | No priced deficit: exact shares, and Melado limited by its own river and canal | gtopt (owner 2026-12-24) | `maule_offtake_slack`: `plp` / `all` (every offtake) / `none` (agreement; no priced deficit: exact shares, and an offtake fed only by its own river, Melado, takes the least of its share of `QRiego105`, its canal, 19 m³/s, and the river inflow of the hydrology, like the ecological flows; with COLBUN out of service in a stage with `QRiego105` > 0 the converter warns: Sur 123 gets no water and the exact shares cancel the whole delivery, so move the maintenance from March to April, or split it by unit; `agreement_requirements=error` makes it critical: the conversion stops and writes no case) / `sur123scdz` (also Sur123SCDZ, priced like Melado; not enough with COLBUN out, MolinosOtros is fed behind it) |
 | M15 | Inflow behind the irrigation deficit (`QDefRiego`) | Demand net of the basin inflow | Inflow of the simulated hydrology and of each aperture (`GetQsMaule`, `genpdmaule.f:597-634`) | Inflow of each scenario and aperture, as PLP; the mean asked the same water in dry and wet years | Equal (owner 2026-12-24) | `maule_deficit_inflow`: `mean` / `hydrology` (inflow rule on the carrier floor) |
 | M17 | Maule irrigation reward vs its account | Irrigation is served up to its need | Served irrigation `qter` rewarded at `ValorRiegoMaule` (1100), every unit charged to `qdrah` at `CostoRiegoNSMaule` (1000) (`qter <= qdrah`, `QDefRiego − qinv <= qdrah`, `genpdmaule.f:404-416`, costs `:523-525`): any release, needed or not, earns 100 \$/(m³/s·h) ≈ 27.8 k\$/hm³.  On the CEN 3-year case gtopt drained the 179 hm³ ordinary-reserve irrigation account in April with a deficit of ~0 and spilled 43 m³/s at Los Cóndores | Same as PLP | gtopt | `maule_reward_mode`: `deficit_capped` / `plp`.  `deficit_capped` caps each reward at its account cost (`ValorRiegoMaule ≤ CostoRiegoNSMaule`, `ValorRiego105 ≤ CostoRiegoNS105`).  Inside the deficit `D = max(QDefRiego − qinv, 0)` `qdrah` is held at `D` anyway, so a served unit earns the reward; above `D` each unit raises `qdrah` by the same amount and nets ≤ 0, so a release beyond the need earns nothing and the water keeps its future value.  No new row or column, and it holds without the `QDefRiego` data |
@@ -1684,7 +1686,7 @@ legacy profile) and `plp2gtopt/tests/test_irrigation_model_e2e.py`
 | M19 | Armerillo water of the Res. 105 delivery | Res. 105 is the river's flow distribution: all the water that reaches Armerillo | `qarmr = qhi + qinverh + qmauleh`, both lakes' generation + vertimiento + seepage (`genpdmaule.f:135-142, 386-400, 419-425`) | Spill arcs of both lakes included (fixed 2026-12; before: generation + seepage only) | Equal | — |
 | M20 | Irrigation-labelled lake release vs the deficit | Art. 2/3: the lake only completes the river's irrigation deficit | `qterh <= qdrah`, `QDefRiego <= qdrah + qinvh` (`genpdmaule.f:404-416`): `qdrah` bounded below only, so under a reward capped at the account cost lake water beyond the deficit can be booked as irrigation (net 0) and escape ENDESA's 250 hm³ / 20 % / 25 m³/s limits (CEN 3-year case, agreement model: 117 hm³ of April ordinary riego vs a ~18 hm³ deficit) | `qdrah <= QDefRiego` (`maule_deficit_tope`); `maule_irrigation_cap_inflow` picks the QDefRiego: `mean` (one pinned series; infeasible in dry hydrologies when the deficit floor is per hydrology) or `hydrology` (default; per scenario / aperture carriers pinned by `fmin_rule` = `fmax_rule`, FlowRight `fmax_rule`, PLP GetQsMaule) | gtopt | `maule_irrigation_cap`: `deficit` / `none`; `maule_irrigation_cap_inflow`: `hydrology` / `mean` |
 | M21 | La Invernada art. 8 feasibility | Art. 8: in a deficit season La Invernada releases at least its natural inflow | `RelaxInvern = T` switches IQNINV off; CostoEmbalsar 1500 / CostoNoEmbalsar 1000 USD/(m³/s·h) steer it | rule always on; spill passes the inflow on (counts as release); storing slack priced VOLL × energy factor of the Invernada chain (elastic convention, not the water value, which would make storing break-even); releasing more is free | gtopt | `invernada_relaxation`: `elastic` / `plp` |
-| M22 | Rows of the ordinary and extraordinary reserve | Not defined | One row per stage: final volume >= 129 hm³, use and accrual of the whole stage, accrual = 20 / 80 % of the inflow (`genpdmaule.f:300-329`) | Every block, accrual <= the share | PLP | `maule_reserve_rows`: `per_block` / `stage_end` |
+| M22 | Rows of the ordinary and extraordinary reserve | Not defined | One row per stage: final volume >= 129 hm³, use and accrual of the whole stage, accrual = 20 / 80 % of the inflow (`genpdmaule.f:300-329`) | As PLP, with the floor only in the stage that closes a month (`month_end`, default since 1.5.1; the same with monthly stages); `per_block` holds them on the typical day of the month, which multiplies the water value | PLP | `maule_reserve_rows`: `per_block` / `stage_end` / `month_end` |
 | M23 | Reserve right granted from the lake, in the cuts | — | The January grant (0.8 / 0.2 × (V − 129 hm³), `genpdmaule.f:977-987`) is a constant of the stage: the cut leaves out its slope with V | With operation tables the grant keeps its slope; `operation_tables = rules` still has the gap | gtopt | `grant_volume_slope`: `cut` / `none` |
 | M24 | Electric 20 % of the reserve on re-entry | Art. 5b: counted once per calendar year | Granted again on every entry (`genpdmaule.f:802-810`) | Once per calendar year (operation tables) | Text | `maule_reserve_electric`: `once_a_year` / `each_entry` |
 
@@ -1761,7 +1763,7 @@ Invernada economía gate.  Examples:
 **What the `plp` model sets between stages.**  PLP computes several
 values outside the LP from the previous stage.  The operation tables
 ([input data §3.46](input-data.md#346-operation-table)) do the same
-(`operation_tables = tables`, the default of the `plp` model with SDDP):
+(`operation_tables = tables`, the default of both models):
 
 * **Maule regime and ordinary-reserve rights (M1)**: from the volume at
   the stage start, with `p · (V_util − VReservaExtraord)` on entering
@@ -1809,6 +1811,56 @@ Also found (fixed 2026-12, M17): `maule_gasto_normal_riego` /
 `maule_riego_cargado`; the converter's sanity check reported it as a
 phantom reward.  It is a PLP problem, not a text-vs-PLP difference, so
 the default now caps the reward (`maule_reward_mode`).
+
+### 10.7 Averaging periods and kinds of stage
+
+The agreements speak of days, weeks, months, seasons and years.  They never
+speak of blocks.  A case can have three kinds of stage, whatever the method
+that solves them (names of [user constraints, section 6](user-constraints.md)):
+
+- `chronological`: the real hours one after another (the PCP week);
+- `typical_period`: a typical day or week that repeats, with its blocks in
+  order and its end linked to its start.  It rebuilds an approximate
+  chronology, so ramps between blocks have a meaning;
+- `load_blocks`: plain load blocks, in no order.
+
+| Period | Rule | `chronological` (hourly week) | `typical_period` | `load_blocks` |
+|---|---|---|---|---|
+| Daily mean | Maule, 1947 art. 4: ENDESA ≤ 30 m³/s | Exact: one row per day, `maule_tope_elec_diario` (`gtopt_daily --maule-daily-electric`) | Exact for the typical day: the mean of the stage is the mean of the day | Approximate: mean of the stage; one day can pass it |
+| Weekly mean | Maule, 1947 art. 8: La Invernada releases at least its weekly inflow in a deficit season (`invernada_nivel`) | Exact in a stage of one week | Exact for a typical week; else mean of the stage | Exact in a stage of one week; approximate in a month |
+| Monthly mean | Maule, 1947 art. 4: ENDESA ≤ 25 m³/s (`maule_vol_gasto_elec_mensual`) | Volume account: the week draws on what is left of the month | The same account | The same account |
+| Monthly value | Need of the Laja irrigators (`laja_retiro_maximo`); Res. 105 curve and district shares | Mean of the week, with the value of its month | Mean of the stage | Mean of the stage |
+| Month end | Floor of the extraordinary reserve of the Laguna del Maule, 129 hm³ (`maule_reserve_rows = month_end`) | Only when the month ends in the stage | The same | The same |
+| Season | Laja rights (December), anticipated use and Maule irrigation (September) | Volume account carried between stages | The same account | The same account |
+| Year | Maule electric 250 hm³, reserve rights (January) | Volume account carried between stages | The same account | The same account |
+
+What follows from it:
+
+- **Accounts are the same in every kind.**  They are state variables.  An
+  hourly week inside a month does not have to meet the month: it leaves the
+  rest of the account to the next stage, whose value comes from the cuts.
+- **Only the means shorter than the stage differ.**  In the CEN data these
+  are the 30 m³/s of a day and the weekly inflow of La Invernada.
+- **Deliveries over the blocks** (`laja_delivery_shape`, `res105_shape`):
+  `per_block` lets the flow change every hour of the hourly week;
+  `stage_uniform` gives one flow for the whole week, or for the whole month.
+- **Values at the start of the stage** (zones of the lakes, seepage by volume
+  segment, grant of rights) are updated once per stage: every week in weekly
+  stages, every month in monthly ones.
+- **A week that crosses the 1st of a month** is one stage: it takes the month
+  of its first day, and the accounts of the new month open in the next stage.
+- **The block version of the week** (`gtopt-daily coarsen`) turns the daily
+  row into one weekly budget, the sum of the daily limits.
+- **Uninodal levels of the cascade** solve without the agreements in every
+  kind of stage.
+
+In a PAMPL file the kind of stage is a domain, so a rule can have one text for
+each (from gtopt 1.6):
+
+```text
+constraint daily: sum{b in day} dur[b] * q <= 24 * 30, for(stage in chronological);
+constraint mean:  sum{b in stage} dur[b] * (q - 30) <= 0, for(stage in typical_period);
+```
 
 ---
 

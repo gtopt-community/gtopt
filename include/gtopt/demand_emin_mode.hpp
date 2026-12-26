@@ -34,7 +34,10 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
+
+#include <gtopt/builtin_defaults.hpp>
 
 namespace gtopt
 {
@@ -61,9 +64,10 @@ enum class DemandEminMode : std::uint8_t
 
 /// Effective mode of one demand: its own `emin_mode`, else `served` when
 /// it sets `emin_period`, else the planning-wide
-/// `model_options.demand_emin_mode`, else `served`.  An unknown name
+/// `model_options.demand_emin_mode`, else the default of the defaults
+/// file (`[model] demand-emin-mode`).  An unknown name
 /// resolves to `served` (validate_planning rejects it).
-[[nodiscard]] constexpr DemandEminMode resolve_demand_emin_mode(
+[[nodiscard]] inline DemandEminMode resolve_demand_emin_mode(
     const std::optional<std::string_view>& element,
     bool has_period,
     const std::optional<std::string_view>& global) noexcept
@@ -71,10 +75,14 @@ enum class DemandEminMode : std::uint8_t
   if (element) {
     return parse_demand_emin_mode(*element).value_or(DemandEminMode::served);
   }
-  if (has_period || !global) {
+  if (has_period) {
     return DemandEminMode::served;
   }
-  return parse_demand_emin_mode(*global).value_or(DemandEminMode::served);
+  if (global) {
+    return parse_demand_emin_mode(*global).value_or(DemandEminMode::served);
+  }
+  const std::string def = DefaultRef<std::string> {"model", "demand-emin-mode"};
+  return parse_demand_emin_mode(def).value_or(DemandEminMode::served);
 }
 
 }  // namespace gtopt

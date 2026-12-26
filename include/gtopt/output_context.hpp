@@ -159,13 +159,14 @@ public:
   /// sparse `(grid-slot, value)` entries ascending by slot — exactly
   /// the holder's own samples, no dense-grid intermediate (the former
   /// wide layout scanned scenarios × blocks slots per stream at write
-  /// time).  Explicit zero values are kept here and dropped at write
-  /// time (the long form omits zero rows), which preserves the
+  /// time).  Explicit zero values are always kept here; the writer drops
+  /// them only when `dense` is false, which preserves the
   /// post-collection integer-snapping hook (`add_col_sol_integer`).
-  /// `dense` keeps those zeros: set on the `_sol` stream of an integer /
-  /// binary column under `options.output_dense_integer` (default true),
-  /// so an off unit / open line block is an explicit 0 row, not a
-  /// missing one.
+  /// `dense` follows `options.output_dense_integer` for the `_sol` stream
+  /// of an integer / binary column and `options.output_dense_continuous`
+  /// for every other `_sol` / `_cost` stream (both default true): a zero
+  /// is an explicit 0 row, and only a cell the element has no value for
+  /// is missing.
   struct FieldEntry
   {
     /// The element uid written in the `uid` column: the element's own
@@ -175,7 +176,7 @@ public:
     Uid uid {-1};
     SparseEntries entries;
     const PreludeUids* prelude {nullptr};
-    bool dense {false};  ///< write exact zeros too (integer `_sol`)
+    bool dense {false};  ///< write the zeros too (see above)
     /// Field label (`uid:-3` / `<name>:42`), kept ONLY when `uid` is -1,
     /// for the writer's one-line "written with uid = -1" warning.
     Name name {};
@@ -632,8 +633,8 @@ public:
     // A relaxed element / continuous phase builds these columns
     // continuous, so `add_field`'s integrality test does not mark them;
     // they are still the binary-domain stream (status, startup, ...)
-    // and are written dense just the same.
-    mark_last_dense(ClassFieldName {cname, col_name, "sol"});
+    // and follow `output_dense_integer` just the same.
+    mark_last_binary(ClassFieldName {cname, col_name, "sol"});
     if (m_is_continuous_phase_ || relaxed) {
       return;
     }
@@ -642,8 +643,7 @@ public:
       return;
     }
     // Post-process: snap the just-appended entry's values to the
-    // nearest integer.  Values snapped to exactly 0 are kept
-    // (``add_field`` marked the stream dense) unless
+    // nearest integer.  Values snapped to exactly 0 are written unless
     // ``output_dense_integer = false``.
     const ClassFieldName key {cname, col_name, "sol"};
     auto it = field_vector_map.find(key);
@@ -728,7 +728,7 @@ public:
                        block_factor_matrix_t {});
       const auto it = field_vector_map.find(key);
       if (it != field_vector_map.end() && it->second.size() > before) {
-        mark_last_dense(key);
+        mark_last_binary(key);
       }
     };
     emit(startup_name, untied(startup, shutdown));
@@ -1208,7 +1208,7 @@ private:
   ScaledView row_dual_span;
 
   /// Columns declared integer at LP build (sorted), borrowed from the
-  /// LinearInterface — see `dense_integer_sol`.  The OutputContext must
+  /// LinearInterface — see `integer_sol`.  The OutputContext must
   /// not outlive a `load_flat` / `set_integer` on that LinearInterface:
   /// either may reallocate the vector this span views.
   std::span<const Index> m_declared_integer_cols_;
@@ -1389,24 +1389,30 @@ private:
 
   // ── private helpers ──────────────────────────────────────────────
 
-  /// True when a `_sol` stream over @p holder must be written dense
-  /// (`options.output_dense_integer`, default true): its LP column was
-  /// declared integer when the LP was built (`LinearInterface::
+  /// Whether a stream is written with its zero rows: the integer option
+  /// for an integer `_sol` stream, the continuous one for everything
+  /// else (dual files keep their zeros whatever this says).
+  [[nodiscard]] bool stream_dense(bool integer) const
+  {
+    return integer ? options().output_dense_integer()
+                   : options().output_dense_continuous();
+  }
+
+  /// True when @p holder is a `_sol` stream of an integer LP column: it
+  /// was declared integer when the LP was built (`LinearInterface::
   /// declared_integer_cols`, which outlives the post-MIP relaxation of
   /// the dual-recovery pass).  Keyed on the column, not on the element
   /// class, so every integer column follows automatically.  One holder
   /// is one element field: its first column stands for all of them.
   template<typename IndexHolder>
-  [[nodiscard]] bool dense_integer_sol(std::string_view sname,
-                                       const IndexHolder& holder) const
+  [[nodiscard]] bool integer_sol(std::string_view sname,
+                                 const IndexHolder& holder) const
   {
     using Value = detail::holder_index_value_t<IndexHolder>;
     if constexpr (!std::same_as<std::remove_cvref_t<Value>, ColIndex>) {
       return false;
     } else {
-      if (sname != "sol" || m_declared_integer_cols_.empty()
-          || !options().output_dense_integer())
-      {
+      if (sname != "sol" || m_declared_integer_cols_.empty()) {
         return false;
       }
       const auto col = first_index_of(holder);
@@ -1416,21 +1422,20 @@ private:
     }
   }
 
-  /// Mark the last field appended under @p key dense (no-op when the
-  /// option is off).  Call it only right after an `add_field` that
-  /// returned true: otherwise the last field is another element's.
-  void mark_last_dense(const ClassFieldName& key)
+  /// Mark the last field appended under @p key as a binary-domain
+  /// stream, whatever its columns' declared integrality: its zeros
+  /// follow `output_dense_integer`.  Call it only right after an
+  /// `add_field` that returned true: otherwise the last field is another
+  /// element's.
+  void mark_last_binary(const ClassFieldName& key)
   {
-    if (!options().output_dense_integer()) {
-      return;
-    }
     if (m_capture_ != nullptr) [[unlikely]] {
-      m_capture_->streams.back().force_dense = true;
+      m_capture_->streams.back().binary_domain = true;
       return;
     }
     const auto it = field_vector_map.find(key);
     if (it != field_vector_map.end() && !it->second.empty()) {
-      it->second.back().dense = true;
+      it->second.back().dense = stream_dense(/*integer=*/true);
     }
   }
 
@@ -1643,14 +1648,14 @@ private:
   [[nodiscard]] FieldEntry make_field_entry(const Id& id,
                                             SparseEntries&& entries,
                                             const PreludeUids* prelude,
-                                            bool dense = false) const
+                                            bool integer = false) const
   {
     const Uid uid = get_uid(id);
     FieldEntry entry {
         .uid = Uid {-1},
         .entries = std::move(entries),
         .prelude = prelude,
-        .dense = dense,
+        .dense = stream_dense(integer),
     };
     if (uid >= 0) {
       entry.uid = uid;
@@ -1706,7 +1711,7 @@ private:
 
     field_vector_map[ClassFieldName {cname, fname, sname}].emplace_back(
         make_field_entry(
-            id, std::move(entries), prelude, dense_integer_sol(sname, holder)));
+            id, std::move(entries), prelude, integer_sol(sname, holder)));
     return true;
   }
 

@@ -23,6 +23,7 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/sddp_types.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -81,7 +82,7 @@ TEST_SUITE("sddp_validity")
       CAPTURE(apertures);
       PlanningLP planning_lp(cut_oracle_cascade_planning());
 
-      SDDPOptions base;
+      SDDPOptions base = gtopt::test::engine_sddp_options();
       base.max_iterations = 12;
       base.convergence_tol = 1e-6;
       base.enable_api = false;

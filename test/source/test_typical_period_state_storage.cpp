@@ -142,7 +142,11 @@ TEST_CASE(  // NOLINT
   // 600, 100 $) turbines 200 + 150: thermal 250·100.  150 + 25000.
   for (const bool point : {false, true}) {
     CAPTURE(point);
-    const TwoStageCase c {.n = 10.0, .point = point};
+    const TwoStageCase c {
+        .n = 10.0,
+        .point = point,
+        .bounds = "first_last",
+    };
     const auto s = solve_two_stage<ReservoirLP>(reservoir_json(c, ""));
     CHECK(s.obj == doctest::Approx(25'150.0));
     CHECK(s.efin_is_state);
@@ -294,6 +298,9 @@ TEST_CASE(  // NOLINT
   // 5 below the maximum nothing binds: both forms agree.
   CHECK(std::abs(spill_cost(95.0, "first_last")) < 1e-6);
   CHECK(std::abs(spill_cost(95.0, "last")) < 1e-6);
+  // Start and end levels only: the cycle closes on itself at 100, so a
+  // full start spills nothing.
+  CHECK(std::abs(spill_cost(100.0, "none")) < 1e-6);
 }
 
 TEST_CASE(  // NOLINT
@@ -372,10 +379,163 @@ TEST_CASE(  // NOLINT
 {
   using namespace typical_period_test;
   // n = 1: no cycle_shift rows exist, the columns carry the limits.
-  const TwoStageCase both {.n = 1.0};
-  const TwoStageCase last {.n = 1.0, .bounds = "last"};
-  CHECK(solve_obj(reservoir_json(last, ""))
-        == doctest::Approx(solve_obj(reservoir_json(both, ""))));
+  const TwoStageCase both {.n = 1.0, .bounds = "first_last"};
+  const double obj = solve_obj(reservoir_json(both, ""));
+  for (const std::string_view bounds : {"last", "none"}) {
+    CAPTURE(bounds);
+    const TwoStageCase c {.n = 1.0, .bounds = bounds};
+    CHECK(solve_obj(reservoir_json(c, "")) == doctest::Approx(obj));
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "Typical period - without cycle bounds only the stage ends have limits")
+{
+  using namespace typical_period_test;
+  using namespace typical_period_state_test;
+  for (const double n : {10.0, 4.35}) {
+    CAPTURE(n);
+    const TwoStageCase c {.n = n, .bounds = "none"};
+    const auto s = solve_two_stage<ReservoirLP>(reservoir_json(c, ""));
+    REQUIRE(s.stages.size() == 2);
+    for (const auto& lv : s.stages) {
+      REQUIRE_FALSE(lv.x.empty());
+      CHECK(lv.efin
+            == doctest::Approx(lv.eini + (n * (lv.x.back() - lv.eini))));
+      CHECK(lv.efin >= -1e-6);
+      CHECK(lv.efin <= 150.0 + 1e-6);
+    }
+    // stage 1 is cheap: it fills the reservoir up to the stage-end cap,
+    // or keeps all its inflow (2 h of 10 /h per cycle)
+    CHECK(s.stages[0].efin == doctest::Approx(std::min(150.0, 20.0 * n)));
+  }
+  // The level after the first hour of the cycle passes the maximum.
+  Planning base;
+  base.merge(parse_planning_json(full_start_json(100.0, "none")));
+  PlanningLP plp(std::move(base));
+  REQUIRE(plp.resolve().has_value());
+  auto& sys = plp.systems().front().front();
+  const auto sol = sys.linear_interface().get_col_sol();
+  const auto& scenario = sys.scene().scenarios().front();
+  const auto& stage = sys.phase().stages().front();
+  const auto& rsv = sys.elements<ReservoirLP>().front();
+  CHECK(sol[rsv.energy_cols_at(scenario, stage).at(make_uid<Block>(1))]
+        == doctest::Approx(105.0));
+  CHECK(sol[rsv.efin_col_at(scenario, stage)] == doctest::Approx(100.0));
+  CHECK(rsv.has_free_cycle_levels(scenario, stage));
+}
+
+TEST_CASE(  // NOLINT
+    "Typical period - overflow spill reads the stage end without cycle bounds")
+{
+  using namespace typical_period_test;
+  using namespace typical_period_state_test;
+  const auto spill_cost = [](double eini, std::string_view mode)
+  {
+    return solve_obj(full_start_json(
+               eini,
+               "none",
+               std::format(R"(, "spill_mode": "{}", "spillway_capacity": 50,
+                                "spill_crest": 90)",
+                           mode)))
+        - 190'000.0;
+  };
+  for (const std::string_view mode : {"overflow", "overflow_mip"}) {
+    CAPTURE(mode);
+    // The crest caps the stage end only: from 100 the stage must lose 10
+    // more than the turbine takes, 10 x 0.1 $.
+    CHECK(spill_cost(100.0, mode) == doctest::Approx(1.0));
+    CHECK(std::abs(spill_cost(90.0, mode)) < 1e-6);
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "Typical period - Reservoir.periodic_bounds by reservoir and by stage")
+{
+  using namespace typical_period_test;
+  const auto field = [](std::string_view value)
+  { return std::format(R"(, "periodic_bounds": {})", value); };
+  for (const double n : {4.35, 10.0, 30.0}) {
+    CAPTURE(n);
+    const auto with_model = [n](std::string_view bounds)
+    {
+      return solve_obj(
+          reservoir_json(TwoStageCase {.n = n, .bounds = bounds}, ""));
+    };
+    const auto with_field = [&](std::string_view model, std::string_view value)
+    {
+      return solve_obj(
+          reservoir_json(TwoStageCase {.n = n, .bounds = model}, field(value)));
+    };
+    // The field wins over the model option; "" keeps it.
+    CHECK(with_field("first_last", R"("none")")
+          == doctest::Approx(with_model("none")));
+    CHECK(with_field("last", R"(["first_last", "first_last"])")
+          == doctest::Approx(with_model("first_last")));
+    CHECK(with_field("last", R"(["", ""])")
+          == doctest::Approx(with_model("last")));
+    // Unset: last, whatever the length of the stage.
+    CHECK(with_model("") == doctest::Approx(with_model("last")));
+  }
+}
+
+TEST_CASE("Reservoir.periodic_bounds may differ between stages")  // NOLINT
+{
+  using namespace typical_period_test;
+  const TwoStageCase c {.n = 10.0, .bounds = "first_last"};
+  Planning base;
+  base.merge(parse_planning_json(
+      reservoir_json(c, R"(, "periodic_bounds": ["none", ""])")));
+  PlanningLP plp(std::move(base));
+  REQUIRE(plp.resolve().has_value());
+  auto& sys = plp.systems().front().front();
+  const auto& scenario = sys.scene().scenarios().front();
+  const auto& stages = sys.phase().stages();
+  const auto& rsv = sys.elements<ReservoirLP>().front();
+  REQUIRE(stages.size() == 2);
+  CHECK(rsv.has_free_cycle_levels(scenario, stages[0]));
+  CHECK_FALSE(rsv.has_free_cycle_levels(scenario, stages[1]));
+}
+
+TEST_CASE("periodic_bounds_at reads one name per stage")  // NOLINT
+{
+  const OptPeriodicBoundsSched sched {
+      PeriodicBoundsSched {std::vector<Name> {"last", "", "none"}}};
+  CHECK(periodic_bounds_at(sched, 0) == PeriodicBounds::last);
+  CHECK_FALSE(periodic_bounds_at(sched, 1).has_value());
+  CHECK(periodic_bounds_at(sched, 2) == PeriodicBounds::none);
+  CHECK_FALSE(periodic_bounds_at(sched, 3).has_value());
+}
+
+TEST_CASE("validate_planning checks Reservoir.periodic_bounds")  // NOLINT
+{
+  using namespace typical_period_test;
+  const auto findings = [](std::string_view value)
+  {
+    Planning p;
+    p.merge(parse_planning_json(reservoir_json(
+        TwoStageCase {}, std::format(R"(, "periodic_bounds": {})", value))));
+    return validate_planning(p);
+  };
+  const auto has = [](const auto& list)
+  {
+    return std::ranges::any_of(
+        list, [](const auto& e) { return e.contains("periodic_bounds"); });
+  };
+  CHECK(has(findings(R"("both")").errors));
+  CHECK(has(findings(R"(["last", "both"])").errors));
+  const auto extra = findings(R"(["last", "", "none"])");
+  CHECK_FALSE(has(extra.errors));
+  CHECK(has(extra.warnings));
+  CHECK_FALSE(has(findings(R"(["last", ""])").warnings));
+}
+
+TEST_CASE("reservoir_periodic_bounds is last by default")  // NOLINT
+{
+  const PlanningOptionsLP options {PlanningOptions {}};
+  CHECK(options.reservoir_periodic_bounds() == PeriodicBounds::last);
+  CHECK_FALSE(enum_from_name<PeriodicBounds>("auto").has_value());
+  CHECK(enum_from_name<PeriodicBounds>("none") == PeriodicBounds::none);
 }
 
 TEST_CASE("reservoir_periodic_bounds rejects an unknown name")  // NOLINT

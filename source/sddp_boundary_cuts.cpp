@@ -23,6 +23,7 @@
 #endif
 #include <gtopt/as_label.hpp>
 #include <gtopt/boundary_cut_reduce.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/cost_helper.hpp>
 #include <gtopt/csv_table_writer.hpp>
 #include <gtopt/cut_audit.hpp>
@@ -304,8 +305,9 @@ void filter_raw_boundary_cuts(
     // `FutureCost.load_feasibility_cuts` (default false): feasibility rows
     // (no α) are installed as state constraints, else skipped.
     const auto* fc_opts = gtopt::active_future_cost(planning_lp);
-    const bool load_feas =
-        (fc_opts != nullptr) && fc_opts->load_feasibility_cuts.value_or(false);
+    const bool load_feas = (fc_opts != nullptr)
+        && fc_opts->load_feasibility_cuts.value_or(
+            DefaultRef<Bool> {"future-cost", "load-feasibility-cuts"});
     auto maybe_table = read_boundary_cuts_table(filepath, load_feas);
     if (!maybe_table) {
       return std::unexpected(Error {
@@ -1337,8 +1339,9 @@ void filter_raw_boundary_cuts(
     // — used for a faithful comparison against a user-authored ``≥`` cut.
     // No FutureCost element / unset ⇒ ``value_or(true)`` ⇒ legacy behaviour.
     const auto* fc = gtopt::active_future_cost(planning_lp);
-    const bool single_cut_equality_opt =
-        (fc == nullptr) || fc->single_cut_equality.value_or(true);
+    const bool single_cut_equality_opt = (fc == nullptr)
+        || fc->single_cut_equality.value_or(
+            DefaultRef<Bool> {"future-cost", "single-cut-equality"});
 
     for (auto&& [si, cuts] : enumerate<SceneIndex>(scene_cuts)) {
       if (cuts.empty()) {

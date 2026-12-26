@@ -265,7 +265,7 @@ Indicators") makes this auditable in every run:
 | `Gen_Rating.csv` | per-(unit, hour) pmax (MW) + DLR profile | `Generator.pmax` (scalar + per-block) |
 | `Gen_UnitsOut.csv` | forced-outage schedule | `Generator.pmax_factor` (derate by units-out) |
 | `Gen_FixedLoad.csv` | per-unit must-run / forced output | `Generator.pmin`/`pmax` pinning + soft `pmin_fcost` |
-| `Gen_MinStableLevel.csv` | per-unit / per-period Pmin (MW) | `Commitment.pmin` / `Commitment.pmin_profile` |
+| `Gen_MinStableLevel.csv` | per-unit / per-period Pmin (MW) | `Commitment.pmin` / `Commitment.pmin_profile` (days dropped to zero: `--min-stable-level`) |
 | `Gen_HeatRate.csv` | heat rate (multi-band optional) | `Generator.heat_rate` + `heat_rate_segments` |
 | `Gen_VOMCharge.csv` | VOM ($/MWh) | folded into `Generator.gcost` |
 | `Gen_AuxUse.csv` | station service [MW] per generator; on the CEN PCP no PLEXOS property references it | informational (INFO line); applied only with `--generation-aux-use-file` (see Generator auxiliary use) |
@@ -1861,6 +1861,7 @@ applied, kept_explicit, line_lifts}`.
 | `--line-losses-mode` | `tangent_signed_flow` | `tangent_signed_flow` | Signed-flow losses: one flow column per line and block, no phantom bidirectional flow and no non-physical losses at zero or negative prices.  Pinned so the profile keeps it if the generic default changes.  `--line-losses-mode piecewise` restores the per-direction PWL family of the PCP runs (the `cen` default before 2026-12). |
 | `--line-losses-pwl` | `mean_value` | `tangent` | Shape of the signed-flow loss rows: least-squares pieces of `c·f²`, with quadratic nodes (`--line-losses-secant-nodes`, narrow pieces near zero flow): the P2L layout.  On a weekly network UC: aggregate loss error −0.06 %, against +11.5 % with `centered`.  Same rows as `secant`.  Written only under `tangent_signed_flow`. |
 | `--plexos-reserve-ucs` | `drop` | `auto` | Drops the PLEXOS reserve user constraints (the `reserve` family, found by `--plexos-reserve-classification structural`) and, with `--plexos-prune-orphan-dv`, the decision variables only they used; gtopt's native reserves carry the requirements.  The native model's own `<zone>_RequirementCost` links stay.  On a CEN bundle `auto` gives the same result; `drop` pins it. |
+| `--min-stable-level` | `carry` | `csv` | The PCP drops most minimum outputs of `Gen_MinStableLevel.csv` to 0 / 0.01 MW from day 3 on (762 units in the week of 2026-05-25), so a unit ON at 0.01 MW could offer its whole range as reserve.  `carry`: a unit whose minimum is zero during a whole day keeps the hourly minimums of its last day with one; a day with any minimum of its own stays as it is.  `csv` keeps the file, as the PCP runs it. |
 | `--reserve-model` | `native` | `native` | Reserve requirements as hard native `ReserveZone`s (pinned so the profile keeps them if the generic default changes). |
 | `--bess-reserve` | `native` | `native` | BESS reserve rows as native `Battery` reserve fields (pinned likewise). |
 | `--reserves` | `keep` | `keep` | Set only by a converter version that has the option.  `off` is a diagnostic that removes the reserves; typed with the cen profile it is honoured with a loud warning. |

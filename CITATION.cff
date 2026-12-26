@@ -17,8 +17,8 @@ authors:
     email: mmatus@blackbeareng.cl
 repository-code: "https://github.com/gtopt-community/gtopt"
 license: AGPL-3.0-or-later
-version: "1.5.0"
-date-released: "2026-12-25"
+version: "1.5.1"
+date-released: "2026-12-26"
 keywords:
   - power systems
   - expansion planning

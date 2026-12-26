@@ -28,6 +28,8 @@
 #include <gtopt/sddp_options.hpp>
 #include <gtopt/system_lp.hpp>
 
+#include "sddp_engine_test_options.hpp"
+
 using namespace gtopt;
 
 namespace capacity_schedule_expansion_test
@@ -99,7 +101,7 @@ TEST_CASE(  // NOLINT
                     {"uid": 2, "first_stage": 1, "count_stage": 1}])")));
   PlanningLP plp(std::move(base));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 10;
   opts.convergence_tol = 1.0e-9;
   opts.stationary_tol = 0.0;
@@ -173,7 +175,7 @@ TEST_CASE(  // NOLINT
   base.merge(parse_planning_json(kThreePhase));
   PlanningLP plp(std::move(base));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 20;
   opts.convergence_tol = 1.0e-9;
   opts.stationary_tol = 0.0;
@@ -245,7 +247,7 @@ TEST_CASE(  // NOLINT
   base.merge(parse_planning_json(kStorageTwoPhase));
   PlanningLP plp(std::move(base));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 20;
   opts.convergence_tol = 1.0e-9;
   opts.stationary_tol = 0.0;

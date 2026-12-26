@@ -18,6 +18,7 @@
 #include <cstddef>
 
 #include <gtopt/basic_types.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/utils.hpp>
 
 namespace gtopt
@@ -253,12 +254,14 @@ struct IntegrityOptions
   /// `cut_page_checksum`, default on.
   [[nodiscard]] constexpr bool effective_cut_page_checksum() const noexcept
   {
-    return cut_page_checksum.value_or(true);
+    return cut_page_checksum.value_or(
+        DefaultRef<bool> {"integrity", "cut-page-checksum"});
   }
 
   [[nodiscard]] constexpr bool effective_deterministic() const noexcept
   {
-    return deterministic.value_or(false);
+    return deterministic.value_or(
+        DefaultRef<bool> {"integrity", "deterministic"});
   }
   /// A signed run policy is requested (`policy_file` set, non-empty).
   [[nodiscard]] constexpr bool has_policy() const noexcept
@@ -269,15 +272,18 @@ struct IntegrityOptions
   /// and with a policy (the policy result is recorded in it).
   [[nodiscard]] constexpr bool effective_manifest() const noexcept
   {
-    return manifest.value_or(false) || effective_deterministic()
-        || has_policy();
+    return manifest.value_or(DefaultRef<bool> {"integrity", "manifest"})
+        || effective_deterministic() || has_policy();
   }
   /// Fingerprint level, clamped to [0, max_fingerprint_level];
   /// @p lp_fingerprint is `options.lp_fingerprint`.
   [[nodiscard]] constexpr Int effective_fingerprint_level(
       bool lp_fingerprint) const noexcept
   {
-    const Int level = fingerprint_level.value_or(lp_fingerprint ? 1 : 0);
+    const Int level = fingerprint_level.value_or(
+        lp_fingerprint
+            ? 1
+            : DefaultRef<Int> {"integrity", "fingerprint-level"}.value());
     return std::clamp<Int>(level, 0, max_fingerprint_level);
   }
 };

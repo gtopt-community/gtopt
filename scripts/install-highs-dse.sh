@@ -4,7 +4,7 @@
 #
 #   scripts/install-highs-dse.sh [--tag TAG] [--prefix DIR] [--jobs N]
 #
-# TAG defaults to the tag tools/highs_pin.sh pins, gtopt-<pin>-dse.8, the
+# TAG defaults to the tag tools/highs_pin.sh pins, gtopt-<pin>-dse.9, the
 # one every gtopt release ships (dse.1: carry-over of dual
 # steepest-edge weights when adding rows; dse.2: the same when an
 # identical basis is set, both default off in the library; dse.3: the MIP
@@ -12,7 +12,8 @@
 # engine; dse.5: crossover from HiPO's point, bounded DSE weights; dse.6:
 # primal simplex clean-up after crossover; dse.7: no dual simplex stall on
 # infeasible LPs with very large rays; dse.8: gtopt-lu 0.4.0 and the fix
-# of a wrong MIP optimum with gtlu_basis).  A thin wrapper of
+# of a wrong MIP optimum with gtlu_basis; dse.9: no crash when a thread
+# that ran HiGHS ends).  A thin wrapper of
 # `tools/build_highs_hipo.sh --fork dse.N`: same production recipe
 # (Release, shared, FAST_BUILD, -DHIPO=ON -DBUILD_OPENBLAS=ON, g++-15 when
 # installed), installed into the prefix (default

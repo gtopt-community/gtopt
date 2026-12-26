@@ -33,11 +33,10 @@ std::string option_json_path(const DefaultSpec& spec)
   }
   std::string leaf {spec.key};
   std::ranges::replace(leaf, '-', '_');
-  const auto group = option_section_json_group(spec.section);
-  if (group.empty()) {
+  std::string out {option_section_json_group(spec.section)};
+  if (out.empty()) {
     return leaf;
   }
-  std::string out {group};
   out += '.';
   out += leaf;
   return out;
@@ -70,9 +69,12 @@ OptionRegistry make_option_registry(const DefaultsTable& table)
     if (numeric && std::isfinite(spec.max)) {
       e.max = spec.max;
     }
-    if (spec.enum_choices != nullptr) {
-      // `enum_choices()` is the ", "-joined list of canonical names.
-      const std::string all = spec.enum_choices();
+    // Both lists are the ", "-joined canonical names.
+    if (const std::string all = spec.enum_choices != nullptr
+            ? spec.enum_choices()
+            : std::string {spec.choices};
+        !all.empty())
+    {
       for (const auto part : std::views::split(all, std::string_view {", "})) {
         if (!part.empty()) {
           e.choices.emplace_back(part.begin(), part.end());

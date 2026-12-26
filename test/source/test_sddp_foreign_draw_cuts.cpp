@@ -38,6 +38,7 @@
 #include <gtopt/sddp_types.hpp>
 
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -63,7 +64,7 @@ namespace
 
 [[nodiscard]] auto fdc_options(CutSharingMode sharing) -> SDDPOptions
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 6;
   opts.convergence_tol = 1.0e-9;
   opts.stationary_tol = 0.0;
@@ -237,7 +238,7 @@ TEST_CASE(  // NOLINT
         make_4aperture_10phase_two_reservoir_planning(/*soft_efin=*/true);
     planning.options.lp_matrix_options.solver_name = solver;
     PlanningLP plp(std::move(planning));
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 3;
     opts.convergence_tol = 1e-9;
     opts.stationary_tol = 0.0;
@@ -353,6 +354,7 @@ TEST_CASE(  // NOLINT
   {
     auto planning = fdc_planning();
     std::vector<std::vector<std::vector<double>>> gcost;
+    gcost.reserve(2);
     for (int i = 0; i < 2; ++i) {
       gcost.emplace_back(3, std::vector<double>(4, 50.0));
     }

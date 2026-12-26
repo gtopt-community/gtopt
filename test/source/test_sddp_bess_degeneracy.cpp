@@ -43,6 +43,7 @@
 #include <gtopt/system_lp.hpp>
 
 #include "json_parse_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "solver_test_helpers.hpp"
 
 using namespace gtopt;
@@ -167,7 +168,7 @@ struct BessRun
   planning.options.solver_options.deterministic_parallel = true;
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 40;
   opts.convergence_tol = 1e-6;
   opts.enable_api = false;

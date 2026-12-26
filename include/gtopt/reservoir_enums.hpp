@@ -10,9 +10,12 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 
+#include <gtopt/cycle_close.hpp>
 #include <gtopt/enum_option.hpp>
 
 namespace gtopt
@@ -134,6 +137,11 @@ inline constexpr auto spill_profile_entries =
   return std::span {spill_profile_entries};
 }
 
+/// `Reservoir.periodic_bounds`: one name for every stage, or one per active
+/// stage (the same form as `cycle_close`).
+using PeriodicBoundsSched = CycleCloseSched;
+using OptPeriodicBoundsSched = OptCycleCloseSched;
+
 // ─── PeriodicBounds ─────────────────────────────────────────────────────────
 
 /**
@@ -143,31 +151,53 @@ inline constexpr auto spill_profile_entries =
  * The stage repeats one typical cycle (a day) n times, so the level moves
  * by the same amount in each cycle and is linear in the cycle number.
  *
- * - `first_last` ("first_last", default): the limits hold on the first and
- *   on the last cycle, so on all of them.
- * - `last` ("last"): they hold on the last cycle only; the stage-end level
- *   always keeps its own limits.  A reservoir that starts the stage full
- *   can only make room on the first cycle by a release repeated on all n
- *   cycles, which gives its water a large negative value.  The first cycle
- *   may leave the limits by no more than its own swing inside the cycle.
+ * - `first_last` ("first_last"): the limits hold on the first and on the
+ *   last cycle, so on all of them.
+ * - `last` ("last", default): they hold on the last cycle only; the
+ *   stage-end level always keeps its own limits.  A reservoir that starts the
+ * stage full can only make room on the first cycle by a release repeated on all
+ * n cycles, which gives its water a large negative value.  The first cycle may
+ * leave the limits by no more than its own swing inside the cycle. With
+ * `first_last` it has to, and the cuts carry that value.
+ * - `none` ("none"): only the stage start and end levels keep the limits,
+ *   as when the blocks are not chronological; the levels inside the stage
+ *   are free.
  *
- * The overflow spill modes (`SpillMode`) read the level of the same cycle.
+ * `Reservoir.periodic_bounds` sets it per reservoir and per stage.
+ *
+ * The overflow spill modes (`SpillMode`) read the level of the same cycle
+ * (`none`: the stage-end level).
  */
 enum class PeriodicBounds : uint8_t
 {
   first_last = 0,
   last = 1,
+  none = 2,
 };
 
 inline constexpr auto periodic_bounds_entries =
     std::to_array<EnumEntry<PeriodicBounds>>({
         {.name = "first_last", .value = PeriodicBounds::first_last},
         {.name = "last", .value = PeriodicBounds::last},
+        {.name = "none", .value = PeriodicBounds::none},
     });
 
 [[nodiscard]] constexpr auto enum_entries(PeriodicBounds /*tag*/) noexcept
 {
   return std::span {periodic_bounds_entries};
+}
+
+/// `Reservoir.periodic_bounds` at the active stage of position
+/// @p stage_index: `nullopt` when unset there (the model option applies) or
+/// when the name is not valid (`validate_planning` reports it).
+[[nodiscard]] inline std::optional<PeriodicBounds> periodic_bounds_at(
+    const OptPeriodicBoundsSched& sched, std::size_t stage_index) noexcept
+{
+  const auto name = cycle_close_name_at(sched, stage_index);
+  if (name.empty()) {
+    return std::nullopt;
+  }
+  return enum_from_name<PeriodicBounds>(name);
 }
 
 // ─── DischargeLimitScope ────────────────────────────────────────────────────

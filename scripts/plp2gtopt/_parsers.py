@@ -2134,17 +2134,38 @@ def add_model_arguments(parser: argparse.ArgumentParser, conf: dict[str, str]) -
     parser.add_argument(
         "--typical-day-volume",
         dest="typical_day_volume",
-        choices=("off", "last", "first_last"),
-        default="last",
+        choices=("off", "auto", "last", "first_last", "none"),
+        default="auto",
         help=(
             "Volume of the storages with a state variable inside a monthly "
             "stage, whose blocks are one typical day repeated over the "
             "month: 'off' = the blocks as one long sequence, as "
-            "PLP (--legacy-profile cen); 'last' (default) = the path of "
-            "the typical day, volume limits on "
-            "the last day; 'first_last' = limits on the first and the last "
-            "day.  Writes Stage.period_hours = 24, "
-            "model_options.periodic_storage and reservoir_periodic_bounds"
+            "PLP (--legacy-profile cen); 'auto' (default) = the path of "
+            "the typical day, volume limits on the first and the last day "
+            "of a stage of up to 10 days (a PLP week), on the last day of a "
+            "longer one, and on the stage ends only in a reservoir whose "
+            "plant moves less than 1 %% of its useful volume in a day "
+            "(El Toro, Laguna del Maule); 'last' = limits on the last day; "
+            "'first_last' = limits on the first and the last day (a "
+            "reservoir that starts full can get negative water values); "
+            "'none' = limits on the stage start and end volumes only, as "
+            "for blocks that are not chronological.  Writes "
+            "Stage.period_hours = 24, model_options.periodic_storage and "
+            "reservoir_periodic_bounds, or with 'auto' "
+            "Reservoir.periodic_bounds with one name per stage"
+        ),
+    )
+    parser.add_argument(
+        "--typical-day-reservoir",
+        dest="typical_day_reservoir",
+        metavar="NAME=MODE",
+        action="append",
+        default=None,
+        help=(
+            "Reservoir.periodic_bounds of one reservoir: auto, last, "
+            "first_last or none (repeatable; wins over --typical-day-volume, "
+            "matched case-insensitively).  No effect with "
+            "--typical-day-volume off or in --daily-cycle-reservoirs"
         ),
     )
     parser.add_argument(

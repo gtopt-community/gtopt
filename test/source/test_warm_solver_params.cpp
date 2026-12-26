@@ -46,6 +46,7 @@
 
 #include "json_parse_helpers.hpp"
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "solver_test_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
@@ -730,7 +731,7 @@ namespace
 TEST_CASE(  // NOLINT
     "Forward crossover: off with apertures, on without (Benders duals)")
 {
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.max_iterations = 3;
   base.convergence_tol = 1e-3;
   base.enable_api = false;
@@ -828,7 +829,7 @@ TEST_CASE(  // NOLINT
   // converges as the vertex forward (default).  The default stays at the
   // vertex: a CPLEX cascade stalled with the interior forward (see
   // sddp_iteration.cpp).
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.max_iterations = 30;
   base.convergence_tol = 1e-4;
   base.apertures = std::vector<Uid> {};

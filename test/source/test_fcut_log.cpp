@@ -21,6 +21,7 @@
 #include <gtopt/planning_lp.hpp>
 #include <gtopt/sddp_method.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -141,7 +142,7 @@ TEST_CASE("SDDPMethod — fcut_log writes gtopt_fcut.log records")  // NOLINT
   const auto log_dir = gtopt::test::unique_test_path("__fcutlog_e2e__");
   gtopt::test::remove_test_path(log_dir);
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 5;
   sddp_opts.convergence_tol = 1e-4;
   sddp_opts.enable_api = false;
@@ -181,7 +182,7 @@ TEST_CASE("SDDPMethod — fcut_log disabled leaves no file")  // NOLINT
   const auto log_dir = gtopt::test::unique_test_path("__fcutlog_off__");
   gtopt::test::remove_test_path(log_dir);
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 3;
   sddp_opts.convergence_tol = 1e-4;
   sddp_opts.enable_api = false;

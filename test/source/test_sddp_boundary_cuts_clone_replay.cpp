@@ -41,6 +41,7 @@
 #include <unistd.h>
 
 #include "require_value.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -284,7 +285,7 @@ TEST_CASE(  // NOLINT
   constexpr double phys_coeff = 5.0;
   const auto tmp_file = write_one_cut_csv(phys_rhs, phys_coeff);
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.boundary_cuts_mode = BoundaryCutsMode::separated;
   opts.boundary_max_iterations = 0;
 
@@ -393,7 +394,7 @@ TEST_CASE(  // NOLINT
   constexpr double phys_coeff = 5.0;
   const auto tmp_file = write_one_cut_csv(phys_rhs, phys_coeff);
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.boundary_cuts_mode = BoundaryCutsMode::separated;
   opts.boundary_max_iterations = 0;
 

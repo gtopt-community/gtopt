@@ -47,6 +47,7 @@
 #include <gtopt/annual_discount_rate.hpp>
 #include <gtopt/approx_bytes.hpp>
 #include <gtopt/basis_io.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/bus_island.hpp>
 #include <gtopt/capacitor_lp.hpp>
 #include <gtopt/confidential_mode.hpp>
@@ -732,7 +733,8 @@ constexpr auto flatten_from_collections(auto& collections,
   // `lp_matrix_options.deferred_label_check` (default true): one sorted
   // hash pass at flatten instead of a label hash-map insert per column /
   // row (the eager maps were ~45 % of a 22 M-column LP build).
-  lp.set_defer_label_check(flat_opts.deferred_label_check.value_or(true));
+  lp.set_defer_label_check(flat_opts.deferred_label_check.value_or(
+      DefaultRef<Bool> {"lp-matrix", "deferred-label-check"}));
   lp.set_infinity(solver_infinity);
   lp.set_solver_name(flat_opts.solver_name);
   lp.set_variable_scale_map(system_context.options().variable_scale_map());
@@ -824,8 +826,11 @@ constexpr auto flatten_from_collections(auto& collections,
       && scene.index() == SceneIndex {0})
   {
     const auto& mo = sc_opts.model_options();
-    if (mo.ldf_ac_check.value_or("off") != "off"
-        || mo.ac_check.value_or("off") != "off")
+    if (mo.ldf_ac_check.value_or(
+            DefaultRef<std::string> {"model", "ldf-ac-check"})
+            != "off"
+        || mo.ac_check.value_or(DefaultRef<std::string> {"model", "ac-check"})
+            != "off")
     {
       SPDLOG_WARN(
           "ldf_phase_model = coupled: the AC check is a per-phase power "
@@ -1160,7 +1165,8 @@ constexpr auto flatten_from_collections(auto& collections,
   // Corrective N-1: its post-outage balances start from the finished base
   // balance rows (every element, losses included).
   if (!sc_opts.use_single_bus()
-      && sc_opts.model_options().contingency_mode.value_or("off")
+      && sc_opts.model_options().contingency_mode.value_or(
+             DefaultRef<std::string> {"model", "contingency-mode"})
           == "corrective")
   {
     for (auto& bus : std::get<Collection<BusLP>>(collections).elements()) {
@@ -1268,7 +1274,8 @@ constexpr auto create_linear_interface(auto& collections,
 
   // `lp_matrix_options.share_label_meta` (default true): alias the label
   // metadata with the flat-LP snapshot instead of deep-copying it.
-  li.set_share_label_meta(flat_opts.share_label_meta.value_or(true));
+  li.set_share_label_meta(flat_opts.share_label_meta.value_or(
+      DefaultRef<Bool> {"lp-matrix", "share-label-meta"}));
 
   // Branch on low_memory_mode:
   //
@@ -1364,7 +1371,8 @@ constexpr auto create_linear_interface(auto& collections,
     // `lp_matrix_options.label_meta_without_names = true` restores the
     // previous behaviour (metadata always kept).
     if (!flat_opts.col_with_names && !flat_opts.row_with_names
-        && !flat_opts.label_meta_without_names.value_or(false)
+        && !flat_opts.label_meta_without_names.value_or(
+            DefaultRef<Bool> {"lp-matrix", "label-meta-without-names"})
         && flat_lp.label_meta != nullptr)
     {
       if (flat_opts.keep_row_label_meta) {
@@ -2111,10 +2119,15 @@ void register_all_ampl_element_names(SimulationLP& sim, const System& sys)
     const PlanningOptionsLP& opts)
 {
   const auto& mo = opts.model_options();
-  if (mo.ldf_ac_check.value_or("off") == "slp") {
+  if (mo.ldf_ac_check.value_or(
+          DefaultRef<std::string> {"model", "ldf-ac-check"})
+      == "slp")
+  {
     return "ldf_ac_check = slp";
   }
-  if (mo.ac_check.value_or("off") == "derate") {
+  if (mo.ac_check.value_or(DefaultRef<std::string> {"model", "ac-check"})
+      == "derate")
+  {
     return "ac_check = derate";
   }
   return {};
@@ -4196,11 +4209,15 @@ std::expected<int, Error> SystemLP::resolve(const SolverOptions& solver_options)
   // charge, a Pump's demand) are dispatchable, not demand to serve, and are
   // skipped.  Collected only for problems with integer columns.
   const auto ms_all_opts = options().mip_start_options();
-  const bool ms_runs = ms_all_opts.enabled.value_or(false)
-      || ms_all_opts.relax.check.value_or(false);
-  const bool check_on = ms_all_opts.unserved_check.enabled.value_or(true);
-  const bool guard_on =
-      ms_runs && ms_all_opts.unserved_guard.enabled.value_or(true);
+  const bool ms_runs = ms_all_opts.enabled.value_or(
+                           DefaultRef<Bool> {"monolithic.mip-start", "enabled"})
+      || ms_all_opts.relax.check.value_or(
+          DefaultRef<Bool> {"monolithic.mip-start.relax", "check"});
+  const bool check_on = ms_all_opts.unserved_check.enabled.value_or(
+      DefaultRef<Bool> {"monolithic.mip-start.unserved-check", "enabled"});
+  const bool guard_on = ms_runs
+      && ms_all_opts.unserved_guard.enabled.value_or(
+          DefaultRef<Bool> {"monolithic.mip-start.unserved-guard", "enabled"});
   std::vector<int> served_load_cols;
   std::vector<double> served_load_dur;
   if ((guard_on || check_on) && li.has_integer_cols()) {
@@ -4251,8 +4268,10 @@ std::expected<int, Error> SystemLP::resolve(const SolverOptions& solver_options)
   // Gated so pure-LP solves and runs that don't enable the feature pay
   // nothing; `apply_mip_start` itself no-ops when there are no integer cols.
   if (const auto mip_start_opts = options().mip_start_options();
-      mip_start_opts.enabled.value_or(false)
-      || mip_start_opts.relax.check.value_or(false))
+      mip_start_opts.enabled.value_or(
+          DefaultRef<Bool> {"monolithic.mip-start", "enabled"})
+      || mip_start_opts.relax.check.value_or(
+          DefaultRef<Bool> {"monolithic.mip-start.relax", "check"}))
   {
     // Build per-(scenario, commitment) run-length + logic info so the
     // generators can repair a rounded commitment.  ONE ENTRY PER UNIT (not only
@@ -4355,12 +4374,22 @@ std::expected<int, Error> SystemLP::resolve(const SolverOptions& solver_options)
     // status columns, which is exactly where a wall-clock hour is meaningful.
     std::vector<PeakInjectionInfo> injections;
     if (const auto& pinj = mip_start_opts.domain_rules.peak_injection;
-        pinj.enabled.value_or(true))
+        pinj.enabled.value_or(DefaultRef<Bool> {
+            "monolithic.mip-start.domain-rules.peak-injection", "enabled"}))
     {
-      const double peak_lo = pinj.peak_window.start.value_or(18.0);
-      const double peak_hi = pinj.peak_window.end.value_or(23.0);
-      const double solar_lo = pinj.solar_window.start.value_or(9.0);
-      const double solar_hi = pinj.solar_window.end.value_or(17.0);
+      const double peak_lo = pinj.peak_window.start.value_or(DefaultRef<Real> {
+          "monolithic.mip-start.domain-rules.peak-injection.peak-window",
+          "start"});
+      const double peak_hi = pinj.peak_window.end.value_or(DefaultRef<Real> {
+          "monolithic.mip-start.domain-rules.peak-injection.peak-window",
+          "end"});
+      const double solar_lo =
+          pinj.solar_window.start.value_or(DefaultRef<Real> {
+              "monolithic.mip-start.domain-rules.peak-injection.solar-window",
+              "start"});
+      const double solar_hi = pinj.solar_window.end.value_or(DefaultRef<Real> {
+          "monolithic.mip-start.domain-rules.peak-injection.solar-window",
+          "end"});
 
       // Bucket each injection generator by class.  A generator is hydro XOR
       // battery (turbine-linked vs converter-discharge), so the two sets don't
@@ -4551,7 +4580,9 @@ std::expected<int, Error> SystemLP::resolve(const SolverOptions& solver_options)
   // from the MIP so a MIP stopped by its limit still leaves the polish
   // room inside the budget.
   const bool has_discrete = li.sos2_set_count() > 0 || li.has_integer_cols();
-  const bool polish_on = solver_options.mip_polish_enabled() && has_discrete;
+  const bool polish_on = solver_options.mip_polish.value_or(
+                             DefaultRef<bool> {"solver", "mip-polish"})
+      && has_discrete;
   if (polish_on && budgeted.time_limit.has_value()
       && *budgeted.time_limit > 0.0)
   {
@@ -4946,7 +4977,9 @@ std::expected<int, Error> SystemLP::resolve(const SolverOptions& solver_options)
   // `root_basis_cache_refresh`: also after a warm solve, so a chain of
   // runs (rolling re-dispatch windows) starts each from the previous one.
   if (rb_enabled
-      && (!rb_loaded || rb_opts.root_basis_cache_refresh.value_or(false)))
+      && (!rb_loaded
+          || rb_opts.root_basis_cache_refresh.value_or(DefaultRef<Bool> {
+              "monolithic.mip-start", "root-basis-cache-refresh"})))
   {
     const std::filesystem::path rb_path {*rb_opts.root_basis_cache_file};
     if (auto basis = li.get_basis(); basis.has_value()) {

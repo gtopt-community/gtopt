@@ -18,9 +18,9 @@
  * `soft_river` adds a soft Tennant environmental flow downstream
  * (shortfall priced at 1000 USD per unit): with one dry forward path the
  * wet apertures reach states the forward pass never visits, where a
- * cut built at the dry state extrapolates far below zero.  Such cuts are VALID — the oracle must accept them — but the
- * lower bound they give is far from the optimum; the test reports that
- * distance.
+ * cut built at the dry state extrapolates far below zero.  Such cuts are VALID
+ * — the oracle must accept them — but the lower bound they give is far from the
+ * optimum; the test reports that distance.
  */
 
 #include <array>
@@ -35,6 +35,7 @@
 #include <gtopt/sddp_types.hpp>
 
 #include "cut_oracle_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -219,7 +220,7 @@ namespace
 
 [[nodiscard]] SDDPOptions cut_oracle_hydro_thermal_opts()
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 15;
   opts.convergence_tol = 1.0e-9;
   opts.stationary_tol = 0.0;

@@ -27,6 +27,7 @@
 #include <tuple>
 #include <vector>
 
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/cli_options.hpp>
 #include <gtopt/config_file.hpp>
 #include <gtopt/gtopt_main.hpp>
@@ -1525,14 +1526,16 @@ inline void apply_cli_options(Planning& planning, const MainOptions& opts)
   // (`--recover` alone restarted every cascade level cold).
   if (!opts.from_config_file && !opts.recover.value_or(false)) {
     auto& sddp = planning.options.sddp_options;
-    const bool hot = sddp.cut_recovery_mode.value_or(HotStartMode::none)
+    const bool hot = sddp.cut_recovery_mode.value_or(
+                         DefaultRef<HotStartMode> {"sddp", "cut-recovery-mode"})
         != HotStartMode::none;
     if (hot && opts.sddp_hot_start.value_or(false) && !opts.recover) {
       sddp.recovery_mode = RecoveryMode::cuts;
       SPDLOG_INFO(
           "--hot-start: loading cuts (cut_recovery_mode = {}, "
           "recovery_mode = cuts)",
-          enum_name(sddp.cut_recovery_mode.value_or(HotStartMode::none)));
+          enum_name(sddp.cut_recovery_mode.value_or(
+              DefaultRef<HotStartMode> {"sddp", "cut-recovery-mode"})));
     } else {
       sddp.recovery_mode = RecoveryMode::none;
       if (hot || sddp.cuts_input_file.has_value()) {
@@ -1540,7 +1543,8 @@ inline void apply_cli_options(Planning& planning, const MainOptions& opts)
             "SDDP hot start requested (cut_recovery_mode = {}{}) but "
             "recovery is off, so NO cut is loaded: pass --hot-start "
             "(cut-only recovery) or --recover",
-            enum_name(sddp.cut_recovery_mode.value_or(HotStartMode::none)),
+            enum_name(sddp.cut_recovery_mode.value_or(
+                DefaultRef<HotStartMode> {"sddp", "cut-recovery-mode"})),
             sddp.cuts_input_file
                 ? std::format(", cuts_input_file = '{}'", *sddp.cuts_input_file)
                 : std::string {});
@@ -1645,7 +1649,7 @@ inline void apply_cli_options(Planning& planning, const MainOptions& opts)
     planning.options.model_options.auto_scale = false;
   }
 
-  if (opts.lp_reduction.value_or(false)) {
+  if (opts.lp_reduction.value_or(DefaultRef<Bool> {"model", "lp-reduction"})) {
     // `--lp-reduction` turns ON the SOURCE zero-column/row elimination
     // (default is OFF).  Intended for weak-presolve backends (CLP / CBC /
     // HiGHS) that benefit from the smaller LP; CPLEX/Gurobi presolve
@@ -1664,7 +1668,9 @@ inline void apply_cli_options(Planning& planning, const MainOptions& opts)
     planning.options.model_options.use_line_losses = false;
     planning.options.model_options.line_losses_override = true;
   }
-  if (opts.allow_oversupply.value_or(false)) {
+  if (opts.allow_oversupply.value_or(
+          DefaultRef<Bool> {"model", "allow-oversupply"}))
+  {
     // `--allow-oversupply` relaxes the bus balance to `generation ≥
     // demand` (free disposal of surplus).
     planning.options.model_options.allow_oversupply = true;

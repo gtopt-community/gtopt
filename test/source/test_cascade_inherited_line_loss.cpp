@@ -39,6 +39,7 @@
 
 #include "fixture_helpers.hpp"
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 
 using namespace gtopt;
 using gtopt::test_fixtures::make_single_stage_phases;
@@ -193,7 +194,8 @@ auto run_cascade_l1(Planning planning,
   };
 
   PlanningLP planning_lp(std::move(planning));
-  CascadePlanningMethod solver(SDDPOptions {}, std::move(cascade));
+  CascadePlanningMethod solver(gtopt::test::engine_sddp_options(),
+                               std::move(cascade));
   const SolverOptions lp_opts;
   REQUIRE(solver.solve(planning_lp, lp_opts).has_value());
   REQUIRE(solver.level_stats().size() == 2);
@@ -336,7 +338,8 @@ TEST_CASE(
   };
 
   PlanningLP planning_lp(std::move(planning));
-  CascadePlanningMethod solver(SDDPOptions {}, std::move(cascade));
+  CascadePlanningMethod solver(gtopt::test::engine_sddp_options(),
+                               std::move(cascade));
   const SolverOptions lp_opts;
   gtopt::test::LogCapture logs(1U << 16U);
   REQUIRE(solver.solve(planning_lp, lp_opts).has_value());
@@ -406,7 +409,8 @@ TEST_CASE(
     if (premerged) {
       planning_lp.set_cascade_base_model_options(run_base);
     }
-    CascadePlanningMethod solver(SDDPOptions {}, std::move(cascade));
+    CascadePlanningMethod solver(gtopt::test::engine_sddp_options(),
+                                 std::move(cascade));
     const SolverOptions lp_opts;
     REQUIRE(solver.solve(planning_lp, lp_opts).has_value());
     REQUIRE(solver.level_stats().size() == 2);

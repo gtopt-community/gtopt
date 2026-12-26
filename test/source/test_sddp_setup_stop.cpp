@@ -36,6 +36,7 @@
 #include <gtopt/sddp_types.hpp>
 #include <gtopt/signal_manager.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -60,7 +61,7 @@ namespace
 
 [[nodiscard]] SDDPOptions make_setup_stop_options(const PlanningLP& plp)
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 4;
   opts.enable_api = false;
   opts.low_memory_mode = plp.options().sddp_low_memory();

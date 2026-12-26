@@ -125,7 +125,7 @@ jobs:
       # CMake's FindBLAS (its OpenBLASConfig.cmake would enable Fortran).
       # The clone must be the pinned commit (a moved tag fails), and the
       # local tag is dropped so HiGHS bakes the 9-character commit
-      # (b82917cea for dse.8) into HIGHS_GITHASH / highsGithash().
+      # (524937470 for dse.9) into HIGHS_GITHASH / highsGithash().
       - name: Build HiGHS ${{ steps.highs.outputs.tag }} with HiPO
         if: steps.highs-cache.outputs.cache-hit != 'true'
         env:

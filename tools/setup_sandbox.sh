@@ -33,7 +33,7 @@
 #   --no-highs       Skip the pinned HiGHS with HiPO (built by default)
 #   --highs-upstream Build upstream HiGHS (ERGO-Code tag v<pin>) instead of
 #                    the gtopt DSE fork gtopt-community/HiGHS-dse tag
-#                    gtopt-<pin>-dse.8 (the default, the HiGHS gtopt uses)
+#                    gtopt-<pin>-dse.9 (the default, the HiGHS gtopt uses)
 #
 # Dependency groups (see also BUILDING.md):
 #   required  compilers (Clang 22 / GCC 14 fallback), clang-format-22,
@@ -49,9 +49,9 @@
 #             pre-commit), ctcache (tools/install_ctcache.sh),
 #             HiGHS 1.16.1 WITH HiPO (+ OpenBLAS; METIS/AMD embedded):
 #             the gtopt DSE fork (github.com/gtopt-community/HiGHS-dse,
-#             tag gtopt-1.16.1-dse.8) built from source by
-#             tools/build_highs_hipo.sh --fork dse.8 into
-#             ~/opt/highs-1.16.1-dse.8-b2 (FindHiGHS prefers it); with
+#             tag gtopt-1.16.1-dse.9) built from source by
+#             tools/build_highs_hipo.sh --fork dse.9 into
+#             ~/opt/highs-1.16.1-dse.9-b2 (FindHiGHS prefers it); with
 #             --highs-upstream upstream 1.16.1 into ~/opt/highs-1.16.1 (or
 #             ~/opt/highs-1.16.1-hipo when the former holds a build
 #             without HiPO: never overwritten)

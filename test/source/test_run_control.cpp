@@ -30,6 +30,7 @@
 #include <gtopt/signal_manager.hpp>
 
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -263,7 +264,7 @@ TEST_CASE("run control: SDDPMethod honours api_stop_auth")  // NOLINT
   const auto stop = dir / "sddp_stop_request.json";
   const auto sentinel = dir / "sddp_stop";
 
-  SDDPOptions owner_opts;
+  SDDPOptions owner_opts = gtopt::test::engine_sddp_options();
   owner_opts.api_stop_request_file = stop.string();
   owner_opts.sentinel_file = sentinel.string();
   SDDPMethod owner_sddp(plp, owner_opts);

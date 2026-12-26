@@ -37,6 +37,7 @@
 
 #include "fixture_helpers.hpp"
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
@@ -562,7 +563,7 @@ TEST_CASE(  // NOLINT
       planning.options.cascade_options = cascade;
       planning.options.model_options.merge(dle_lossless());
     }
-    SDDPOptions base;
+    SDDPOptions base = gtopt::test::engine_sddp_options();
     base.low_memory_mode = mode.mem;
     const gtopt::test::LogCapture logs(8192);
     PlanningLP plp(std::move(planning));
@@ -595,7 +596,7 @@ TEST_CASE("Cascade demand_loss_estimate - scale")  // NOLINT
 {
   const auto dir = gtopt::test::unique_test_dir("dle_scale");
   PlanningLP plp(dle_planning(dir.string()));
-  CascadePlanningMethod solver(SDDPOptions {},
+  CascadePlanningMethod solver(gtopt::test::engine_sddp_options(),
                                dle_two_levels(dle_transition(2.25)));
   REQUIRE(solver.solve(plp, SolverOptions {}).has_value());
   dle_check_factors(plp, 2.25);
@@ -625,7 +626,8 @@ TEST_CASE("Cascade demand_loss_estimate - none is the unset LP")  // NOLINT
   {
     const auto dir = gtopt::test::unique_test_dir("dle_none");
     PlanningLP plp(dle_planning(dir.string()));
-    CascadePlanningMethod solver(SDDPOptions {}, dle_two_levels(std::move(tr)));
+    CascadePlanningMethod solver(gtopt::test::engine_sddp_options(),
+                                 dle_two_levels(std::move(tr)));
     REQUIRE(solver.solve(plp, SolverOptions {}).has_value());
     CHECK_FALSE(std::filesystem::exists(dle_file(dir)));
     return std::pair {dle_lp_data(plp), solver.level_stats()[1].upper_bound};
@@ -646,7 +648,8 @@ TEST_CASE(  // NOLINT
   {
     const auto dir = gtopt::test::unique_test_dir("dle_guard");
     PlanningLP plp(dle_planning(dir.string()));
-    CascadePlanningMethod solver(SDDPOptions {}, std::move(cascade));
+    CascadePlanningMethod solver(gtopt::test::engine_sddp_options(),
+                                 std::move(cascade));
     REQUIRE(solver.solve(plp, SolverOptions {}).has_value());
     const auto d2 = dle_factors(plp, "d2");
     REQUIRE_FALSE(d2.empty());
@@ -701,7 +704,8 @@ TEST_CASE(  // NOLINT
   cascade.level_array[0].sddp_options =
       CascadeLevelMethod {.max_iterations = OptInt {0}};
   PlanningLP plp(dle_planning(dir.string()));
-  CascadePlanningMethod solver(SDDPOptions {}, std::move(cascade));
+  CascadePlanningMethod solver(gtopt::test::engine_sddp_options(),
+                               std::move(cascade));
   REQUIRE(solver.solve(plp, SolverOptions {}).has_value());
   dle_check_factors(plp, 1.0);
 }
@@ -731,7 +735,8 @@ TEST_CASE(  // NOLINT
       line.tcost = 0.01;
     }
     PlanningLP plp(std::move(planning));
-    CascadePlanningMethod solver(SDDPOptions {}, std::move(cascade));
+    CascadePlanningMethod solver(gtopt::test::engine_sddp_options(),
+                                 std::move(cascade));
     REQUIRE(solver.solve(plp, SolverOptions {}).has_value());
     REQUIRE(solver.level_stats().size() == 3);
     // the estimate does not leak past its level
@@ -774,7 +779,7 @@ TEST_CASE(  // NOLINT
     planning.system.line_array[0].resistance = dle_r12 * r_scale;
     PlanningLP plp(std::move(planning));
     const gtopt::test::LogCapture logs(8192);
-    CascadePlanningMethod solver(SDDPOptions {},
+    CascadePlanningMethod solver(gtopt::test::engine_sddp_options(),
                                  dle_two_levels(dle_transition()));
     REQUIRE(solver.solve(plp, SolverOptions {}).has_value());
     CHECK(logs.contains("not plausible") == (r_scale > 1.0));
@@ -790,7 +795,7 @@ TEST_CASE(  // NOLINT
   const auto progress_path = cuts_dir / "cascade_progress.json";
   const auto options = [&](RecoveryMode recovery)
   {
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 10;
     opts.apertures = std::vector<Uid> {};
     opts.cuts_output_file = (cuts_dir / "sddp_cuts.parquet").string();

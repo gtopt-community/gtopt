@@ -21,6 +21,8 @@
 #include <doctest/doctest.h>
 #include <gtopt/sddp_convergence_check.hpp>
 
+#include "sddp_engine_test_options.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -57,7 +59,7 @@ constexpr double kLb = 72.011702;
 /// The run's options: `ub_best_lb`, window 4, tol 0.5 %.
 [[nodiscard]] SDDPOptions psr_opts(UbBestFilter filter)
 {
-  SDDPOptions o;
+  SDDPOptions o = gtopt::test::engine_sddp_options();
   o.min_iterations = 1;
   o.stationary_tol = 0.005;
   o.stationary_window = 4;

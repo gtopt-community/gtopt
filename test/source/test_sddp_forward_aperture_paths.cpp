@@ -34,6 +34,7 @@
 #include <gtopt/sddp_types.hpp>
 
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -46,7 +47,7 @@ namespace fs = std::filesystem;
 
 auto sfa_forward_options() -> SDDPOptions
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 1;
   opts.elastic_filter_mode = ElasticFilterMode::single_cut;
   opts.multi_cut_threshold = -1;
@@ -70,7 +71,7 @@ auto sfa_count_files(const fs::path& dir, std::string_view prefix) -> int
 
 auto sfa_aperture_options() -> SDDPOptions
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 2;
   opts.convergence_tol = 1e-4;
   opts.enable_api = false;

@@ -39,6 +39,7 @@
 #include <gtopt/system_lp.hpp>
 
 #include "fixture_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "solver_test_helpers.hpp"
 
 using namespace gtopt;
@@ -222,6 +223,8 @@ TEST_CASE(  // NOLINT
         const double mono = monolithic_mip_objective(planning);
 
         InvestmentMasterOptions opts;
+
+        opts.sddp_options = gtopt::test::engine_sddp_options();
         opts.max_iterations = 12;
         opts.tol = 1.0e-3;
         opts.sddp_options.max_iterations = 8;
@@ -272,6 +275,8 @@ TEST_CASE(  // NOLINT
   CHECK(find_expansion_candidates(planning).empty());
 
   InvestmentMasterOptions opts;
+
+  opts.sddp_options = gtopt::test::engine_sddp_options();
   const auto res = solve_investment_master(planning, opts);
   // No candidates → a clean error, not a crash.
   CHECK_FALSE(res.has_value());
@@ -308,6 +313,7 @@ namespace
 [[nodiscard]] InvestmentMasterOptions make_master_opts(LowMemoryMode mode)
 {
   InvestmentMasterOptions opts;
+  opts.sddp_options = gtopt::test::engine_sddp_options();
   opts.max_iterations = 12;
   opts.tol = 1.0e-3;
   opts.sddp_options.max_iterations = 8;
@@ -345,7 +351,7 @@ struct SddpProbe
 [[nodiscard]] SddpProbe run_probe_sddp(LowMemoryMode mode)
 {
   PlanningLP plp(make_continuous_expansion_planning(""));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 8;
   opts.convergence_tol = 1.0e-9;
   opts.stationary_tol = 0.0;
@@ -691,6 +697,8 @@ TEST_CASE(  // NOLINT
         const double mono = monolithic_mip_objective(planning);
 
         InvestmentMasterOptions opts;
+
+        opts.sddp_options = gtopt::test::engine_sddp_options();
         opts.max_iterations = 1;
         opts.sddp_options.max_iterations = 4;
         opts.sddp_options.stationary_tol = 0.0;

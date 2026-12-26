@@ -148,19 +148,46 @@ struct SanityOptions
     pampl_limits.merge(other.pampl_limits);
   }
 
-  static constexpr Real default_reward_fail_cost_ratio = 1.0;
-  static constexpr Real default_profile_tolerance = 1e-6;
-  static constexpr Real default_line_x_outlier_factor = 50.0;
-  static constexpr Int default_line_x_min_class_size = 5;
-  static constexpr Real default_line_x_pu_max = 5.0;
-  static constexpr Real default_line_xr_max = 100.0;
-  static constexpr Real default_transformer_xr_max = 300.0;
-  static constexpr Int default_max_offenders = 5;
-  static constexpr Real default_hydro_factor_tolerance = 0.01;
+  static constexpr DefaultRef<Real> default_reward_fail_cost_ratio {
+      "sanity",
+      "reward-fail-cost-ratio",
+  };
+  static constexpr DefaultRef<Real> default_profile_tolerance {
+      "sanity",
+      "profile-tolerance",
+  };
+  static constexpr DefaultRef<Real> default_line_x_outlier_factor {
+      "sanity",
+      "line-x-outlier-factor",
+  };
+  static constexpr DefaultRef<Int> default_line_x_min_class_size {
+      "sanity",
+      "line-x-min-class-size",
+  };
+  static constexpr DefaultRef<Real> default_line_x_pu_max {
+      "sanity",
+      "line-x-pu-max",
+  };
+  static constexpr DefaultRef<Real> default_line_xr_max {
+      "sanity",
+      "line-xr-max",
+  };
+  static constexpr DefaultRef<Real> default_transformer_xr_max {
+      "sanity",
+      "transformer-xr-max",
+  };
+  static constexpr DefaultRef<Int> default_max_offenders {
+      "sanity",
+      "max-offenders",
+  };
+  static constexpr DefaultRef<Real> default_hydro_factor_tolerance {
+      "sanity",
+      "hydro-factor-tolerance",
+  };
 
   [[nodiscard]] constexpr bool effective_enable() const noexcept
   {
-    return enable.value_or(true);
+    return enable.value_or(DefaultRef<bool> {"sanity", "enable"});
   }
   [[nodiscard]] constexpr Real effective_reward_fail_cost_ratio() const noexcept
   {
@@ -200,9 +227,13 @@ struct SanityOptions
   }
   [[nodiscard]] constexpr bool effective_state_bound_rule_check() const noexcept
   {
-    return state_bound_rule_check.value_or(true);
+    return state_bound_rule_check.value_or(
+        DefaultRef<bool> {"sanity", "state-bound-rule-check"});
   }
-  static constexpr Int default_validation_threads = 0;
+  static constexpr DefaultRef<Int> default_validation_threads {
+      "sanity",
+      "validation-threads",
+  };
   [[nodiscard]] constexpr int effective_validation_threads() const noexcept
   {
     return static_cast<int>(
@@ -211,11 +242,13 @@ struct SanityOptions
   [[nodiscard]] constexpr SeepageCheckMode effective_seepage_check()
       const noexcept
   {
-    return seepage_check.value_or(default_seepage_check_mode);
+    return seepage_check.value_or(
+        DefaultRef<SeepageCheckMode> {"sanity", "seepage-check"});
   }
   [[nodiscard]] constexpr Real effective_seepage_tolerance() const noexcept
   {
-    return seepage_tolerance.value_or(default_seepage_tolerance);
+    return seepage_tolerance.value_or(
+        DefaultRef<Real> {"sanity", "seepage-tolerance"});
   }
   /// Default of ``bound_check``: ``[sanity] bound-check`` (``strict``).
   static constexpr DefaultRef<BoundCheckMode> default_bound_check_mode {

@@ -52,6 +52,7 @@
 
 #include "log_capture.hpp"
 #include "require_value.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -145,7 +146,7 @@ TEST_CASE(
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 3;
   sddp_opts.convergence_tol = 1e-6;
   // Pure Benders, no apertures — guarantees backward-pass optimality cuts.
@@ -171,7 +172,7 @@ TEST_CASE("SDDPMethod stored_cuts() entries are tagged CutType::Optimality")
   auto planning = make_2scene_3phase_hydro_planning(0.6, 0.4);
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 3;
   sddp_opts.convergence_tol = 1e-6;
   sddp_opts.apertures = std::vector<Uid> {};
@@ -205,7 +206,7 @@ TEST_CASE("SDDPMethod stored_cuts() entries carry valid phase_uid / scene_uid")
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 2;
   sddp_opts.convergence_tol = 1e-6;
   sddp_opts.apertures = std::vector<Uid> {};
@@ -256,7 +257,7 @@ TEST_CASE("save_cuts_parquet -> load_cuts round-trip preserves cut count")
     auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
     PlanningLP planning_lp(std::move(planning));
 
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.max_iterations = 3;
     opts.convergence_tol = 1e-6;
     opts.apertures = std::vector<Uid> {};
@@ -281,7 +282,7 @@ TEST_CASE("save_cuts_parquet -> load_cuts round-trip preserves cut count")
     auto planning2 = make_2scene_3phase_hydro_planning(0.5, 0.5);
     PlanningLP planning_lp2(std::move(planning2));
 
-    SDDPOptions opts2;
+    SDDPOptions opts2 = gtopt::test::engine_sddp_options();
     opts2.max_iterations = 1;  // do nothing — we only want load_cuts
     opts2.convergence_tol = 1e-6;
     opts2.apertures = std::vector<Uid> {};
@@ -321,7 +322,7 @@ TEST_CASE("save_cuts_parquet creates a non-empty Parquet file")
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 2;
   opts.apertures = std::vector<Uid> {};
 
@@ -371,7 +372,7 @@ TEST_CASE(
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.max_iterations = 20;
   base.convergence_tol = 1e-4;
   base.apertures = std::vector<Uid> {};
@@ -465,7 +466,7 @@ TEST_CASE("Cuts survive system_file swap across cascade levels")
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.max_iterations = 20;
   base.convergence_tol = 1e-4;
   base.apertures = std::vector<Uid> {};
@@ -539,7 +540,7 @@ TEST_CASE(
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.max_iterations = 20;
   base.convergence_tol = 1e-4;
   base.apertures = std::vector<Uid> {};
@@ -601,7 +602,7 @@ TEST_CASE("Cascade with default transition (= nullopt) does NOT transfer cuts")
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.max_iterations = 20;
   base.convergence_tol = 1e-4;
   base.apertures = std::vector<Uid> {};
@@ -744,7 +745,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.max_iterations = 30;
   base.convergence_tol = 1e-4;
   base.apertures = std::vector<Uid> {};
@@ -881,7 +882,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.max_iterations = 30;
   base.convergence_tol = 1e-4;
   base.apertures = std::vector<Uid> {};
@@ -1014,7 +1015,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.max_iterations = 30;
   base.convergence_tol = 1e-4;
   base.apertures = std::vector<Uid> {};
@@ -1153,7 +1154,7 @@ TEST_CASE(  // NOLINT
     auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
     PlanningLP planning_lp(std::move(planning));
 
-    SDDPOptions base;
+    SDDPOptions base = gtopt::test::engine_sddp_options();
     base.max_iterations = 20;
     base.min_iterations = 1;
     base.convergence_tol = 1e-4;
@@ -1310,7 +1311,7 @@ TEST_CASE(  // NOLINT
 
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.max_iterations = 3;
   base.min_iterations = 1;
   base.convergence_tol = 1e-4;
@@ -1421,7 +1422,7 @@ TEST_CASE(  // NOLINT
 
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.max_iterations = 30;
   base.min_iterations = 1;
   base.convergence_tol = 1e-4;
@@ -1541,7 +1542,7 @@ TEST_CASE(  // NOLINT
   planning.options.output_directory = out_dir.string();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.max_iterations = 20;
   base.convergence_tol = 1e-4;
   base.apertures = std::vector<Uid> {};

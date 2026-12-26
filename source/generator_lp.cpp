@@ -27,6 +27,7 @@
 #include <vector>
 
 #include <gtopt/active_ref.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/bus_lp.hpp>
 #include <gtopt/commitment_lp.hpp>
 #include <gtopt/fuel_lp.hpp>
@@ -547,7 +548,10 @@ bool GeneratorLP::add_to_lp(SystemContext& sc,
       const auto& g = generator();
       const auto& mo = sc.options().model_options();
       // `ldf_use_vset`: the unit holds its bus at w = vset²
-      if (g.vset.has_value() && mo.ldf_use_vset.value_or(false)) {
+      if (g.vset.has_value()
+          && mo.ldf_use_vset.value_or(
+              DefaultRef<Bool> {"model", "ldf-use-vset"}))
+      {
         const auto& wc = bus.vsq_cols_at(scenario, stage);
         if (const auto wit = wc.find(buid); wit != wc.end()) {
           const double w = *g.vset * *g.vset;
@@ -558,7 +562,8 @@ bool GeneratorLP::add_to_lp(SystemContext& sc,
       // `ldf_use_smax`: (P, Q) inside the capability polygon
       // cos θ_k·P + sin θ_k·Q ≤ smax (circumscribing the circle)
       const bool cap_poly = g.smax.has_value() && *g.smax > 0.0
-          && mo.ldf_use_smax.value_or(false);
+          && mo.ldf_use_smax.value_or(
+              DefaultRef<Bool> {"model", "ldf-use-smax"});
       const int nsides = std::max(sc.options().mva_polygon_sides(), 4);
       const double smax_r = cap_poly
           ? *g.smax * sc.options().mva_polygon_radius_factor(nsides)
@@ -1199,12 +1204,19 @@ void GeneratorLP::add_usage_to_output(OutputContext& out) const
       std::optional<double> prev;
       for (const auto& block : stage.blocks()) {
         const auto buid = block.uid();
-        // An elided column (zero-pmax block) is a unit at 0 MW.
+        // An elided column (zero-pmax block) is a unit at 0 MW: it still
+        // ramps down to 0, but a zero there gets no row (no variable).
         const auto it = cols.find(buid);
-        const double p = it != cols.end() ? out.primal(it->second) : 0.0;
-        on_st[buid] = p > usage_on_threshold ? 1.0 : 0.0;
+        const bool has_col = it != cols.end();
+        const double p = has_col ? out.primal(it->second) : 0.0;
+        if (has_col) {
+          on_st[buid] = p > usage_on_threshold ? 1.0 : 0.0;
+        }
         if (chrono) {
-          ramp_st[buid] = prev ? std::abs(p - *prev) : 0.0;
+          const double ramp = prev ? std::abs(p - *prev) : 0.0;
+          if (has_col || ramp != 0.0) {
+            ramp_st[buid] = ramp;
+          }
           prev = p;
         }
       }

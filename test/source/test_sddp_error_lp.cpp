@@ -45,6 +45,7 @@
 #include "fixture_helpers.hpp"
 #include "log_capture.hpp"
 #include "lp_file_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -182,7 +183,7 @@ TEST_CASE(  // NOLINT
   flat_opts.row_with_names = true;
   PlanningLP planning_lp(std::move(planning), flat_opts);
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;  // one iteration is all we need
   sddp_opts.log_directory = log_dir.string();
   sddp_opts.enable_api = false;  // keep the test hermetic
@@ -239,7 +240,7 @@ TEST_CASE(  // NOLINT
   flat_opts.row_with_names = true;
   PlanningLP planning_lp(std::move(planning), flat_opts);
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
   sddp_opts.log_directory = log_dir.string();
   sddp_opts.enable_api = false;
@@ -266,7 +267,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_phase0_infeasible_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
   sddp_opts.log_directory = log_dir.string();
   sddp_opts.enable_api = false;
@@ -338,7 +339,7 @@ TEST_CASE(  // NOLINT
   flat_opts.row_with_names = true;
   PlanningLP planning_lp(std::move(planning), flat_opts);
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
   sddp_opts.elastic_filter_mode = ElasticFilterMode::single_cut;
   sddp_opts.multi_cut_threshold = -1;

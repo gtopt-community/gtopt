@@ -38,6 +38,7 @@
 #include <gtopt/sddp_types.hpp>
 
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -52,7 +53,7 @@ namespace
 /// iteration.
 auto make_fail_stop_options(bool fail_stop) -> SDDPOptions
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 1;  // single iteration — enough to install the
                             // first fcut and exit; we measure scene-level
                             // forward-pass behaviour, not convergence.
@@ -199,7 +200,7 @@ TEST_CASE(  // NOLINT
   const SDDPOptions defaults {};
   CHECK(defaults.forward_fail_stop == false);
 
-  SDDPOptions flipped;
+  SDDPOptions flipped = gtopt::test::engine_sddp_options();
   flipped.forward_fail_stop = true;
   CHECK(flipped.forward_fail_stop == true);
 }

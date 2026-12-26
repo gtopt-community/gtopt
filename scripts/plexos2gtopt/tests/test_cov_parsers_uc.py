@@ -705,3 +705,28 @@ def test_include_in_st_explicit_zero_active_scenario_tier() -> None:
         rows = kit.db.data_for(mids[name], p_inc)
         got = P.include_in_st_explicit_zero(kit.db, rows, when, active)
         assert got is expected, name
+
+
+def test_unit_in_maintenance_stays_in_the_row(tmp_path: Path) -> None:
+    """A row of a plant names all its units; all of them out: inactive."""
+    kit = UcKit()
+    ids = {n: kit.obj("Generator", n) for n in ("P_U1", "P_U2")}
+    con = kit.con("PLANT_MIN", sense=1.0, rhs=10.0)
+    for gid in ids.values():
+        kit.term("Generator", gid, con, "Generation Coefficient", 1.0)
+    names = {"Generator": frozenset(ids)}
+    one = _ucs(
+        kit,
+        tmp_path / "one",
+        emitted_names=names,
+        pmax_by_gen={"P_U1": 50.0, "P_U2": 0.0},
+    )["PLANT_MIN"]
+    assert 'generator("P_U1").generation' in one.expression
+    assert 'generator("P_U2").generation' in one.expression
+    none = _ucs(
+        kit,
+        tmp_path / "none",
+        emitted_names=names,
+        pmax_by_gen={"P_U1": 0.0, "P_U2": 0.0},
+    )["PLANT_MIN"]
+    assert none.active is False

@@ -35,6 +35,7 @@ from gtopt_daily.calendar import (
     LayoutOptions,
 )
 from gtopt_daily.coarsen import DEFAULT_BREAKS, WEEK_MODES, coarsen_case
+from gtopt_daily.instructions import STAGES as INSTRUCTION_STAGES
 from gtopt_daily.day_types import DAY_TYPE_MODES
 from gtopt_daily.inflow_condition import CONDITION_MODES, ConditionOptions
 from gtopt_daily.month_shapes import MONTH_SHAPE_MODES
@@ -105,6 +106,24 @@ DAILY_LEGACY_PROFILES: dict[str, tuple[LegacyToggle, ...]] = {
             "none",
             "every reservoir keeps the volume state of the base case (PANGUE too)",
             ("--daily-cycle-reservoirs",),
+        ),
+        LegacyToggle(
+            "maule_daily_electric",
+            False,
+            "no daily maximum of the Maule electric extraction in the PCP week",
+            ("--maule-daily-electric", "--no-maule-daily-electric"),
+        ),
+        LegacyToggle(
+            "daily_drawdown",
+            False,
+            "the drawdown limit of Ralco holds on the mean of the week only",
+            ("--daily-drawdown", "--no-daily-drawdown"),
+        ),
+        LegacyToggle(
+            "instructions",
+            "none",
+            "no daily instructions of the Coordinador (Pangue, Antuco, Angostura)",
+            ("--instructions",),
         ),
     ),
 }
@@ -597,6 +616,40 @@ def build_parser() -> argparse.ArgumentParser:
         "the irrigation agreements, the network levels with them "
         "(default: %(default)s)",
     )
+    b.add_argument(
+        "--maule-daily-electric",
+        action=argparse.BooleanOptionalAction,
+        default=BuildOptions.maule_daily_electric,
+        help="PCP week: the electric extraction of the Maule stays under its "
+        "daily maximum (30 m3/s of daily mean, 1947 agreement, art. 4); PLP "
+        "has no days inside a stage (default: %(default)s)",
+    )
+    b.add_argument(
+        "--daily-drawdown",
+        action=argparse.BooleanOptionalAction,
+        default=BuildOptions.daily_drawdown,
+        help="PCP week: the net drawdown of Ralco, spill included, stays "
+        "under its maximum of each day (operation order B-06: 25 cm per day "
+        "below 710 m, 60 cm above with 2.8 m in 7 days); off = only the mean "
+        "of the stage, as PLP (default: %(default)s)",
+    )
+    b.add_argument(
+        "--instructions",
+        metavar="{cen,historial,none,FILE}",
+        default=BuildOptions.instructions,
+        help="PCP week: AMPL file with the daily operating instructions of the "
+        "Coordinador that PLP and PLEXOS do not have; cen = the shipped "
+        "instrucciones_cen.tampl (Pangue, Antuco, Angostura), historial = the "
+        "expired ones of 2020 to 2025, FILE = your edited copy (default: %(default)s)",
+    )
+    b.add_argument(
+        "--instructions-stages",
+        choices=INSTRUCTION_STAGES,
+        default=BuildOptions.instructions_stages,
+        help="stages with the daily instructions: all = also the SDDP stages of "
+        "load blocks, each limit in the form that holds for the mean of a "
+        "block; week = only the PCP week (default: %(default)s)",
+    )
     add_daily_cycle_argument(
         b,
         "reservoirs that turbine their usable volume in less than one day: "
@@ -1007,6 +1060,10 @@ def _cmd_build(args: argparse.Namespace) -> int:
         phase0_cycle_close=args.phase0_cycle_close,
         daily_cycle_reservoirs=args.daily_cycle_reservoirs,
         cascade_exclude_agreements=args.cascade_exclude_agreements,
+        maule_daily_electric=args.maule_daily_electric,
+        daily_drawdown=args.daily_drawdown,
+        instructions=args.instructions,
+        instructions_stages=args.instructions_stages,
         battery_self_discharge=args.battery_self_discharge,
         bess_energy_usage=args.bess_energy_usage,
         carbon_price_schedule=args.carbon_price_schedule,

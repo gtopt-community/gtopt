@@ -50,6 +50,7 @@
 #include <stdexcept>
 #include <tuple>
 
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/bus_lp.hpp>
 #include <gtopt/cost_helper.hpp>
 #include <gtopt/expansion_capacity_bound.hpp>
@@ -167,7 +168,8 @@ void LineLP::add_lindistflow(
   const auto& mopts = sc.options().model_options();
   // MVA polygon radius from `Line::smax` instead of the active limit
   const bool use_smax =
-      mopts.ldf_use_smax.value_or(false) && ln.smax.has_value();
+      mopts.ldf_use_smax.value_or(DefaultRef<Bool> {"model", "ldf-use-smax"})
+      && ln.smax.has_value();
   // `ldf_qflow_bound = rating`: bound Line.qflow by the MVA polygon's
   // extent along Q (set with the polygon rows below); a one-way Q
   // column (`q_dir`) takes that box too ([0, Qmax] / [−Qmax, 0]).
@@ -244,9 +246,14 @@ void LineLP::add_lindistflow(
   // Recorded for `ldf_ac_check` and for the whole-system `ac_check`
   // (`ac_check_lindistflow = system`); no LP change.
   const auto& ac_mo = sc.options().model_options();
-  const bool ac_rec = ac_mo.ldf_ac_check.value_or("off") != "off"
-      || (ac_mo.ac_check.value_or("off") != "off"
-          && ac_mo.ac_check_lindistflow.value_or("skip") == "system");
+  const bool ac_rec = ac_mo.ldf_ac_check.value_or(
+                          DefaultRef<std::string> {"model", "ldf-ac-check"})
+          != "off"
+      || (ac_mo.ac_check.value_or(DefaultRef<std::string> {"model", "ac-check"})
+              != "off"
+          && ac_mo.ac_check_lindistflow.value_or(
+                 DefaultRef<std::string> {"model", "ac-check-lindistflow"})
+              == "system");
   LdfAcRec ac {};
   const auto book = [&](const BIndexHolder<RowIndex>& rows,
                         BlockUid buid,

@@ -21,6 +21,7 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/sddp_options.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -90,7 +91,7 @@ auto run_one_iteration(const std::string& solver, bool backward_update_lp)
   planning.options.lp_matrix_options.solver_name = solver;
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
   sddp_opts.enable_api = false;
   sddp_opts.apertures = std::nullopt;  // the scenarios are the apertures

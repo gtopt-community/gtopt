@@ -178,10 +178,10 @@ struct StorageOptions
   /// (no state variable) and its blocks are chronological.
   double cycle_window_hours {0.0};
 
-  /// State storage on a periodic stage (`periodic_storage`): its limits
-  /// hold on the last cycle only (`PeriodicBounds::last`).  The one-cycle
-  /// levels (the first cycle) are then free columns.
-  bool last_cycle_bounds {false};
+  /// State storage on a periodic stage (`periodic_storage`): cycles that
+  /// hold its limits.  Under `last` and `none` the one-cycle levels (the
+  /// first cycle) are free columns.
+  PeriodicBounds cycle_bounds {PeriodicBounds::first_last};
 
   /// Account of a volume over the stage (`VolumeRight`), not a store that
   /// repeats a typical day: `periodic_storage` keeps its balance over the
@@ -615,6 +615,14 @@ public:
                                    : std::optional<RowIndex> {bit->second};
   }
 
+  /// True when no level inside the stage has limits, only its start and
+  /// its end (`PeriodicBounds::none` on a periodic stage).
+  [[nodiscard]] bool has_free_cycle_levels(const ScenarioLP& scenario,
+                                           const StageLP& stage) const
+  {
+    return free_cycle_stages.contains({scenario.uid(), stage.uid()});
+  }
+
   /// Non-throwing `efin_col_at`: nullopt when (scenario, stage) was not
   /// built (storage inactive in the stage).  See `active_ref.hpp`.
   [[nodiscard]] constexpr std::optional<ColIndex> find_efin_col(
@@ -987,10 +995,13 @@ public:
     const bool cycle_scaled = periodic_mode && !opts.daily_cycle
         && period_hours.has_value() && std::abs(n_rep - 1.0) > 1e-12;
     const bool free_cycle_start = periodic_mode && opts.daily_cycle;
-    // The `cycle_shift` rows carry the limits; without a second cycle
-    // there are none and the columns keep them.
-    const bool free_first_cycle =
-        cycle_scaled && opts.last_cycle_bounds && n_rep > 1.0;
+    // The `cycle_shift` rows (`none`: the stage-end column) carry the
+    // limits; without a second cycle the columns keep them.
+    const bool free_first_cycle = cycle_scaled
+        && opts.cycle_bounds != PeriodicBounds::first_last && n_rep > 1.0;
+    const bool free_cycle_levels =
+        free_first_cycle && opts.cycle_bounds == PeriodicBounds::none;
+    const bool last_cycle_only = opts.cycle_bounds == PeriodicBounds::last;
     const double dc_stage_scale = use_daily_cycle
         ? (period_hours ? stage.time_scale() : 24.0 / stage.duration())
         : (cycle_scaled ? stage.time_scale() : 1.0);
@@ -1703,7 +1714,7 @@ public:
 
       // Capacity constraint: capacity_col >= ec (both physical).
       // flatten() applies col_scale to matrix coefficients automatically.
-      // A free first cycle leaves it to the `cycle_shift` capacity rows.
+      // A free first cycle leaves it to the `cycle_shift_cap` rows.
       if (capacity_col && !free_first_cycle) {
         auto crow =
             SparseRow {
@@ -1855,7 +1866,7 @@ public:
         const bool last_blk = (buid == blocks.back().uid());
         // `cap_margin` as in the block columns: a storage that stays full
         // binds no inner row.  The stage end keeps the exact cap (efin).
-        const double block_cap = opts.last_cycle_bounds && !last_blk
+        const double block_cap = last_cycle_only && !last_blk
             ? storage_cap_with_margin(block_emax, opts.cap_margin)
             : block_emax;
         const double lowb = opts.free_level ? level_floor
@@ -1928,11 +1939,14 @@ public:
       scale_row[last_x] += -n_rep;
       cycle_scale_rows[stg_ctx] = lp.add_row(std::move(scale_row));
       const double reps = std::ceil(n_rep - 1e-9);
-      if (reps > 1.0) {
-        // `last_cycle_bounds`: the cycle that ENDS at efin, with n =
+      if (free_cycle_levels) {
+        // No limits inside the stage: the stage end `efc` has its own.
+        free_cycle_stages.emplace(stg_ctx, true);
+      } else if (reps > 1.0) {
+        // `PeriodicBounds::last`: the cycle that ENDS at efin, with n =
         // stage hours / period hours (never rounded).
         cycle_shift_rows[stg_ctx] = add_shift_rows(
-            opts.last_cycle_bounds ? n_rep - 1.0 : reps - 1.0, eicol, last_x);
+            last_cycle_only ? n_rep - 1.0 : reps - 1.0, eicol, last_x);
       }
       prev_vc = efc;
     }
@@ -2624,6 +2638,8 @@ private:
   STBIndexHolder<RowIndex> cycle_shift_rows;
   /// `efin = s + n·(x_{N−1} − s)` rows (state storages, periodic stages).
   STIndexHolder<RowIndex> cycle_scale_rows;
+  /// Stages whose inside levels have no limits (`PeriodicBounds::none`).
+  STIndexHolder<bool> free_cycle_stages;
   /// `storage_close` rows (`efin == eini` / `efin <= eini`) per
   /// (scenario, stage); absent with a state variable or `none`.
   STIndexHolder<RowIndex> close_rows;

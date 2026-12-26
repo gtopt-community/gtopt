@@ -25,6 +25,7 @@
 #include <gtopt/sddp_cut_io.hpp>
 #include <gtopt/sddp_method.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -43,7 +44,7 @@ TEST_CASE(  // NOLINT
     planning.options.method = MethodType::sddp;
     PlanningLP planning_lp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 5;
     sddp_opts.convergence_tol = 1e-6;
     sddp_opts.enable_api = false;
@@ -77,7 +78,7 @@ TEST_CASE(  // NOLINT
     planning.options.method = MethodType::sddp;
     PlanningLP planning_lp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 5;
     sddp_opts.convergence_tol = 1e-6;
     sddp_opts.enable_api = false;
@@ -104,7 +105,7 @@ TEST_CASE(  // NOLINT
     planning.options.method = MethodType::sddp;
     PlanningLP planning_lp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 5;
     sddp_opts.convergence_tol = 1e-6;
     sddp_opts.enable_api = false;
@@ -197,7 +198,7 @@ TEST_CASE(  // NOLINT
   planning.options.method = MethodType::sddp;
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
   sddp_opts.convergence_tol = 1e-6;
   sddp_opts.enable_api = false;
@@ -250,7 +251,7 @@ TEST_CASE(  // NOLINT
   planning.options.method = MethodType::sddp;
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
   sddp_opts.convergence_tol = 1e-6;
   sddp_opts.enable_api = false;

@@ -6,10 +6,11 @@ For every ``<Class>/<field>`` stream present in either run:
 * elements are matched by name -- exactly, else by a normalised key that
   folds case, blanks, one converter prefix (``d_``, ``load_``, ``r_`` ...)
   and a trailing ``_<code>`` (see :func:`match_names`); elements found in one
-  run only are listed;
+  run only are listed, unless all their values are 0;
 * cells are aligned by scenario / stage / block **position** and compared
   with ``|a - b| <= abs_tol + rel_tol * max(|a|, |b|)`` (missing cells are
-  zero, as gtopt drops zero ``_sol`` values);
+  zero: no such variable, or a sparse stream without its zero rows, so a
+  dense run compares equal to a sparse one);
 * per element, the aggregate is the probability-weighted time integral
   (``sum`` streams: MW -> MWh, m3/s -> m3/s x h) or the time-weighted
   mean (``mean`` streams: duals / prices, volumes and other states).
@@ -229,8 +230,12 @@ def compare_stream(
     names_b = sorted(set(cb["name"]))
     match = match_names(names_a, names_b)
     res.n_a, res.n_b = len(names_a), len(names_b)
-    res.only_a = [n for n in names_a if n not in match]
-    res.only_b = sorted(set(names_b) - set(match.values()))
+    # An all-zero element of a dense stream has no rows in a sparse one: it
+    # is the same result, not an element of one run only.
+    nonzero_a = set(ca.loc[ca["value"] != 0.0, "name"])
+    nonzero_b = set(cb.loc[cb["value"] != 0.0, "name"])
+    res.only_a = [n for n in names_a if n not in match and n in nonzero_a]
+    res.only_b = sorted((set(names_b) - set(match.values())) & nonzero_b)
     per_stage = bool((ca["b"] < 0).all()) if not ca.empty else bool((cb["b"] < 0).all())
     agg_a = _aggregate(ca, kind, a.total_weight(per_stage))
     agg_b = _aggregate(cb, kind, b.total_weight(per_stage))

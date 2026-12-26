@@ -27,6 +27,7 @@
 #include <string_view>
 
 #include <gtopt/basic_types.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/utils.hpp>
 
 namespace gtopt
@@ -41,12 +42,6 @@ inline constexpr std::string_view kPriorityRhsConstant = "constant";
 /// `bid_cost` names (stage-1 cost of a bidder under hard_priority).
 inline constexpr std::string_view kBidCostScaled = "scaled";
 inline constexpr std::string_view kBidCostPrice = "price";
-
-/// Default ε [$/MW·h] of the stage-1 reserve cost.
-inline constexpr double kDefaultReserveMarketEpsilon = 0.1;
-/// Default stage-2 cost of a non-bidder's reserve [$/MW·h] (tie-break:
-/// non-bidders are never paid).
-inline constexpr double kDefaultSettlementNonbidderCost = 1e-3;
 
 /// Operator margin δ of one (service, block) [offer price units].
 struct ReserveMarketDelta
@@ -132,47 +127,58 @@ struct ReserveMarketOptions
 
   [[nodiscard]] bool cap_penalty() const noexcept
   {
-    return clearing_rule.value_or(std::string {kClearingRuleHardPriority})
+    return clearing_rule.value_or(
+               DefaultRef<std::string> {"reserve-market", "clearing-rule"})
         == kClearingRuleCapPenalty;
   }
   [[nodiscard]] bool priority_rhs_constant() const noexcept
   {
-    return priority_rhs.value_or(std::string {kPriorityRhsCommitted})
+    return priority_rhs.value_or(
+               DefaultRef<std::string> {"reserve-market", "priority-rhs"})
         == kPriorityRhsConstant;
   }
   [[nodiscard]] bool bid_cost_price() const noexcept
   {
-    return bid_cost.value_or(std::string {kBidCostScaled}) == kBidCostPrice;
+    return bid_cost.value_or(
+               DefaultRef<std::string> {"reserve-market", "bid-cost"})
+        == kBidCostPrice;
   }
   [[nodiscard]] double eps() const noexcept
   {
-    return epsilon.value_or(kDefaultReserveMarketEpsilon);
+    return epsilon.value_or(DefaultRef<double> {"reserve-market", "epsilon"});
   }
   [[nodiscard]] bool use_semicontinuous() const noexcept
   {
-    return semicontinuous.value_or(true);
+    return semicontinuous.value_or(
+        DefaultRef<bool> {"reserve-market", "semicontinuous"});
   }
   [[nodiscard]] bool run_settlement() const noexcept
   {
-    return settlement.value_or(true);
+    return settlement.value_or(
+        DefaultRef<bool> {"reserve-market", "settlement"});
   }
   [[nodiscard]] double nonbidder_settlement_cost() const noexcept
   {
-    return settlement_nonbidder_cost.value_or(kDefaultSettlementNonbidderCost);
+    return settlement_nonbidder_cost.value_or(
+        DefaultRef<double> {"reserve-market", "settlement-nonbidder-cost"});
   }
   [[nodiscard]] bool use_offer_time_scope() const noexcept
   {
-    return offer_time_scope.value_or(true);
+    return offer_time_scope.value_or(
+        DefaultRef<bool> {"reserve-market", "offer-time-scope"});
   }
   /// True when offers carry their quantity (`offer_quantity_source =
   /// "offer"`); false (default) for price-only offers.
   [[nodiscard]] bool use_offer_quantity() const noexcept
   {
-    return offer_quantity_source.value_or("availability") == "offer";
+    return offer_quantity_source.value_or(DefaultRef<std::string> {
+               "reserve-market", "offer-quantity-source"})
+        == "offer";
   }
   [[nodiscard]] double margin() const noexcept
   {
-    return cap_margin.value_or(0.0);
+    return cap_margin.value_or(
+        DefaultRef<double> {"reserve-market", "cap-margin"});
   }
 
   void merge(const ReserveMarketOptions& other)

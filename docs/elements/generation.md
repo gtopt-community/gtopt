@@ -425,6 +425,7 @@ input reference: [input data §3.23](../input-data.md#323-commitment).
 | `commitment_period` | integer or string | h | — | Binary variable period [h] (number) or ``auto`` (max(block resolution, 0.5*min(min_up_time, min_down_time))). When set, u/v/w live at a coarser time resolution than the generation blocks; periods are unions of whole cells (blocks or point quadrature cells). |
 | `commitment_grid` | string | — | — | ``block`` (one status per block/cell) or ``overlay`` (status per commitment_period laid over the blocks). Default: block without commitment_period, overlay with it. Point stages: default = uniform grid of max(commitment_period, 1 h) by node time; ``block`` / ``cells`` keep the previous per-node / quadrature-cell grids. |
 | `ramp_allowance` | string | — | — | Start-up / shut-down ramp allowance: ``boundary`` (default, only on ramp rows crossing a commitment-period boundary) or ``period`` (every block of the commitment period). |
+| `reserve_ramp_minutes` | number | min | — | Delivery time of the scheduled reserve [min]: the hourly ramp used within that time plus the reserve stay within the unit's ramp (``ramp_up`` / ``ramp_down``). Unset (default): no coupling beyond the ramp rows. |
 | `commitment_breaks` | JSON array | h | — | Daily commitment grid: cell boundaries in hours of the day, [0, 24), strictly increasing, e.g. [3.5, 7.5, 10.5, 14.5, 17.5, 23.5] (cells wrap around midnight). u on these cells, v / w only at their boundaries. Exclusive with commitment_period; wins over Stage / model_options.commitment_breaks. |
 | `cycle` | string | — | — | Cyclic commitment: ``none`` (default) or ``stage`` (typical day/week: the first transition wraps to the last period, windows and ramps wrap, no initial state, start costs scaled by duration / period_hours). |
 | `long_transition` | string | — | — | Cyclic unit whose min up/down time or start window exceeds the typical period: ``on``, ``off`` or ``no_uc`` (required for such units; the long constraints are not emitted). |
@@ -509,6 +510,7 @@ dual, `_cost` reduced cost of the column; selected with
 | `hot_start_sol`, `warm_start_sol`, `cold_start_sol` | 0/1 | Start tier chosen | default; start tiers only |
 | `gen_upper_dual`, `gen_lower_dual` | \$/MWh | Duals of the status-gated output range | default |
 | `ramp_up_dual`, `ramp_down_dual` | \$/MWh | Duals of the ramp rows | default; ramp limits set |
+| `reserve_ramp_up_dual`, `reserve_ramp_down_dual` | \$/MW | Duals of the shared ramp + reserve rows | `reserve_ramp_minutes` set |
 | `logic_dual`, `exclusion_dual`, `min_up_time_dual`, `min_down_time_dual`, `max_starts_dual`, `startup_type_dual`, `hot_start_dual`, `warm_start_dual` | — | Duals of the logic, minimum-time, start-cap and tier rows | default; when the row exists |
 | `startup_wear_cost_sol`, `operation_wear_cost_sol` | \$, \$/h | Wear cost of each start and of operation | wear costs set |
 | `usage_pmin_sol`, `usage_at_pmin_sol` | MW, 0/1 | Committed floor and at-floor flag | `output_usage_metrics = true` |

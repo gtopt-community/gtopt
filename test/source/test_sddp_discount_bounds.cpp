@@ -40,6 +40,7 @@
 #include <gtopt/utils.hpp>
 
 #include "json_parse_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 
 using namespace gtopt;
 
@@ -226,7 +227,7 @@ struct DiscountSddpRun
                                                 int max_iterations)
 {
   PlanningLP plp(std::move(planning));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = max_iterations;
   opts.convergence_tol = 1e-9;  // iterate the full budget
   opts.enable_api = false;

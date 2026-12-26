@@ -80,6 +80,7 @@
 #include <gtopt/sparse_row.hpp>
 
 #include "require_value.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -773,7 +774,7 @@ template<typename Inject>
 
 [[nodiscard]] SDDPOptions forward_opts(int iterations)
 {
-  SDDPOptions o;
+  SDDPOptions o = gtopt::test::engine_sddp_options();
   o.max_iterations = iterations;
   o.min_iterations = iterations;
   o.convergence_tol = 1e-12;

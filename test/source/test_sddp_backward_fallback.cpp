@@ -40,6 +40,7 @@
 #include <gtopt/sddp_options.hpp>
 
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -47,10 +48,12 @@ using namespace gtopt;
 
 namespace sddp_bwd_fallback_test
 {
+namespace
+{
 
 [[nodiscard]] SDDPOptions bwd_fallback_opts()
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 8;
   opts.convergence_tol = 1e-6;
   opts.enable_api = false;
@@ -113,6 +116,7 @@ void bwd_fallback_check_same_run(const std::vector<SDDPIterationResult>& a,
   return planning;
 }
 
+}  // namespace
 }  // namespace sddp_bwd_fallback_test
 
 TEST_CASE(  // NOLINT

@@ -13,6 +13,7 @@
 #include <string>
 #include <variant>
 
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/logging.hpp>
 #include <gtopt/planning_options_lp.hpp>
 #include <gtopt/system.hpp>
@@ -87,8 +88,10 @@ void System::expand_ac_reserve(const PlanningOptionsLP& options)
   }
 
   const auto& mo = options.model_options();
-  const auto mode = mo.ac_check.value_or("off");
-  const auto calibrate = mo.ac_check_calibrate.value_or("off");
+  const auto mode =
+      mo.ac_check.value_or(DefaultRef<std::string> {"model", "ac-check"});
+  const auto calibrate = mo.ac_check_calibrate.value_or(
+      DefaultRef<std::string> {"model", "ac-check-calibrate"});
   if (mode == "off" || (calibrate != "voltage" && calibrate != "both")) {
     return;
   }
@@ -98,7 +101,8 @@ void System::expand_ac_reserve(const PlanningOptionsLP& options)
   {
     return;  // explicit reactive zones win
   }
-  const auto zones = mo.ac_check_calibrate_zones.value_or("reserve");
+  const auto zones = mo.ac_check_calibrate_zones.value_or(
+      DefaultRef<std::string> {"model", "ac-check-calibrate-zones"});
   if (zones == "explicit") {
     return;
   }

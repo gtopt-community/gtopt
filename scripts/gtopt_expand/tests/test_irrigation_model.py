@@ -110,7 +110,6 @@ class TestResolve:
         differing = {n for n, s in im.ITEMS.items() if s.agreement != s.plp}
         assert differing == {
             "laja_forced_flows",
-            "laja_district_deficit",
             "laja_districts",
             "laja_mixed_generation",
             "maule_irrigation_cap_inflow",
@@ -121,8 +120,8 @@ class TestResolve:
             "maule_flow_caps",
             "maule_irrigation_cap",
             "maule_monthly_electric",
-            "maule_reward_mode",
             "maule_reserve_rows",
+            "maule_reward_mode",
             "res105_shape",
             "anchor_spill",
             "maule_savings",
@@ -130,7 +129,6 @@ class TestResolve:
             "invernada_excess",
             "invernada_relaxation",
             "laja_electric_cost",
-            "operation_tables",
             "grant_volume_slope",
             "maule_offtake_slack",
             "maule_reserve_electric",
@@ -1106,20 +1104,27 @@ class TestUnusedRights:
 class TestLajaDistrictDeficit:
     """One deficit per retiro on the stage average (genpdlajam.f:302-303)."""
 
-    def test_plp_frees_the_blocks_only_where_there_is_demand(self):
-        def district(model):
+    def test_stage_average_frees_the_blocks_only_where_there_is_demand(self):
+        def district(model, deficit="stage_average"):
             frs = _by_name(
                 LajaAgreement(
                     _laja_cfg(
                         irrigation_model=model,
-                        irrigation_options={"laja_districts": "all"},
+                        irrigation_options={
+                            "laja_districts": "all",
+                            "laja_district_deficit": deficit,
+                        },
                     ),
                     stage_parser=_LajaStages(),
                 ).flow_rights
             )
             return frs["RIEGZACO_1o_reg"]
 
-        plp, text = district("plp"), district("agreement")
+        assert LajaAgreement(_laja_cfg(irrigation_model="agreement"))._variant[
+            "laja_district_deficit"
+        ] == ("stage_average")
+        plp, text = district("plp"), district("agreement", "per_block")
+        assert district("agreement") == plp
         assert plp["target"] == text["target"]
         assert plp["fcost"] == text["fcost"]
         assert plp["use_average"] is True
@@ -1127,6 +1132,38 @@ class TestLajaDistrictDeficit:
         assert [row[0] for row in plp["fmax"]] == [
             PLP_UNBOUNDED_FLOW if row[0] > 0.0 else 0.0 for row in plp["target"]
         ]
+
+
+class TestLajaDeliveryShape:
+    """Deliveries free over the blocks, or one flow per stage."""
+
+    @pytest.mark.parametrize("model", ["agreement", "plp"])
+    @pytest.mark.parametrize("deficit", ["per_block", "stage_average"])
+    def test_one_flow_per_stage(self, model, deficit):
+        def districts(**options):
+            frs = LajaAgreement(
+                _laja_cfg(
+                    irrigation_model=model,
+                    irrigation_options={"laja_districts": "all", **options},
+                ),
+                stage_parser=_LajaStages(),
+            ).flow_rights
+            return [
+                fr for fr in frs if fr["name"].startswith(("RIEGZACO_", "RieTucapel_"))
+            ]
+
+        free = districts()
+        assert free and all("flow_mode" not in fr for fr in free)
+        fixed = districts(
+            laja_delivery_shape="stage_uniform", laja_district_deficit=deficit
+        )
+        deliveries = [fr for fr in fixed if not fr["name"].endswith("_deficit")]
+        assert deliveries
+        for fr in deliveries:
+            assert fr["flow_mode"] == "stage_uniform"
+            assert "use_average" not in fr
+        assert [fr["name"] for fr in fixed] == [fr["name"] for fr in free]
+        assert [fr.get("target") for fr in fixed] == [fr.get("target") for fr in free]
 
 
 class TestLajaDistricts:

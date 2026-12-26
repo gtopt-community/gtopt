@@ -21,7 +21,9 @@ import pandas as pd
 
 from gtopt_expand.ror_expand import RorSpec
 from gtopt_shared.cyclic_reservoirs import (
+    AUTO_BOUNDS,
     daily_cycle_names,
+    day_volume_is_small,
     drop_volume_state,
     reservoir_key as _spillway_key,
 )
@@ -417,6 +419,7 @@ class _ReservoirOptional(TypedDict, total=False):
     spillway_cost: float
     spillway_capacity: float
     spill_mode: str
+    periodic_bounds: str | list[str]
     spill_crest: float
     annual_standing_loss: float
     soft_emin: list[float]
@@ -2444,6 +2447,7 @@ class JunctionWriter(BaseWriter):
             self._apply_soft_efin(reservoir, central_name, central)
 
             self._apply_daily_cycle(reservoir, central_name)
+            self._apply_periodic_bounds(reservoir, central)
 
             # vmin is hard from the first block: a reservoir that starts
             # below it ramps up from eini (internal #1030).
@@ -2964,6 +2968,26 @@ class JunctionWriter(BaseWriter):
             "daily cycle: reservoir '%s' has no volume state between stages",
             central_name,
         )
+
+    def _apply_periodic_bounds(
+        self, reservoir: Reservoir, central: Dict[str, Any]
+    ) -> None:
+        """``Reservoir.periodic_bounds`` under ``--typical-day-volume``.
+
+        ``--typical-day-reservoir`` first; else, with ``auto``, ``none`` in a
+        reservoir too large for the volume inside a day to matter and
+        ``auto`` in the others: ``resolve_auto_bounds`` turns it into one name
+        per stage when the case is complete.  gtopt has no such rule.
+        """
+        mode = (self.options or {}).get("typical_day_volume", "off")
+        if mode == "off" or reservoir.get("daily_cycle"):
+            return
+        given = (self.options or {}).get("typical_day_reservoir") or {}
+        bounds = given.get(_spillway_key(str(central["name"])))
+        if bounds is None and mode == AUTO_BOUNDS:
+            bounds = "none" if day_volume_is_small(central) else AUTO_BOUNDS
+        if bounds is not None:
+            reservoir["periodic_bounds"] = bounds
 
     def _apply_emin_ramp(self, reservoir: Reservoir, central: Dict[str, Any]) -> None:
         """``emin_ramp = from_eini`` for a reservoir that starts below vmin.

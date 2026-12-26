@@ -25,6 +25,7 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/sddp_options.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -34,7 +35,7 @@ namespace
 
 [[nodiscard]] SDDPOptions aperture_cancel_opts(ApertureInfeasibilityMode mode)
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 2;
   opts.enable_api = false;
   // Synthetic apertures built from the two scenarios of the fixture.

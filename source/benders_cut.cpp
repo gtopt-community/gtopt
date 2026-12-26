@@ -2780,7 +2780,7 @@ std::optional<ElasticAcceptRepair> elastic_accept_repair(
   auto cloned = bc_elastic_clone(li);
   // The cheapest repair alone, without the operating and future cost:
   // with them, a state worth more than its slack price is moved far
-  // beyond the shortfall (internal #1252).  The phase is re-solved at its
+  // beyond the shortfall.  The phase is re-solved at its
   // own cost at the repaired state.
   cloned.set_obj_coeffs_raw(
       std::vector<double>(static_cast<std::size_t>(cloned.get_numcols()), 0.0));
@@ -3355,8 +3355,9 @@ auto build_multi_cuts(ElasticSolveResult& elastic,
     // *effective* LP-to-physical scale, which includes any ruiz-added
     // factor on top of the user's `var_scale`.  Using `link.var_scale`
     // alone silently miscomputes the cut RHS under ruiz equilibration
-    // (observed on the large hydrothermal case: elastic clone declared infeasible
-    // because the lifted `dep_clone_phys` was off by the ruiz factor).
+    // (observed on the large hydrothermal case: elastic clone declared
+    // infeasible because the lifted `dep_clone_phys` was off by the ruiz
+    // factor).
     const double dep_scale_phys =
         elastic.clone.get_col_scale(link.dependent_col);
     const double v_hat_phys =

@@ -28,6 +28,7 @@
 #include <gtopt/sddp_options.hpp>
 
 #include "require_value.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -159,7 +160,7 @@ TEST_CASE("SDDPMethod - basis_cross_mode is bound-invariant vs off")  // NOLINT
     auto planning = make_3phase_hydro_planning();
     PlanningLP planning_lp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = kIters;
     sddp_opts.convergence_tol = kConvTol;
     sddp_opts.enable_api = false;
@@ -205,7 +206,7 @@ TEST_CASE(  // NOLINT
     auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
     PlanningLP planning_lp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = kIters;
     sddp_opts.convergence_tol = 1e-9;
     sddp_opts.stationary_tol = 0.0;

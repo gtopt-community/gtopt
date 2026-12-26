@@ -897,6 +897,9 @@ TEST_CASE("output_write_empty: per_phase cell write, stale leaf removed")
     opts.output_directory = dir.string();
     opts.output_format = DataFormat::parquet;
     opts.output_write_empty = write_empty;
+    // Sparse stream: the all-zero fail_sol has no rows (dense, the
+    // default, it would have one 0 row and always a file).
+    opts.output_dense_continuous = false;
     const PlanningOptionsLP options(opts);
     SimulationLP simulation_lp(simulation, options);
     SystemLP system_lp(system, simulation_lp);

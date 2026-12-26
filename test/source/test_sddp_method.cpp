@@ -35,6 +35,7 @@
 #include <gtopt/validate_planning.hpp>
 
 #include "require_value.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "test_csv_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
@@ -70,7 +71,7 @@ TEST_CASE("SDDPMethod - scale invariance across variable_scales")  // NOLINT
     planning.options.variable_scales = std::move(scales);
     PlanningLP planning_lp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = kIters;
     sddp_opts.convergence_tol = kConvTol;
     sddp_opts.enable_api = false;
@@ -204,7 +205,7 @@ TEST_CASE(  // NOLINT
 
     PlanningLP planning_lp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = kIters;
     sddp_opts.convergence_tol = kConvTol;
     sddp_opts.enable_api = false;
@@ -240,7 +241,7 @@ TEST_CASE("SDDPMethod - 3-phase hydro+thermal converges")  // NOLINT
     CHECK(*result == 1);
   }
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   // Default ΔUB stationarity needs stationary_window (4) own iterations
   // with cuts after the cut-less first one before it may stop.
   sddp_opts.max_iterations = 8;
@@ -269,7 +270,7 @@ TEST_CASE("SDDPMethod - requires at least 2 phases")  // NOLINT
   auto planning = make_single_phase_planning();
 
   PlanningLP planning_lp(std::move(planning));
-  SDDPMethod sddp(planning_lp);
+  SDDPMethod sddp(planning_lp, gtopt::test::engine_sddp_options());
   auto results = sddp.solve();
   CHECK_FALSE(results.has_value());
 }
@@ -283,7 +284,7 @@ TEST_CASE("SDDPMethod - cut persistence save and load")  // NOLINT
   const auto cuts_file = (tmp_dir / "sddp_test_cuts.csv").string();
 
   // Run SDDP and save cuts
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 3;
   sddp_opts.convergence_tol = 1e-6;
   sddp_opts.cuts_output_file = cuts_file;
@@ -309,7 +310,7 @@ TEST_CASE("SDDPMethod - multi_cut_threshold=0 forces multi-cut mode")  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 30;
   sddp_opts.convergence_tol = 1e-4;
   sddp_opts.multi_cut_threshold = 0;  // always force multi-cut
@@ -330,7 +331,7 @@ TEST_CASE("SDDPMethod - multi_cut_threshold<0 disables auto-switch")  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 30;
   sddp_opts.convergence_tol = 1e-4;
   sddp_opts.multi_cut_threshold = -1;  // never auto-switch
@@ -360,7 +361,7 @@ TEST_CASE("SDDPMethod 2-scene - probability-weighted bounds")  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning(0.7, 0.3);
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 20;
   sddp_opts.convergence_tol = 1e-4;
   sddp_opts.cut_sharing = CutSharingMode::none;
@@ -404,7 +405,7 @@ TEST_CASE(
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 20;
   sddp_opts.convergence_tol = 1e-4;
 
@@ -436,7 +437,7 @@ TEST_CASE(
     auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
     PlanningLP planning_lp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 5;
     sddp_opts.convergence_tol = 1e-4;
     sddp_opts.cut_sharing = CutSharingMode::multicut;
@@ -461,7 +462,7 @@ TEST_CASE(
     auto planning = make_2scene_3phase_hydro_planning(0.7, 0.3);
     PlanningLP planning_lp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 5;
     sddp_opts.convergence_tol = 1e-4;
     sddp_opts.cut_sharing = CutSharingMode::multicut;
@@ -490,7 +491,7 @@ TEST_CASE("SDDPMethod - 2-phase linear converges")  // NOLINT
   auto planning = make_2phase_linear_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 10;
   sddp_opts.convergence_tol = 1e-4;
   sddp_opts.enable_api = false;
@@ -539,7 +540,7 @@ TEST_CASE("SDDPMethod - 2-phase with apertures converges")  // NOLINT
   auto planning = make_2phase_2scenario_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 15;
   sddp_opts.convergence_tol = 1e-3;
   sddp_opts.enable_api = false;
@@ -691,7 +692,7 @@ TEST_CASE(  // NOLINT
     auto planning = build_planning();
     planning.options.lp_matrix_options.solver_name = pinned_solver;
     PlanningLP plp(std::move(planning));
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     // Fixed iteration budget so K=1 and K=4 walk the same number of
     // SDDP iterations.  The test asserts UB equivalence at the SAME
     // iteration count — convergence per se is not the property under
@@ -788,7 +789,7 @@ TEST_CASE(  // NOLINT
     auto planning = build_planning();
     planning.options.lp_matrix_options.solver_name = pinned_solver;
     PlanningLP plp(std::move(planning));
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 200;
     sddp_opts.convergence_tol = 1e-4;
     // The assertions below are on a CLOSED gap, so the stationary stop is
@@ -1050,7 +1051,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_nphase_simple_hydro_planning(1);
   PlanningLP plp(std::move(planning));
 
-  SDDPMethod sddp(plp);
+  SDDPMethod sddp(plp, gtopt::test::engine_sddp_options());
   auto results = sddp.solve();
   CHECK_FALSE(results.has_value());
 }
@@ -1071,7 +1072,7 @@ TEST_CASE(  // NOLINT
   PlanningLP plp(std::move(planning));
 
   // Tight tolerance: must converge with the fixed predicate.
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 30;
   sddp_opts.convergence_tol = 1e-4;
 
@@ -1109,7 +1110,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_nphase_simple_hydro_planning(2);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;  // single iteration to count precisely
 
   SDDPMethod sddp(plp, sddp_opts);
@@ -1129,7 +1130,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_nphase_simple_hydro_planning(2);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 2;
   sddp_opts.convergence_tol = 1e-4;
 
@@ -1157,7 +1158,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_nphase_simple_hydro_planning(3);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;  // count cuts from one backward pass only
 
   SDDPMethod sddp(plp, sddp_opts);
@@ -1175,7 +1176,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_nphase_simple_hydro_planning(3);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 2;
   sddp_opts.convergence_tol = 1e-4;
 
@@ -1212,7 +1213,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_nphase_simple_hydro_planning(3);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 20;
   sddp_opts.convergence_tol = 1e-4;
 
@@ -1245,7 +1246,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_nphase_simple_hydro_planning(4);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
 
   SDDPMethod sddp(plp, sddp_opts);
@@ -1263,7 +1264,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_nphase_simple_hydro_planning(4);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 2;
 
   SDDPMethod sddp(plp, sddp_opts);
@@ -1285,7 +1286,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_nphase_simple_hydro_planning(4);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 30;
   sddp_opts.convergence_tol = 1e-4;
 
@@ -1318,7 +1319,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_nphase_simple_hydro_planning(5);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
 
   SDDPMethod sddp(plp, sddp_opts);
@@ -1336,7 +1337,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_nphase_simple_hydro_planning(5);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 2;
 
   SDDPMethod sddp(plp, sddp_opts);
@@ -1359,7 +1360,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_nphase_simple_hydro_planning(5);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 30;
   sddp_opts.convergence_tol = 1e-4;
 
@@ -1400,7 +1401,7 @@ TEST_CASE(  // NOLINT
     auto planning = make_nphase_simple_hydro_planning(n);
     PlanningLP plp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = k;
     sddp_opts.convergence_tol = 1e-12;  // very tight: won't converge in 2
 
@@ -1452,7 +1453,7 @@ TEST_CASE(  // NOLINT
     auto sddp_planning = make_nphase_simple_hydro_planning(n);
     PlanningLP plp_sddp(std::move(sddp_planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 50;
     sddp_opts.convergence_tol = 1e-4;
 
@@ -1486,7 +1487,7 @@ TEST_CASE("SDDPMethod - forget_first_cuts removes inherited cuts")  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 5;
   sddp_opts.convergence_tol = 1e-6;
 
@@ -1614,7 +1615,7 @@ auto total_lp_rows(PlanningLP& plp) -> std::size_t
 
 auto forget_test_opts() -> SDDPOptions
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 3;
   opts.min_iterations = 2;
   opts.convergence_tol = 1e-12;
@@ -1717,7 +1718,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 5;
   opts.convergence_tol = 0.01;
   // scale_alpha=0 triggers auto-computation during initialize_solver()
@@ -1759,7 +1760,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 20;
   sddp_opts.min_iterations = 1;
   sddp_opts.convergence_tol = 1e-3;
@@ -1794,7 +1795,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 50;
   // Require at least 4 training iterations so the window (2) can fill.
   sddp_opts.min_iterations = 4;
@@ -1833,7 +1834,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 20;
   sddp_opts.min_iterations = 4;
   sddp_opts.convergence_tol = -1.0;  // primary convergence impossible
@@ -1877,7 +1878,7 @@ TEST_CASE(  // NOLINT
 
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 30;
   sddp_opts.min_iterations = 1;
   sddp_opts.convergence_tol = 1e-3;
@@ -1948,7 +1949,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_tight_reservoir_3phase_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 30;
   sddp_opts.convergence_tol = 1e-3;
   sddp_opts.elastic_penalty = 1e6;
@@ -1966,7 +1967,7 @@ TEST_CASE("SDDPMethod — warm_start=false converges")  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 10;
   sddp_opts.convergence_tol = 1e-3;
   sddp_opts.warm_start = false;
@@ -1990,7 +1991,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning(0.5, 0.5);
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 20;
   sddp_opts.convergence_tol = 1e-3;
   sddp_opts.cut_sharing = CutSharingMode::multicut;
@@ -2011,7 +2012,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 15;
   sddp_opts.convergence_tol = 1e-6;  // tight to force many iterations
   sddp_opts.max_cuts_per_phase = 5;
@@ -2037,7 +2038,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 50;
   sddp_opts.convergence_tol = 1e-10;  // very tight — primary won't trigger
   sddp_opts.stationary_tol = 0.5;  // lenient stationary criterion
@@ -2068,7 +2069,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 5;
   sddp_opts.convergence_tol = 1e-3;
   sddp_opts.enable_api = false;
@@ -2094,7 +2095,7 @@ TEST_CASE("SDDPMethod — low_memory level 1 converges")  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 10;
   sddp_opts.convergence_tol = 1e-3;
   sddp_opts.low_memory_mode = LowMemoryMode::compress;
@@ -2114,7 +2115,7 @@ TEST_CASE("SDDPMethod — low_memory level 2 (compressed) converges")  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 10;
   sddp_opts.convergence_tol = 1e-3;
   sddp_opts.low_memory_mode = LowMemoryMode::compress;
@@ -2140,7 +2141,7 @@ TEST_CASE(  // NOLINT
     auto planning = make_3phase_hydro_planning();
     PlanningLP planning_lp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 10;
     sddp_opts.convergence_tol = 1e-3;
     sddp_opts.enable_api = false;
@@ -2158,7 +2159,7 @@ TEST_CASE(  // NOLINT
     auto planning = make_3phase_hydro_planning();
     PlanningLP planning_lp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 10;
     sddp_opts.convergence_tol = 1e-3;
     sddp_opts.low_memory_mode = LowMemoryMode::compress;
@@ -2183,7 +2184,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning(0.6, 0.4);
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 20;
   sddp_opts.convergence_tol = 1e-3;
   sddp_opts.low_memory_mode = LowMemoryMode::compress;
@@ -2221,7 +2222,7 @@ TEST_CASE("SDDPMethod — LB ≤ UB invariant per iter (off + compress)")  // NO
     auto planning = make_3phase_hydro_planning();
     PlanningLP planning_lp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 8;
     sddp_opts.convergence_tol = 1e-3;
     sddp_opts.low_memory_mode = mode;
@@ -2250,7 +2251,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 10;
   sddp_opts.convergence_tol = 1e-3;
   sddp_opts.low_memory_mode = LowMemoryMode::compress;
@@ -2290,7 +2291,7 @@ TEST_CASE(  // NOLINT
     auto planning = make_3phase_hydro_planning();
     PlanningLP planning_lp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = kIters;
     sddp_opts.convergence_tol = kConvTol;
     sddp_opts.enable_api = false;
@@ -2374,7 +2375,7 @@ TEST_CASE(  // NOLINT
 
     PlanningLP planning_lp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 0;  // pure sim pass
     sddp_opts.enable_api = false;
     if (mode) {
@@ -2565,7 +2566,7 @@ TEST_CASE(  // NOLINT
 
     PlanningLP planning_lp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = kIters;
     sddp_opts.convergence_tol = kConvTol;
     sddp_opts.enable_api = false;
@@ -2777,7 +2778,7 @@ TEST_CASE(  // NOLINT
     auto planning = make_forced_infeasibility_planning();
     PlanningLP planning_lp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 30;
     sddp_opts.convergence_tol = 1e-4;
     sddp_opts.elastic_filter_mode = mode;
@@ -2907,7 +2908,7 @@ TEST_CASE(  // NOLINT
     auto planning = make_two_reservoir_forced_infeasibility_planning();
     PlanningLP planning_lp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 30;
     sddp_opts.convergence_tol = 1e-4;
     sddp_opts.elastic_filter_mode = mode;
@@ -2998,7 +2999,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_two_reservoir_forced_infeasibility_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
   sddp_opts.elastic_filter_mode = ElasticFilterMode::chinneck;
   sddp_opts.multi_cut_threshold = 0;
@@ -3117,7 +3118,7 @@ TEST_CASE(  // NOLINT
       auto planning = make_backtracking_recovery_planning();
       PlanningLP plp(std::move(planning));
 
-      SDDPOptions sddp_opts;
+      SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
       sddp_opts.max_iterations = 1;  // a single iteration is enough — the
                                      // backtracking happens WITHIN the
                                      // forward pass, not across iterations
@@ -3210,8 +3211,8 @@ TEST_CASE(  // NOLINT
   // state-variable-relaxed clone reports "relaxed clone infeasible"
   // at p7 on this geometry — the relaxation is no longer enough to
   // recover an elastic dual on the toy hydraulic chain.  Production
-  // cascades on the large hydrothermal case / ieee_14b continue to exercise multi_cut
-  // through the integration tests; this single_cut sub-fixture pins
+  // cascades on the large hydrothermal case / ieee_14b continue to exercise
+  // multi_cut through the integration tests; this single_cut sub-fixture pins
   // the invariant for the simpler case.
   const std::array cases = {
       ModeCase {
@@ -3228,7 +3229,7 @@ TEST_CASE(  // NOLINT
       auto planning = make_backtracking_recovery_two_reservoir_planning();
       PlanningLP plp(std::move(planning));
 
-      SDDPOptions sddp_opts;
+      SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
       sddp_opts.max_iterations = 1;
       sddp_opts.elastic_filter_mode = tc.mode;
       sddp_opts.multi_cut_threshold = tc.multi_cut_threshold;
@@ -3303,7 +3304,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_backtracking_no_recovery_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
   sddp_opts.elastic_filter_mode = ElasticFilterMode::single_cut;
   sddp_opts.multi_cut_threshold = -1;
@@ -3537,7 +3538,7 @@ TEST_CASE(  // NOLINT
     planning.system.reservoir_array[0].efin_cost = efin_cost_opt;
     PlanningLP plp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 1;
     sddp_opts.elastic_filter_mode = ElasticFilterMode::single_cut;
     sddp_opts.multi_cut_threshold = -1;
@@ -3675,7 +3676,7 @@ TEST_CASE(  // NOLINT
     // forward-pass trajectory at the final iteration is the LP-
     // optimal one (not the iter-0 greedy one).  The dual-based
     // threshold predicts behaviour at the converged policy.
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 30;
     sddp_opts.convergence_tol = 1e-3;
     // Strict gap-only convergence + min_iterations=3 bootstrap so the
@@ -4004,7 +4005,7 @@ TEST_CASE(  // NOLINT
   }
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 30;
   sddp_opts.convergence_tol = 1e-3;
   sddp_opts.min_iterations = 3;
@@ -4149,7 +4150,7 @@ TEST_CASE(  // NOLINT
     planning.options.sddp_options.low_memory_mode = mode;
     PlanningLP plp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 30;
     sddp_opts.convergence_tol = 1e-3;
     // Strict gap-only convergence + min_iterations=3 bootstrap;
@@ -4395,7 +4396,7 @@ TEST_CASE(  // NOLINT
     }
     PlanningLP plp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 30;
     sddp_opts.convergence_tol = 1e-3;
     // Strict gap-only convergence + min_iterations=3 bootstrap;
@@ -4648,7 +4649,7 @@ TEST_CASE(  // NOLINT
     planning.options.lp_matrix_options.solver_name = pinned_solver;
     PlanningLP plp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 30;
     sddp_opts.convergence_tol = 1e-3;
     // Strict gap-only convergence + min_iterations=3 bootstrap;
@@ -4900,7 +4901,7 @@ TEST_CASE(  // NOLINT
         kProb1, kProb2);
     PlanningLP plp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = 30;
     sddp_opts.convergence_tol = 1e-3;
     sddp_opts.elastic_filter_mode = ElasticFilterMode::single_cut;
@@ -4957,7 +4958,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 10;
   sddp_opts.min_iterations = 2;
   sddp_opts.convergence_tol = 1e-5;
@@ -5016,7 +5017,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
   sddp_opts.enable_api = false;
   sddp_opts.apertures = std::vector<Uid> {};
@@ -5051,7 +5052,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
   sddp_opts.enable_api = false;
   sddp_opts.apertures = std::vector<Uid> {};
@@ -5090,7 +5091,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
   sddp_opts.enable_api = false;
   sddp_opts.apertures = std::vector<Uid> {};
@@ -5129,7 +5130,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning();  // (0.7, 0.3)
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
   sddp_opts.enable_api = false;
   sddp_opts.apertures = std::vector<Uid> {};
@@ -5190,7 +5191,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
   sddp_opts.min_iterations = 1;
   sddp_opts.convergence_tol = 0.01;  // tight tolerance
@@ -5230,7 +5231,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
   sddp_opts.min_iterations = 1;
   sddp_opts.convergence_tol = 0.01;
@@ -5264,7 +5265,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_2scene_3phase_hydro_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 1;
   sddp_opts.enable_api = false;
   sddp_opts.apertures = std::vector<Uid> {};
@@ -5311,7 +5312,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 5;
   sddp_opts.min_iterations = 3;
   sddp_opts.convergence_tol = 1e-5;
@@ -5363,7 +5364,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 10;
   sddp_opts.min_iterations = 1;
   sddp_opts.convergence_tol = 1e-5;
@@ -5438,7 +5439,7 @@ TEST_CASE(  // NOLINT
     auto planning = make_3phase_hydro_planning();
     PlanningLP plp(std::move(planning));
 
-    SDDPOptions sddp_opts;
+    SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
     sddp_opts.max_iterations = kMaxIters;
     sddp_opts.min_iterations = kMinIters;
     sddp_opts.convergence_tol = kPrimaryDisabled;
@@ -5525,7 +5526,7 @@ TEST_CASE("SDDPMethod cut store API surface")  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 5;
   sddp_opts.convergence_tol = 1e-3;
 
@@ -5568,7 +5569,7 @@ TEST_CASE("SDDPMethod alpha lifecycle re-entry after solve")  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 2;
   sddp_opts.convergence_tol = 1e-3;
   SDDPMethod sddp(planning_lp, sddp_opts);
@@ -5596,7 +5597,7 @@ TEST_CASE("SDDPMethod state-var collection idempotency after solve")  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 2;
   sddp_opts.convergence_tol = 1e-3;
   SDDPMethod sddp(planning_lp, sddp_opts);
@@ -5726,7 +5727,7 @@ TEST_CASE(
   auto planning = make_3phase_hydro_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 5;
   opts.convergence_tol = 1e-3;
   SDDPMethod sddp(plp, opts);
@@ -5756,7 +5757,7 @@ TEST_CASE(
   auto planning = make_3phase_hydro_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 5;
   opts.convergence_tol = 1e-3;
   SDDPMethod sddp(plp, opts);
@@ -5783,7 +5784,7 @@ TEST_CASE(
   auto planning = make_3phase_hydro_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 5;
   opts.convergence_tol = 1e-3;
   SDDPMethod sddp(plp, opts);
@@ -5831,7 +5832,7 @@ TEST_CASE("SDDPMethod should_stop — no signal returns false")  // NOLINT
   // constructed instance.
   auto planning = make_3phase_hydro_planning();
   PlanningLP plp(std::move(planning));
-  SDDPMethod sddp(plp);
+  SDDPMethod sddp(plp, gtopt::test::engine_sddp_options());
   CHECK_FALSE(sddp.should_stop());
   CHECK_FALSE(sddp.check_sentinel_stop());
   CHECK_FALSE(sddp.check_api_stop_request());
@@ -5849,7 +5850,7 @@ TEST_CASE("SDDPMethod check_sentinel_stop — reacts to file presence")  // NOLI
       gtopt::test::unique_test_path("test_sddp_sentinel_stop.flag");
   std::filesystem::remove(sentinel);  // ensure absent before construction
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.sentinel_file = sentinel.string();
   SDDPMethod sddp(plp, opts);
 
@@ -5884,7 +5885,7 @@ TEST_CASE(
   auto planning = make_3phase_hydro_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPMethod sddp(plp);
+  SDDPMethod sddp(plp, gtopt::test::engine_sddp_options());
   CHECK(sddp.should_dispatch_update_lp(IterationIndex {0}));
 }
 
@@ -5892,7 +5893,7 @@ TEST_CASE("SDDPMethod update_max_kappa(double) accumulator")  // NOLINT
 {
   auto planning = make_3phase_hydro_planning();
   PlanningLP plp(std::move(planning));
-  SDDPMethod sddp(plp);
+  SDDPMethod sddp(plp, gtopt::test::engine_sddp_options());
   // Drive solve() so the per-(scene, phase) max-kappa vector is sized.
   REQUIRE(sddp.solve().has_value());
 
@@ -5919,7 +5920,7 @@ TEST_CASE("SDDPMethod current_iter_max_kappa is per iteration")  // NOLINT
   // iterations of every cell touched in the current one.
   auto planning = make_3phase_hydro_planning();
   PlanningLP plp(std::move(planning));
-  SDDPMethod sddp(plp);
+  SDDPMethod sddp(plp, gtopt::test::engine_sddp_options());
   REQUIRE(sddp.solve().has_value());
 
   // Iteration indices far beyond the solve() above.
@@ -5973,7 +5974,7 @@ namespace
 /// Shared SDDP options for all 2-scene 10-phase 2-reservoir cut-sharing tests.
 inline auto make_2scene_10phase_2rsv_sddp_opts() -> SDDPOptions
 {
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 30;
   sddp_opts.convergence_tol = 1e-3;
   sddp_opts.elastic_filter_mode = ElasticFilterMode::single_cut;
@@ -6141,7 +6142,7 @@ TEST_CASE("SDDPMethod diagnose_kappa — runs after solve")  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 3;
   opts.convergence_tol = 1e-3;
   SDDPMethod sddp(plp, opts);
@@ -6224,7 +6225,7 @@ namespace
   planning.options.sddp_options.alpha_min = OptReal {0.0};
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 3;
   sddp_opts.min_iterations = 3;
   sddp_opts.convergence_tol = 0.0;
@@ -6378,7 +6379,7 @@ struct ExtraSolver
   planning.options.lp_matrix_options.solver_name = pick_non_mindopt_solver();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 30;
   sddp_opts.min_iterations = 30;
   sddp_opts.convergence_tol = 0.0;
@@ -6749,7 +6750,7 @@ TEST_CASE(  // NOLINT
   planning.options.lp_matrix_options.solver_name = pinned_solver;
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 4;
   sddp_opts.min_iterations = 4;
   sddp_opts.convergence_tol = 0.0;
@@ -6832,7 +6833,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 15;
   sddp_opts.min_iterations = 2;
   sddp_opts.convergence_tol = 1e-6;  // tight → gap-only path unlikely
@@ -6905,7 +6906,7 @@ TEST_CASE(  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions opts_skip;
+  SDDPOptions opts_skip = gtopt::test::engine_sddp_options();
   opts_skip.max_iterations = 10;
   opts_skip.min_iterations = 2;
   opts_skip.convergence_tol = 1e-3;
@@ -6957,7 +6958,7 @@ TEST_CASE("SDDPMethod seed_max_kappa / global_max_kappa")  // NOLINT
   {
     auto planning = make_3phase_hydro_planning();
     PlanningLP planning_lp(std::move(planning));
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.enable_api = false;
     SDDPMethod sddp(planning_lp, opts);
     CHECK(sddp.global_max_kappa() == doctest::Approx(-1.0));
@@ -6967,7 +6968,7 @@ TEST_CASE("SDDPMethod seed_max_kappa / global_max_kappa")  // NOLINT
   {
     auto planning = make_3phase_hydro_planning();
     PlanningLP planning_lp(std::move(planning));
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.enable_api = false;
     SDDPMethod sddp(planning_lp, opts);
     sddp.seed_max_kappa(6.29e5);
@@ -6978,7 +6979,7 @@ TEST_CASE("SDDPMethod seed_max_kappa / global_max_kappa")  // NOLINT
   {
     auto planning = make_3phase_hydro_planning();
     PlanningLP planning_lp(std::move(planning));
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.enable_api = false;
     SDDPMethod sddp(planning_lp, opts);
     // After a positive seed, a negative call must be a no-op.
@@ -6991,7 +6992,7 @@ TEST_CASE("SDDPMethod seed_max_kappa / global_max_kappa")  // NOLINT
   {
     auto planning = make_3phase_hydro_planning();
     PlanningLP planning_lp(std::move(planning));
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.enable_api = false;
     SDDPMethod sddp(planning_lp, opts);
     sddp.seed_max_kappa(-2.0);
@@ -7002,7 +7003,7 @@ TEST_CASE("SDDPMethod seed_max_kappa / global_max_kappa")  // NOLINT
   {
     auto planning = make_3phase_hydro_planning();
     PlanningLP planning_lp(std::move(planning));
-    SDDPOptions opts;
+    SDDPOptions opts = gtopt::test::engine_sddp_options();
     opts.enable_api = false;
     SDDPMethod sddp(planning_lp, opts);
     sddp.seed_max_kappa(1e5);

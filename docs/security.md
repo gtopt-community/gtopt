@@ -773,7 +773,7 @@ CI stays light (HiGHS only); the sanitizer and fuzzing stages are local.
   pinned by commit SHA (`python tools/generate_sbom.py --check-pins`
   enforces it); the shipped HiGHS, the gtopt fork
   [gtopt-community/HiGHS-dse](https://github.com/gtopt-community/HiGHS-dse)
-  tag `gtopt-1.16.1-dse.8`, is pinned in one place (`tools/highs_pin.sh`;
+  tag `gtopt-1.16.1-dse.9`, is pinned in one place (`tools/highs_pin.sh`;
   `install.sh` carries a tested copy) and checked against its commit
   after the clone (CI, the release, the sealed dependencies and
   `install.sh`); the release smoke test checks that the packaged

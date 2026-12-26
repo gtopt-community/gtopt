@@ -26,6 +26,7 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/sha256.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -58,7 +59,7 @@ auto cal_make_source_planning(const fs::path& dir) -> Planning
 auto cal_solve_source(PlanningLP& plp, const fs::path& dir)
     -> std::vector<StoredCut>
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 10;
   opts.convergence_tol = 1e-9;
   opts.enable_api = false;

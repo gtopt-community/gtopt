@@ -478,6 +478,28 @@ def test_cluster_units_existing_and_candidates(workbook: Path) -> None:
     ] == ["g_coal"]
 
 
+def test_reserve_ramp_coupling(workbook: Path) -> None:
+    """--reserve-ramp-coupling writes the delivery time on every unit."""
+    data = read_workbook(workbook)
+
+    def minutes(opts: CaseOptions) -> set[float | None]:
+        ucs = build_case(data, opts)["system"]["commitment_array"]
+        return {c.get("reserve_ramp_minutes") for c in ucs}
+
+    assert minutes(CaseOptions()) == {None}
+    assert minutes(CaseOptions(reserve_ramp_coupling=True)) == {5.0}
+    assert minutes(CaseOptions(reserve_ramp_coupling=True, reserve_minutes=0.0)) == {
+        None
+    }
+    flags = [str(workbook), "--check-options", "--reserve-ramp-coupling"]
+    with pytest.raises(SystemExit) as ok:
+        main(flags)
+    assert ok.value.code == 0
+    with pytest.raises(SystemExit) as bad:
+        main([*flags, "--reserve-minutes", "0"])
+    assert bad.value.code != 0
+
+
 def test_reserve_limited_by_ramp_and_energy(workbook: Path) -> None:
     """Offers are what a unit ramps in tau minutes; storage also needs energy."""
     from dataclasses import replace

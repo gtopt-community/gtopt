@@ -59,8 +59,8 @@ curl -fsSL https://raw.githubusercontent.com/gtopt-community/gtopt/master/instal
 curl -fsSL .../install.sh | bash -s -- --python          # + Python tools
 curl -fsSL .../install.sh | bash -s -- --system          # /opt/gtopt (sudo)
 curl -fsSL .../install.sh | bash -s -- --no-shell-setup  # rc left alone
-curl -fsSL .../install.sh | bash -s -- --prefix ~/opt/gtopt-1.5.0  # side install: rc left alone
-curl -fsSL .../install.sh | bash -s -- --prefix ~/opt/gtopt-1.5.0 --shell-setup rc  # ... and make it the default
+curl -fsSL .../install.sh | bash -s -- --prefix ~/opt/gtopt-1.5.1  # side install: rc left alone
+curl -fsSL .../install.sh | bash -s -- --prefix ~/opt/gtopt-1.5.1 --shell-setup rc  # ... and make it the default
 curl -fsSL .../install.sh | bash -s -- --all       # every repository, from source
 curl -fsSL .../install.sh | bash -s -- --help      # all options
 curl -fsSL .../install.sh | bash -s -- --dry-run   # show the plan only
@@ -513,12 +513,12 @@ forward pass).  Distribution packages (`libhighs-dev`,
 Ubuntu 25.04+ / Debian 13) are built without HiPO and are upstream
 HiGHS, so they are not used; build the pinned fork from source.
 
-**The HiGHS gtopt ships: the gtopt fork, `gtopt-1.16.1-dse.8`.**  Since
+**The HiGHS gtopt ships: the gtopt fork, `gtopt-1.16.1-dse.9`.**  Since
 1.5.0 every release tarball, sealed package, `install.sh` build and CI
 job uses [`gtopt-community/HiGHS-dse`](https://github.com/gtopt-community/HiGHS-dse)
 (MIT, like upstream [ERGO-Code/HiGHS](https://github.com/ERGO-Code/HiGHS)),
-tag `gtopt-1.16.1-dse.8`, commit
-`b82917cea8ae81c47f1021ddfbe10edb08ad670c`: HiGHS 1.16.1 plus DSE weight
+tag `gtopt-1.16.1-dse.9`, commit
+`524937470e126d407b8931796990d31327837864`: HiGHS 1.16.1 plus DSE weight
 carry-over (default off), the MIP user interrupt forwarded to the
 inner LP solves and the adaptive HiPO engine (docs/usage.md "HiGHS DSE fork").  The pin lives in ONE
 file, `tools/highs_pin.sh`, read by `tools/build_highs_hipo.sh`,
@@ -529,22 +529,22 @@ file, `tools/highs_pin.sh`, read by `tools/build_highs_hipo.sh`,
 the pinned commit (a moved tag fails the build).
 
 Easiest: `bash tools/build_highs_hipo.sh --fork pinned` (into
-`~/opt/highs-1.16.1-dse.8-b2`, the prefix of the pinned build recipe
+`~/opt/highs-1.16.1-dse.9-b2`, the prefix of the pinned build recipe
 `HIGHS_RECIPE`: commit-verified clone, HiPO + OpenBLAS linked in,
 g++-15 when installed; `tools/setup_sandbox.sh` and `install.sh` do the
 same).  By hand:
 
 ```bash
-git clone --depth 1 --branch gtopt-1.16.1-dse.8 \
+git clone --depth 1 --branch gtopt-1.16.1-dse.9 \
   https://github.com/gtopt-community/HiGHS-dse.git ~/tmp/HiGHS
-git -C ~/tmp/HiGHS rev-parse HEAD   # b82917cea8ae81c47f1021ddfbe10edb08ad670c
+git -C ~/tmp/HiGHS rev-parse HEAD   # 524937470e126d407b8931796990d31327837864
 cmake -S ~/tmp/HiGHS -B ~/tmp/HiGHS/build \
   -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_SHARED_LIBS=ON -DFAST_BUILD=ON -DBUILD_TESTING=OFF \
   -DHIPO=ON -DHIGHS_WITH_GTLU=ON -DBUILD_OPENBLAS=ON -DBUILD_STATIC_LIBS=ON \
   "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,--exclude-libs,libopenblas.a" \
   -DCMAKE_INSTALL_LIBDIR=lib \
-  -DCMAKE_INSTALL_PREFIX=$HOME/opt/highs-1.16.1-dse.8-b2
+  -DCMAKE_INSTALL_PREFIX=$HOME/opt/highs-1.16.1-dse.9-b2
 cmake --build ~/tmp/HiGHS/build -j$(nproc)
 cmake --install ~/tmp/HiGHS/build
 # drop OpenBLAS's own install files: nothing links them (see below)
@@ -557,10 +557,10 @@ Verify:
 
 ```bash
 # rc 0 = the pinned fork with HiPO; prints "DSE fork with HiPO" + githash
-bash tools/build_highs_hipo.sh --check ~/opt/highs-1.16.1-dse.8-b2 --fork pinned
-grep -E '#define (HIPO|HIGHS_GITHASH)' ~/opt/highs-1.16.1-dse.8-b2/include/highs/HConfig.h
+bash tools/build_highs_hipo.sh --check ~/opt/highs-1.16.1-dse.9-b2 --fork pinned
+grep -E '#define (HIPO|HIGHS_GITHASH)' ~/opt/highs-1.16.1-dse.9-b2/include/highs/HConfig.h
 # no output: OpenBLAS is linked in, no shared libopenblas.so.0
-ldd ~/opt/highs-1.16.1-dse.8-b2/lib/libhighs_extras.so | grep openblas
+ldd ~/opt/highs-1.16.1-dse.9-b2/lib/libhighs_extras.so | grep openblas
 ```
 
 **HiPO (parallel interior point).**  `-DHIPO=ON` builds HiGHS's
@@ -627,7 +627,7 @@ instrumented HiGHS exists to see races of HiGHS's own MIP workers; an
 OpenBLAS thread pool built without TSan instrumentation would only add
 false reports.  TSan barrier runs therefore use IPX.
 
-**Reference version: HiGHS 1.16.1 (the fork `gtopt-1.16.1-dse.8`).**
+**Reference version: HiGHS 1.16.1 (the fork `gtopt-1.16.1-dse.9`).**
 CI (`ubuntu.yml`, via `.github/actions/install-highs`; its cache key
 names the fork tag and commit) builds exactly this tag with HiPO, and
 `install.sh` builds it unless the install prefix already holds it (a
@@ -718,7 +718,7 @@ pacman -S --needed git mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,openblas}
 git clone --depth 1 --branch "$HIGHS_FORK_TAG" "$HIGHS_FORK_URL" HiGHS-dse
 test "$(git -C HiGHS-dse rev-parse HEAD)" = "$HIGHS_FORK_COMMIT"
 git -C HiGHS-dse tag -d "$HIGHS_FORK_TAG"   # githash = the commit
-git -C HiGHS-dse config core.abbrev 9       # b82917cea, as on Linux
+git -C HiGHS-dse config core.abbrev 9       # 524937470, as on Linux
 cmake -S HiGHS-dse -B HiGHS-dse/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_SHARED_LIBS=ON -DFAST_BUILD=ON -DBUILD_TESTING=OFF \
   -DHIPO=ON -DBUILD_OPENBLAS=OFF -DUSE_CMAKE_FIND_BLAS=ON -DBLA_VENDOR=OpenBLAS \
@@ -736,7 +736,7 @@ Configure gtopt with `cmake -S all --preset windows-msys2
 `gtopt.exe` and `gtoptTests.exe` (`cmake_local/WindowsRuntimeDlls.cmake`;
 plugins never load DLLs through `PATH`).  `gtopt.exe --version` then
 names the HiGHS build, e.g. `HiGHS 1.16.1 (gtopt-community/HiGHS-dse
-gtopt-1.16.1-dse.8, githash b82917cea, HiPO)`.
+gtopt-1.16.1-dse.9, githash 524937470, HiPO)`.
 
 The same recipe cross-compiles from Linux with the clang MinGW
 toolchain file (`--toolchain cmake_local/toolchains/mingw-w64-clang-msys2.cmake`,
@@ -920,11 +920,11 @@ cmake -S standalone -B build -DHIGHS_ROOT_DIR=$HOME/.local
 ```
 
 gtopt pins HiGHS to `GTOPT_HIGHS_PIN_VERSION` (1.16.1, the version the
-fork `gtopt-1.16.1-dse.8` CI builds in `.github/actions/install-highs`
+fork `gtopt-1.16.1-dse.9` CI builds in `.github/actions/install-highs`
 reports, and the goldens are generated with).  `HIGHS_ROOT_DIR` defaults
 to `$HIGHS_ROOT_DIR`, else the newest `~/opt/highs-1.16.1-dse.<N>[-b<M>]`
-with HiPO (natural order, so the pinned recipe's `highs-1.16.1-dse.8-b2`
-wins over an old-layout `highs-1.16.1-dse.8`), else `~/opt/highs-1.16.1-hipo` / `~/opt/highs-1.16.1` when they
+with HiPO (natural order, so the pinned recipe's `highs-1.16.1-dse.9-b2`
+wins over an old-layout `highs-1.16.1-dse.9`), else `~/opt/highs-1.16.1-hipo` / `~/opt/highs-1.16.1` when they
 exist, else `/opt/highs`.  Configuring
 against any other HiGHS version is an error, because another HiGHS can
 end on another optimal vertex of a degenerate LP and fail the dual/cost

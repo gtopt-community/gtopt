@@ -56,6 +56,7 @@
 #include <gtopt/validate_planning.hpp>
 
 #include "json_parse_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "test_paths.hpp"
 
@@ -823,7 +824,7 @@ TEST_CASE("Controllable PST - multi-phase SDDP matches monolithic")  // NOLINT
   }
 
   PlanningLP planning_lp(make());
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 30;
   sddp_opts.convergence_tol = 1e-5;
   SDDPMethod sddp(planning_lp, sddp_opts);

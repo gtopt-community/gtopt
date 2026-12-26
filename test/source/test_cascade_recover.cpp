@@ -61,6 +61,7 @@
 #include <gtopt/sddp_enums.hpp>
 
 #include "cascade_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -144,7 +145,7 @@ auto make_two_level_cascade() -> CascadeOptions
 auto make_base_opts(const std::string& cuts_output_file,
                     RecoveryMode recovery_mode) -> SDDPOptions
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 4;
   opts.convergence_tol = 0.01;
   opts.apertures = std::vector<Uid> {};

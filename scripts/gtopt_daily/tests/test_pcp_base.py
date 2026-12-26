@@ -15,6 +15,7 @@ from gtopt_daily.builder import BuildOptions, build_case
 from gtopt_daily.calendar import LayoutOptions
 from gtopt_daily.names import DEFAULT_ALIASES, match_names
 from gtopt_daily.pcp_base import (
+    expand_split_refs,
     Grid,
     IsolationNetworks,
     PcpBaseReport,
@@ -488,6 +489,14 @@ def test_split_plant_turbines_waterway_and_capacity() -> None:
     pfs = [f["turbine"] for f in base["reservoir_production_factor_array"]]
     assert pfs == ["T", "T_P2", "T_P3"]
     assert len({t["uid"] for t in base["turbine_array"]}) == 6
+    # A row that named the plant counts every unit of it.
+    text = "x = -turbine('T').flow + waterway(\"W\").flow + turbine('S').flow"
+    assert expand_split_refs(text, rec) == (
+        "x = -(turbine('T').flow + turbine('T_P2').flow + turbine('T_P3').flow)"
+        " + (waterway('W').flow + waterway('W_P2').flow + waterway('W_P3').flow)"
+        " + turbine('S').flow"
+    )
+    assert expand_split_refs("turbine('Q').generation", rec).endswith("generation")
     assert rec["P"]["units"]["P2"]["turbine"] == "T_P2"
 
 
@@ -1019,3 +1028,12 @@ def test_later_battery_power_from_plp_service_date() -> None:
 def test_later_battery_power_without_batteries() -> None:
     out, rep = _later_bats([], [], {}, {})
     assert not out and not rep.notes
+
+
+def test_volume_map_of_a_cyclic_pond() -> None:
+    """A cyclic pond of the PCP has no initial volume."""
+    pond = {"name": "PANGUE", "emin": 10.0, "emax": 14.0}
+    plp = {"name": "PANGUE", "emin": 0.0, "emax": 4.0, "eini": 1.0}
+    out = volume_map({"reservoir_array": [pond]}, {"reservoir_array": [plp]}, None)
+    assert out["PANGUE"]["frame"] == "useful"
+    assert out["PANGUE"]["b"] == pytest.approx(10.0)

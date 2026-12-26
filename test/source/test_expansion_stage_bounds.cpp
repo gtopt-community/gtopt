@@ -33,6 +33,7 @@
 #include <gtopt/system_lp.hpp>
 
 #include "require_value.hpp"
+#include "sddp_engine_test_options.hpp"
 
 using namespace gtopt;
 
@@ -240,7 +241,7 @@ TEST_CASE(  // NOLINT
                     {"uid": 2, "first_stage": 1, "count_stage": 1}])",
   })));
 
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 20;
   opts.convergence_tol = 1.0e-9;
   opts.stationary_tol = 0.0;
@@ -618,7 +619,9 @@ TEST_CASE(  // NOLINT
   for (const auto& block : stage1.blocks()) {
     const auto ucol = uc.lookup_status_col(scenario, stage1, block.uid());
     REQUIRE(ucol.has_value());
-    CHECK(li.get_col_upp()[*ucol] == doctest::Approx(0.0));
-    CHECK(li.get_col_sol()[*ucol] == doctest::Approx(0.0));
+    if (ucol) {
+      CHECK(li.get_col_upp()[*ucol] == doctest::Approx(0.0));
+      CHECK(li.get_col_sol()[*ucol] == doctest::Approx(0.0));
+    }
   }
 }

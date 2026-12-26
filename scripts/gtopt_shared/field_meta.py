@@ -1753,6 +1753,16 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             None,
         ),
         (
+            "reserve_ramp_minutes",
+            _J_NUM,
+            False,
+            "Delivery time of the scheduled reserve [min]: the hourly ramp "
+            "used within that time plus the reserve stay within the unit's "
+            "ramp (``ramp_up`` / ``ramp_down``). Unset (default): no coupling "
+            "beyond the ramp rows.",
+            None,
+        ),
+        (
             "commitment_breaks",
             _J_ARR,
             False,
@@ -6365,6 +6375,14 @@ FIELD_META: dict[str, list[tuple[str, str, bool, str, Any]]] = {
             False,
             "Per-stage close without a state variable: equal (default), le "
             "or none; one name or one per active stage",
+            None,
+        ),
+        (
+            "periodic_bounds",
+            _J_STR_OR_ARR,
+            False,
+            "Cycles of a periodic stage that hold the volume limits: "
+            "first_last, last or none; one name or one per active stage",
             None,
         ),
         (

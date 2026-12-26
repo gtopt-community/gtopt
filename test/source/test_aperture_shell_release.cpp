@@ -41,6 +41,7 @@
 #include <gtopt/sddp_method.hpp>
 #include <gtopt/state_codec.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -144,7 +145,7 @@ struct AsrRun
     -> AsrRun
 {
   PlanningLP plp(asr_planning(storage, out_dir));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 4;
   opts.min_iterations = 4;
   opts.convergence_tol = 0.0;

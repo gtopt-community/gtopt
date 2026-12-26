@@ -34,6 +34,7 @@
 #include <gtopt/sddp_options.hpp>
 
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -128,7 +129,7 @@ TEST_CASE(  // NOLINT
   t::add_flood_aperture(planning);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions o;
+  SDDPOptions o = gtopt::test::engine_sddp_options();
   o.max_iterations = 2;
   o.convergence_tol = 1e-4;
   o.enable_api = false;

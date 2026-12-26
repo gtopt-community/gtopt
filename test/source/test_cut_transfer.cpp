@@ -41,6 +41,7 @@
 #include <gtopt/sddp_method.hpp>
 
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -133,7 +134,7 @@ auto ct_write_system_file(const System& sys, std::string_view tag)
 
 auto ct_sddp_opts(int iters) -> SDDPOptions
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = iters;
   opts.convergence_tol = 1e-6;
   opts.apertures = std::vector<Uid> {};

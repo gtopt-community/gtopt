@@ -25,6 +25,7 @@
 
 #include <gtopt/as_label.hpp>
 #include <gtopt/build_info.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/cut_audit_lp.hpp>
 #include <gtopt/cut_coeff_filter.hpp>
 #include <gtopt/future_cost_lp.hpp>
@@ -67,10 +68,16 @@ auto install_monolithic_boundary_cuts(PlanningLP& planning_lp)
   // `apply_future_cost_config`, the same mapping SDDPMethod uses.
   const auto* future_cost = active_future_cost(planning_lp);
   SDDPOptions bc_opts;
+  // The monolithic LP installs every coefficient of a boundary cut: the
+  // SDDP filter `sddp_options.cut_coeff_eps` does not apply here.
+  bc_opts.cut_coeff_eps = 0.0;
   if (future_cost != nullptr) {
     apply_future_cost_config(*future_cost, bc_opts);
   }
-  if (future_cost != nullptr && future_cost->use_user_alpha.value_or(false)) {
+  if (future_cost != nullptr
+      && future_cost->use_user_alpha.value_or(
+          DefaultRef<Bool> {"future-cost", "use-user-alpha"}))
+  {
     // User-overridable FCF: the modeller's α DecisionVariable + UserConstraint
     // rows already carry the recourse; the boundary-cut FCF must be absent.
     if (!bc_opts.boundary_cuts_file.empty()) {
@@ -636,15 +643,14 @@ auto MonolithicMethod::solve(PlanningLP& planning_lp, const SolverOptions& opts)
     // ── Kappa threshold checking ──
     {
       const auto& sim = planning_lp.planning().simulation;
-      const auto kappa_mode =
-          sim.kappa_warning.value_or(KappaWarningMode::warn);
+      const auto kappa_mode = sim.kappa_warning.value_or(
+          DefaultRef<KappaWarningMode> {"simulation", "kappa-warning"});
       // kappa_mode = off everywhere: no kappa read, no kappa log.
       if (kappa_mode != KappaWarningMode::none
           && planning_lp.options().kappa_enabled())
       {
-        constexpr double default_kappa_threshold = 1e9;
-        const double threshold =
-            sim.kappa_threshold.value_or(default_kappa_threshold);
+        const double threshold = sim.kappa_threshold.value_or(
+            DefaultRef<double> {"simulation", "kappa-threshold"});
         double max_kappa = -1.0;
         for (auto&& [si, phase_systems_ref] :
              enumerate<SceneIndex>(planning_lp.systems()))

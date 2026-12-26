@@ -28,6 +28,7 @@
 #include <sys/stat.h>
 
 #include "minisign_test_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 #include "tmp_dir_helpers.hpp"
 
@@ -306,7 +307,7 @@ namespace
 {
   planning.options.method = MethodType::sddp;
   PlanningLP planning_lp(std::move(planning));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 30;
   opts.convergence_tol = 1e-9;
   opts.enable_api = false;

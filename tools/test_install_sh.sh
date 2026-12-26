@@ -520,8 +520,8 @@ mkhighs() {  # mkhighs ROOT MAJOR MINOR PATCH [HIPO [GITHASH]]
 }
 hpfx="$work/hpfx" hgood="$work/highs-1.16.1"
 mkhighs "$hpfx" 1 13 1
-# The pinned gtopt fork (dse.8: githash b82917cea).
-mkhighs "$hgood" 1 16 1 hipo b82917cea
+# The pinned gtopt fork (dse.9: githash 524937470).
+mkhighs "$hgood" 1 16 1 hipo 524937470
 hdry() {  # hdry [VAR=value ...] -- <installer options>  (source build, no deps)
   local -a envs=()
   while [[ $1 != -- ]]; do envs+=("$1"); shift; done
@@ -585,7 +585,7 @@ mkhighs "$hup" 1 16 1 hipo ae2dc9e
 out=$(ih 1 "$hpfx" HIGHS_ROOT_DIR="$hup")
 check "install_highs: explicit upstream root used as asked" "$out" "^WANT=$hup$"
 check "install_highs: explicit upstream root warns" "$out" \
-  'not the gtopt HiGHS fork gtopt-1\.16\.1-dse\.8 \(githash ae2dc9e\)'
+  'not the gtopt HiGHS fork gtopt-1\.16\.1-dse\.9 \(githash ae2dc9e\)'
 out=$(ih 0 "$hpfx" HIGHS_ROOT_DIR="$work/no-highs-here")
 check "install_highs: explicit root without HiGHS fails" "$out" 'holds no HiGHS'
 out=$(ih 1 "$hgood")
@@ -593,32 +593,32 @@ check "install_highs: pinned HiGHS in the prefix kept" "$out" 'already installed
 check "install_highs: prefix HiGHS is the wanted one" "$out" "^WANT=$hgood$"
 out=$(ih 1 "$hpfx")
 check "install_highs: stale prefix HiGHS rebuilt" "$out" \
-  'Building HiGHS gtopt-1\.16\.1-dse\.8 \(gtopt fork dse\.8 of HiGHS 1\.16\.1\) with HiPO from source'
+  'Building HiGHS gtopt-1\.16\.1-dse\.9 \(gtopt fork dse\.9 of HiGHS 1\.16\.1\) with HiPO from source'
 check "install_highs: clones the fork tag, not upstream" "$out" \
-  'git clone .*--branch gtopt-1\.16\.1-dse\.8 https://github\.com/gtopt-community/HiGHS-dse\.git'
+  'git clone .*--branch gtopt-1\.16\.1-dse\.9 https://github\.com/gtopt-community/HiGHS-dse\.git'
 check "install_highs: never clones upstream HiGHS" "$out" 'ERGO-Code' !
 check "install_highs: rebuilt into the prefix is the wanted one" "$out" "^WANT=$hpfx$"
 # A fork build that kept the annotated tag reports it as its githash.
 htag="$work/highs-fork-tag"
-mkhighs "$htag" 1 16 1 hipo gtopt-1.16.1-dse.8
+mkhighs "$htag" 1 16 1 hipo gtopt-1.16.1-dse.9
 out=$(ih 1 "$htag")
 check "install_highs: fork prefix with the tag as githash kept" "$out" 'already installed in'
 # A too-short or non-hex githash is never taken for the pinned commit.
 hshort="$work/highs-short"
 mkhighs "$hshort" 1 16 1 hipo e74a
 out=$(ih 1 "$hshort")
-check "install_highs: 4-char githash is not the fork" "$out" 'Building HiGHS gtopt-1\.16\.1-dse\.8'
+check "install_highs: 4-char githash is not the fork" "$out" 'Building HiGHS gtopt-1\.16\.1-dse\.9'
 # Upstream 1.16.1 with HiPO in the prefix: not the fork, rebuilt.
 out=$(ih 1 "$hup")
 check "install_highs: upstream HiGHS in the prefix rebuilt as the fork" "$out" \
-  'Building HiGHS gtopt-1\.16\.1-dse\.8'
+  'Building HiGHS gtopt-1\.16\.1-dse\.9'
 check "install_highs: upstream prefix -> prefix wanted" "$out" "^WANT=$hup$"
 # HiPO is required (1.4.0): a pinned HiGHS without it is never accepted.
 hnohipo="$work/highs-nohipo"
 mkhighs "$hnohipo" 1 16 1
 out=$(ih 1 "$hnohipo")
 check "install_highs: pinned prefix HiGHS without HiPO rebuilt" "$out" \
-  'Building HiGHS gtopt-1\.16\.1-dse\.8 .*with HiPO from source'
+  'Building HiGHS gtopt-1\.16\.1-dse\.9 .*with HiPO from source'
 out=$(ih 0 "$hpfx" HIGHS_ROOT_DIR="$hnohipo")
 check "install_highs: explicit root without HiPO fails" "$out" 'without HiPO'
 check "install_highs: explicit root without HiPO, no build" "$out" 'git clone' !

@@ -50,6 +50,7 @@
 #include <gtopt/as_label.hpp>
 #include <gtopt/battery.hpp>
 #include <gtopt/build_info.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/bus.hpp>
 #include <gtopt/commitment.hpp>
 #include <gtopt/commitment_guard.hpp>
@@ -2039,8 +2040,11 @@ void PlanningLP::auto_scale_theta(Planning& planning)
           [](const auto& name)
           { return enum_from_name<LineImpedanceUnits>(name); })
       == LineImpedanceUnits::pu;
-  const double sys_base = mo.ac_check_base_mva.value_or(100.0) > 0.0
-      ? mo.ac_check_base_mva.value_or(100.0)
+  const double sys_base = mo.ac_check_base_mva.value_or(
+                              DefaultRef<Real> {"model", "ac-check-base-mva"})
+          > 0.0
+      ? mo.ac_check_base_mva.value_or(
+            DefaultRef<Real> {"model", "ac-check-base-mva"})
       : 100.0;
   const double pu_base = pu_on_system_base ? sys_base : 1.0;
   // LinDistFlow branches (every line under the plain LinDistFlow model,
@@ -2238,7 +2242,9 @@ void PlanningLP::auto_scale_theta(Planning& planning)
     const double median_x_tau = (n % 2 == 0)
         ? (x_taus[(n / 2) - 1] + x_taus[n / 2]) / 2.0
         : x_taus[n / 2];
-    if (!no_auto_scale && opts.lp_matrix_options.kvl_row_scale.value_or(false)
+    if (!no_auto_scale
+        && opts.lp_matrix_options.kvl_row_scale.value_or(
+            DefaultRef<Bool> {"lp-matrix", "kvl-row-scale"})
         && !opts.lp_matrix_options.kvl_x_ref.has_value())
     {
       opts.lp_matrix_options.kvl_x_ref = median_x_tau;
@@ -4573,11 +4579,10 @@ void PlanningLP::write_out()
   // cpu_factor=1.0 (NOT the SDDP pool's 4.0) is deliberate.  Arrow's
   // default memory pool and parquet encoders are not lock-free; more
   // threads in flight cause pathological contention (observed on
-  // a large hydrothermal case: 80 threads → oc.write 60 s per cell; 40 threads was
-  // better, but 20 threads should reduce contention further while
-  // still using every physical core).
-  // Forward `--memory-limit` through the same path as every other
-  // pool so the 60 GB RSS cap is honoured during write_out.
+  // a large hydrothermal case: 80 threads → oc.write 60 s per cell; 40 threads
+  // was better, but 20 threads should reduce contention further while still
+  // using every physical core). Forward `--memory-limit` through the same path
+  // as every other pool so the 60 GB RSS cap is honoured during write_out.
   //
   // History on cpu_factor (measured on 2-year case, Release build,
   // gtopt_28 vs gtopt_29):
@@ -4586,8 +4591,8 @@ void PlanningLP::write_out()
   //     SLOWER per cell despite avg per-task CPU climbing from 55 %
   //     → 95 %).  The extra concurrency hits the Arrow memory-pool /
   //     parquet encoder contention noted in the 2026-05-12 comment
-  //     above on a large hydrothermal case and dominates the marginal parallelism
-  //     gain.  Confirmed that 1.0 is the sweet spot for this code
+  //     above on a large hydrothermal case and dominates the marginal
+  //     parallelism gain.  Confirmed that 1.0 is the sweet spot for this code
   //     path: the per-task CPU "headroom" at 1.0 is I/O wait that
   //     the parquet encoder uses internally — adding more pool
   //     threads on top just queues them on Arrow's locks.
@@ -4885,7 +4890,8 @@ std::expected<void, Error> PlanningLP::resolve_scene_phases(
   SPDLOG_DEBUG("  Solving scene {} ({} phase(s))", scene_index, num_phases);
 
   // Configure per-scene/phase solver log files when detailed mode is active
-  const auto log_mode = lp_opts.log_mode.value_or(SolverLogMode::nolog);
+  const auto log_mode = lp_opts.log_mode.value_or(
+      DefaultRef<SolverLogMode> {"solver", "log-mode"});
   const auto log_dir = m_options_.log_directory();
 
   // First cell of this scene that stopped at a limit (time / node /

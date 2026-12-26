@@ -37,6 +37,7 @@
 #include <gtopt/sddp_types.hpp>
 
 #include "require_value.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -86,7 +87,7 @@ TEST_CASE("SDDPMethod::bound_alpha — live backend: 0/+∞ → -DblMax/+DblMax"
   auto planning = make_nphase_simple_hydro_planning(3);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 0;  // skip training — only need init
   sddp_opts.enable_api = false;
 
@@ -151,7 +152,7 @@ TEST_CASE("SDDPMethod::bound_alpha — last phase has α and can be unbounded")
   auto planning = make_nphase_simple_hydro_planning(3);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 0;
   sddp_opts.enable_api = false;
 
@@ -205,7 +206,7 @@ TEST_CASE(
   auto planning = make_nphase_simple_hydro_planning(3);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 0;
   sddp_opts.low_memory_mode = LowMemoryMode::compress;
   sddp_opts.memory_codec = CompressionCodec::uncompressed;
@@ -267,7 +268,7 @@ TEST_CASE(
   auto planning = make_nphase_simple_hydro_planning(3);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 0;
   sddp_opts.low_memory_mode = LowMemoryMode::compress;
   sddp_opts.memory_codec = CompressionCodec::uncompressed;
@@ -310,7 +311,7 @@ TEST_CASE(
   auto planning = make_nphase_simple_hydro_planning(3);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 0;
   sddp_opts.low_memory_mode = LowMemoryMode::compress;
   sddp_opts.memory_codec = CompressionCodec::uncompressed;
@@ -429,7 +430,7 @@ TEST_CASE(
   auto planning = make_nphase_simple_hydro_planning(3);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 3;
   sddp_opts.convergence_tol = 1e-6;
   sddp_opts.enable_api = false;
@@ -458,7 +459,7 @@ TEST_CASE("SDDPMethod::solve can be re-entered on the same instance")
   auto planning = make_nphase_simple_hydro_planning(3);
   PlanningLP plp(std::move(planning));
 
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 2;
   sddp_opts.convergence_tol = 1e-6;
   sddp_opts.enable_api = false;

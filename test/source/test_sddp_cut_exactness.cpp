@@ -59,6 +59,8 @@
 #include <gtopt/sddp_types.hpp>
 #include <unistd.h>
 
+#include "sddp_engine_test_options.hpp"
+
 using namespace gtopt;
 
 namespace
@@ -639,7 +641,7 @@ struct ExactSddpRun
 
 [[nodiscard]] auto sddp_options(int max_iterations) -> SDDPOptions
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = max_iterations;
   opts.convergence_tol = 1.0e-9;
   opts.cut_sharing = CutSharingMode::none;

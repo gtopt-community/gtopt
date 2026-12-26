@@ -15,6 +15,7 @@
 #include <gtopt/json/json_planning.hpp>
 #include <gtopt/planning_options_lp.hpp>
 
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -33,7 +34,7 @@ TEST_CASE("Cascade level aperture semantics")  // NOLINT
 
   SUBCASE("empty apertures = pure Benders")
   {
-    SDDPOptions base;
+    SDDPOptions base = gtopt::test::engine_sddp_options();
     base.max_iterations = 5;
     base.convergence_tol = 0.01;
     // base has no apertures (nullopt)
@@ -62,7 +63,7 @@ TEST_CASE("Cascade level aperture semantics")  // NOLINT
 
   SUBCASE("nullopt apertures inherits from base/per-phase")
   {
-    SDDPOptions base;
+    SDDPOptions base = gtopt::test::engine_sddp_options();
     base.max_iterations = 5;
     base.convergence_tol = 0.01;
     base.apertures = std::vector<Uid> {};  // base = no apertures
@@ -99,7 +100,7 @@ TEST_CASE("Cascade 2-level with optimality cut inheritance")  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.max_iterations = 20;
   base.convergence_tol = 0.01;
   base.apertures = std::vector<Uid> {};
@@ -152,7 +153,7 @@ TEST_CASE("Cascade reuses LP when model_options absent")  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.max_iterations = 20;
   base.convergence_tol = 0.01;
   base.apertures = std::vector<Uid> {};
@@ -198,7 +199,7 @@ TEST_CASE("Cascade 3-level mixed transitions")  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.max_iterations = 20;
   base.convergence_tol = 0.01;
   base.apertures = std::vector<Uid> {};
@@ -268,7 +269,7 @@ TEST_CASE("Cascade 5-phase with dual threshold cut filter")  // NOLINT
   auto planning = make_5phase_reservoir_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.max_iterations = 20;
   base.convergence_tol = 0.01;
   base.apertures = std::vector<Uid> {};
@@ -321,7 +322,7 @@ TEST_CASE("Cascade global convergence_tol applies to all levels")  // NOLINT
   auto planning = make_3phase_hydro_planning();
   PlanningLP planning_lp(std::move(planning));
 
-  SDDPOptions base;
+  SDDPOptions base = gtopt::test::engine_sddp_options();
   base.max_iterations = 20;
   base.convergence_tol = 1e-6;  // very tight
   base.apertures = std::vector<Uid> {};

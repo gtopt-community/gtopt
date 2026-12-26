@@ -44,6 +44,7 @@
 #include <gtopt/sddp_types.hpp>
 
 #include "cut_oracle_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -254,7 +255,7 @@ constexpr double cut_oracle_wet_cap_optimum = 212.0;  // USD
 [[nodiscard]] SDDPOptions cut_oracle_wet_cap_opts(
     ApertureInfeasibilityMode mode, int after_drops)
 {
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 8;
   opts.convergence_tol = 1.0e-6;
   opts.enable_api = false;
@@ -341,7 +342,7 @@ TEST_SUITE("sddp_validity")
     SUBCASE("default options")
     {
       PlanningLP plp(cut_oracle_make_wet_cap_planning());
-      SDDPOptions opts;
+      SDDPOptions opts = gtopt::test::engine_sddp_options();
       opts.max_iterations = 8;
       opts.convergence_tol = 1.0e-6;
       opts.enable_api = false;

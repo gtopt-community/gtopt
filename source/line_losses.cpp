@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/constraint_names.hpp>
 #include <gtopt/cost_helper.hpp>
 #include <gtopt/gtopt_main.hpp>
@@ -95,7 +96,7 @@ constexpr LineLossesMode resolve_adaptive_dynamic(
 std::optional<LineLossesMode> explicit_global_mode(const ModelOptions& mo)
 {
   if (!mo.use_line_losses.has_value() && !mo.line_losses_mode.has_value()
-      && !mo.lossless.value_or(false))
+      && !mo.lossless.value_or(DefaultRef<Bool> {"model", "lossless"}))
   {
     return std::nullopt;
   }
@@ -125,7 +126,8 @@ LossPrecedence check_precedence(std::span<const Line> lines,
 {
   LossPrecedence out {};
   const auto forced = explicit_global_mode(mo);
-  const bool override_on = mo.lossless.value_or(false)
+  const bool override_on =
+      mo.lossless.value_or(DefaultRef<Bool> {"model", "lossless"})
       || mo.line_losses_override.value_or(
           PlanningOptionsLP::default_line_losses_override);
   const auto global = PlanningOptionsLP::line_losses_mode_of(mo);

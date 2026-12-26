@@ -70,6 +70,7 @@
 #include <gtopt/utils.hpp>
 
 #include "json_parse_helpers.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "tmp_dir_helpers.hpp"
 
 using namespace gtopt;
@@ -369,7 +370,7 @@ void attach_future_cost(Planning& planning,
 [[nodiscard]] double sddp_upper_bound(Planning planning, int max_iterations)
 {
   PlanningLP plp(std::move(planning));
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = max_iterations;
   opts.convergence_tol = 1e-9;  // iterate the full budget
   opts.enable_api = false;
@@ -424,7 +425,7 @@ struct BoundaryCut
   // Converge the training: the exported FCF must be exact (linear
   // problem, so this is fast) or the tail objective lands below the
   // long-run value.
-  SDDPOptions opts;
+  SDDPOptions opts = gtopt::test::engine_sddp_options();
   opts.max_iterations = 60;
   opts.convergence_tol = 1e-7;
   opts.enable_api = false;

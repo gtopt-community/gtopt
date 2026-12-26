@@ -1457,9 +1457,10 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
     ),
     (
         "output_drop_rounded_zeros",
-        "Sparse result streams (_sol, _cost) drop rows whose stored value is 0 "
+        "Sparse result streams (output_dense_continuous / "
+        "output_dense_integer = false) drop rows whose stored value is 0 "
         "after rounding, not only exact zeros (default true; false = former "
-        "writer)",
+        "writer); dense streams keep them as 0 rows",
         None,
     ),
     (
@@ -1586,8 +1587,16 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
         "output_dense_integer",
         "Write the _sol streams of integer / binary columns (commitment "
         "status, startup, shutdown, line switching, ...) dense, with explicit "
-        "0 rows; continuous streams stay sparse (default true; false = "
-        "former all-sparse output)",
+        "0 rows (default true; false = sparse, zero rows omitted); the other "
+        "streams follow output_dense_continuous",
+        None,
+    ),
+    (
+        "output_dense_continuous",
+        "Write the _sol streams of continuous columns and every _cost stream "
+        "dense: one row per (scenario, stage, block) cell where the variable "
+        "exists, 0 values included, and no row where it does not (default "
+        "true; false = former sparse output, zero rows omitted)",
         None,
     ),
     (
@@ -3226,8 +3235,9 @@ OPTIONS_FIELDS: list[tuple[str, str, Any]] = [
     (
         "reservoir_periodic_bounds",
         "[model] Cycles of a periodic stage that hold the volume limits of a "
-        "reservoir with a state variable, under periodic_storage: first_last "
-        "(default) or last (the last cycle only)",
+        "reservoir with a state variable, under periodic_storage: last (default, "
+        "the last cycle only), "
+        "first_last or none (only the stage start and end)",
         None,
     ),
     (

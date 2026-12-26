@@ -40,6 +40,7 @@
 #include <gtopt/sddp_options.hpp>
 
 #include "log_capture.hpp"
+#include "sddp_engine_test_options.hpp"
 #include "sddp_helpers.hpp"
 
 using namespace gtopt;
@@ -523,7 +524,7 @@ auto run_wet_cap(const std::string& solver,
       alpha_min.has_value();
   planning.options.sddp_options.alpha_floor_mode = AlphaFloorMode::box_min;
   PlanningLP plp(std::move(planning));
-  SDDPOptions sddp_opts;
+  SDDPOptions sddp_opts = gtopt::test::engine_sddp_options();
   sddp_opts.max_iterations = 8;
   sddp_opts.convergence_tol = 1e-6;
   sddp_opts.enable_api = false;

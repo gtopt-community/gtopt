@@ -31,6 +31,7 @@
 #include <gtopt/ac_check.hpp>
 #include <gtopt/ac_network.hpp>
 #include <gtopt/ac_opf_system.hpp>
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/bus_lp.hpp>
 #include <gtopt/capacitor_lp.hpp>
 #include <gtopt/cost_helper.hpp>
@@ -78,7 +79,8 @@ double ac_opf_shed_cost(bool load_shed, double demand_fail_cost) noexcept
 AcOpfConfig AcOpfConfig::from(const ModelOptions& mo)
 {
   AcOpfConfig c;
-  const auto mode = opf_lower(mo.ac_opf_mode.value_or("off"));
+  const auto mode = opf_lower(mo.ac_opf_mode.value_or(
+      DefaultRef<std::string> {"model", "ac-opf-mode"}));
   if (mode == "off") {
     c.mode = AcOpfMode::off;
   } else if (mode == "validate") {
@@ -91,7 +93,8 @@ AcOpfConfig AcOpfConfig::from(const ModelOptions& mo)
     throw std::invalid_argument(std::format(
         "ac_opf_mode '{}': expected off, validate, redispatch or cost", mode));
   }
-  const auto solver = opf_lower(mo.ac_opf_solver.value_or("slp"));
+  const auto solver = opf_lower(mo.ac_opf_solver.value_or(
+      DefaultRef<std::string> {"model", "ac-opf-solver"}));
   if (solver == "slp") {
     c.method = acopf::Method::slp;
   } else if (solver == "ipopt") {
@@ -100,13 +103,15 @@ AcOpfConfig AcOpfConfig::from(const ModelOptions& mo)
     throw std::invalid_argument(
         std::format("ac_opf_solver '{}': expected slp or ipopt", solver));
   }
-  const auto blocks = opf_lower(mo.ac_opf_blocks.value_or("selected"));
+  const auto blocks = opf_lower(mo.ac_opf_blocks.value_or(
+      DefaultRef<std::string> {"model", "ac-opf-blocks"}));
   if (blocks != "selected" && blocks != "all") {
     throw std::invalid_argument(
         std::format("ac_opf_blocks '{}': expected selected or all", blocks));
   }
   c.all_blocks = blocks == "all";
-  const auto warm = opf_lower(mo.ac_opf_warm_start.value_or("automatic"));
+  const auto warm = opf_lower(mo.ac_opf_warm_start.value_or(
+      DefaultRef<std::string> {"model", "ac-opf-warm-start"}));
   static const std::map<std::string, AcOpfWarm, std::less<>> warms {
       {"none", AcOpfWarm::none},
       {"power_flow", AcOpfWarm::power_flow},
@@ -123,18 +128,23 @@ AcOpfConfig AcOpfConfig::from(const ModelOptions& mo)
                     warm));
   }
   c.warm = wit->second;
-  c.nlp_linear_solver = opf_lower(mo.ac_opf_nlp_linear_solver.value_or("auto"));
+  c.nlp_linear_solver = opf_lower(mo.ac_opf_nlp_linear_solver.value_or(
+      DefaultRef<std::string> {"model", "ac-opf-nlp-linear-solver"}));
   if (c.nlp_linear_solver == "auto") {
     c.nlp_linear_solver.clear();
   }
-  c.tolerance = mo.ac_opf_tolerance.value_or(1e-6);
-  c.max_iterations = static_cast<int>(mo.ac_opf_max_iterations.value_or(300));
-  c.nlp_max_iterations =
-      static_cast<int>(mo.ac_opf_nlp_max_iterations.value_or(3000));
-  c.load_shed = mo.ac_opf_load_shed.value_or(false);
-  c.redispatch_premium = mo.ac_opf_redispatch_premium.value_or(1.0);
-  c.vmin = mo.ac_opf_vmin.value_or(0.9);
-  c.vmax = mo.ac_opf_vmax.value_or(1.1);
+  c.tolerance = mo.ac_opf_tolerance.value_or(
+      DefaultRef<Real> {"model", "ac-opf-tolerance"});
+  c.max_iterations = static_cast<int>(mo.ac_opf_max_iterations.value_or(
+      DefaultRef<Int> {"model", "ac-opf-max-iterations"}));
+  c.nlp_max_iterations = static_cast<int>(mo.ac_opf_nlp_max_iterations.value_or(
+      DefaultRef<Int> {"model", "ac-opf-nlp-max-iterations"}));
+  c.load_shed = mo.ac_opf_load_shed.value_or(
+      DefaultRef<Bool> {"model", "ac-opf-load-shed"});
+  c.redispatch_premium = mo.ac_opf_redispatch_premium.value_or(
+      DefaultRef<Real> {"model", "ac-opf-redispatch-premium"});
+  c.vmin = mo.ac_opf_vmin.value_or(DefaultRef<Real> {"model", "ac-opf-vmin"});
+  c.vmax = mo.ac_opf_vmax.value_or(DefaultRef<Real> {"model", "ac-opf-vmax"});
   if (!(c.tolerance > 0.0) || c.max_iterations < 1 || c.nlp_max_iterations < 1
       || !(c.vmax >= c.vmin) || c.redispatch_premium < 0.0)
   {

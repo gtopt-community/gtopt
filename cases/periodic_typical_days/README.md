@@ -8,7 +8,7 @@ switchable line. It exercises every coupling that a periodic stage
 |---------|--------|---------------------------------|
 | `bess_2h` battery (cyclic, `daily_cycle` default) | `model_options.periodic_storage = true` | free start, ends where it started, every day |
 | `phes_long` battery (`daily_cycle: false`, `use_state_variable: true`) | `model_options.periodic_storage = true` | one-day balance scaled to the stage: `efin = s + n (x_last - s)` |
-| `lake` reservoir (state) | `model_options.periodic_storage = true` | same state scaling as `phes_long` |
+| `lake` reservoir (state) | `model_options.periodic_storage = true`, `reservoir_periodic_bounds = "first_last"` | same state scaling as `phes_long`, volume limits on the first and the last day |
 | `l1_2_ots` line commitment | `cycle: "stage"` | the last block's status precedes the first block |
 | `coal_ramp_up` / `coal_ramp_dn` user constraints | `model_options.prev_stage_link = "period"` | `generation_prev` of block 1 is the stage's own last block |
 

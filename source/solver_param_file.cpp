@@ -25,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include <gtopt/builtin_defaults.hpp>
 #include <gtopt/enum_option.hpp>
 #include <gtopt/highs_param_file.hpp>
 #include <gtopt/logging.hpp>
@@ -495,8 +496,8 @@ int resolve_solver_param_files(
     PlanningOptions& options,
     std::span<const std::filesystem::path> operator_files)
 {
-  const std::string input_dir =
-      options.input_directory.value_or(std::string {"input"});
+  const std::string input_dir = options.input_directory.value_or(
+      DefaultRef<std::string> {"planning", "input-directory"});
   int missing = 0;
   for_each_solver_options(
       options,
