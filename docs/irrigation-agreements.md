@@ -855,6 +855,12 @@ default); `gtopt_expand laja|maule --irrigation-sign-form / --method`.
 | R2 Res. 105 reward `+v105` on qa105 | `uvalue = v105` | `target = D105 = QRiego105` (= `fmax`), `fcost = v105`, constant `v105 * sum dur * D105`; the Melado deficit stays at `c105 + v105`: the rewrite is an exact constant shift, so lowering it would reopen the profit on undelivered water |
 | Global `model_options.hydro_use_value` | applies | refused by `plp2gtopt` (it rewards every FlowRight with a `junction_a`) |
 
+The target of `maule_resolucion_105` is `QRiego105` less the mandatory
+part (`fmin`) of the 2025 saving `s` or physical return `r`: the rows
+`qa105 + s <= curve` and `qa105 + r <= curve` already take that water
+out of the delivery, so it is not a shortfall.  A saving or return that
+the model chooses (`target`, no `fmin`) leaves the target as it is.
+
 Every rewrite is exact: the LP optimum is unchanged, the objective moves
 by the constants.  The constants are **never** in the LP objective;
 `<laja|maule>_sign_form.json` (next to the PAMPL file) lists them per

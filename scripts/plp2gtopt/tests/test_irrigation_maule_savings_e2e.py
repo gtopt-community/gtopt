@@ -800,3 +800,77 @@ class TestHardFirst:
         vol = hard.vol(flow)
         assert (_at(vol, (_FEB,)) >= 15.0 - _TOL).all()
         assert (_at(vol, (_MAR,)) >= 30.0 - _TOL).all()
+
+
+def test_mandatory_savings_are_not_charged(tmp_path):
+    """balance_cost: the fixed saving / return is not a Res. 105 shortfall.
+
+    Same case twice; the second one with the target at the whole curve (the
+    form before the fix).  The delivery is the same and the reported cost
+    differs only by the fixed flows priced at the shortfall cost.
+    """
+    gtopt = _gtopt_or_skip()
+    case = _convert(
+        tmp_path,
+        _with_savings(
+            savings_accumulation="max_allowed",
+            return_profile="schedule",
+            return_schedule=_SCHEDULE,
+        ),
+        rules_mode="hard_first",
+        extra_args=("--irrigation-sign-form", "balance_cost"),
+    )
+    name = "maule_resolucion_105"
+    old = tmp_path / "whole_curve"
+    shutil.copytree(case, old)
+    changed = 0
+    agreed: list[float] = []
+    cost = 0.0
+    for path in sorted(old.glob("*.json")):
+        data = json.loads(path.read_text("utf-8"))
+        rights = []
+        if isinstance(data, dict):
+            rights = (data.get("system") or data).get("flow_right_array") or []
+        for right in rights:
+            if isinstance(right, dict) and right.get("name") == name:
+                agreed = [
+                    curve[0] - target[0]
+                    for curve, target in zip(right["fmax"], right["target"])
+                ]
+                right["target"] = right["fmax"]
+                cost = float(right["fcost"])
+                changed += 1
+        if rights:
+            path.write_text(json.dumps(data), encoding="utf-8")
+    assert changed == 1 and max(agreed) > 0.0
+
+    runs = {}
+    for key, folder in (("new", case), ("old", old)):
+        res = subprocess.run(
+            [gtopt, "case.json"],
+            cwd=folder,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 0, res.stdout + res.stderr
+        runs[key] = _Run(folder)
+    new, whole = runs["new"], runs["old"]
+    pd.testing.assert_series_equal(
+        new.flow_right(name), whole.flow_right(name), atol=1e-4, check_names=False
+    )
+    extra = whole.values("FlowRight", "fail_sol", "flow_right_array", name).sub(
+        new.values("FlowRight", "fail_sol", "flow_right_array", name), fill_value=0.0
+    )
+    stages = extra.index.get_level_values("stage")
+    assert extra.to_numpy() == pytest.approx([agreed[s - 1] for s in stages], abs=1e-4)
+    # reported cost [USD]: fixed flow x hours x cost (no discount here)
+    charged = sum(q * whole.hours[k + 1] * cost for k, q in enumerate(agreed))
+    total = {
+        key: float(
+            pd.read_csv(run.case / "results" / "solution.csv")["obj_value"].sum()
+        )
+        for key, run in runs.items()
+    }
+    assert charged > 0.0
+    assert total["old"] - total["new"] == pytest.approx(charged, rel=1e-6)

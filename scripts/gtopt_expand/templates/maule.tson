@@ -422,7 +422,7 @@
          as a shortfall cost below QRiego105 (fail = D - qa105); the
          constant v105 * D is reported in maule_sign_form.json. #}
       {% if sign_form.res105_shortfall_cost is not none %}
-      ,"target": {{ res105_discharge }},
+      ,"target": {{ sign_form.res105_target }},
       "fcost": {{ sign_form.res105_shortfall_cost }}
       {% endif %}
       {% elif valor_riego_res105 > 0 %}

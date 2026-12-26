@@ -527,6 +527,7 @@ class MauleAgreements2025:
             }
         fin = self._finish_trajectories(traj)
         ctx.update(fin)
+        ctx["res105_room"] = self._res105_room(fin, dep_curve, ret_curve)
         ctx["vr_fmax"] = max(
             ctx["vr_fmax"],
             fin["vr_rate_max"]
@@ -1191,6 +1192,38 @@ class MauleAgreements2025:
             # `e` takes the tie-breaker instead of the irrigation value.
             out["spill_cost"] = self._split_cost
         return out
+
+    def _res105_room(
+        self,
+        fin: dict[str, Any],
+        dep_curve: list[tuple[float, int]],
+        ret_curve: list[tuple[float, int]],
+    ) -> dict[int, float]:
+        """Largest qa105 [m³/s] that the fixed savings flows leave, per stage.
+
+        The rows ``qa105 + s <= curve`` (saving months) and, for the
+        physical release, ``qa105 + r <= curve`` (return months) take the
+        mandatory part (``fmin``) of the saving / return out of the
+        Res. 105 delivery.  That water is agreed, not undelivered: the
+        shortfall target of qa105 is lowered to this value.
+        """
+
+        def fixed(sched: Any, i: int) -> float:
+            if sched is None:
+                return 0.0
+            return float(sched[i][0] if isinstance(sched, list) else sched)
+
+        idx_of = {uid: i for i, uid in enumerate(self._uids)}
+        rows = [(cap, uid, fin.get("dep_fmin")) for cap, uid in dep_curve]
+        if fin["release"] == "physical":
+            rows += [(cap, uid, fin.get("ret_fmin")) for cap, uid in ret_curve]
+        room: dict[int, float] = {}
+        for cap, uid, sched in rows:
+            flow = fixed(sched, idx_of[uid])
+            if flow > 0.0:
+                left = max(cap - flow, 0.0)
+                room[uid] = min(room.get(uid, left), left)
+        return room
 
     def _hard_first_note(
         self, kind: str, element: str, action: str, note: str, **extra: Any

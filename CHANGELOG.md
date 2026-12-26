@@ -116,6 +116,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Maule, `irrigation_sign_form = balance_cost`: the mandatory saving and
+  return are no longer charged as undelivered Res. 105 water.**  The target of
+  `maule_resolucion_105` goes down by the fixed part of the 2025 agreement.
+  The dispatch is the same; the reported cost, the relative gap and the
+  undelivered water were too high.
 - **Crash at the end of a thread that ran HiGHS** (SIGSEGV in
   `pthread_detach`, seen in an SDDP cascade on Ubuntu 24.04, about 1 run
   in 160): HiGHS told its worker threads to leave before detaching them.

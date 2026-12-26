@@ -465,6 +465,45 @@ class TestSavingsMonotone:
         assert "volume_right('maule_vol_ahorro').efin >= " in guard.split(";")[0]
         assert "penalty" not in guard.split(":", 1)[0]
 
+    def test_mandatory_savings_are_not_undelivered_water(self, tmp_path):
+        agr, text = self._expand(tmp_path, **_BALANCE)
+        rights = _by_name(agr.flow_rights)
+        qa = rights["maule_resolucion_105"]
+        rows: dict[int, float] = {}
+        for kind in ("deposito", "devolucion"):
+            for cap, uids in re.findall(
+                rf"maule_ahorro_{kind}_curva_\d+ .*?<= ([0-9.e+-]+),"
+                r" for\(stage in \{([0-9, ]+)\}\)",
+                text,
+                re.S,
+            ):
+                flow = _flat(rights[f"maule_ahorro_{kind}"]["fmin"])
+                blocks = len(flow) // len(rights[f"maule_ahorro_{kind}"]["fmin"])
+                for uid in map(int, uids.split(",")):
+                    rows[uid] = float(cap) - flow[(uid - 1) * blocks]
+        target = [row[0] for row in qa["target"]]
+        curve = [row[0] for row in qa["fmax"]]
+        assert any(left < curve[uid - 1] for uid, left in rows.items())
+        for i, (want, right) in enumerate(zip(target, curve)):
+            assert want == pytest.approx(min(right, rows.get(i + 1, right)))
+        # the dropped constant follows the target
+        term = {t["term"]: t for t in agr.sign_form_constants}["maule_resolucion_105"]
+        assert term["target_m3s"] == pytest.approx(target)
+
+    def test_unfixed_return_keeps_the_target(self, tmp_path):
+        """soft return: what is not returned stays undelivered water."""
+        agr, _ = self._expand(
+            tmp_path,
+            irrigation_options={"maule_savings_return": "soft"},
+            **_BALANCE,
+        )
+        rights = _by_name(agr.flow_rights)
+        qa, ret = rights["maule_resolucion_105"], rights["maule_ahorro_devolucion"]
+        months = [i for i, row in enumerate(ret["fmax"]) if row[0] > 0]
+        assert months
+        for i in months:
+            assert qa["target"][i][0] == qa["fmax"][i][0]
+
     def test_undeducted_spill_tie_breaker_under_hard(self, tmp_path):
         agr, _ = self._expand(tmp_path, **_BALANCE)
         e = _by_name(agr.flow_rights)["maule_ahorro_vertimiento_no_descontado"]

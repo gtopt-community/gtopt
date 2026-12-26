@@ -1345,7 +1345,10 @@ class MauleAgreement(_RightsAgreementBase):
         self._cfg["maule_regime_gate"] = regime_gate
 
         # --- 2025 agreements (savings/return, DOH-Enel; opt-in) ---
-        self._agreements_2025_context()
+        agreements_2025 = self._agreements_2025_context()
+        sign_form["res105_target"] = self._res105_shortfall_target(
+            sign_form, res105_values, agreements_2025
+        )
 
         # --- District entities (pre-computed) ---
         district_flow_rights, district_constraints = self._compute_district_entities(
@@ -1610,15 +1613,40 @@ class MauleAgreement(_RightsAgreementBase):
                 "Maule irrigation reward (ValorRiegoMaule - CostoRiegoNSMaule"
                 " on qmnr + qmor) as a shortfall cost below the art. 2 curve",
             )
-        if valor_105 > 0:
-            self._add_constant(
-                "maule_resolucion_105",
-                valor_105,
-                [float(v) for v in res105_values],
-                "Res. 105 reward (ValorRiego105 on qa105) as a shortfall cost"
-                " below QRiego105",
-            )
         return ctx
+
+    def _res105_shortfall_target(
+        self,
+        sign_form: dict[str, Any],
+        res105_values: list[float],
+        agreements_2025: dict[str, Any] | None,
+    ) -> Any:
+        """Target of the Res. 105 delivery qa105 under ``balance_cost``.
+
+        QRiego105, less the mandatory saving or return of the 2025
+        agreement (:meth:`MauleAgreements2025._res105_room`): water the
+        irrigators agreed to save is not a shortfall.  The dispatch does
+        not change (the savings rows already bound qa105); the reported
+        cost and the undelivered water do.
+        """
+        cost = sign_form.get("res105_shortfall_cost")
+        if cost is None:
+            return None
+        targets = [float(v) for v in res105_values]
+        savings = (agreements_2025 or {}).get("savings") or {}
+        room: dict[int, float] = savings.get("res105_room") or {}
+        if room:
+            for i, stage in enumerate(self._get_stages()[: len(targets)]):
+                uid = int(stage.get("number", i + 1))
+                targets[i] = min(targets[i], room.get(uid, targets[i]))
+        self._add_constant(
+            "maule_resolucion_105",
+            float(cost),
+            targets,
+            "Res. 105 reward (ValorRiego105 on qa105) as a shortfall cost"
+            " below QRiego105 less the mandatory saving or return",
+        )
+        return self._to_tb_sched(targets)
 
     def _irrigation_rewards(self, *, report: bool = True) -> tuple[float, float]:
         """``(ValorRiegoMaule, ValorRiego105)`` as emitted.
