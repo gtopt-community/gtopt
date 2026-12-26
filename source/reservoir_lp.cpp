@@ -687,7 +687,9 @@ std::optional<RowIndex> ReservoirLP::last_cycle_level_row(
     BlockUid buid,
     ColIndex ecol) const
 {
-  if (lp.get_col_uppb(ecol) < LinearProblem::DblMax) {
+  // `add_col` stored the open bound as the solver's infinity (1e20, 1e30),
+  // not as `DblMax`.
+  if (!is_infinity(lp.get_col_uppb(ecol), lp.infinity())) {
     return std::nullopt;  // the column carries the limits
   }
   return find_cycle_shift_row(scenario, stage, buid);
@@ -772,7 +774,9 @@ void ReservoirLP::add_overflow_spill(const ScenarioLP& scenario,
       }
     };
     const double span = crest_b - low_b;
-    if (q_cap >= LinearProblem::DblMax || crest_b >= LinearProblem::DblMax
+    const auto unbounded = [&lp](double v)
+    { return is_infinity(v, lp.infinity()); };
+    if (unbounded(q_cap) || unbounded(crest_b) || unbounded(low_b)
         || span <= 0.0)
     {
       // Unbounded spillway or a degenerate storage range: the hull is

@@ -83,6 +83,20 @@ public:
     return self.object();
   }
 
+  /// Overflow row of block @p buid (`spill_mode` overflow / overflow_mip);
+  /// nullopt when the block has none.
+  [[nodiscard]] std::optional<RowIndex> find_spill_overflow_row(
+      const ScenarioLP& scenario, const StageLP& stage, BlockUid buid) const
+  {
+    const auto it = spill_overflow_rows.find({scenario.uid(), stage.uid()});
+    if (it == spill_overflow_rows.end()) {
+      return std::nullopt;
+    }
+    const auto bit = it->second.find(buid);
+    return bit == it->second.end() ? std::nullopt
+                                   : std::optional<RowIndex> {bit->second};
+  }
+
   [[nodiscard]] constexpr auto junction_sid() const noexcept
   {
     return JunctionLPSId {reservoir().junction};

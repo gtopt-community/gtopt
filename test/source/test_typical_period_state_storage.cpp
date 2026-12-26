@@ -323,6 +323,86 @@ TEST_CASE(  // NOLINT
 }
 
 TEST_CASE(  // NOLINT
+    "Typical period - overflow spill rows use the real volume range")
+{
+  using namespace typical_period_test;
+  using namespace typical_period_state_test;
+  // The block columns are open (the last cycle carries the limits), and the
+  // LP stores an open bound as the infinity of the solver (1e20, 1e30).
+  // Read as a volume it gave coefficients of Q / 2e20 and a cap of Q / 2.
+  constexpr double kQ = 50.0;  // spillway capacity
+  constexpr double kSpan = 100.0;  // emax - emin
+  constexpr double kShift = 9.0;  // n - 1 repetitions
+
+  for (const std::string_view mode : {"overflow", "overflow_mip"}) {
+    CAPTURE(mode);
+    const auto spill =
+        std::format(R"(, "spill_mode": "{}", "spillway_capacity": 50)", mode);
+    const auto planning =
+        parse_planning_json(full_start_json(95.0, "last", spill));
+    const PlanningOptionsLP options {planning.options};
+    SimulationLP simulation_lp(planning.simulation, options);
+    SystemLP system_lp(planning.system, simulation_lp);
+    const auto& lp = system_lp.linear_interface();
+    const auto& scenario = simulation_lp.scenarios().front();
+    const auto& stage = simulation_lp.stages().front();
+    const auto& rsv = system_lp.elements<ReservoirLP>().front();
+
+    const auto& ecols = rsv.energy_cols_at(scenario, stage);
+    const auto start = rsv.find_eini_col(scenario, stage);
+    const auto* dcols = rsv.find_drain_cols(scenario, stage);
+    REQUIRE(start.has_value());
+    REQUIRE(dcols != nullptr);
+    const auto first = stage.blocks().front().uid();
+    const auto last = stage.blocks().back().uid();
+
+    // Level of the last cycle: x_b + 9 (x_last - s), times `factor`.
+    const auto check_level = [&](RowIndex row, BlockUid buid, double factor)
+    {
+      const double at_last = buid == last ? kShift + 1.0 : kShift;
+      CHECK(lp.get_coeff(row, ecols.at(last))
+            == doctest::Approx(factor * at_last));
+      CHECK(lp.get_coeff(row, start.value_or(ColIndex {0}))
+            == doctest::Approx(-factor * kShift));
+      if (buid != last) {
+        CHECK(lp.get_coeff(row, ecols.at(buid)) == doctest::Approx(factor));
+      }
+    };
+
+    for (const auto buid : {first, last}) {
+      CAPTURE(buid);
+      const auto found = rsv.find_spill_overflow_row(scenario, stage, buid);
+      REQUIRE(found.has_value());
+      const auto row = found.value_or(RowIndex {0});
+      CHECK(lp.get_coeff(row, dcols->at(buid)) == doctest::Approx(1.0));
+      CHECK(lp.get_row_upp()[row] == doctest::Approx(0.0));
+      if (mode == "overflow") {
+        check_level(row, buid, -kQ / kSpan);
+      } else {
+        // The level row e - 100 y >= 0 follows the capacity row.
+        const RowIndex level_row {row + 1};
+        check_level(level_row, buid, 1.0);
+        CHECK(lp.get_row_low()[level_row] == doctest::Approx(0.0));
+      }
+    }
+  }
+}
+
+TEST_CASE(  // NOLINT
+    "Typical period - overflow_mip can spill at the crest of the last cycle")
+{
+  using namespace typical_period_test;
+  using namespace typical_period_state_test;
+  // The optimum of the hull above already spills at the crest, so the exact
+  // form has the same cost.  With an open bound read as a volume, "at the
+  // crest" asked for a level of 1e20 and no spill was possible at all.
+  constexpr std::string_view kExact =
+      R"(, "spill_mode": "overflow_mip", "spillway_capacity": 50)";
+  CHECK(solve_obj(full_start_json(100.0, "last", kExact)) - 190'000.0
+        == doctest::Approx(0.5));
+}
+
+TEST_CASE(  // NOLINT
     "Typical period - a water right keeps the account of the whole stage")
 {
   using namespace typical_period_test;
