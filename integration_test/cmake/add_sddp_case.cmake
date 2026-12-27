@@ -89,6 +89,12 @@ function(add_sddp_case case_name system_json)
     list(APPEND _extra_set "output_compression=zstd")
   endif()
 
+  # Parquet output needs Arrow: see the end of integration_test/CMakeLists.txt.
+  if("output_format=parquet" IN_LIST _extra_set)
+    set_property(GLOBAL APPEND PROPERTY GTOPT_PARQUET_TESTS
+      "e2e_${case_name}_sddp_solve")
+  endif()
+
   # Escape semicolons so the list survives as a single -D argument
   string(REPLACE ";" "\\;" _escaped_exit_codes "${ARG_ALLOWED_EXIT_CODES}")
   string(REPLACE ";" "\\;" _escaped_extra_set "${_extra_set}")

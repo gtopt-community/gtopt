@@ -52,6 +52,13 @@ using namespace gtopt;
 
 namespace bc_multi_scenario
 {
+// Cut files are CSV in a build without Arrow.
+#if GTOPT_USE_ARROW
+constexpr std::string_view k_cuts_name = "sddp_cuts.parquet";
+#else
+constexpr std::string_view k_cuts_name = "sddp_cuts.csv";
+#endif
+
 namespace
 {
 
@@ -945,7 +952,7 @@ TEST_CASE(  // NOLINT
 {
   using namespace bc_multi_scenario;
   const auto dir = gtopt::test::unique_test_dir("bc_multi_cuts");
-  const auto file = (dir / "sddp_cuts.parquet").string();
+  const auto file = (dir / k_cuts_name).string();
   const auto n_files = [&dir]
   {
     return std::ranges::distance(std::filesystem::directory_iterator(dir),
@@ -995,7 +1002,7 @@ TEST_CASE(  // NOLINT
 {
   using namespace bc_multi_scenario;
   const auto dir = gtopt::test::unique_test_dir("bc_multi_hot");
-  const auto file = (dir / "sddp_cuts.parquet").string();
+  const auto file = (dir / k_cuts_name).string();
   const ToyOptions toy {
       .two_phases = true,
   };
@@ -1065,7 +1072,7 @@ TEST_CASE(  // NOLINT
     const auto empty = gtopt::test::unique_test_dir("bc_multi_empty");
     opts.recovery_mode = RecoveryMode::cuts;
     opts.cut_recovery_mode = HotStartMode::replace;
-    opts.cuts_output_file = (empty / "sddp_cuts.parquet").string();
+    opts.cuts_output_file = (empty / k_cuts_name).string();
     PlanningLP planning_lp(make_toy(dry_wet(), {2}, toy));
     SDDPMethod sddp(planning_lp, opts);
     CHECK(sddp.solve().has_value());
@@ -1175,7 +1182,7 @@ TEST_CASE(  // NOLINT
     const auto dir = gtopt::test::unique_test_dir("bc_multi_resume");
     const auto progress_path = dir / "cascade_progress.json";
     cascade.level_array.resize(1);
-    base.cuts_output_file = (dir / "sddp_cuts.parquet").string();
+    base.cuts_output_file = (dir / k_cuts_name).string();
     {
       PlanningLP planning_lp(make_toy(dry_wet(), {1, 1}, toy));
       base.recovery_mode = RecoveryMode::none;

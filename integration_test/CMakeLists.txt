@@ -2262,3 +2262,41 @@ add_test(NAME e2e_check_selects_its_solve
 set_tests_properties(e2e_check_selects_its_solve PROPERTIES
   PASS_REGULAR_EXPRESSION "\"name\" *: *\"e2e_wtt_travel_lag_sddp_solve\""
   TIMEOUT 120)
+
+# A build without Arrow has neither Parquet input nor Parquet output: the
+# cases with Parquet tables and the runs that ask for Parquet output
+# (add_sddp_case; the sealed rm_4b_hard feeds a Parquet table) are disabled
+# there, with every test that reads their output.
+if(NOT GTOPT_USE_ARROW)
+  get_property(_off GLOBAL PROPERTY GTOPT_PARQUET_TESTS)
+  foreach(_t IN LISTS _gtopt_fx_tests)
+    if(_t MATCHES
+       "^(case_lp_only|script_case_lp_only_json|e2e)_(c0|c1|aysen_sea|aysen_sea_dc|pncp_sic2006_2m)_"
+       OR _t MATCHES "^(fingerprint_golden_c0|cli_ieee4_parquet_stats|tool_check_equilibration_invariance|e2e_rm_4b_hard.*_sealed)$")
+      list(APPEND _off "${_t}")
+    endif()
+  endforeach()
+  set(_n_before -1)
+  list(LENGTH _off _n_off)
+  while(NOT _n_off EQUAL _n_before)
+    set(_n_before ${_n_off})
+    foreach(_t IN LISTS _gtopt_fx_tests)
+      get_test_property("${_t}" DEPENDS _deps)
+      foreach(_d IN LISTS _deps)
+        if("${_d}" IN_LIST _off)
+          list(APPEND _off "${_t}")
+          break()
+        endif()
+      endforeach()
+    endforeach()
+    list(REMOVE_DUPLICATES _off)
+    list(LENGTH _off _n_off)
+  endwhile()
+  foreach(_t IN LISTS _off)
+    if(TEST "${_t}")
+      set_tests_properties("${_t}" PROPERTIES DISABLED TRUE)
+    endif()
+  endforeach()
+  message(STATUS "GTOPT_USE_ARROW=OFF: ${_n_off} integration tests that need "
+                 "Parquet are disabled")
+endif()
