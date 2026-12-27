@@ -21,6 +21,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   with the dual simplex: the result was correct in the cases we measured,
   but the solve takes longer.  Measured on LPs only, not with SDDP or in a
   MIP.  The default algorithm (dual simplex) is not affected.
+- **`--solver cuopt` with a MIP**: "numerical error" can also mean that the
+  MIP is infeasible, or that the time limit was reached without a solution.
+  Fixed in the next version.
 - **`lp_reduction` in a unit commitment MIP without a MIP start**: in one
   24 h case with HiGHS and a limit of 1800 s, the reduced model found no
   solution with either of two seeds; the full model found one with both.
