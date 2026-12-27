@@ -13632,7 +13632,7 @@
     {
      "name": "lp_reduction",
      "type": "boolean",
-     "description": "Drop provably-zero LP columns/rows at assembly (e.g. units with pmax = pmin = 0); default false"
+     "description": "Drop provably-zero LP columns/rows at assembly (e.g. units with pmax = pmin = 0); default true"
     },
     {
      "name": "allow_oversupply",
