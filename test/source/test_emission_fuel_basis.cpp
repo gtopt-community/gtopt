@@ -300,6 +300,17 @@ TEST_CASE("No-load fuel — emission cap sees the no-load burn")  // NOLINT
   CHECK(efb_solve(sys, 1) == doctest::Approx(2500.0));
 }
 
+TEST_CASE("No-load fuel — every block of a commitment period burns")  // NOLINT
+{
+  // Two 1 h blocks under one 2 h status: 2 x 990 $ (the no-load emissions
+  // of the second block, 10 $, were lost).
+  auto commitments = efb_noload_commitment();
+  commitments.front().commitment_period = 2.0;
+  const auto sys =
+      efb_system(efb_scalar_gen(), efb_zone({}, 10.0), std::move(commitments));
+  CHECK(efb_solve(sys, 2) == doctest::Approx(1980.0));
+}
+
 TEST_CASE("Fuel offtake cap — piecewise heat rate burn")  // NOLINT
 {
   // max_offtake 500 GJ: burn(p) = 9p − 100 above 50 MW ⇒ p = 66.667 MW

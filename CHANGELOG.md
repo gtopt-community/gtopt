@@ -279,6 +279,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`Commitment.noload_fuel` with a `commitment_period` longer than a
+  block** was counted only in the first block of each period; the fuel
+  offtake and the fuel-basis emissions now have it in every block.
 - **cuOpt MIP with one thread**: cuOpt refuses a MIP with fewer than 2 CPU
   threads and returned no solution; the plugin now passes at least 2.
 - **Offline (cold) reserve is at most the `pmax` of the block.**  Before,

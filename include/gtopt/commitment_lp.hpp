@@ -318,15 +318,12 @@ public:
     if (burn == 0.0) {
       return std::nullopt;
     }
-    const auto* ucols = find_status_cols(scenario, stage);
-    if (ucols == nullptr) {
+    // Every block of a commitment period burns, not only its first one.
+    const auto ucol = lookup_status_col(scenario, stage, buid);
+    if (!ucol) {
       return std::nullopt;
     }
-    const auto it = ucols->find(buid);
-    if (it == ucols->end()) {
-      return std::nullopt;
-    }
-    return std::pair {it->second, burn};
+    return std::pair {*ucol, burn};
   }
 
   /// Per-block startup (v) columns for a (scenario, stage); nullptr when the
