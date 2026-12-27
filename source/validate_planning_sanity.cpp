@@ -51,7 +51,7 @@ namespace
 {
 
 /// [min, max] over the inline values of a field schedule.
-struct Extrema
+struct InlineExtrema
 {
   double min;
   double max;
@@ -60,9 +60,9 @@ struct Extrema
 /// Extrema of every inline value of a FieldSched variant.  Returns
 /// `nullopt` for file-backed schedules and empty vectors.
 template<typename FieldSched>
-[[nodiscard]] std::optional<Extrema> field_extrema(const FieldSched& fs)
+[[nodiscard]] std::optional<InlineExtrema> field_extrema(const FieldSched& fs)
 {
-  std::optional<Extrema> ext;
+  std::optional<InlineExtrema> ext;
   const auto scan = [&ext](this const auto& self, const auto& val) -> void
   {
     using T = std::remove_cvref_t<decltype(val)>;
@@ -72,7 +72,7 @@ template<typename FieldSched>
         ext->min = std::min(ext->min, v);
         ext->max = std::max(ext->max, v);
       } else {
-        ext = Extrema {
+        ext = InlineExtrema {
             .min = v,
             .max = v,
         };
@@ -90,7 +90,8 @@ template<typename FieldSched>
 }
 
 template<typename OptFieldSched>
-[[nodiscard]] std::optional<Extrema> opt_field_extrema(const OptFieldSched& opt)
+[[nodiscard]] std::optional<InlineExtrema> opt_field_extrema(
+    const OptFieldSched& opt)
 {
   return opt ? field_extrema(*opt) : std::nullopt;
 }
