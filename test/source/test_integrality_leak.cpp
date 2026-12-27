@@ -25,6 +25,7 @@
  *   big-M is not tightened away.
  */
 
+#include <cmath>
 #include <string>
 #include <string_view>
 
@@ -111,6 +112,13 @@ TEST_CASE("integrality leak - fixed pass pins rounded integers"
     CHECK(lp.get_obj_value() == doctest::Approx(-1000.0).epsilon(1e-9));
     // The big-M row holds with u = 1: x + 2e6·u ≤ 2e6  ⇒  x ≤ 0.
     CHECK(sol[x] + (2.0e6 * sol[u]) <= doctest::Approx(2.0e6));
+    // The big-M row holds x at 0, so it carries the price of x (cost -1 per
+    // unit); a column that left the LP still has a finite reduced cost.
+    const auto rc = lp.get_col_cost();
+    const auto dual = lp.get_row_dual();
+    CHECK(std::isfinite(rc[u]));
+    CHECK(std::abs(rc[u]) < 1.0e20);
+    CHECK((rc[x] + dual[row]) == doctest::Approx(-1.0).epsilon(1e-9));
   }
   if (!tested_any) {
     MESSAGE("no MIP-capable solver plugin loaded — skipping");

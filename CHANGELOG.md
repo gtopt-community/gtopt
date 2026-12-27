@@ -21,6 +21,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   with the dual simplex: the result was correct in the cases we measured,
   but the solve takes longer.  Measured on LPs only, not with SDDP or in a
   MIP.  The default algorithm (dual simplex) is not affected.
+- **`lp_reduction` in a unit commitment MIP without a MIP start**: in one
+  24 h case with HiGHS and a limit of 1800 s, the reduced model found no
+  solution with either of two seeds; the full model found one with both.
+  With a MIP start there was no such difference.  If a run finds no
+  solution, give it a MIP start or use `--no-lp-reduction`.
 
 ### Added
 
@@ -279,6 +284,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **SCIP: prices of an LP with integers fixed.**  For a column that a row
+  fixes, SCIP answers "no value" (1e99) as its reduced cost; the solution
+  was refused and the run lost its duals.  The plugin now computes those
+  prices from the rows.
 - **`Commitment.noload_fuel` with a `commitment_period` longer than a
   block** was counted only in the first block of each period; the fuel
   offtake and the fuel-basis emissions now have it in every block.

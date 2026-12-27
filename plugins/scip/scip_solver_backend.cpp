@@ -132,6 +132,66 @@ SCIP_RETCODE apply_options_to_scip(SCIP* scip, const SolverOptions& opts)
   return coeff != 0.0 ? coeff : 1.0;
 }
 
+/// SCIP answers SCIP_INVALID (1e99), or that value divided by a row
+/// coefficient, for a column that left the LP because its bounds or a row
+/// fixed it.  No real price is near this size.
+[[nodiscard]] constexpr bool scip_no_price(double value) noexcept
+{
+  return !(std::abs(value) < 1e50);
+}
+
+/// Prices SCIP does not give, from the rows it does: `d_j = c_j - sum_i a_ij
+/// y_i` for the columns @p cols.  A row of @p rows (its price counts as 0 in
+/// that sum) takes the price of its one free column when that column is not
+/// at the bound the sign of its reduced cost needs: the row holds it there.
+void price_from_rows(const ScipModel& model,
+                     const std::vector<std::size_t>& rows,
+                     const std::vector<std::size_t>& cols,
+                     ScipSolutionCache& out)
+{
+  if (cols.empty()) {
+    return;
+  }
+  std::vector<bool> open(out.reduced.size(), false);
+  for (const auto j : cols) {
+    open[j] = true;
+    out.reduced[j] = model.col_obj[j];
+  }
+  for (std::size_t i = 0; i < model.row_entries.size(); ++i) {
+    if (out.dual[i] == 0.0) {
+      continue;
+    }
+    for (const auto& [col, val] : model.row_entries[i]) {
+      if (const auto j = static_cast<std::size_t>(col); open[j]) {
+        out.reduced[j] -= val * out.dual[i];
+      }
+    }
+  }
+  for (const auto i : rows) {
+    for (const auto& [col, val] : model.row_entries[i]) {
+      const auto j = static_cast<std::size_t>(col);
+      if (val == 0.0 || !open[j] || model.col_lb[j] >= model.col_ub[j]) {
+        continue;
+      }
+      const double rc = out.reduced[j];
+      const double tol = 1e-7 * (1.0 + std::abs(out.primal[j]));
+      const bool held_by_row =
+          (rc < 0.0 && out.primal[j] < model.col_ub[j] - tol)
+          || (rc > 0.0 && out.primal[j] > model.col_lb[j] + tol);
+      if (!held_by_row) {
+        continue;
+      }
+      const double price = rc / val;
+      out.dual[i] = price;
+      for (const auto& [other, coeff] : model.row_entries[i]) {
+        out.reduced[static_cast<std::size_t>(other)] -= coeff * price;
+      }
+      out.reduced[j] = 0.0;
+      break;
+    }
+  }
+}
+
 /// Build the original SCIP problem (vars + linear constraints) from `model`.
 /// Caller owns `vars`/`conss` and must release each (SCIPreleaseVar /
 /// SCIPreleaseCons) on the success path; on an early SCIP_CALL return the
@@ -468,6 +528,7 @@ SCIP_RETCODE scip_build_and_solve(SCIP* scip,
     // SCIPgetDualsolLinear, which returns 0 post-solve, zeroing every dual.
     // SCIPgetDualSolVal reports the price via its `boundconstraint` path in
     // exactly that case, so the recovered LMPs are matrix-consistent again.
+    std::vector<std::size_t> unpriced_rows;
     for (int i = 0; i < model.num_rows; ++i) {
       const auto u = static_cast<std::size_t>(i);
       double dual_val = 0.0;
@@ -478,6 +539,10 @@ SCIP_RETCODE scip_build_and_solve(SCIP* scip,
         // A row turned into a variable bound reports that variable's
         // reduced cost, which is a_j times the row dual.  SCIP 10.0.1 and
         // later divide by a_j themselves.
+        if (scip_no_price(dual_val)) {
+          unpriced_rows.push_back(u);  // its column left the LP: see below
+          continue;
+        }
         out.dual[u] = bound_constraint != FALSE && !scip_scales_bound_dual()
             ? dual_val / bound_row_coeff(model, u)
             : dual_val;
@@ -489,9 +554,14 @@ SCIP_RETCODE scip_build_and_solve(SCIP* scip,
     // including the pinned (lb==ub) commitment columns of gtopt's dual-recovery
     // LP, which presolve would otherwise read back as 0 (the committed-dual
     // gap).  Matches CLP.
+    std::vector<std::size_t> unpriced_cols;
     for (int j = 0; j < model.num_cols; ++j) {
       const auto u = static_cast<std::size_t>(j);
       const double rc = SCIPgetVarRedcost(scip, vars[u]);
+      if (scip_no_price(rc)) {
+        unpriced_cols.push_back(u);
+        continue;
+      }
       // Complementary-slackness cleanup: at an optimal primal-dual pair a
       // column strictly interior to its bounds is basic, so its reduced
       // cost is exactly 0.  SCIP's SoPlex can report a nonzero reduced
@@ -522,6 +592,7 @@ SCIP_RETCODE scip_build_and_solve(SCIP* scip,
           (!lb_finite || xj > lb + tol) && (!ub_finite || xj < ub - tol);
       out.reduced[u] = interior ? 0.0 : rc;
     }
+    price_from_rows(model, unpriced_rows, unpriced_cols, out);
   }
 
   // Release our handle on every var/cons (SCIP keeps its own reference).
